@@ -159,17 +159,17 @@ func TestSlotGoesByRank(t *testing.T) {
 // Reject reading priority labels when an issue has no priority field value.
 func TestPriorityLabelsDoNotAffectRank(t *testing.T) {
 	older := labelled(1)
-	for _, issue := range []github.Issue{
+	for _, ghIssue := range []github.Issue{
 		labelled(2, "priority/p0"),
 		labelled(3, "priority/p0", "priority/p1", "priority/p2"),
 	} {
-		if got := explicitPriority(issue); got != unprioritised {
-			t.Errorf("issue #%d has priority %v, want unprioritised", issue.Number, got)
+		if got := explicitPriority(ghIssue); got != unprioritised {
+			t.Errorf("issue #%d has priority %v, want unprioritised", ghIssue.Number, got)
 		}
-		keys := rankKeys([]github.Issue{issue, older}, nil, nil, nil)
-		rank := keys[issue.Number]
+		keys := rankKeys([]github.Issue{ghIssue, older}, nil, nil, nil)
+		rank := keys[ghIssue.Number]
 		if rank.priority != unprioritised || !keys[older.Number].before(rank) {
-			t.Errorf("issue #%d ranks as %+v, want unprioritised after #%d", issue.Number, rank, older.Number)
+			t.Errorf("issue #%d ranks as %+v, want unprioritised after #%d", ghIssue.Number, rank, older.Number)
 		}
 	}
 }

@@ -23,6 +23,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
@@ -93,14 +94,14 @@ type Kindling struct {
 	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
 
 	mu        sync.Mutex
-	draining  bool               // set by Drain
-	switching bool               // set only by a switch drain, never by Stop
-	running   map[int]*job       // runtime state: jobs in flight, lost on restart
-	window    *job               // the window review, which is not an issue job
-	status    map[int]IssueState // the last decision per issue, for the API
-	merged    map[int]Ledger     // issues observed merged during this process
-	selected  map[int]bool       // the last successful resync
-	idle      string             // the idle summary last logged, or "" while there is work
+	draining  bool                 // set by Drain
+	switching bool                 // set only by a switch drain, never by Stop
+	running   map[int]*job         // runtime state: jobs in flight, lost on restart
+	window    *job                 // the window review, which is not an issue job
+	status    map[int]IssueState   // the last decision per issue, for the API
+	merged    map[int]issue.Ledger // issues observed merged during this process
+	selected  map[int]bool         // the last successful resync
+	idle      string               // the idle summary last logged, or "" while there is work
 
 	buildMu      sync.Mutex // serializes resolution without blocking status reads
 	built        string     // build commit, guarded by buildMu
@@ -360,7 +361,7 @@ func (s *Kindling) noteBuild(cfg *config.Config, differs bool, built, head strin
 	if s.behindSince.IsZero() {
 		s.behindSince = time.Now()
 	}
-	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; ", shortSHA(head), shortSHA(built))
+	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; ", issue.ShortSHA(head), issue.ShortSHA(built))
 	if cfg.Self.Update {
 		s.behind += "kindling updates itself"
 		if s.updateError != "" {

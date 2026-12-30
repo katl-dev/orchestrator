@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Reject continuing a job recorded before its inputs were kept by key, which
@@ -28,14 +29,14 @@ func TestOlderSuspendedAuthorJobIsSettled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var old suspendedJob
+			var old issue.SuspendedJob
 			record += `,"work":` + marshal(t, work) + `,"head":"` + head + `","expected":"` + head + `","attempts":[]}`
 			if err := json.Unmarshal([]byte(record), &old); err != nil {
 				t.Fatal(err)
 			}
-			old.Attempts = []suspendedAttempt{{Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3))}}
-			f.seed(func(d *issueDocument) { d.Suspended = &old })
-			j := &job{issue: 7, Kind: old.Kind, snapshot: suspendedJob{Kind: old.Kind, Expected: head}}
+			old.Attempts = []issue.SuspendedAttempt{{Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3))}}
+			f.seed(func(d *issue.Document) { d.Suspended = &old })
+			j := &job{issue: 7, Kind: old.Kind, snapshot: issue.SuspendedJob{Kind: old.Kind, Expected: head}}
 
 			for range 2 {
 				if err := f.s.restoreSuspended(t.Context(), j, &old); err != nil {
@@ -47,8 +48,8 @@ func TestOlderSuspendedAuthorJobIsSettled(t *testing.T) {
 				t.Errorf("%s was resumed", old.Kind)
 			}
 			doc := f.document()
-			if doc.Suspended != nil || len(doc.Ledger.Attempts) != 1 || doc.recordedSpend() != 3 ||
-				!doc.Ledger.Attempts[0].operatorStopped() {
+			if doc.Suspended != nil || len(doc.Ledger.Attempts) != 1 || doc.RecordedSpend() != 3 ||
+				!doc.Ledger.Attempts[0].OperatorStopped() {
 				t.Errorf("%s settled as %+v", old.Kind, doc)
 			}
 		})
@@ -72,7 +73,7 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := jobOf(o)
-	j.adopt(&suspendedJob{Work: work, State: map[string]json.RawMessage{rebaseKey: []byte(`{"escalated":true}`)}})
+	j.adopt(&issue.SuspendedJob{Work: work, State: map[string]json.RawMessage{rebaseKey: []byte(`{"escalated":true}`)}})
 
 	err = runDelivery(f.s, t.Context(), j, o, work, delivery{profile: "two/c/low", brief: "resolve the conflict"})
 	if err != nil {
@@ -87,8 +88,8 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 // Reject giving the handover turn the attempt's time, which lets a session that
 // has already failed hold its slot far longer than a handover may take.
 func TestHandoverTurnHasItsOwnTimeLimit(t *testing.T) {
-	late := mustTemplated(implementerResult{Status: outcomeStopped, Need: Need{
-		Kind: needHandover, Summary: "The check keeps failing", What: "Tried the repair",
+	late := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})
 	f, h := switchAuthorFixture(t, []string{replanDelivery, late}, "", "sleep 5")
@@ -98,7 +99,7 @@ func TestHandoverTurnHasItsOwnTimeLimit(t *testing.T) {
 
 	f.replanStep(actImplement)
 
-	got := f.document().Ledger.last()
+	got := f.document().Ledger.Last()
 	if len(h.specs) != 2 || got == nil || got.Need == nil || !got.Need.Built {
 		t.Fatalf("attempt = %+v after %d launches, want kindling's own handover", got, len(h.specs))
 	}

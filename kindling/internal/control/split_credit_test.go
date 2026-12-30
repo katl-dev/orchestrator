@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -15,7 +15,7 @@ func splitResults(t *testing.T, count int) []string {
 	t.Helper()
 	var results []string
 	for range count {
-		results = append(results, splitPlanResult(t), triageResult(t, triageSplit, ""))
+		results = append(results, splitPlanResult(t), triageResult(t, issue.TriageSplit, ""))
 	}
 	return results
 }
@@ -29,7 +29,7 @@ func splitTriageStep(f *fixture, final bool) {
 	f.t.Helper()
 	f.replanStep(actTriage)
 	l := f.document().Ledger
-	if got := l.last(); got.Role != config.RoleTriager || got.Final != final {
+	if got := l.Last(); got.Role != config.RoleTriager || got.Final != final {
 		f.t.Fatalf("triage entry = %+v, want final = %v", got, final)
 	}
 }
@@ -69,7 +69,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 				closeSplitPart(f, f.created()[0].Number, "completed")
 				f.replanStep(actUnblock)
 				l := f.document().Ledger
-				if blockers := l.last().recordedBlockers(); len(blockers) != 0 {
+				if blockers := l.Last().RecordedBlockers(); len(blockers) != 0 {
 					t.Fatalf("already closed part recorded as a blocker: %v", blockers)
 				}
 			} else {
@@ -82,7 +82,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 				closeSplitPart(f, second, "completed")
 			}
 			if scenario == "legacy singular blocker" || scenario == "legacy blocker list" {
-				f.seed(func(d *issueDocument) {
+				f.seed(func(d *issue.Document) {
 					for _, a := range d.Ledger.Attempts {
 						if a.Replan == nil {
 							continue
@@ -115,7 +115,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 			}
 			assertNotHeld(t, f)
 			assertNoStatements(t, f)
-			if strings.Contains(f.outcomes(), outcomeReleased) {
+			if strings.Contains(f.outcomes(), issue.OutcomeReleased) {
 				t.Fatalf("third split should block without a hold or release: labels %v, ledger %s", f.labels(), f.outcomes())
 			}
 		})
@@ -124,12 +124,12 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 
 func refusedSplitTriage(t *testing.T) string {
 	t.Helper()
-	return marshal(t, Triage{Action: triageExisting, Reason: "The source is its own blocker.", BlockedBy: []int{7}, Defect: defectNone})
+	return marshal(t, issue.Triage{Action: issue.TriageExisting, Reason: "The source is its own blocker.", BlockedBy: []int{7}, Defect: defectNone})
 }
 
 func finalSplitTriage(t *testing.T) string {
 	t.Helper()
-	return marshal(t, Triage{Action: triageMaintainer, Reason: "The remaining scope needs a decision."})
+	return marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "The remaining scope needs a decision."})
 }
 
 func expectSplitHold(f *fixture) {
@@ -196,26 +196,26 @@ func TestDeletedLastSplitPartDoesNotBlock(t *testing.T) {
 // Reject forgiving the other attempts, double credit on replay, and credit
 // for a landed blocker from a task, design or existing decision.
 func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
-	for _, action := range []string{triageTask, triageDesign, triageExisting} {
+	for _, action := range []string{issue.TriageTask, issue.TriageDesign, issue.TriageExisting} {
 		for _, restart := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/restart=%t", action, restart), func(t *testing.T) {
-				decision := Triage{
+				decision := issue.Triage{
 					Action: action, Title: "Add lease records", Body: formBody("Represent leases.", "the queue records leases."),
 					Reason: "The queue needs lease records.", Defect: defectNone,
 				}
 				const existing = 30
-				if action == triageExisting {
+				if action == issue.TriageExisting {
 					decision.BlockedBy = []int{existing}
 				}
 				results := append(splitResults(t, 1), splitPlanResult(t), refusedSplitTriage(t), marshal(t, decision), splitPlanResult(t), finalSplitTriage(t))
 				f, _ := replanFixture(t, results)
-				if action == triageExisting {
+				if action == issue.TriageExisting {
 					f.add(github.Issue{Number: existing, State: "open", Title: "Add lease records"})
 				}
 				part := applySplit(f)
 				closeSplitPart(f, part, "completed")
 				if restart {
-					f.seed(func(d *issueDocument) { d.Ledger.Attempts = append(d.Ledger.Attempts, *d.Ledger.last()) })
+					f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, *d.Ledger.Last()) })
 				}
 				f.replanStep(actPlan)
 				splitTriageStep(f, false)
@@ -223,7 +223,7 @@ func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
 				splitTriageStep(f, false)
 				f.replanStep(actUnblock) // applies the non-split decision
 				blocker := existing
-				if action != triageExisting {
+				if action != issue.TriageExisting {
 					parts := f.created()
 					if len(parts) != 2 {
 						t.Fatalf("expected the split part and a %s issue, got %v", action, parts)
@@ -246,7 +246,7 @@ func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
 // landed split erase an earlier refusal.
 func TestLandedSplitCreditCapAndRelease(t *testing.T) {
 	results := append(splitResults(t, 6), splitPlanResult(t), finalSplitTriage(t),
-		splitPlanResult(t), refusedSplitTriage(t), triageResult(t, triageSplit, ""),
+		splitPlanResult(t), refusedSplitTriage(t), triageResult(t, issue.TriageSplit, ""),
 		splitPlanResult(t), refusedSplitTriage(t), finalSplitTriage(t))
 	f, _ := replanFixture(t, results)
 	for range 6 {
@@ -280,7 +280,7 @@ func TestLandedSplitObservation(t *testing.T) {
 			if scenario == "generation bound" {
 				results = append(results, finalSplitTriage(t))
 			} else {
-				results = append(results, triageResult(t, triageSplit, ""))
+				results = append(results, triageResult(t, issue.TriageSplit, ""))
 			}
 			f, h := replanFixture(t, results)
 			first := applySplit(f)
@@ -310,32 +310,5 @@ func TestLandedSplitObservation(t *testing.T) {
 			f.replanStep(actUnblock)
 			f.replanStep(actWait)
 		})
-	}
-}
-
-// Only a completed decision of the triager in the current window can earn
-// credit. Legacy records need an unambiguous part, and replay counts once.
-func TestSplitPartCandidates(t *testing.T) {
-	started := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-	var ledger Ledger
-	add := func(role, action string, completion *replanCompletion) {
-		started = started.Add(time.Second)
-		ledger.Attempts = append(ledger.Attempts, doneRow(role, withStarted(started), func(a *Attempt) { a.Triage = &Triage{Action: action} }))
-		if completion != nil {
-			completion.TriageStarted = started
-			a := Attempt{Role: roleKindling, Outcome: outcomeReplanned, Replan: completion}
-			ledger.Attempts = append(ledger.Attempts, a, a)
-		}
-	}
-	add(config.RoleTriager, triageSplit, &replanCompletion{SplitPart: 1})
-	ledger.Attempts = append(ledger.Attempts, endedRow("", outcomeReleased))
-	add(config.RoleTriager, triageSplit, &replanCompletion{})
-	add(config.RoleTriager, triageSplit, &replanCompletion{Blockers: []int{2, 3}})
-	add(config.RoleTriager, triageSplit, nil)
-	add(config.RoleDiagnoser, triageSplit, &replanCompletion{SplitPart: 4})
-	add(roleKindling, triageSplit, &replanCompletion{SplitPart: 5})
-	add(config.RoleTriager, triageSplit, &replanCompletion{SplitPart: 6})
-	if got := ledger.splitParts(); !slices.Equal(got, []int{6}) {
-		t.Fatalf("split parts = %v, want only the completed split of the triager in the current window", got)
 	}
 }

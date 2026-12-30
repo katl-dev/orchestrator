@@ -47,20 +47,20 @@ func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("filed %d issues, want 1 for every failed job of the commit", len(got))
 	}
-	issue := got[0]
-	assertFiledPriority(t, issue, "p0")
+	ghIssue := got[0]
+	assertFiledPriority(t, ghIssue, "p0")
 	for _, l := range []string{labelTask, labelBug} {
-		if !issue.HasLabel(l) {
-			t.Errorf("labels = %v, want %s", issue.Labels, l)
+		if !ghIssue.HasLabel(l) {
+			t.Errorf("labels = %v, want %s", ghIssue.Labels, l)
 		}
 	}
 	for _, want := range []string{"1111111", "Publish control plane image", "[CI](https://example.test/job/CI)", "error: GOFLAGS overlaps", "Done when"} {
-		if !strings.Contains(issue.Body, want) {
-			t.Errorf("body lacks %q:\n%s", want, issue.Body)
+		if !strings.Contains(ghIssue.Body, want) {
+			t.Errorf("body lacks %q:\n%s", want, ghIssue.Body)
 		}
 	}
-	if strings.Count(issue.Body, "```") != 2 {
-		t.Errorf("a fence in the log must not close the one around it:\n%s", issue.Body)
+	if strings.Count(ghIssue.Body, "```") != 2 {
+		t.Errorf("a fence in the log must not close the one around it:\n%s", ghIssue.Body)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/internal/filelock"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/review/spread"
 	_ "modernc.org/sqlite"
 )
@@ -46,163 +47,6 @@ type issueStore struct {
 	machineMu sync.Mutex
 	locks     sync.Map // issue number to mutex
 	published sync.Map // published GitHub comment IDs, including displays owned by another issue
-}
-
-type issueDocument struct {
-	EpicSplit            *epicSplit                      `json:"epic_split,omitempty"`
-	CompletedEpicSplits  []epicSplit                     `json:"completed_epic_splits,omitempty"`
-	Ingest               *ingestion                      `json:"ingest,omitempty"`
-	Push                 *pendingPush                    `json:"push,omitempty"`
-	Running              []Attempt                       `json:"running,omitempty"`
-	Suspended            *suspendedJob                   `json:"suspended,omitempty"`
-	Ledger               Ledger                          `json:"ledger"`
-	LedgerDisplay        *display                        `json:"ledger_display,omitempty"`
-	Plans                []displayRecord[Plan]           `json:"plans,omitempty"`
-	Drafts               []displayRecord[attemptDrafts]  `json:"drafts,omitempty"`
-	Requirements         []displayRecord[time.Time]      `json:"requirements,omitempty"`
-	Statements           []displayRecord[Statement]      `json:"statements,omitempty"`
-	PullRequests         map[int]pullRequestRecords      `json:"pull_requests,omitempty"`
-	Blocked              *display                        `json:"blocked,omitempty"`
-	Closing              *display                        `json:"closing,omitempty"`
-	Completing           *pendingCompletion              `json:"completing,omitempty"`
-	MovedRequirements    *Closing                        `json:"moved_requirements,omitempty"`
-	ClosureAssessments   []displayRecord[closureResult]  `json:"closure_assessments,omitempty"`
-	Duplicates           []display                       `json:"duplicates,omitempty"`
-	Filed                map[int]map[string]int          `json:"filed,omitempty"`
-	ReviewFilings        map[int]map[string]reviewFiling `json:"review_filings,omitempty"`
-	FiledReviewFollowUps []filedReviewFollowUp           `json:"filed_review_follow_ups,omitempty"`
-	// SpreadPaths records the original cohort of surviving candidates for
-	// each spread correction, indexed by the same source and key as Filed.
-	SpreadPaths  map[int]map[string][]string `json:"spread_paths,omitempty"`
-	SpreadMerges map[int]spreadMerge         `json:"spread_merges,omitempty"`
-}
-
-// The ledger is append-only. The pending push owns this half-open span and
-// identifies the row that carries the head sent to GitHub.
-type pendingPush struct {
-	Start    int         `json:"start"`
-	End      int         `json:"end"`
-	Attempt  int         `json:"attempt"`
-	Outcome  string      `json:"outcome"`
-	Expected string      `json:"expected,omitempty"`
-	Error    string      `json:"error,omitempty"`
-	Carry    *pushReview `json:"carry,omitempty"`
-	// Open is the pull request's text, which settling a landed push moves to
-	// the delivered row. Absent on pushes that open no pull request.
-	Open *pullRequestText `json:"open,omitempty"`
-}
-
-type pullRequestText struct {
-	Title   string `json:"title,omitempty"`
-	Summary string `json:"summary,omitempty"`
-}
-
-type pushReview struct {
-	PR     int    `json:"pr"`
-	Source Review `json:"source"`
-	Note   string `json:"note"`
-}
-
-type pullRequestRecords struct {
-	Labels                []string                     `json:"labels,omitempty"` // copy intents, recorded before adding
-	LegacyClosingRecorded bool                         `json:"legacy_closing_recorded,omitempty"`
-	Scouts                []displayRecord[scoutReport] `json:"scouts,omitempty"`
-	Architectures         []displayRecord[time.Time]   `json:"architectures,omitempty"`
-	Reviews               []displayRecord[Review]      `json:"reviews,omitempty"`
-	MergeRequests         []displayRecord[ready]       `json:"merge_requests,omitempty"`
-	ReplanClosures        []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
-	RequirementLinks      []displayRecord[time.Time]   `json:"requirement_links,omitempty"`
-	HoldPointers          []displayRecord[time.Time]   `json:"hold_pointers,omitempty"`
-	Interruptions         []mergeInterruption          `json:"interruptions,omitempty"`
-}
-
-type mergeInterruption struct {
-	Head  string    `json:"head"`
-	Added time.Time `json:"added"`
-	Group string    `json:"group"`
-	Cause int       `json:"cause"`
-}
-
-func (r mergeInterruption) matches(head string, added time.Time) bool {
-	return r.Head == head && r.Added.Equal(added)
-}
-
-// latestPlan finds the most recent plan, or the plan written by a particular
-// attempt when a replacement or revision names one.
-func (d issueDocument) latestPlan(identity ...time.Time) *Plan {
-	for i := len(d.Plans) - 1; i >= 0; i-- {
-		p := &d.Plans[i].Value
-		if len(identity) == 0 || p.Started.Equal(identity[0]) {
-			return p
-		}
-	}
-	return nil
-}
-
-// pendingHead returns the commit the pending push sent to the branch. The
-// linked ledger row owns that head and can precede the last row of the push's
-// span or the ledger.
-func (d issueDocument) pendingHead() (head string, pending bool) {
-	if d.Push == nil {
-		return "", false
-	}
-	return d.Ledger.Attempts[d.Push.Attempt].Head, true
-}
-
-func (p pullRequestRecords) latestReview() *Review {
-	if len(p.Reviews) == 0 {
-		return nil
-	}
-	return &p.Reviews[len(p.Reviews)-1].Value
-}
-
-type displayRecord[T any] struct {
-	Value   T       `json:"value"`
-	Display display `json:"display"`
-}
-
-type display struct {
-	Destination int       `json:"destination"`
-	Marker      string    `json:"marker"`
-	Body        string    `json:"body"`
-	Pending     bool      `json:"pending,omitempty"`
-	ID          int64     `json:"id,omitempty"`
-	URL         string    `json:"url,omitempty"`
-	CreatedAt   time.Time `json:"created_at,omitzero"`
-}
-
-func eachDisplay[T any](records []displayRecord[T], visit func(*display)) {
-	for i := range records {
-		visit(&records[i].Display)
-	}
-}
-
-func (d *issueDocument) displays(visit func(*display)) {
-	if d.Ingest != nil && d.Ingest.Asked != nil {
-		visit(d.Ingest.Asked)
-	}
-	for _, single := range []*display{d.LedgerDisplay, d.Blocked, d.Closing} {
-		if single != nil {
-			visit(single)
-		}
-	}
-	eachDisplay(d.Plans, visit)
-	eachDisplay(d.Drafts, visit)
-	eachDisplay(d.Statements, visit)
-	eachDisplay(d.Requirements, visit)
-	eachDisplay(d.ClosureAssessments, visit)
-	for _, pr := range d.PullRequests {
-		eachDisplay(pr.Reviews, visit)
-		eachDisplay(pr.Scouts, visit)
-		eachDisplay(pr.Architectures, visit)
-		eachDisplay(pr.MergeRequests, visit)
-		eachDisplay(pr.ReplanClosures, visit)
-		eachDisplay(pr.HoldPointers, visit)
-		eachDisplay(pr.RequirementLinks, visit)
-	}
-	for i := range d.Duplicates {
-		visit(&d.Duplicates[i])
-	}
 }
 
 func newIssueStore(stateDir string) *issueStore {
@@ -422,7 +266,7 @@ func (s *issueStore) importLegacy(tx *sql.Tx, repo string) (int, error) {
 	slices.Sort(numbers)
 	for _, n := range numbers {
 		path := filepath.Join(dir, strconv.Itoa(n)+".json")
-		var d *issueDocument
+		var d *issue.Document
 		if err := readStoreJSON(path, &d); err != nil {
 			return 0, err
 		}
@@ -494,13 +338,13 @@ func (s *issueStore) open(repo string) ([]int, error) {
 			if err != nil {
 				return fmt.Errorf("issue %d: %w", row.number, err)
 			}
-			if d.settle(row.number, nil, outcomeAbandoned, "kindling exited before recording the attempt outcome") {
+			if d.Settle(row.number, nil, issue.OutcomeAbandoned, "kindling exited before recording the attempt outcome") {
 				if err := writeRow(tx, row.number, &d); err != nil {
 					return fmt.Errorf("issue %d: %w", row.number, err)
 				}
 			}
-			if d.LedgerDisplay != nil && d.LedgerDisplay.Pending && slices.ContainsFunc(d.Ledger.Attempts, func(a Attempt) bool {
-				return a.Outcome == outcomeAbandoned || a.Outcome == outcomeStopped
+			if d.LedgerDisplay != nil && d.LedgerDisplay.Pending && slices.ContainsFunc(d.Ledger.Attempts, func(a issue.Attempt) bool {
+				return a.Outcome == issue.OutcomeAbandoned || a.Outcome == issue.OutcomeStopped
 			}) {
 				pending = append(pending, row.number)
 			}
@@ -531,18 +375,8 @@ func (s *issueStore) open(repo string) ([]int, error) {
 
 // saveRunning replaces the checkpoint with the same attempt identity, so
 // later harness turns update the same entry even after a reload.
-func (s *issueStore) saveRunning(n int, a Attempt) error {
-	return s.edit(n, func(d *issueDocument) { d.checkpoint(a) })
-}
-
-func (d *issueDocument) checkpoint(a Attempt) {
-	a.Outcome, a.Detail = "", ""
-	i := slices.IndexFunc(d.Running, func(prior Attempt) bool { return prior.Started.Equal(a.Started) })
-	if i < 0 {
-		d.Running = append(d.Running, a)
-	} else {
-		d.Running[i] = a
-	}
+func (s *issueStore) saveRunning(n int, a issue.Attempt) error {
+	return s.edit(n, func(d *issue.Document) { d.Checkpoint(a) })
 }
 
 func readSpread(q querier) (spreadDocument, error) {
@@ -595,73 +429,26 @@ func (s *issueStore) editSpread(edit func(*spreadDocument)) error {
 
 // completeAttempt moves the running row and stages the ledger in one write.
 // A repeat finds the terminal identity or the same triage's credits.
-func (s *issueStore) completeAttempt(n int, a Attempt) (bool, error) {
-	return s.update(n, func(d *issueDocument) bool {
-		return d.completeAttempt(n, a)
+func (s *issueStore) completeAttempt(n int, a issue.Attempt) (bool, error) {
+	return s.update(n, func(d *issue.Document) bool {
+		return d.CompleteAttempt(n, a)
 	})
-}
-
-func (d *issueDocument) completeAttempt(n int, a Attempt) bool {
-	if slices.ContainsFunc(d.Ledger.Attempts, func(prior Attempt) bool {
-		return !a.Started.IsZero() && prior.Started.Equal(a.Started) ||
-			a.Replan != nil && prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
-	}) {
-		return false
-	}
-	d.removeRunning(a.Started)
-	d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-	if a.Outcome == outcomeReleased {
-		d.Ledger.Ceiling = nil
-	}
-	d.showLedger(n)
-	return true
-}
-
-// hasRunning reports whether the attempt has a launch checkpoint in Running, excluding suspended attempts.
-func (d issueDocument) hasRunning(started time.Time) bool {
-	return slices.ContainsFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
-}
-
-func (d *issueDocument) removeRunning(started time.Time) {
-	d.Running = slices.DeleteFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
 }
 
 // Only the departing job or the process opening the store can settle these
 // rows. Startup passes nil to settle every identity. The replacement removes
 // settled entries from the running slice, so a repeat does nothing.
-func (s *issueStore) settleRunning(n int, owned []time.Time, outcome, detail string) (issueDocument, error) {
-	var doc issueDocument
-	_, err := s.update(n, func(d *issueDocument) bool {
-		changed := d.settle(n, owned, outcome, detail)
+func (s *issueStore) settleRunning(n int, owned []time.Time, outcome, detail string) (issue.Document, error) {
+	var doc issue.Document
+	_, err := s.update(n, func(d *issue.Document) bool {
+		changed := d.Settle(n, owned, outcome, detail)
 		doc = *d
 		return changed
 	})
 	return doc, err
 }
 
-func (d *issueDocument) settle(n int, owned []time.Time, outcome, detail string) bool {
-	remaining := d.Running[:0]
-	for _, a := range d.Running {
-		if owned != nil && !slices.ContainsFunc(owned, a.Started.Equal) {
-			remaining = append(remaining, a)
-			continue
-		}
-		a.Outcome, a.Detail = outcome, detail
-		if outcome == outcomeAbandoned {
-			a.CostIncomplete = true
-			a.Session, a.SessionUsage = "", nil
-		}
-		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-	}
-	if len(remaining) == len(d.Running) {
-		return false
-	}
-	d.Running = remaining
-	d.showLedger(n)
-	return true
-}
-
-func (s *issueStore) index(d *display) {
+func (s *issueStore) index(d *issue.Display) {
 	if d.ID != 0 {
 		s.published.Store(d.ID, true)
 	}
@@ -674,17 +461,17 @@ func (s *issueStore) lock(n int) func() {
 	return mu.Unlock
 }
 
-func (s *issueStore) load(n int) (issueDocument, error) {
+func (s *issueStore) load(n int) (issue.Document, error) {
 	defer s.lock(n)()
 	return s.read(n)
 }
 
 // read is called with the issue lock held.
-func (s *issueStore) read(n int) (issueDocument, error) {
+func (s *issueStore) read(n int) (issue.Document, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	if s.db == nil {
-		return issueDocument{}, fmt.Errorf("kindling store %s is closed", s.path)
+		return issue.Document{}, fmt.Errorf("kindling store %s is closed", s.path)
 	}
 	return s.readRow(s.db, n)
 }
@@ -693,35 +480,35 @@ type querier interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-func (s *issueStore) readRow(q querier, n int) (issueDocument, error) {
+func (s *issueStore) readRow(q querier, n int) (issue.Document, error) {
 	var data []byte
 	err := q.QueryRow("SELECT document FROM issues WHERE number = ?", n).Scan(&data)
 	if err == sql.ErrNoRows {
-		return issueDocument{}, nil
+		return issue.Document{}, nil
 	}
 	if err != nil {
-		return issueDocument{}, fmt.Errorf("%s: issue %d: %w", s.path, n, err)
+		return issue.Document{}, fmt.Errorf("%s: issue %d: %w", s.path, n, err)
 	}
 	d, err := decodeDocument(data)
 	if err != nil {
-		return issueDocument{}, fmt.Errorf("%s: issue %d: %w", s.path, n, err)
+		return issue.Document{}, fmt.Errorf("%s: issue %d: %w", s.path, n, err)
 	}
 	return d, nil
 }
 
-func decodeDocument(data []byte) (issueDocument, error) {
-	var d *issueDocument
+func decodeDocument(data []byte) (issue.Document, error) {
+	var d *issue.Document
 	if err := json.Unmarshal(data, &d); err != nil {
-		return issueDocument{}, err
+		return issue.Document{}, err
 	}
 	if d == nil {
-		return issueDocument{}, fmt.Errorf("expected an issue document")
+		return issue.Document{}, fmt.Errorf("expected an issue document")
 	}
 	return *d, nil
 }
 
-func (s *issueStore) edit(n int, edit func(*issueDocument)) error {
-	_, err := s.update(n, func(d *issueDocument) bool {
+func (s *issueStore) edit(n int, edit func(*issue.Document)) error {
+	_, err := s.update(n, func(d *issue.Document) bool {
 		edit(d)
 		return true
 	})
@@ -730,9 +517,9 @@ func (s *issueStore) edit(n int, edit func(*issueDocument)) error {
 
 // update holds the issue lock and writes the document and its index in one
 // transaction. The edit callback only mutates the document.
-func (s *issueStore) update(n int, edit func(*issueDocument) bool) (bool, error) {
+func (s *issueStore) update(n int, edit func(*issue.Document) bool) (bool, error) {
 	defer s.lock(n)()
-	var d issueDocument
+	var d issue.Document
 	var changed bool
 	err := s.transact(func(tx *sql.Tx) error {
 		var err error
@@ -747,22 +534,22 @@ func (s *issueStore) update(n int, edit func(*issueDocument) bool) (bool, error)
 		return writeRow(tx, n, &d)
 	})
 	if err == nil && changed {
-		d.displays(s.index)
+		d.Displays(s.index)
 	}
 	return changed, err
 }
 
 // save is called with the issue lock held. Repeating it replaces the same
 // issue row and adds only published IDs absent from the index.
-func (s *issueStore) save(n int, d *issueDocument) error {
+func (s *issueStore) save(n int, d *issue.Document) error {
 	if err := s.transact(func(tx *sql.Tx) error { return writeRow(tx, n, d) }); err != nil {
 		return err
 	}
-	d.displays(s.index)
+	d.Displays(s.index)
 	return nil
 }
 
-func writeRow(tx *sql.Tx, n int, d *issueDocument) error {
+func writeRow(tx *sql.Tx, n int, d *issue.Document) error {
 	data, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -773,7 +560,7 @@ func writeRow(tx *sql.Tx, n int, d *issueDocument) error {
 	`, n, string(data)); err != nil {
 		return err
 	}
-	d.displays(func(d *display) {
+	d.Displays(func(d *issue.Display) {
 		if err == nil && d.ID != 0 {
 			_, err = tx.Exec("INSERT OR IGNORE INTO published (id) VALUES (?)", d.ID)
 		}
@@ -854,58 +641,19 @@ type filingEndpoint struct {
 	epic   bool
 }
 
-type reviewFollowUpOrigin struct {
-	Head            string     `json:"head"`
-	Round           int        `json:"round"`
-	Finding         int        `json:"finding"`
-	At              Location   `json:"at"`
-	AdditionalSites int        `json:"additional_sites,omitempty"`
-	CoveredSites    []Location `json:"covered_sites,omitempty"`
-	Exclusion       string     `json:"exclusion,omitempty"`
-}
-
-func (o reviewFollowUpOrigin) equal(other reviewFollowUpOrigin) bool {
-	return o.Head == other.Head && o.Round == other.Round && o.Finding == other.Finding && o.At == other.At &&
-		o.AdditionalSites == other.AdditionalSites && o.Exclusion == other.Exclusion && slices.Equal(o.CoveredSites, other.CoveredSites)
-}
-
-type filedIssueRevision struct {
-	Title string `json:"title"`
-	Body  string `json:"body_revision"`
-}
-
-// reviewFiling belongs to the home issue and is written while the filing
-// registration holds. It pins either the text about to be sent to create, or
-// the existing issue selected by intake matching while it stays open.
-type reviewFiling struct {
-	Origin   reviewFollowUpOrigin `json:"origin"`
-	Revision filedIssueRevision   `json:"revision,omitzero"`
-	Matched  int                  `json:"matched,omitempty"`
-}
-
-// filedReviewFollowUp belongs to the resulting issue. Multiple source drafts
-// can match it, so an exclusion from one source cannot replace another's record.
-type filedReviewFollowUp struct {
-	SourcePR  int                  `json:"source_pr"`
-	Key       string               `json:"key"`
-	Origin    reviewFollowUpOrigin `json:"origin"`
-	Revision  filedIssueRevision   `json:"revision"`
-	Exclusion string               `json:"exclusion,omitempty"`
-}
-
-func (s *issueStore) rememberReviewFiling(home, source int, key string, filing reviewFiling) error {
-	_, err := s.update(home, func(d *issueDocument) bool {
+func (s *issueStore) rememberReviewFiling(home, source int, key string, filing issue.ReviewFiling) error {
+	_, err := s.update(home, func(d *issue.Document) bool {
 		// A create intent describes the create about to be sent, so it is
 		// replaced. A pin stays only while the same match is filed again for
 		// the same origin; a closed or changed match is replaced.
-		if previous := d.ReviewFilings[source][key]; previous.Matched != 0 && previous.Matched == filing.Matched && previous.Origin.equal(filing.Origin) {
+		if previous := d.ReviewFilings[source][key]; previous.Matched != 0 && previous.Matched == filing.Matched && previous.Origin.Equal(filing.Origin) {
 			return false
 		}
 		if d.ReviewFilings == nil {
-			d.ReviewFilings = map[int]map[string]reviewFiling{}
+			d.ReviewFilings = map[int]map[string]issue.ReviewFiling{}
 		}
 		if d.ReviewFilings[source] == nil {
-			d.ReviewFilings[source] = map[string]reviewFiling{}
+			d.ReviewFilings[source] = map[string]issue.ReviewFiling{}
 		}
 		d.ReviewFilings[source][key] = filing
 		return true
@@ -913,8 +661,8 @@ func (s *issueStore) rememberReviewFiling(home, source int, key string, filing r
 	return err
 }
 
-func (s *issueStore) recordReviewFollowUp(number int, record filedReviewFollowUp) error {
-	_, err := s.update(number, func(d *issueDocument) bool {
+func (s *issueStore) recordReviewFollowUp(number int, record issue.FiledReviewFollowUp) error {
+	_, err := s.update(number, func(d *issue.Document) bool {
 		for _, r := range d.FiledReviewFollowUps {
 			if r.SourcePR == record.SourcePR && r.Key == record.Key {
 				return false
@@ -1103,7 +851,7 @@ func (s *issueStore) releaseFilings(live map[int]bool) error {
 	for _, home := range closed {
 		// After the transaction, take the issue lock to update its document.
 		// A repeat skips a split that was archived or marked refused.
-		if _, err := s.update(home, func(d *issueDocument) bool {
+		if _, err := s.update(home, func(d *issue.Document) bool {
 			p := d.EpicSplit
 			if p == nil || p.Refused {
 				return false
@@ -1112,7 +860,7 @@ func (s *issueStore) releaseFilings(live map[int]bool) error {
 				p.Refused = true
 				p.LastRefusal = fmt.Sprintf("Its home #%d closed before the split finished.", home)
 			} else {
-				d.archiveEpicSplit(true)
+				d.ArchiveEpicSplit(true)
 			}
 			return true
 		}); err != nil {
@@ -1181,7 +929,7 @@ func (s *issueStore) retireRefusedFilings(held, protected map[int]bool) error {
 				if err != nil {
 					return err
 				}
-				if doc.Ledger.raised() || doc.Ledger.escalated() {
+				if doc.Ledger.Raised() || doc.Ledger.Escalated() {
 					continue
 				}
 			}

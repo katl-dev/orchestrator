@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -154,7 +155,7 @@ func TestIngestLeavesOtherIssuesAlone(t *testing.T) {
 	outsider.User.Login = "stranger"
 	own := handIssue(22)
 	own.User.Login = "me"
-	marker, err := encodeMarker(kindOrigin, origin{For: 7, Key: "lease"})
+	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: "lease"})
 	if err != nil {
 		t.Fatal(err)
 	}

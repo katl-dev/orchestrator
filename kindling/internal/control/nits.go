@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -29,17 +30,17 @@ type nitsJob struct {
 
 // drop gives up the nits, recording the attempts made at them. A stopped
 // kindling writes nothing, so that the loop settles the launches.
-func (j *nitsJob) drop(ctx context.Context, o observed, reason string, attempts ...Attempt) (jobUpdate, error) {
+func (j *nitsJob) drop(ctx context.Context, o observed, reason string, attempts ...issue.Attempt) (issue.Update, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return droppedNits{pr: o.pr.Number, source: *o.review, reason: reason, attempts: attempts}, nil
 }
 
-func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	from := o.pr.Head.SHA
-	if slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
-		return a.Nit && a.From == from && a.Outcome == outcomeAbandoned
+	if slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
+		return a.Nit && a.From == from && a.Outcome == issue.OutcomeAbandoned
 	}) {
 		return j.drop(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
 	}
@@ -54,7 +55,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 	if err != nil {
 		return nil, err
 	}
-	var editable []Finding
+	var editable []issue.Finding
 	var uneditable []string
 	for _, f := range o.review.Findings {
 		if f.Disposition != reviewpolicy.Nit {
@@ -81,7 +82,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 		return nil, err
 	}
 	if !resuming && report != "" {
-		return j.drop(ctx, o, "The development shell did not load: "+oneLine(report, 400))
+		return j.drop(ctx, o, "The development shell did not load: "+issue.OneLine(report, 400))
 	}
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "# Nit job\n\n/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.\n\nYou may change only these files:\n", from)
@@ -90,7 +91,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 	}
 	brief.WriteString("\n" + nitList(editable))
 
-	var edit Attempt
+	var edit issue.Attempt
 	err = c.withSlot(ctx, func(slot jobSlot) error {
 		var err error
 		edit, _, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
@@ -102,7 +103,7 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 	if edit.Started.IsZero() || errors.Is(err, errSwitching) {
 		return nil, err
 	}
-	if err != nil || edit.Outcome != outcomeDone {
+	if err != nil || edit.Outcome != issue.OutcomeDone {
 		return j.drop(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
 	edit.Head, err = j.git.Amend(ctx, work.dir())
@@ -128,15 +129,15 @@ func (j *nitsJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 		return j.drop(ctx, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
 	}
 	source := *o.review
-	source.Nits = reviewNits{Status: nitMade}
+	source.Nits = issue.ReviewNits{Status: issue.NitMade}
 	note := "The implementer made the nits, the checks passed, and no further review ran."
 	if len(uneditable) > 0 {
 		source.Nits.Uneditable = uneditable
 		source.Nits.Reason = "These nits are in files outside " + bound + ", so the implementer could not make them."
 		note = "The implementer made the nits in the files it may change, the checks passed, and no further review ran."
 	}
-	carry := &pushReview{PR: o.pr.Number, Source: source, Note: note}
-	return stagedDelivery{batch: []Attempt{edit}, expected: from, carry: carry}, nil
+	carry := &issue.PushReview{PR: o.pr.Number, Source: source, Note: note}
+	return issue.Delivery{Batch: []issue.Attempt{edit}, Expected: from, Carry: carry}, nil
 }
 
 func nitFileBound(patterns []string) string {
@@ -146,7 +147,7 @@ func nitFileBound(patterns []string) string {
 	return "the approved change"
 }
 
-func nitList(findings []Finding) string {
+func nitList(findings []issue.Finding) string {
 	var b strings.Builder
 	b.WriteString("## Listed nits\n\nLine numbers refer to the reviewed head.\n")
 	for _, finding := range findings {
@@ -163,28 +164,28 @@ func nitList(findings []Finding) string {
 // Publication recovers by the review's existing comment key.
 type droppedNits struct {
 	pr       int
-	source   Review
+	source   issue.Review
 	reason   string
-	attempts []Attempt
+	attempts []issue.Attempt
 }
 
-func (r droppedNits) apply(n int, d *issueDocument) error {
+func (r droppedNits) Apply(n int, d *issue.Document) error {
 	for _, a := range r.attempts {
-		d.removeRunning(a.Started)
+		d.RemoveRunning(a.Started)
 		if a.Nit {
 			a.Head = ""
 		}
 		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
 	}
-	d.dropNits(r.pr, r.source, oneLine(r.reason, 1000))
+	d.DropNits(r.pr, r.source, issue.OneLine(r.reason, 1000))
 	if len(r.attempts) > 0 {
-		d.showLedger(n)
+		d.ShowLedger(n)
 	}
 	return nil
 }
 
 // restoreNitsJob rolls back only the nit commit, asking no agent. The leased
-// push and its carried review recover together through pendingPush if the
+// push and its carried review recover together through issue.PendingPush if the
 // result is interrupted.
 type restoreNitsJob struct {
 	git interface {
@@ -192,9 +193,9 @@ type restoreNitsJob struct {
 	}
 }
 
-func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o observed) (jobUpdate, error) {
+func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o observed) (issue.Update, error) {
 	head := o.pr.Head.SHA
-	nit := o.ledger.nitDelivery(head)
+	nit := o.ledger.NitDelivery(head)
 	// The push is made from the mirror, which must hold the approved head.
 	if err := j.git.Sync(ctx); err != nil {
 		return nil, err
@@ -209,7 +210,7 @@ func (j *restoreNitsJob) run(ctx context.Context, _ jobContext, o observed) (job
 	}
 	return restoredNits{
 		pr: o.pr.Number, planStarted: nit.PlanStarted, reason: reason,
-		rec: Attempt{Role: roleKindling, From: head, Head: nit.From, Outcome: outcomeRestored, Started: time.Now()},
+		rec: issue.Attempt{Role: issue.RoleKindling, From: head, Head: nit.From, Outcome: issue.OutcomeRestored, Started: time.Now()},
 	}, nil
 }
 
@@ -219,25 +220,25 @@ type restoredNits struct {
 	pr          int
 	planStarted time.Time
 	reason      string
-	rec         Attempt
+	rec         issue.Attempt
 }
 
-func (r restoredNits) apply(n int, d *issueDocument) error {
+func (r restoredNits) Apply(n int, d *issue.Document) error {
 	head := r.rec.From
 	records := d.PullRequests[r.pr]
 	for _, record := range slices.Backward(records.Reviews) {
 		source := record.Value
-		if source.Head != head || !source.PlanStarted.Equal(r.planStarted) || source.Nits.Status != nitMade {
+		if source.Head != head || !source.PlanStarted.Equal(r.planStarted) || source.Nits.Status != issue.NitMade {
 			continue
 		}
 		start := source
 		start.Head = r.rec.Head
-		if original := records.findReview(start); original != nil {
+		if original := records.FindReview(start); original != nil {
 			source.Family, source.Author = original.Value.Family, original.Value.Author
 		}
-		source.Nits = reviewNits{Status: nitDropped, Reason: r.reason}
-		carry := &pushReview{PR: r.pr, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
-		return stagedDelivery{batch: []Attempt{r.rec}, expected: head, carry: carry}.apply(n, d)
+		source.Nits = issue.ReviewNits{Status: issue.NitDropped, Reason: r.reason}
+		carry := &issue.PushReview{PR: r.pr, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
+		return issue.Delivery{Batch: []issue.Attempt{r.rec}, Expected: head, Carry: carry}.Apply(n, d)
 	}
-	return fmt.Errorf("no carried nit review recorded for %s", shortSHA(head))
+	return fmt.Errorf("no carried nit review recorded for %s", issue.ShortSHA(head))
 }

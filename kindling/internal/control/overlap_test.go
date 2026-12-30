@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -89,10 +90,10 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				if tc.advanceHead {
 					head = f.repo.Commit(branchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
 				}
-				issue := openIssue(labelTask)
-				issue.Number, issue.User.Login = 6, "a"
+				ghIssue := openIssue(labelTask)
+				ghIssue.Number, ghIssue.User.Login = 6, "a"
 				if tc.initialEdit {
-					tc.edit(peer, &issue)
+					tc.edit(peer, &ghIssue)
 				}
 				// Record an observation before the peer becomes unready or
 				// disappears, to exercise the fresh-read requirement.
@@ -102,13 +103,13 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					if tc.listed {
 						st.ListGraph, st.Issue.User.Login = true, "me"
 					}
-					st.Others = map[int]otherIssue{6: {Issue: issue}}
+					st.Others = map[int]otherIssue{6: {Issue: ghIssue}}
 					st.OtherPRs = []github.PR{*peer}
 				})
 				if !tc.unreviewed {
-					if err := f.s.store.edit(6, func(d *issueDocument) {
-						d.editPR(peer.Number, func(p *pullRequestRecords) {
-							p.Reviews = append(p.Reviews, displayRecord[Review]{Value: Review{Head: head, Verdict: outcomeApprove}})
+					if err := f.s.store.edit(6, func(d *issue.Document) {
+						d.EditPR(peer.Number, func(p *issue.PullRequestRecords) {
+							p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: head, Verdict: issue.OutcomeApprove}})
 						})
 					}); err != nil {
 						t.Fatal(err)
@@ -143,9 +144,9 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					f.edit(func(st *ghState) { st.OtherPRs[0].Head.SHA = head })
 				}
 				if tc.edit != nil && !tc.initialEdit {
-					tc.edit(peer, &issue)
+					tc.edit(peer, &ghIssue)
 					f.edit(func(st *ghState) {
-						st.Others[6] = otherIssue{Issue: issue}
+						st.Others[6] = otherIssue{Issue: ghIssue}
 						st.OtherPRs = []github.PR{*peer}
 					})
 				}
@@ -168,10 +169,10 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						st.Others[5] = otherIssue{Issue: blocker}
 						st.Edges = map[int][]int{6: {5}}
 					})
-					if err := f.s.store.edit(6, func(d *issueDocument) {
-						linked := kindlingRow(outcomeLinked)
+					if err := f.s.store.edit(6, func(d *issue.Document) {
+						linked := kindlingRow(issue.OutcomeLinked)
 						linked.Blockers = []int{5}
-						d.Ledger.Attempts = []Attempt{linked}
+						d.Ledger.Attempts = []issue.Attempt{linked}
 					}); err != nil {
 						t.Fatal(err)
 					}

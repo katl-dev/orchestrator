@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -18,8 +19,8 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 	}{
 		{name: "unreviewed", path: "app/change.txt", reviewer: config.RoleReviewer, next: actJudgeRisk},
 		{name: "code to scout", path: "app/change.go", reviewer: config.RoleReviewer, next: actScout},
-		{name: "risk path with ordinary approval", path: "risky/change.txt", verdict: outcomeApprove, reviewer: config.RoleRiskyReviewer, next: actReview},
-		{name: "rejected", path: "app/change.txt", verdict: outcomeChanges, reviewer: config.RoleReviewer, next: actImplement},
+		{name: "risk path with ordinary approval", path: "risky/change.txt", verdict: issue.OutcomeApprove, reviewer: config.RoleRiskyReviewer, next: actReview},
+		{name: "rejected", path: "app/change.txt", verdict: issue.OutcomeChanges, reviewer: config.RoleReviewer, next: actImplement},
 		{name: "designer head", path: "risky/change.go", designer: true, reviewer: config.RoleDesignReviewer, next: actReview},
 		{name: "legacy designer head", path: "risky/change.go", legacy: true, reviewer: config.RoleDesignReviewer, next: actReview},
 		{name: "fresh design after abandoned task", path: "risky/change.go", designer: true, abandoned: true, reviewer: config.RoleDesignReviewer, next: actReview},
@@ -37,17 +38,17 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 			if tt.designer {
 				author = designDone(head)
 			} else if !tt.legacy {
-				author.Turns = []executionEvidence{{}}
+				author.Turns = []issue.ExecutionEvidence{{}}
 			}
 			if tt.abandoned {
 				old := implemented("abandoned", 1)
-				old.Turns = []executionEvidence{{}}
+				old.Turns = []issue.ExecutionEvidence{{}}
 				f.record(old, author)
 			} else {
 				f.record(author)
 			}
 			if tt.verdict != "" {
-				f.seedReview(Review{Head: head, Verdict: tt.verdict})
+				f.seedReview(issue.Review{Head: head, Verdict: tt.verdict})
 			}
 			f.edit(func(st *ghState) {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: cfg.Issues.DesignLabel})
@@ -68,7 +69,7 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 				t.Fatalf("derive = %s (%s), want %s", act.kind, act.reason, tt.next)
 			}
 			if tt.designer && !tt.abandoned {
-				f.seedReview(Review{Head: head, Verdict: outcomeApprove})
+				f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove})
 				requireNext(t, f, actQueue)
 			}
 		})
@@ -84,9 +85,9 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	head := f.approvedPR(write(t, path))
 	f.clearReviews()
 	author := implemented(head, 1)
-	author.Turns = []executionEvidence{{}}
+	author.Turns = []issue.ExecutionEvidence{{}}
 	f.record(author)
-	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Risky: true})
+	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges, Risky: true})
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.DesignLabel})
 		st.TrackPR = true
@@ -104,7 +105,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := f.lastAttempt(config.RoleDesigner)
-	if rec.Outcome != outcomeDone || rec.Head == "" || rec.Head == head || !rec.ContinuesCodeHead {
+	if rec.Outcome != issue.OutcomeDone || rec.Head == "" || rec.Head == head || !rec.ContinuesCodeHead {
 		t.Fatalf("designer attempt = %+v, want new head carrying code review", rec)
 	}
 	o, err = f.s.observe(t.Context(), 7)

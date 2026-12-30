@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -37,7 +38,7 @@ type fixWork struct {
 	fixOrder
 }
 
-func (j fixWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j fixWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	head := j.fix.head
 	work, err := c.checkout(ctx, head, false)
 	if err != nil {
@@ -57,8 +58,8 @@ func (j fixWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, 
 	}
 	c.save(briefState, brief)
 
-	var rec Attempt
-	var drafts []draft
+	var rec issue.Attempt
+	var drafts []issue.Draft
 	err = c.withSlot(ctx, func(slot jobSlot) error {
 		var err error
 		rec, drafts, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
@@ -75,23 +76,23 @@ func (j fixWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, 
 	if rec.Started.IsZero() {
 		return nil, err // no slot, so no attempt
 	}
-	if err == nil && rec.Outcome == outcomeDone {
+	if err == nil && rec.Outcome == issue.OutcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
 		var fixed string
 		if fixed, err = j.git.Amend(ctx, work.dir()); err == nil && fixed == head {
-			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
+			rec.Outcome, rec.Detail = issue.OutcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed
-			return stagedDelivery{batch: []Attempt{rec}, expected: head, drafts: drafts}, nil
+			return issue.Delivery{Batch: []issue.Attempt{rec}, Expected: head, Drafts: drafts}, nil
 		}
 	}
 	if err != nil {
 		if stopping(ctx, err) {
 			return nil, err
 		}
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
-	return completed{rec}, err
+	return issue.Completed{rec}, err
 }
 
 func (j fixWork) brief(ctx context.Context, o observed, unloadable string) (string, error) {

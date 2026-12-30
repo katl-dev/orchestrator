@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
@@ -51,7 +52,7 @@ func renderTemplated(r implementerResult) (string, error) {
 		"decisions": nil, "follow_ups": nil, "need": nil, "met": nil, "journey": nil, "workflow": nil,
 	}
 	switch r.Status {
-	case outcomeDone:
+	case issue.OutcomeDone:
 		out["summary"] = r.Summary
 		out["commit"] = map[string]any{"subject": r.CommitSubject, "body": r.CommitBody}
 		out["risks"] = []string{}
@@ -59,7 +60,7 @@ func renderTemplated(r implementerResult) (string, error) {
 		out["follow_ups"] = renderFollowUps(r.Drafts)
 	case "stopped":
 		out["need"] = templateNeedOf(r.Need)
-	case outcomeMet:
+	case issue.OutcomeMet:
 		out["met"] = map[string]any{"account": r.Met.Account, "references": nonNil(r.Met.Refs)}
 	}
 	b, err := json.Marshal(out)
@@ -72,7 +73,7 @@ func renderTemplated(r implementerResult) (string, error) {
 	return string(b), nil
 }
 
-func templateNeedOf(n Need) map[string]any {
+func templateNeedOf(n issue.Need) map[string]any {
 	out := map[string]any{
 		"kind": n.Kind, "missing": n.Summary, "blocks": nil, "why": nil, "issue": nil, "commands": nil,
 		"tried": nil, "state": nil, "concluded": nil, "suggest": nil, "category": nil, "scope": nil, "steps": nil,
@@ -81,11 +82,11 @@ func templateNeedOf(n Need) map[string]any {
 		out["issue"] = n.Issue
 	}
 	switch n.Kind {
-	case needEnvironment:
+	case issue.NeedEnvironment:
 		out["commands"] = n.Tools
-	case needHandover:
+	case issue.NeedHandover:
 		out["tried"], out["state"], out["concluded"], out["suggest"] = n.What, n.State, n.Why, n.Suggest
-	case needMaintainer:
+	case issue.NeedMaintainer:
 		out["blocks"], out["why"], out["category"], out["steps"] = n.What, n.Why, n.Category, n.Do
 		if n.Scope != "" {
 			out["scope"] = n.Scope
@@ -150,7 +151,7 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	// A brief shows the drafts in the template's shape, and a result that
 	// returns them unchanged decodes to the same workflows.
 	again, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{
-		Status: outcomeDone, Summary: "Does the thing.", CommitSubject: "Do the thing", CommitBody: "Because it matters.", Drafts: got.Drafts,
+		Status: issue.OutcomeDone, Summary: "Does the thing.", CommitSubject: "Do the thing", CommitBody: "Because it matters.", Drafts: got.Drafts,
 	})), got.Drafts)
 	if len(problems) != 0 {
 		t.Fatalf("round trip problems %q", problems)
@@ -164,25 +165,25 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 
 func TestDecodeImplementerNeeds(t *testing.T) {
 	tmpl := implementerTemplate(t)
-	for name, want := range map[string]Need{
-		"environment": {Kind: needEnvironment, Summary: "jq is missing", Tools: []string{"jq"}},
-		"handover":    {Kind: needHandover, Summary: "stuck", What: "tried a", Why: "concluded b", State: "works", Suggest: "split"},
-		"design":      {Kind: needDesign, Summary: "decide", What: "blocks", Why: "why", Issue: 12},
-		"maintainer":  {Kind: needMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
+	for name, want := range map[string]issue.Need{
+		"environment": {Kind: issue.NeedEnvironment, Summary: "jq is missing", Tools: []string{"jq"}},
+		"handover":    {Kind: issue.NeedHandover, Summary: "stuck", What: "tried a", Why: "concluded b", State: "works", Suggest: "split"},
+		"design":      {Kind: issue.NeedDesign, Summary: "decide", What: "blocks", Why: "why", Issue: 12},
+		"maintainer":  {Kind: issue.NeedMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{Status: "stopped", Need: want})), nil)
 			if len(problems) != 0 {
 				t.Fatalf("problems %q", problems)
 			}
-			if want.Kind == needEnvironment {
+			if want.Kind == issue.NeedEnvironment {
 				// The template gives an environment need no explanation to carry over.
 				want.What, want.Why = "jq is missing", "The development shell lacks jq."
 			}
 			if got.Status != "stopped" || marshal(t, got.Need) != marshal(t, want) {
 				t.Errorf("need %s, want %s", marshal(t, got.Need), marshal(t, want))
 			}
-			if want.Kind == needEnvironment {
+			if want.Kind == issue.NeedEnvironment {
 				if p := validateNeed(config.RoleImplementer, got.Need); len(p) != 0 {
 					t.Errorf("translated environment need refused: %q", p)
 				}
@@ -245,14 +246,14 @@ func TestFollowUpsNamingKindlingAreMarked(t *testing.T) {
 }
 
 // doneResult is an implementer result that ends its turn with follow-ups.
-func doneResult(t testing.TB, followUps ...draft) string {
+func doneResult(t testing.TB, followUps ...issue.Draft) string {
 	t.Helper()
-	return templated(t, implementerResult{Status: outcomeDone, Summary: "Did it.", CommitSubject: "Change the leases", Drafts: followUps})
+	return templated(t, implementerResult{Status: issue.OutcomeDone, Summary: "Did it.", CommitSubject: "Change the leases", Drafts: followUps})
 }
 
 // listed gives each list of the drafts the empty form a template result's
 // lists have, where a fixture's draft leaves one nil.
-func listed(drafts []draft) []draft {
+func listed(drafts []issue.Draft) []issue.Draft {
 	out := slices.Clone(drafts)
 	for i := range out {
 		out[i].Areas, out[i].After = nonNil(out[i].Areas), nonNil(out[i].After)
@@ -307,7 +308,7 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 		t.Errorf("the implementer ran on the schema %s, want Kindling's extension of the template", got)
 	}
 
-	if a := f.lastAttempt(config.RoleImplementer); a.Outcome != outcomeDone || a.Head == "" {
+	if a := f.lastAttempt(config.RoleImplementer); a.Outcome != issue.OutcomeDone || a.Head == "" {
 		t.Fatalf("ledger %q, want a done implementer attempt that pushed a head", f.outcomes())
 	}
 	comments := f.draftComments()
@@ -397,7 +398,7 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 			if brief := h.readBrief(t, 2); !strings.Contains(brief, tt.path) {
 				t.Errorf("the second brief does not name %q:\n%s", tt.path, brief)
 			}
-			if a := f.lastAttempt(config.RoleImplementer); a.Outcome != outcomeDone || a.Rounds != 2 {
+			if a := f.lastAttempt(config.RoleImplementer); a.Outcome != issue.OutcomeDone || a.Rounds != 2 {
 				t.Errorf("attempt %+v, want done in two rounds", a)
 			}
 			if comments := f.draftComments(); len(comments) != 1 || len(comments[0].Drafts) != 2 || comments[0].Drafts[0].Key != "first" {
@@ -414,9 +415,9 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 // the default branch and the issue closes with the evidence. TestMetClosesWithEvidence
 // runs the same path end to end; this holds the translation to the claim.
 func TestTemplateMetResultBecomesAMetClaim(t *testing.T) {
-	raw := mustTemplated(implementerResult{Status: outcomeMet, Met: metClaim{Account: "It is met.", Refs: []string{"docs/a.md"}}})
+	raw := mustTemplated(implementerResult{Status: issue.OutcomeMet, Met: metClaim{Account: "It is met.", Refs: []string{"docs/a.md"}}})
 	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), nil)
-	if len(problems) != 0 || got.Status != outcomeMet || got.Met.Account != "It is met." || !slices.Equal(got.Met.Refs, []string{"docs/a.md"}) {
+	if len(problems) != 0 || got.Status != issue.OutcomeMet || got.Met.Account != "It is met." || !slices.Equal(got.Met.Refs, []string{"docs/a.md"}) {
 		t.Errorf("result %+v, problems %q", got, problems)
 	}
 }
@@ -429,7 +430,7 @@ func refusingRounds(t *testing.T, results ...string) (rounds, *int) {
 		decode: func(raw json.RawMessage) (implementerResult, []string) {
 			return decodeImplementer(implementerTemplate(t), raw, nil)
 		},
-		attempt: func(_ *Attempt, _ agentTurn) (agentRun, error) {
+		attempt: func(_ *issue.Attempt, _ agentTurn) (agentRun, error) {
 			turns++
 			return agentRun{session: "s1", result: json.RawMessage(results[min(turns, len(results))-1])}, nil
 		},
@@ -446,7 +447,7 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 	var asked []string
 	r, turns := refusingRounds(t, `{"status":"done"}`, good)
 	attempt := r.attempt
-	r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+	r.attempt = func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 		asked = append(asked, turn.text)
 		return attempt(rec, turn)
 	}
@@ -459,7 +460,7 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 
 	res, err := r.run(attemptRow(""), "brief", "")
 
-	if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 2 || *turns != 2 {
+	if err != nil || res.record.Outcome != issue.OutcomeDone || res.record.Rounds != 2 || *turns != 2 {
 		t.Fatalf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
 	if res.record.FixRounds == nil || *res.record.FixRounds != 0 {
@@ -478,7 +479,7 @@ func TestKindlingContinuesWorkflowDiscovery(t *testing.T) {
 	r, turns := refusingRounds(t, discovery, doneJSON(t))
 	r.canResume = func(string) bool { return false }
 	attempt := r.attempt
-	r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+	r.attempt = func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 		if *turns == 1 {
 			for _, expected := range []string{"complete delivery", "tool status", "Retry the connection", "Status is visible", "null for the top-level workflow"} {
 				if !strings.Contains(turn.text, expected) {
@@ -495,7 +496,7 @@ func TestKindlingContinuesWorkflowDiscovery(t *testing.T) {
 		return true, "", nil
 	}
 	res, err := r.run(attemptRow(""), "brief", "")
-	if err != nil || res.record.Outcome != outcomeDone || *turns != 2 || res.record.FixRounds == nil || *res.record.FixRounds != 0 {
+	if err != nil || res.record.Outcome != issue.OutcomeDone || *turns != 2 || res.record.FixRounds == nil || *res.record.FixRounds != 0 {
 		t.Fatalf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
 }
@@ -504,7 +505,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 	t.Run("the same refusal twice", func(t *testing.T) {
 		r, _ := refusingRounds(t, `{"status":"done"}`)
 		res, err := r.run(attemptRow(""), "brief", "")
-		if err != nil || res.record.Outcome != outcomeNoProgress || !strings.Contains(res.record.Detail, "the same result validation failure twice in a row") {
+		if err != nil || res.record.Outcome != issue.OutcomeNoProgress || !strings.Contains(res.record.Detail, "the same result validation failure twice in a row") {
 			t.Errorf("attempt %+v, err %v", res.record, err)
 		}
 	})
@@ -516,7 +517,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.max = 3
 
 		res, err := r.run(attemptRow(""), "brief", "")
-		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 2 || !res.record.Refused ||
+		if err != nil || res.record.Outcome != issue.OutcomeChecksFailed || *turns != 2 || !res.record.Refused ||
 			!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
 			t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 		}
@@ -527,7 +528,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.check = func() (bool, string, error) { return false, "fail A", nil }
 
 		res, err := r.run(attemptRow(""), "brief", "")
-		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 1 || res.record.Refused ||
+		if err != nil || res.record.Outcome != issue.OutcomeChecksFailed || *turns != 1 || res.record.Refused ||
 			res.record.FixRounds == nil || *res.record.FixRounds != 0 {
 			t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 		}
@@ -538,7 +539,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.check = func() (bool, string, error) { return false, "fail A", nil }
 
 		res, err := r.run(attemptRow(""), "brief", "")
-		if err != nil || res.record.Outcome != outcomeNoProgress || res.record.Detail != "the same check failure twice in a row" {
+		if err != nil || res.record.Outcome != issue.OutcomeNoProgress || res.record.Detail != "the same check failure twice in a row" {
 			t.Errorf("attempt %+v, err %v", res.record, err)
 		}
 	})
@@ -548,7 +549,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 // implementation: a reload that resets the report the next failure is compared
 // with.
 func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
-	need := Need{Kind: needEnvironment, Summary: "jq is missing", What: "jq is missing", Why: "needed", Tools: []string{"jq"}}
+	need := issue.Need{Kind: issue.NeedEnvironment, Summary: "jq is missing", What: "jq is missing", Why: "needed", Tools: []string{"jq"}}
 	results := []string{doneJSON(t), mustTemplated(implementerResult{Status: "stopped", Need: need}), doneJSON(t)}
 	r, turns := refusingRounds(t, results...)
 	r.max, r.reloads = 3, 1
@@ -557,7 +558,7 @@ func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
 
 	res, err := r.run(attemptRow(""), "brief", "")
 
-	if err != nil || res.record.Outcome != outcomeNoProgress || *turns != 3 {
+	if err != nil || res.record.Outcome != issue.OutcomeNoProgress || *turns != 3 {
 		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
 }
@@ -573,7 +574,7 @@ func TestCarriedFollowUpKeepsItsKindlingMark(t *testing.T) {
 	raw := doneJSON(t, followUpJSON(kept.Key, draftTask, map[string]any{"title": kept.Title, "body": kept.Body}),
 		followUpJSON(other.Key, draftTask, map[string]any{"title": other.Title, "body": other.Body}))
 
-	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), []draft{kept, other})
+	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), []issue.Draft{kept, other})
 
 	if len(problems) != 0 || len(got.Drafts) != 2 || !got.Drafts[0].KindlingChange || got.Drafts[1].KindlingChange {
 		t.Errorf("drafts %s, problems %q", marshal(t, got.Drafts), problems)
@@ -589,7 +590,7 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 	var asked []string
 	r, turns := refusingRounds(t, doneJSON(t), doneJSON(t))
 	attempt := r.attempt
-	r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+	r.attempt = func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 		asked = append(asked, turn.text)
 		return attempt(rec, turn)
 	}
@@ -603,7 +604,7 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 
 	res, err := r.run(attemptRow(""), "brief", "")
 
-	if err != nil || res.record.Outcome != outcomeDone || len(asked) != 2 ||
+	if err != nil || res.record.Outcome != issue.OutcomeDone || len(asked) != 2 ||
 		!strings.Contains(asked[1], "too many") || strings.Contains(asked[1], "The checks failed") {
 		t.Errorf("attempt %+v, err %v, asked %q", res.record, err, asked)
 	}
@@ -613,20 +614,20 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 // and writing a heading when every handover is excluded.
 func TestWriteHandoversSkipsNits(t *testing.T) {
 	delivery := doneRow(config.RoleImplementer)
-	ordinary := stoppedRow(config.RoleFixer, Need{Kind: needHandover, What: "ordinary handover"})
-	nit := stoppedRow(config.RoleImplementer, Need{Kind: needHandover, What: "nit handover"})
+	ordinary := stoppedRow(config.RoleFixer, issue.Need{Kind: issue.NeedHandover, What: "ordinary handover"})
+	nit := stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedHandover, What: "nit handover"})
 	nit.Nit = true
 
 	t.Run("ordinary and nit", func(t *testing.T) {
 		var brief strings.Builder
-		writeHandovers(&brief, Ledger{Attempts: []Attempt{delivery, ordinary, nit}}, config.RoleImplementer)
+		writeHandovers(&brief, issue.Ledger{Attempts: []issue.Attempt{delivery, ordinary, nit}}, config.RoleImplementer)
 		if got := brief.String(); !strings.Contains(got, "ordinary handover") || strings.Contains(got, "nit handover") {
 			t.Errorf("want only the ordinary handover, got %q", got)
 		}
 	})
 	t.Run("nit only", func(t *testing.T) {
 		var brief strings.Builder
-		writeHandovers(&brief, Ledger{Attempts: []Attempt{delivery, nit}}, config.RoleImplementer)
+		writeHandovers(&brief, issue.Ledger{Attempts: []issue.Attempt{delivery, nit}}, config.RoleImplementer)
 		if got := brief.String(); strings.Contains(got, "## Handovers") {
 			t.Errorf("want no handovers heading, got %q", got)
 		}
@@ -637,7 +638,7 @@ func TestWriteHandoversSkipsNits(t *testing.T) {
 // to replace; the resolver's result has no field for them.
 func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
 	f := newFiling(t)
-	o := observed{issue: openIssue(), pr: openPR("h1", false), followUps: []draft{leaseDraft()}}
+	o := observed{issue: openIssue(), pr: openPR("h1", false), followUps: []issue.Draft{leaseDraft()}}
 	for _, author := range []bool{true, false} {
 		brief, err := f.s.conflictBrief(context.Background(), o, []string{"a.txt"}, author)
 		if err != nil {
@@ -654,10 +655,10 @@ func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
 // Wrong implementations: ORing the stored mark with the text, which promotes a
 // draft a fixer cleared and keeps a mark whose scope is gone.
 func TestCarriedKindlingMarkFollowsTheRecordedBooleanOnlyWhenUnchanged(t *testing.T) {
-	decode := func(t *testing.T, stored draft, title, body string) bool {
+	decode := func(t *testing.T, stored issue.Draft, title, body string) bool {
 		t.Helper()
 		raw := doneJSON(t, followUpJSON(stored.Key, draftTask, map[string]any{"title": title, "body": body}))
-		got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), []draft{stored})
+		got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), []issue.Draft{stored})
 		if len(problems) != 0 || len(got.Drafts) != 1 {
 			t.Fatalf("drafts %s, problems %q", marshal(t, got.Drafts), problems)
 		}
@@ -707,7 +708,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 
 	res, err := r.run(attemptRow(""), "brief", "")
 
-	if err != nil || *turns != 2 || res.record.Outcome != outcomeChecksFailed ||
+	if err != nil || *turns != 2 || res.record.Outcome != issue.OutcomeChecksFailed ||
 		!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
 		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
@@ -716,7 +717,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 // An invalid need shares the implementer's one repair with template validation.
 // A separate retry for the need lets the resumable session start a third turn.
 func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
-	need := Need{Kind: needEnvironment, Summary: "Tool is missing", Tools: []string{"go test"}}
+	need := issue.Need{Kind: issue.NeedEnvironment, Summary: "Tool is missing", Tools: []string{"go test"}}
 	invalidName := templated(t, implementerResult{Status: "stopped", Need: need})
 	emptyCommands := strings.Replace(invalidName, `"commands":["go test"]`, `"commands":[]`, 1)
 	for _, tc := range []struct {
@@ -733,7 +734,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 				return "", nil
 			}
 			attempt := r.attempt
-			r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+			r.attempt = func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 				if *turns == 1 && (turn.resume != "s1" || !strings.Contains(turn.text, tc.firstProblem)) {
 					t.Fatalf("repair turn = %+v", turn)
 				}
@@ -742,7 +743,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 
 			res, err := r.run(attemptRow(""), "brief", "")
 
-			if err != nil || *turns != 2 || res.record.Outcome != outcomeChecksFailed ||
+			if err != nil || *turns != 2 || res.record.Outcome != issue.OutcomeChecksFailed ||
 				!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") ||
 				!strings.Contains(res.record.Detail, tc.secondProblem) {
 				t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
@@ -753,7 +754,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 
 // The finder may report facts only. Accepting severity would let it decide its own finding.
 func TestDecodeReviewerRefusesSeverity(t *testing.T) {
-	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 1, groundRegression, 0))
+	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
 	raw = strings.Replace(raw, `"question":`, `"severity":"blocking","question":`, 1)
 	_, problems := decodeReviewer(reviewerTemplate, []byte(raw), reviewContext(nil))
 	if !slices.ContainsFunc(problems, func(problem string) bool {

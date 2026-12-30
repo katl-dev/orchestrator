@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Reject a status response that drops issue jobs from the installed client's
@@ -51,23 +52,23 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	if installed.SlotsUsed != 2 || len(installed.Issues) != 3 {
 		t.Fatalf("installed client decoded %+v", installed)
 	}
-	for _, issue := range installed.Issues {
-		switch issue.Number {
+	for _, item := range installed.Issues {
+		switch item.Number {
 		case 7:
-			j := issue.Job
-			if j == nil || j.Kind != "implement" || j.Role != "implementer" || j.Profile != "one/a/low" || !j.Started.Equal(start) || issue.Spend != 1.50 {
-				t.Errorf("installed client's held job = %+v, spend = %.2f", j, issue.Spend)
+			j := item.Job
+			if j == nil || j.Kind != "implement" || j.Role != "implementer" || j.Profile != "one/a/low" || !j.Started.Equal(start) || item.Spend != 1.50 {
+				t.Errorf("installed client's held job = %+v, spend = %.2f", j, item.Spend)
 			}
 		case 9:
-			if j := issue.Job; j == nil || j.Kind != "rebase" || !j.Started.Equal(start) {
+			if j := item.Job; j == nil || j.Kind != "rebase" || !j.Started.Equal(start) {
 				t.Errorf("installed client's slotless job = %+v", j)
 			}
 		case 12:
-			if issue.Job != nil {
-				t.Errorf("installed client got a job for idle issue 12: %+v", issue.Job)
+			if item.Job != nil {
+				t.Errorf("installed client got a job for idle issue 12: %+v", item.Job)
 			}
 		default:
-			t.Errorf("installed client got unexpected issue %d", issue.Number)
+			t.Errorf("installed client got unexpected issue %d", item.Number)
 		}
 	}
 	current, err := DecodeStatus(w.Body)
@@ -84,7 +85,7 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 // activity of one attempt with the role or profile of another.
 func TestSnapshotReadsRunningJobConsistently(t *testing.T) {
 	s := slotFixture(1)
-	attempts := []Attempt{
+	attempts := []issue.Attempt{
 		{Role: config.RoleImplementer, Profile: "one/a/low", Started: time.Unix(1, 0)},
 		{Role: config.RoleFixer, Profile: "two/c/low", Started: time.Unix(2, 0)},
 	}

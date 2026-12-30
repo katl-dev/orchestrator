@@ -173,7 +173,7 @@ When most of what you would plan exists to satisfy an existing contract, such as
 
 For a maintainer need in category `requirement`, set `scope` to `local` for a reversible repository choice within delegated authority. Set it to `reserved` for the north star, an explicit reservation, access, spend, outside action, installation, or mixed or uncertain authority. Use null for `scope` on every other need.
 
-<!-- Deliberate duplication: kindling/internal/control/record.go (Need) and kindling/roles/triager.md
+<!-- Deliberate duplication: kindling/internal/control/issue/record.go (Need) and kindling/roles/triager.md
 also describe the first part and remainder of a split request. Generate the
 shared field descriptions from one definition if changes to the split fields
 leave the Go comments and role instructions out of sync. -->

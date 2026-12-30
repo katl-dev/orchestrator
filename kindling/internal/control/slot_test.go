@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -200,10 +201,10 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	s.window = &job{Kind: "window-review", Started: start}
 	s.mu.Unlock()
 
-	s.running[7].noteAttempt(&Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
-	s.window.noteAttempt(&Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
+	s.running[7].noteAttempt(&issue.Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
+	s.window.noteAttempt(&issue.Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
 	defer s.running[9].showStep("running checks")()
-	s.setStatus(observed{issue: github.Issue{Number: 7}, ledger: Ledger{Attempts: []Attempt{
+	s.setStatus(observed{issue: github.Issue{Number: 7}, ledger: issue.Ledger{Attempts: []issue.Attempt{
 		{Role: config.RolePlanner, Outcome: "done", Started: last, Cost: 1.5},
 	}}}, action{kind: actImplement})
 

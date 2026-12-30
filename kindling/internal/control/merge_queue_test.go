@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -49,8 +50,8 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); got != head {
 				t.Errorf("branch head = %s, want the approved head %s", got, head)
 			}
-			if issue := f.s.status[7]; issue.Action != "wait" || !strings.Contains(issue.Reason, "PR #70 is in the merge queue") {
-				t.Errorf("status = %+v, want a wait in the merge queue", issue)
+			if item := f.s.status[7]; item.Action != "wait" || !strings.Contains(item.Reason, "PR #70 is in the merge queue") {
+				t.Errorf("status = %+v, want a wait in the merge queue", item)
 			}
 		})
 	}
@@ -196,13 +197,13 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 		t.Fatalf("first interruption = %+v, writes = %q", records, st.Writes)
 	}
 	cause := records[0].Cause
-	issue, ok := f.state().find(cause)
-	if !ok || !issue.HasLabel(labelBug) {
-		t.Fatalf("cause issue = %+v, want a bug", issue)
+	ghIssue, ok := f.state().find(cause)
+	if !ok || !ghIssue.HasLabel(labelBug) {
+		t.Fatalf("cause issue = %+v, want a bug", ghIssue)
 	}
 	for _, want := range []string{"PR #70", group, "[Checks](https://github.com/o/r/actions/runs/78/job/42) (cancelled)", "Failure annotations could not be read", doneWhenHeading} {
-		if !strings.Contains(issue.Body, want) {
-			t.Errorf("cause issue lacks %q:\n%s", want, issue.Body)
+		if !strings.Contains(ghIssue.Body, want) {
+			t.Errorf("cause issue lacks %q:\n%s", want, ghIssue.Body)
 		}
 	}
 
@@ -229,7 +230,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {
 		t.Fatalf("waiting read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
 	}
-	causeWork := observed{issue: issue}
+	causeWork := observed{issue: ghIssue}
 	f.s.noteLane(&causeWork)
 	if causeWork.openPRs != 0 || f.s.lane[7].inLane {
 		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")
@@ -288,24 +289,24 @@ func TestReconcileRetriesMergeGroupWithOversizedAnnotations(t *testing.T) {
 	if !ok {
 		t.Fatalf("interruption names missing cause issue #%d", records[0].Cause)
 	}
-	issue := cause.Issue
-	if len(issue.Body) > maxCommentBody {
-		t.Errorf("posted cause body is %d bytes, want at most %d", len(issue.Body), maxCommentBody)
+	ghIssue := cause.Issue
+	if len(ghIssue.Body) > issue.MaxCommentBody {
+		t.Errorf("posted cause body is %d bytes, want at most %d", len(ghIssue.Body), issue.MaxCommentBody)
 	}
 	for _, job := range jobs {
-		if link := fmt.Sprintf("[%s](%s) (%s)", job.Name, job.URL, job.Conclusion); !strings.Contains(issue.Body, link) {
+		if link := fmt.Sprintf("[%s](%s) (%s)", job.Name, job.URL, job.Conclusion); !strings.Contains(ghIssue.Body, link) {
 			t.Errorf("cause issue lacks %q", link)
 		}
 	}
 	for _, job := range []github.Job{jobs[0], jobs[len(jobs)-1]} {
-		if want := fmt.Sprintf("Job %d annotation:", job.ID); !strings.Contains(issue.Body, want) {
+		if want := fmt.Sprintf("Job %d annotation:", job.ID); !strings.Contains(ghIssue.Body, want) {
 			t.Errorf("cause issue lacks %q", want)
 		}
 	}
-	if !hasDoneWhen(issue.Body) {
+	if !hasDoneWhen(ghIssue.Body) {
 		t.Error("cause issue lacks a visible Done-when section")
 	}
-	if origin, err := f.s.originOf(issue); err != nil || origin == nil || !strings.HasPrefix(origin.Key, mergeInterruptionKey) {
+	if origin, err := f.s.originOf(ghIssue); err != nil || origin == nil || !strings.HasPrefix(origin.Key, mergeInterruptionKey) {
 		t.Errorf("cause issue origin = %+v, error = %v", origin, err)
 	}
 
@@ -336,10 +337,10 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 		t.Fatalf("lost response writes = %q, want one issue and no record yet", st.Writes)
 	}
 	var cause int
-	for n, issue := range st.Others {
+	for n, item := range st.Others {
 		cause = n
-		if !strings.Contains(issue.Issue.Body, "exceeded the maximum execution time") {
-			t.Errorf("cause lacks the annotation:\n%s", issue.Issue.Body)
+		if !strings.Contains(item.Issue.Body, "exceeded the maximum execution time") {
+			t.Errorf("cause lacks the annotation:\n%s", item.Issue.Body)
 		}
 	}
 	f.edit(func(st *ghState) { st.update(cause, func(i *github.Issue) { i.State = "closed" }) })
@@ -353,7 +354,7 @@ func TestReconcileRecordsTimedOutMergeGroupBeforeRequestingApproval(t *testing.T
 
 func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-	marker, err := encodeMarker(kindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
+	marker, err := encodeMarker(issue.KindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,11 +388,11 @@ func TestReconcileFixesRepeatInterruptionOfCausePullRequest(t *testing.T) {
 // from the recorded group after a restart, even if the base has advanced.
 func TestReconcileFixesRecordedRepeatInterruptionOfOwnIssue(t *testing.T) {
 	f, h := mergeGroupFixFixture(t, config.RoleImplementer)
-	ownMarker, err := encodeMarker(kindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
+	ownMarker, err := encodeMarker(issue.KindOrigin, origin{Key: "merge-interrupted-de07d072-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherMarker, err := encodeMarker(kindOrigin, origin{Key: "merge-interrupted-de07d072-42"})
+	otherMarker, err := encodeMarker(issue.KindOrigin, origin{Key: "merge-interrupted-de07d072-42"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +604,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 			if h.calls != 1 {
 				t.Fatalf("harness calls = %d, want one fix", h.calls)
 			}
-			if a := f.document().Ledger.last(); a == nil || a.Role != role || a.Outcome != outcomeDone {
+			if a := f.document().Ledger.Last(); a == nil || a.Role != role || a.Outcome != issue.OutcomeDone {
 				t.Errorf("last attempt = %+v, want done %s fix", a, role)
 			}
 			brief := h.readBrief(t, 1)
@@ -663,7 +664,7 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 			if h.calls != 1 || len(f.ledger()) != attempts+1 {
 				t.Fatalf("harness calls = %d, ledger = %+v, want one fix attempt", h.calls, f.ledger())
 			}
-			if a := f.document().Ledger.last(); a == nil || a.Role != role || a.Outcome != outcomeDone {
+			if a := f.document().Ledger.Last(); a == nil || a.Role != role || a.Outcome != issue.OutcomeDone {
 				t.Errorf("last attempt = %+v, want done %s fix", a, role)
 			}
 			if brief := h.readBrief(t, 1); !strings.Contains(brief, "Current group integration: failure") {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -33,8 +34,8 @@ func TestWindowCorrectionStatus(t *testing.T) {
 	f.windowPass()
 	doc := f.windowDoc()
 	id := doc.Dispositions[windowKey(hotKey("a.go"))].Correction
-	issue := doc.Corrections[id].Issue
-	if issue == 0 {
+	number := doc.Corrections[id].Issue
+	if number == 0 {
 		t.Fatal("finding did not bind to its filed issue")
 	}
 
@@ -43,7 +44,7 @@ func TestWindowCorrectionStatus(t *testing.T) {
 	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
 	correction := f.repo.Commit("main", nil, "move the affected file")
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, correction, "manual-correction"))
 		st.RenderedWork = map[string]any{"closedByPullRequestsReferences": map[string]any{
 			"nodes": []any{map[string]any{"number": 91, "repository": map[string]any{"nameWithOwner": "o/r"}}},
@@ -151,9 +152,9 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	f.add(github.Issue{Number: 90, State: "closed"})
 	f.add(github.Issue{Number: 91, State: "closed"})
 	f.add(github.Issue{Number: 92, State: "open"})
-	if err := f.s.store.edit(90, func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{{Role: config.RoleDesigner, Head: "checked-head", Outcome: outcomeDone, Started: now}}
-		d.addAttemptDrafts(90, d.Ledger.Attempts[0], []draft{{Key: "first", Kind: draftTask}, {Key: "second", Kind: draftTask}})
+	if err := f.s.store.edit(90, func(d *issue.Document) {
+		d.Ledger.Attempts = []issue.Attempt{{Role: config.RoleDesigner, Head: "checked-head", Outcome: issue.OutcomeDone, Started: now}}
+		d.AddAttemptDrafts(90, d.Ledger.Attempts[0], []issue.Draft{{Key: "first", Kind: draftTask}, {Key: "second", Kind: draftTask}})
 		d.Filed = map[int]map[string]int{90: {"first": 91, "second": 92}}
 	}); err != nil {
 		t.Fatal(err)
@@ -203,10 +204,10 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			const firstTask, matchedTask = 91, 92
 			f.add(github.Issue{Number: firstTask, State: "open"})
 			f.add(github.Issue{Number: matchedTask, State: "open"})
-			if err := f.s.store.edit(design, func(d *issueDocument) {
-				a := Attempt{Role: config.RoleDesigner, Head: "checked-head", Outcome: outcomeDone, Started: time.Unix(1, 0).UTC()}
+			if err := f.s.store.edit(design, func(d *issue.Document) {
+				a := issue.Attempt{Role: config.RoleDesigner, Head: "checked-head", Outcome: issue.OutcomeDone, Started: time.Unix(1, 0).UTC()}
 				d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-				d.addAttemptDrafts(design, a, []draft{{Key: "first", Kind: draftTask}, {Key: "matched", Kind: draftTask}})
+				d.AddAttemptDrafts(design, a, []issue.Draft{{Key: "first", Kind: draftTask}, {Key: "matched", Kind: draftTask}})
 				d.Filed = map[int]map[string]int{design: {"first": firstTask, "matched": matchedTask}}
 			}); err != nil {
 				t.Fatal(err)
@@ -284,9 +285,9 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 	}
 	original := f.windowStep("source.go", 1)
 	key := (spread.Key{}).WithMembers([]spread.Name{{Path: "source.go"}})
-	if err := f.s.store.edit(90, func(d *issueDocument) {
+	if err := f.s.store.edit(90, func(d *issue.Document) {
 		d.Filed = map[int]map[string]int{91: {"spread-original": 92}}
-		d.SpreadMerges = map[int]spreadMerge{91: {
+		d.SpreadMerges = map[int]issue.SpreadMerge{91: {
 			Revision: original,
 			Cohorts:  map[string][]spread.HeadIdentity{"spread-original": {{Kind: spread.RepeatedEdit, ID: "original", Key: key}}},
 		}}
@@ -323,28 +324,28 @@ func filedHotWindow(t *testing.T) (*fixture, string, int) {
 	f.windowPass()
 	doc := f.windowDoc()
 	id := doc.Dispositions[windowKey(hotKey("a.go"))].Correction
-	issue := doc.Corrections[id].Issue
-	if issue == 0 {
+	number := doc.Corrections[id].Issue
+	if number == 0 {
 		t.Fatal("finding did not bind to its filed issue")
 	}
-	return f, id, issue
+	return f, id, number
 }
 
 // Reject comparing only the newest merge after a standing task closes again.
 func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
-	f, id, issue := filedHotWindow(t)
+	f, id, number := filedHotWindow(t)
 	before := f.windowStep("unclassified", 1)
 	f.reserveSpread()
 	first := f.windowStep("a.go", 10)
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, branchName(issue)))
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, branchName(number)))
 	})
 	f.reserveSpread()
 	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != first {
 		t.Fatalf("first merge did not begin filling: %+v", c)
 	}
-	f.edit(func(st *ghState) { st.update(issue, func(i *github.Issue) { i.State = "open" }) })
+	f.edit(func(st *ghState) { st.update(number, func(i *github.Issue) { i.State = "open" }) })
 	f.windowStep("unclassified", 2)
 	f.reserveSpread()
 	if c := f.windowDoc().Corrections[id]; c.State != correctionOpen {
@@ -352,8 +353,8 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 	}
 	last := f.windowStep("a.go", 11)
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(92, last, branchName(issue)))
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(92, last, branchName(number)))
 	})
 	f.reserveSpread()
 	for i := range 3 {
@@ -376,7 +377,7 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 // Reject counting pre-finding merges for a standing task or sharing its range
 // across findings on opposite sides of a merge.
 func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
-	f, id, issue := filedHotWindow(t)
+	f, id, number := filedHotWindow(t)
 	first := f.windowStep("a.go", 10)
 	revision := f.windowStep("unclassified", 1)
 	last := f.windowStep("a.go", 11)
@@ -389,10 +390,10 @@ func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs,
-			correctionPR(91, first, branchName(issue)),
-			correctionPR(92, last, branchName(issue)))
+			correctionPR(91, first, branchName(number)),
+			correctionPR(92, last, branchName(number)))
 	})
 	f.reserveSpread()
 	doc := f.windowDoc()
@@ -406,7 +407,7 @@ func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
 // Reject settling on the first merge when the second lands between the mirror
 // read and the GitHub read, even with a full after window for the first merge.
 func TestWindowCorrectionWaitsForMirror(t *testing.T) {
-	f, id, issue := filedHotWindow(t)
+	f, id, number := filedHotWindow(t)
 	first := f.windowStep("a.go", 10)
 	f.reserveSpread()
 	for i := range 4 {
@@ -422,10 +423,10 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 
 	merge := f.windowStep("a.go", 4)
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs,
-			correctionPR(91, first, branchName(issue)),
-			correctionPR(92, merge, branchName(issue)))
+			correctionPR(91, first, branchName(number)),
+			correctionPR(92, merge, branchName(number)))
 	})
 	if err := f.s.observeCorrections(t.Context(), &doc, history, doc.Cursor, doc.Settings, doc.Paths); err != nil {
 		t.Fatal(err)
@@ -452,11 +453,11 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 
 // Reject holding the finding forever when no full before window exists.
 func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
-	f, id, issue := filedHotWindow(t)
+	f, id, number := filedHotWindow(t)
 	merge := f.windowStep("a.go", 4)
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, branchName(issue)))
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, branchName(number)))
 	})
 	f.configure(func(c *config.Config) { c.Spread.Window = 6 })
 	f.windowStep("a.go", 5)
@@ -482,10 +483,10 @@ func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
 // Reject waiting indefinitely for a default-branch merge absent from two
 // consecutive mirror snapshots.
 func TestWindowCorrectionMergeMissingFromHistory(t *testing.T) {
-	f, id, issue := filedHotWindow(t)
+	f, id, number := filedHotWindow(t)
 	f.edit(func(st *ghState) {
-		st.update(issue, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "missing-default-commit", branchName(issue)))
+		st.update(number, func(i *github.Issue) { i.State = "closed" })
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "missing-default-commit", branchName(number)))
 	})
 	f.windowStep("a.go", 4)
 	f.reserveSpread()
@@ -512,17 +513,17 @@ func TestWindowCorrectionResetKeepsLinkOnly(t *testing.T) {
 		{"path classes", func(c *config.Config) { c.Architecture.Docs = append(c.Architecture.Docs, "manual.txt") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, id, issue := filedHotWindow(t)
+			f, id, number := filedHotWindow(t)
 			f.configure(tc.change)
 			f.windowStep("a.go", 4)
 			f.reserveSpread()
 			doc := f.windowDoc()
 			k := doc.Dispositions[windowKey(hotKey("a.go"))]
-			if doc.Pending != nil || k.Issue != issue || k.Correction != id || k.Judged != (spread.Level{}) ||
+			if doc.Pending != nil || k.Issue != number || k.Correction != id || k.Judged != (spread.Level{}) ||
 				k.Next != (spread.Level{}) {
 				t.Fatalf("reset did not preserve only the link: %+v", k)
 			}
-			f.edit(func(st *ghState) { st.update(issue, func(i *github.Issue) { i.State = "closed" }) })
+			f.edit(func(st *ghState) { st.update(number, func(i *github.Issue) { i.State = "closed" }) })
 			f.windowStep("a.go", 5)
 			f.reserveSpread()
 			doc = f.windowDoc()

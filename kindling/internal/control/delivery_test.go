@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Reject a check that never reports its activity, or keeps reporting it after
@@ -87,7 +88,7 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	const reviewPost = "POST /repos/o/r/issues/70/comments"
 	ensurePR := func(ctx context.Context, s *Kindling, j *job, o observed) error {
-		return s.ensurePR(ctx, j, o.issue.Number, "Deliver change", "Delivery summary", keptPR{})
+		return s.ensurePR(ctx, j, o.issue.Number, "Deliver change", "Delivery summary", issue.KeptPR{})
 	}
 	for _, tc := range []struct {
 		name       string
@@ -107,14 +108,14 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				rec := reviewRow(config.RoleReviewer, outcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
+				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, recordedReview{pr: o.pr.Number, review: *o.review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
+				rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, recordedCarry{pr: o.pr.Number, source: *o.review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
@@ -122,13 +123,13 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			name: "record scout", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
 				rec := doneRow(config.RoleScout, withHead(o.pr.Head.SHA), withStarted(time.Now()))
-				return s.storeUpdate(ctx, j, scouted{pr: o.pr.Number, report: scoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
+				return s.storeUpdate(ctx, j, scouted{pr: o.pr.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{
 			name: "record architecture", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.pr.Number, rec: Attempt{Started: time.Now(), Head: o.pr.Head.SHA}, show: true})
+				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.pr.Number, rec: issue.Attempt{Started: time.Now(), Head: o.pr.Head.SHA}, show: true})
 			},
 		},
 		{
@@ -148,12 +149,12 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 				o.pr = openPR("original", true)
 				o.pr.Head.Ref = branchName(n)
 				f.edit(func(st *ghState) { st.PR = o.pr })
-				o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeApprove}
+				o.review = &issue.Review{Head: o.pr.Head.SHA, Verdict: issue.OutcomeApprove}
 			}
 			request := tc.request
 			if tc.seedReview {
-				o.review.Nits.Status = nitPending
-				rec := reviewRow(config.RoleReviewer, outcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
+				o.review.Nits.Status = issue.NitPending
+				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
 				if err := s.storeUpdate(ctx, &job{issue: n}, recordedReview{pr: o.pr.Number, review: *o.review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
@@ -209,8 +210,8 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
-			n := Need{
-				Kind: needPrerequisite, Summary: "A dependency must land",
+			n := issue.Need{
+				Kind: issue.NeedPrerequisite, Summary: "A dependency must land",
 				What: "The upstream API is missing", Why: "It belongs to another change",
 			}
 			stop := mustTemplated(implementerResult{Status: "stopped", Need: n})
@@ -296,8 +297,8 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 		!strings.Contains(h.specs[1].Brief, "kindling-test-tool: not on PATH") {
 		t.Fatalf("harness turns = %+v", h.specs)
 	}
-	got := f.document().Ledger.last()
-	if got == nil || got.Outcome != outcomeDone || !got.Resumed || got.Rounds != 1 {
+	got := f.document().Ledger.Last()
+	if got == nil || got.Outcome != issue.OutcomeDone || !got.Resumed || got.Rounds != 1 {
 		t.Fatalf("attempt = %+v, want a resumed delivery with one round", got)
 	}
 	if content := f.repo.Run(f.repo.Origin, "show", branchName(7)+":delivery.txt"); content != "unfinished" {
@@ -314,8 +315,8 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		write(t, "prior.txt")(dir)
 		write(t, "flake.lock")(dir)
 	})
-	n := Need{
-		Kind: needHandover, Summary: "Partial implementation", What: "Wrote the first part",
+	n := issue.Need{
+		Kind: issue.NeedHandover, Summary: "Partial implementation", What: "Wrote the first part",
 		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
 	}
 	h := &scriptedReviewer{
@@ -366,7 +367,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	if got := f.repo.Run(f.repo.WS.Mirror(), "for-each-ref", "--format=%(refname)", ref); got != "" {
 		t.Errorf("kept ref survived push: %s", got)
 	}
-	if got := f.document().Ledger.last(); got == nil || got.Outcome != outcomeDone || got.Role != config.RoleImplementer {
+	if got := f.document().Ledger.Last(); got == nil || got.Outcome != issue.OutcomeDone || got.Role != config.RoleImplementer {
 		t.Errorf("last attempt = %+v", got)
 	}
 }

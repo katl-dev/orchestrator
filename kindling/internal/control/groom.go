@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -15,7 +16,7 @@ func grooming(o observed) action {
 	inv := o.investigation
 	if inv.Answer == "inconclusive" && len(inv.Followups) == 0 {
 		reason := fmt.Sprintf("The report merged in #%d is inconclusive and names no follow-up, so nothing would hold the dependants back.", o.pr.Number)
-		return escalation(causeSpike, reason, reason)
+		return escalation(issue.CauseSpike, reason, reason)
 	}
 	return action{kind: actGroom, reason: fmt.Sprintf("spike report merged in #%d: filing %d follow-ups", o.pr.Number, len(inv.Followups))}
 }
@@ -30,7 +31,7 @@ func (s *Kindling) openDependants(ctx context.Context, n int) ([]github.Issue, e
 	}), nil
 }
 
-func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) error) error {
+func (s *Kindling) groom(ctx context.Context, o observed, hold func(issue.Statement) error) error {
 	inv, n := o.investigation, o.issue.Number
 	dependants, err := s.openDependants(ctx, n)
 	if err != nil {
@@ -38,12 +39,12 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	}
 
 	areas := areaLabels(o.issue)
-	earlierReport := slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+	earlierReport := slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
 		return a.Completion != nil && a.Completion.PR != 0
 	})
 	// Keep the first report's legacy keys so an interrupted filing can
 	// finish across an upgrade. Later investigations own their own slugs.
-	drafts := make([]draft, len(inv.Followups))
+	drafts := make([]issue.Draft, len(inv.Followups))
 	for i, f := range inv.Followups {
 		var blocks []int
 		for _, d := range dependants {
@@ -53,7 +54,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 		}
 		drafts[i] = followupDraft(f, areas, blocks)
 		if earlierReport {
-			drafts[i].OriginKey = "investigation-" + timeKey(inv.Started) + "-" + f.Key
+			drafts[i].OriginKey = "investigation-" + issue.TimeKey(inv.Started) + "-" + f.Key
 		}
 	}
 	// Filing finds earlier issues by origin key, checks for existing links
@@ -61,7 +62,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	stood, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
 	var r refusal
 	if errors.As(err, &r) {
-		return hold(fixedStatement(causeSpike, r.Error()))
+		return hold(fixedStatement(issue.CauseSpike, r.Error()))
 	}
 	if err != nil {
 		return err
@@ -75,7 +76,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	}
 	for i, st := range stood {
 		filed = append(filed, st.Issue.Number)
-		fmt.Fprintf(&body, "- #%d %s", st.Issue.Number, neutralise(drafts[i].Title))
+		fmt.Fprintf(&body, "- #%d %s", st.Issue.Number, issue.Neutralise(drafts[i].Title))
 		if st.Matched {
 			body.WriteString(" (an existing issue stands for it)")
 		}
@@ -101,14 +102,14 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	}
 
 	// The last ledger entry survives a retry after recording the verified filing.
-	if last := o.ledger.last(); last == nil || last.Outcome != outcomeGroomed {
-		err := s.appendAttempt(ctx, nil, n, Attempt{Role: roleKindling, Outcome: outcomeGroomed, Filed: filed, Started: time.Now(), Detail: strings.Join(details, "; ")})
+	if last := o.ledger.Last(); last == nil || last.Outcome != issue.OutcomeGroomed {
+		err := s.appendAttempt(ctx, nil, n, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeGroomed, Filed: filed, Started: time.Now(), Detail: strings.Join(details, "; ")})
 		if err != nil {
 			return err
 		}
 	}
 	// The closing marker identifies the comment to update on a repeat.
-	if err := s.publishClosing(ctx, n, body.String(), nil, &completion{PR: o.pr.Number}); err != nil {
+	if err := s.publishClosing(ctx, n, body.String(), nil, &issue.Completion{PR: o.pr.Number}); err != nil {
 		return err
 	}
 	// Closing a closed issue changes nothing. Until this write the spike
@@ -116,9 +117,9 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) e
 	return s.closeCompletedIssue(ctx, n)
 }
 
-func groomClosingHeader(inv *Attempt, pr int, repo, branch string) string {
+func groomClosingHeader(inv *issue.Attempt, pr int, repo, branch string) string {
 	var body strings.Builder
-	fmt.Fprintf(&body, "**Investigation %s.** %s\n\n", inv.Answer, neutralise(inv.Detail))
+	fmt.Fprintf(&body, "**Investigation %s.** %s\n\n", inv.Answer, issue.Neutralise(inv.Detail))
 	if inv.Answer == "inconclusive" {
 		body.WriteString("The question stayed open.\n\n")
 	}

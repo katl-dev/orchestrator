@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
@@ -58,18 +59,18 @@ func splitCommitMessage(message string) (subject, body string) {
 // length-checked, so a longer one is cut.
 func deliveryPRTitle(message string) string {
 	subject, _ := splitCommitMessage(message)
-	return oneLine(subject, 256)
+	return issue.OneLine(subject, 256)
 }
 
 // squashMessage turns the head commit's message into the title and message of
 // the squash commit that merges pull request pr, ending in the issue's trailer.
 // A head may end in a plain "Refs #N" line instead, as kindling once wrote, and
 // the trailer replaces that line too.
-func squashMessage(head string, issue, pr int) (title, message string) {
+func squashMessage(head string, number, pr int) (title, message string) {
 	subject, body := splitCommitMessage(head)
-	ref := issueTrailer(issue)
+	ref := issueTrailer(number)
 	body = strings.TrimSpace(strings.TrimSuffix(body, ref))
-	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", issue)))
+	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", number)))
 	if body == "" {
 		return fmt.Sprintf("%s (#%d)", subject, pr), ref
 	}

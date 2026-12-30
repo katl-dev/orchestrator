@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
@@ -30,19 +31,19 @@ type agentRun struct {
 	session        string // reported by the harness
 	resume         string // session requested for this run, if any
 	result         json.RawMessage
-	sessionUsage   []agent.Usage  // cumulative for the session
-	usage          []modelUsage   // priced deltas for this run
-	cost           float64        // of this run alone
-	costIncomplete bool           // no complete usage observation for this launch
-	other          []string       // models used besides the profile's
-	progress       *roundProgress // restored when resuming a suspended round
+	sessionUsage   []agent.Usage        // cumulative for the session
+	usage          []issue.ModelUsage   // priced deltas for this run
+	cost           float64              // of this run alone
+	costIncomplete bool                 // no complete usage observation for this launch
+	other          []string             // models used besides the profile's
+	progress       *issue.RoundProgress // restored when resuming a suspended round
 	compactions    int
-	turns          []executionEvidence
+	turns          []issue.ExecutionEvidence
 }
 
 // addRun accumulates the runs billed to one ledger line. Its baseline follows
 // the latest session, while its usage and cost include every run on the line.
-func (a *Attempt) addRun(run agentRun) {
+func addRun(a *issue.Attempt, run agentRun) {
 	a.Turns = append(a.Turns, run.turns...)
 	if a.Requirement != nil {
 		a.Requirement.Compactions += run.compactions
@@ -59,23 +60,14 @@ func (a *Attempt) addRun(run agentRun) {
 		}
 	}
 	for _, u := range run.usage {
-		i := slices.IndexFunc(a.Usage, func(entry modelUsage) bool { return entry.Tokens.Model == u.Tokens.Model })
+		i := slices.IndexFunc(a.Usage, func(entry issue.ModelUsage) bool { return entry.Tokens.Model == u.Tokens.Model })
 		if i < 0 {
 			a.Usage = append(a.Usage, u)
 			continue
 		}
 		// The configuration is fixed across all runs of this attempt.
-		addTokens(&a.Usage[i].Tokens, u.Tokens)
+		issue.AddTokens(&a.Usage[i].Tokens, u.Tokens)
 	}
-}
-
-// compacted is how often the attempt's earlier turns compacted, which only a
-// requirement judgment records.
-func (a *Attempt) compacted() int {
-	if a.Requirement == nil {
-		return 0
-	}
-	return a.Requirement.Compactions
 }
 
 // agentTurn carries the full brief for a fresh session when text relies on
@@ -83,7 +75,7 @@ func (a *Attempt) compacted() int {
 type agentTurn struct {
 	text, resume, freshBrief string
 	timeout                  time.Duration
-	progress                 *roundProgress
+	progress                 *issue.RoundProgress
 	once                     bool
 	compactions              *compactionLimit
 	instructions             *turnInstructions
@@ -94,11 +86,11 @@ type launchRecord interface {
 	// admit refuses with errSpendCap a launch that may not be made.
 	admit(started time.Time, limits config.Limits, risky bool) error
 	// grant stores the pending launch before its child starts.
-	grant(a Attempt, limits config.Limits, risky bool) error
+	grant(a issue.Attempt, limits config.Limits, risky bool) error
 	// holds reports whether a launch of the attempt may be stored.
 	holds(started time.Time) bool
 	// save stores a, with the result of a launch that completed or nil.
-	save(a Attempt, result json.RawMessage) error
+	save(a issue.Attempt, result json.RawMessage) error
 }
 
 // issueLaunches keeps a launch in its issue's document.
@@ -112,23 +104,23 @@ func (l issueLaunches) admit(started time.Time, limits config.Limits, risky bool
 	if err != nil {
 		return err
 	}
-	if !doc.admitsAttempt(started, limits, risky) {
+	if !admitsAttempt(doc, started, limits, risky) {
 		return errSpendCap
 	}
 	return nil
 }
 
-func (l issueLaunches) grant(a Attempt, limits config.Limits, risky bool) error {
+func (l issueLaunches) grant(a issue.Attempt, limits config.Limits, risky bool) error {
 	return l.store.grantRunning(l.n, a, limits, risky)
 }
 
 // A document that cannot be read cannot rule the launch out.
 func (l issueLaunches) holds(started time.Time) bool {
 	doc, err := l.store.load(l.n)
-	return err != nil || doc.hasRunning(started)
+	return err != nil || doc.HasRunning(started)
 }
 
-func (l issueLaunches) save(a Attempt, _ json.RawMessage) error {
+func (l issueLaunches) save(a issue.Attempt, _ json.RawMessage) error {
 	return l.store.saveRunning(l.n, a)
 }
 
@@ -145,7 +137,7 @@ func (s *Kindling) recordOf(j *job) launchRecord {
 // A killed stream may report usage, but its session is unsafe to resume. An
 // interrupted launch keeps its round progress across a suspension and
 // relaunches using the stored fresh-session brief.
-func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work string,
+func (s *Kindling) runAgent(ctx context.Context, j *job, rec *issue.Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	n := j.issue
@@ -158,7 +150,7 @@ func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandb
 			resume: saved.Resume, result: saved.Result, sessionUsage: saved.SessionUsage, progress: saved.Progress,
 		}, err
 	}
-	var restored *roundProgress
+	var restored *issue.RoundProgress
 	if saved != nil {
 		interrupted = true
 		restored = saved.Progress
@@ -193,14 +185,14 @@ func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandb
 				if run.outcome != "" {
 					result = nil
 				}
-				j.noteRun(rec.Started, &storedRun{
+				j.noteRun(rec.Started, &issue.StoredRun{
 					Outcome: run.outcome, Detail: run.detail, Session: run.session,
 					Resume: run.resume, Result: result, SessionUsage: run.sessionUsage, Progress: turn.progress,
 				})
 			}
 			return run, err
 		}
-		j.noteRun(rec.Started, &storedRun{Interrupted: true, Brief: fresh, Progress: turn.progress})
+		j.noteRun(rec.Started, &issue.StoredRun{Interrupted: true, Brief: fresh, Progress: turn.progress})
 		interrupted = true
 	}
 }
@@ -260,7 +252,7 @@ var resultSchemas = map[string]json.RawMessage{
 
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
-func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env sandbox.Env, work string,
+func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *issue.Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	role, profile := rec.Role, rec.Profile
@@ -279,7 +271,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	if err := os.MkdirAll(launches, 0o755); err != nil {
 		return agentRun{}, err
 	}
-	launch, err := os.MkdirTemp(launches, role+"-"+timeKey(time.Now())+"-")
+	launch, err := os.MkdirTemp(launches, role+"-"+issue.TimeKey(time.Now())+"-")
 	if err != nil {
 		return agentRun{}, err
 	}
@@ -297,7 +289,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	if template := cfg.Templates[role]; template != nil {
 		schema = template.Schema()
 	}
-	writable := writes(role)
+	writable := issue.Writes(role)
 
 	if len(readOnlySchema) > 0 {
 		schema, writable = readOnlySchema[0], false
@@ -436,7 +428,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	}
 	var live chan decodedTurn
 	var events *io.PipeWriter
-	compacted := rec.compacted()
+	compacted := rec.Compacted()
 	if turn.compactions != nil {
 		// Keep the normal stream report while observing compactions on the
 		// running process. A reported crossing stops the process itself.
@@ -469,9 +461,9 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	j.noteAttempt(nil)
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
-	var turns []executionEvidence
+	var turns []issue.ExecutionEvidence
 	if cmd.Process != nil {
-		turns = []executionEvidence{evidence}
+		turns = []issue.ExecutionEvidence{evidence}
 	}
 	var decoded decodedTurn
 	if live != nil {
@@ -484,7 +476,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	}
 	run, completed, message, decodeErr := decoded.run, decoded.completed, decoded.message, decoded.err
 	run.turns = turns
-	rec.addRun(run)
+	addRun(rec, run)
 	if errors.Is(cause, sched.ErrSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
@@ -505,13 +497,13 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 			return run, cause
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
-		run.outcome, run.detail = outcomeTimeout, "runtime limit "+timeout.String()
+		run.outcome, run.detail = issue.OutcomeTimeout, "runtime limit "+timeout.String()
 	case turn.compactions != nil && (errors.Is(cause, turn.compactions.exceeded) || compacted+run.compactions > turn.compactions.max):
-		run.outcome, run.detail = outcomeFailed, turn.compactions.exceeded.Error()
+		run.outcome, run.detail = issue.OutcomeFailed, turn.compactions.exceeded.Error()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:
-		run.outcome = outcomeFailed
+		run.outcome = issue.OutcomeFailed
 		run.detail = message
 		if run.detail == "" {
 			run.detail = fmt.Sprintf("no result (exit: %v): %s", runErr, lastLines(stderr.String(), 5))
@@ -571,12 +563,12 @@ func decodeAgentRun(h agent.Harness, stream io.Reader, profileModel, resume stri
 // policy violation, recorded and priced at its own rate when configured.
 func price(usage, baseline map[string]agent.Usage, profileModel string,
 	priceFor func(string) (agent.Price, bool), log *slog.Logger,
-) ([]modelUsage, float64, []string) {
-	var entries []modelUsage
+) ([]issue.ModelUsage, float64, []string) {
+	var entries []issue.ModelUsage
 	var cost float64
 	var other []string
 	for _, model := range slices.Sorted(maps.Keys(usage)) {
-		entry := modelUsage{Tokens: usage[model].Sub(baseline[model])}
+		entry := issue.ModelUsage{Tokens: usage[model].Sub(baseline[model])}
 		if model != profileModel {
 			other = append(other, model)
 		}
@@ -635,7 +627,7 @@ func (s *Kindling) runCommand(caller context.Context, j *job, name string, argv 
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return false, "", err
 	}
-	id := name + "-" + timeKey(time.Now())
+	id := name + "-" + issue.TimeKey(time.Now())
 	if _, err := s.recordExecution(ctx, env, work, cache, filepath.Join(reports, id+".environment.json"), "", ""); err != nil {
 		return false, "", err
 	}

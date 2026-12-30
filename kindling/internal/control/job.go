@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 const updatingGitHub = "updating GitHub"
@@ -37,10 +39,10 @@ type job struct {
 	Profile  string
 	step     string
 	attempts []time.Time
-	snapshot suspendedJob
-	runs     map[time.Time]*storedRun
+	snapshot issue.SuspendedJob
+	runs     map[time.Time]*issue.StoredRun
 	saved    map[string]any
-	resume   *suspendedJob
+	resume   *issue.SuspendedJob
 	adopted  map[time.Time]bool
 	launched []time.Time // attempts with a recorded launch
 }
@@ -90,7 +92,7 @@ func (j *job) activity() jobActivity {
 
 // noteAttempt records the current role for status and remembers the job's
 // checkpoint identities. A nil attempt marks the return to mechanical work.
-func (j *job) noteAttempt(a *Attempt) {
+func (j *job) noteAttempt(a *issue.Attempt) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if a == nil {
@@ -113,7 +115,7 @@ func (j *job) checkpoints() []time.Time {
 
 // stampPurpose records the job's replacement even if preparation fails before
 // a model turn. An explicit purpose belongs to the attempt itself.
-func (j *job) stampPurpose(rec *Attempt) {
+func (j *job) stampPurpose(rec *issue.Attempt) {
 	if rec.Purpose != "" {
 		return
 	}
@@ -122,9 +124,9 @@ func (j *job) stampPurpose(rec *Attempt) {
 	j.mu.Unlock()
 	switch {
 	case recovery:
-		rec.Purpose = purposeCeilingRecovery
+		rec.Purpose = issue.PurposeCeilingRecovery
 	case j.remainder:
-		rec.Purpose = purposeCeilingRemainder
+		rec.Purpose = issue.PurposeCeilingRemainder
 	default:
 		rec.Purpose = attemptPurpose(*rec)
 	}
@@ -146,29 +148,29 @@ func (j *job) save(key string, state any) {
 	j.saved[key] = state
 }
 
-func (j *job) noteRun(started time.Time, run *storedRun) {
+func (j *job) noteRun(started time.Time, run *issue.StoredRun) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.runs == nil {
-		j.runs = make(map[time.Time]*storedRun)
+		j.runs = make(map[time.Time]*issue.StoredRun)
 	}
 	j.runs[started.UTC()] = run
 }
 
 // continues reports whether this job, before it has begun, is the one sj was
 // suspended from.
-func (j *job) continues(sj *suspendedJob) bool {
+func (j *job) continues(sj *issue.SuspendedJob) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != "" && !sj.predatesState()
+	return sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != "" && !predatesState(*sj)
 }
 
 // adopt makes the job the owner of what a suspended predecessor left.
-func (j *job) adopt(sj *suspendedJob) {
+func (j *job) adopt(sj *issue.SuspendedJob) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.resume, j.snapshot = sj, *sj
-	j.runs = make(map[time.Time]*storedRun, len(sj.Attempts))
+	j.runs = make(map[time.Time]*issue.StoredRun, len(sj.Attempts))
 	j.adopted = make(map[time.Time]bool, len(sj.Attempts))
 	for _, entry := range sj.Attempts {
 		key := entry.Attempt.Started
@@ -180,18 +182,18 @@ func (j *job) adopt(sj *suspendedJob) {
 
 // resumedWork returns what a suspended predecessor left, if this job continues
 // one.
-func (j *job) resumedWork() (suspendedJob, bool) {
+func (j *job) resumedWork() (issue.SuspendedJob, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.resume == nil {
-		return suspendedJob{}, false
+		return issue.SuspendedJob{}, false
 	}
 	return *j.resume, true
 }
 
 // adoptRun selects the first unadopted checkpoint for the role. Its stored
 // profile wins over the profile the current job chose.
-func (j *job) adoptRun(rec *Attempt) (*storedRun, bool) {
+func (j *job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.resume == nil {
@@ -214,7 +216,7 @@ func (j *job) adoptRun(rec *Attempt) (*storedRun, bool) {
 
 // handover returns what the job leaves for its successor. Call it only after
 // the job function has returned, because save shares its state.
-func (j *job) handover() (sj suspendedJob, attempts []time.Time, runs map[time.Time]*storedRun, err error) {
+func (j *job) handover() (sj issue.SuspendedJob, attempts []time.Time, runs map[time.Time]*issue.StoredRun, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	sj = j.snapshot

@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -19,13 +20,13 @@ import (
 // A resumed fix spends rounds and can pass its first check without starting
 // a new session. Non-implementer turns contribute only their spend.
 func TestMeasureMergedWork(t *testing.T) {
-	got := measure(map[int]Ledger{7: {Attempts: []Attempt{
-		doneRow(config.RoleImplementer, withCost(3), func(a *Attempt) { a.Rounds = 2 }),
-		doneRow(config.RoleImplementer, withCost(1), func(a *Attempt) {
+	got := measure(map[int]issue.Ledger{7: {Attempts: []issue.Attempt{
+		doneRow(config.RoleImplementer, withCost(3), func(a *issue.Attempt) { a.Rounds = 2 }),
+		doneRow(config.RoleImplementer, withCost(1), func(a *issue.Attempt) {
 			a.Rounds = 1
 			a.Resumed = true
 		}),
-		reviewRow(config.RoleReviewer, outcomeApprove, "", withCost(2)),
+		reviewRow(config.RoleReviewer, issue.OutcomeApprove, "", withCost(2)),
 	}}})
 	want := Measures{Merged: 1, Cost: 6, ReachedCheck: 2, PassedFirst: 1, Rounds: 3, FreshStarts: 1}
 	if got != want {
@@ -169,46 +170,46 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
-	row := func(n int, role string, dollars float64) Attempt {
-		return Attempt{Role: role, Started: day(n), Outcome: outcomeDone, Cost: dollars}
+	row := func(n int, role string, dollars float64) issue.Attempt {
+		return issue.Attempt{Role: role, Started: day(n), Outcome: issue.OutcomeDone, Cost: dollars}
 	}
 	old := row(1, config.RoleImplementer, 10)
 	old.Rounds = 3
 	author := row(3, config.RoleImplementer, 3)
 	author.Rounds, author.FixRounds = 4, new(2)
 	failed := row(4, config.RoleReviewer, 2)
-	failed.Outcome = outcomeFailed
+	failed.Outcome = issue.OutcomeFailed
 	// A persisted failure of preparation precedes the model launch. Counting
 	// it would add an attempt and make the known cost and rounds unknown.
 	prepare := row(3, config.RoleImplementer, 0)
 	prepare.Started = day(3).Add(-time.Hour)
-	prepare.Outcome, prepare.Detail = outcomeFailed, "prepare failed: dependency unavailable"
+	prepare.Outcome, prepare.Detail = issue.OutcomeFailed, "prepare failed: dependency unavailable"
 	prepare.Resumed = true
 	unknown := row(6, config.RoleImplementer, 0)
 	unknown.Rounds = 2
-	unknown.Outcome, unknown.Detail = outcomeFailed, "prepare failed: model error"
+	unknown.Outcome, unknown.Detail = issue.OutcomeFailed, "prepare failed: model error"
 	later := row(8, config.RoleImplementer, 99)
 	zero := row(3, config.RoleImplementer, 0)
 	zero.FixRounds = new(0)
-	zero.Usage = []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
-	if err := store.edit(7, func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{old, prepare, author, failed, unknown, later, row(3, roleKindling, 0)}
+	zero.Usage = []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
+	if err := store.edit(7, func(d *issue.Document) {
+		d.Ledger.Attempts = []issue.Attempt{old, prepare, author, failed, unknown, later, row(3, issue.RoleKindling, 0)}
 	}); err != nil {
 		t.Fatal(err)
 	}
 	checked := []spread.CheckedDecision{{Decision: "Choose a route", Sites: []spread.CheckedSite{
 		{DecisionSite: roles.DecisionSite{Path: "route.go", Line: 5}, Digest: "checked"},
 	}}}
-	if err := store.edit(7, func(d *issueDocument) {
-		d.SpreadMerges = map[int]spreadMerge{
+	if err := store.edit(7, func(d *issue.Document) {
+		d.SpreadMerges = map[int]issue.SpreadMerge{
 			11: {Revision: "second", Decisions: checked},
 			13: {Revision: "stale", Decisions: checked},
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.edit(8, func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{zero}
+	if err := store.edit(8, func(d *issue.Document) {
+		d.Ledger.Attempts = []issue.Attempt{zero}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -223,9 +224,9 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	if _, err := store.open("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	pr := func(number, issue, date int, sha string) github.PR {
+	pr := func(number, closes, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
-		p.Head.Ref, p.Base.Ref = branchName(issue), "main"
+		p.Head.Ref, p.Base.Ref = branchName(closes), "main"
 		p.Head.Repo = new(struct {
 			FullName string `json:"full_name"`
 		}{FullName: "o/r"})
@@ -283,11 +284,11 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.close() })
 	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
-	row := func(n int, role string, dollars float64) Attempt {
-		return Attempt{Role: role, Started: day(n), Outcome: outcomeDone, Cost: dollars}
+	row := func(n int, role string, dollars float64) issue.Attempt {
+		return issue.Attempt{Role: role, Started: day(n), Outcome: issue.OutcomeDone, Cost: dollars}
 	}
-	if err := store.edit(7, func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{
+	if err := store.edit(7, func(d *issue.Document) {
+		d.Ledger.Attempts = []issue.Attempt{
 			row(1, config.RoleImplementer, 1),
 			row(2, config.RoleImplementer, 2),
 			row(3, config.RoleReviewer, 4),
@@ -296,9 +297,9 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pr := func(number, issue, date int, sha string) github.PR {
+	pr := func(number, closes, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
-		p.Head.Ref, p.Base.Ref = branchName(issue), "main"
+		p.Head.Ref, p.Base.Ref = branchName(closes), "main"
 		defaultPRHeadRepo(&p)
 		return p
 	}
@@ -347,17 +348,17 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 // entire cost of the change. The applied fallback price remains an estimate.
 func TestSpreadCostCoverage(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	attempt := Attempt{Role: config.RoleImplementer, Started: start, Outcome: outcomeDone, Rounds: 1}
-	attempt.addRun(agentRun{
+	attempt := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
+	addRun(&attempt, agentRun{
 		cost:  4,
-		usage: []modelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
+		usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
 	})
-	c := mergeCost(Ledger{Attempts: []Attempt{attempt}}, func(time.Time) bool { return true })
+	c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{attempt}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.InexactAttempts != 1 || c.FixRounds == nil || *c.FixRounds != 0 {
 		t.Fatalf("fallback-priced observation = %+v", c)
 	}
-	attempt.addRun(agentRun{cost: 2, usage: []modelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, costIncomplete: true})
-	c = mergeCost(Ledger{Attempts: []Attempt{attempt}}, func(time.Time) bool { return true })
+	addRun(&attempt, agentRun{cost: 2, usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, costIncomplete: true})
+	c = mergeCost(issue.Ledger{Attempts: []issue.Attempt{attempt}}, func(time.Time) bool { return true })
 	if c.Dollars != nil || c.RecordedDollars != 6 || c.InexactAttempts != 1 {
 		t.Fatalf("partial observation = %+v", c)
 	}
@@ -385,9 +386,9 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			check := func(a Attempt) {
+			check := func(a issue.Attempt) {
 				t.Helper()
-				c := mergeCost(Ledger{Attempts: []Attempt{a}}, func(time.Time) bool { return true })
+				c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{a}}, func(time.Time) bool { return true })
 				if c.RecordedDollars != 4 || c.InexactAttempts != 1 {
 					t.Fatalf("legacy spend = %+v", c)
 				}
@@ -399,7 +400,7 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 					t.Fatalf("legacy interrupted cost = %g, want unknown", *c.Dollars)
 				}
 			}
-			var a Attempt
+			var a issue.Attempt
 			if err := json.Unmarshal([]byte(tc.raw), &a); err != nil {
 				t.Fatal(err)
 			}
@@ -408,7 +409,7 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var rewritten Attempt
+			var rewritten issue.Attempt
 			if err := json.Unmarshal(data, &rewritten); err != nil {
 				t.Fatal(err)
 			}
@@ -420,17 +421,17 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 // Reject omitting explicit completeness evidence for a new, complete attempt.
 func TestSpreadCompleteCostCoverageAfterRewrite(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	a := Attempt{Role: config.RoleImplementer, Started: start, Outcome: outcomeDone, Rounds: 1}
-	a.addRun(agentRun{cost: 4, usage: []modelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
+	a := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
+	addRun(&a, agentRun{cost: 4, usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
 	data, err := json.Marshal(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rewritten Attempt
+	var rewritten issue.Attempt
 	if err := json.Unmarshal(data, &rewritten); err != nil {
 		t.Fatal(err)
 	}
-	c := mergeCost(Ledger{Attempts: []Attempt{rewritten}}, func(time.Time) bool { return true })
+	c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{rewritten}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.RecordedDollars != 4 || c.InexactAttempts != 0 {
 		t.Fatalf("complete observation = %+v", c)
 	}

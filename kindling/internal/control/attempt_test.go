@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -84,7 +85,7 @@ func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 }
 
 // Read directly from disk, including before a second process opens the store.
-func (f *fixture) readAttemptDocument(n int) issueDocument {
+func (f *fixture) readAttemptDocument(n int) issue.Document {
 	f.t.Helper()
 	return readDocumentAt(f.t, f.s.store.path, n)
 }
@@ -108,7 +109,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 		r := rounds{
 			max:       2,
 			canResume: func(string) bool { return true },
-			attempt: func(a *Attempt, turn agentTurn) (agentRun, error) {
+			attempt: func(a *issue.Attempt, turn agentTurn) (agentRun, error) {
 				run, err := s.runAgent(ctx, j, a, env, work, turn, baseline, nil)
 				baseline = run.sessionUsage
 				return run, err
@@ -149,17 +150,17 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 	f.add(github.Issue{Number: 8, State: "closed"})
 	f.add(github.Issue{Number: 9})
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	running := Attempt{
+	running := issue.Attempt{
 		Role: config.RoleDesigner, Profile: interruptedProfile, Started: start,
 		Session: "lost", SessionUsage: []agent.Usage{{Model: "c", Input: 4}},
-		Turns: []executionEvidence{{Commit: "c1"}},
-		Usage: []modelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}}, Cost: 4,
+		Turns: []issue.ExecutionEvidence{{Commit: "c1"}},
+		Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}}, Cost: 4,
 	}
-	f.seed(func(d *issueDocument) {
-		d.Ledger.Attempts = []Attempt{endedRow(config.RoleDesigner, outcomeTimeout, withStarted(start.Add(-time.Minute)), withCost(1))}
-		d.Running = []Attempt{running}
+	f.seed(func(d *issue.Document) {
+		d.Ledger.Attempts = []issue.Attempt{endedRow(config.RoleDesigner, issue.OutcomeTimeout, withStarted(start.Add(-time.Minute)), withCost(1))}
+		d.Running = []issue.Attempt{running}
 	})
-	if err := f.s.store.edit(8, func(d *issueDocument) { d.Running = []Attempt{running} }); err != nil {
+	if err := f.s.store.edit(8, func(d *issue.Document) { d.Running = []issue.Attempt{running} }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -194,17 +195,17 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		}
 		a := d.Ledger.Attempts[count-1]
 		if !a.Started.Equal(start) || a.Role != running.Role || a.Profile != running.Profile ||
-			a.Outcome != outcomeAbandoned || a.Detail == "" || a.Cost != 4 || len(a.Usage) != 1 || !a.CostIncomplete ||
+			a.Outcome != issue.OutcomeAbandoned || a.Detail == "" || a.Cost != 4 || len(a.Usage) != 1 || !a.CostIncomplete ||
 			a.Session != "" || len(a.SessionUsage) != 0 {
 			t.Errorf("#%d lost identity or checkpointed spend, or retained an unusable session: %+v", n, a)
 		}
-		bodies := f.commentsOn(n, markerPrefix(kindLedger))
+		bodies := f.commentsOn(n, issue.MarkerPrefix(issue.KindLedger))
 		if len(bodies) != 1 || !strings.Contains(bodies[0], "| abandoned |  | 1 | 4 / 0 / 0 / 0 | $4.00 (incomplete) |") {
 			t.Errorf("#%d ledger comments = %q", n, bodies)
 		}
 	}
 
-	if act := f.next(); act.kind != actEscalate || act.statement.Cause != causeHarness {
+	if act := f.next(); act.kind != actEscalate || act.statement.Cause != issue.CauseHarness {
 		t.Fatalf("after abandonment, next action = %+v, want a harness-failure hold", act)
 	}
 	f.must()
@@ -228,7 +229,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := f.readAttemptDocument(9)
-	if len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Outcome != outcomeDone ||
+	if len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Outcome != issue.OutcomeDone ||
 		!d.Ledger.Attempts[0].Started.Equal(live.Running[0].Started) {
 		t.Fatalf("live job did not complete its checkpoint exactly once: %+v", d)
 	}
@@ -269,7 +270,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 			t.Fatalf("stop %d before restart: %+v", i+1, d)
 		}
 		a := d.Ledger.Attempts[i]
-		if a.Outcome != outcomeStopped || !a.Started.Equal(live.Running[0].Started) ||
+		if a.Outcome != issue.OutcomeStopped || !a.Started.Equal(live.Running[0].Started) ||
 			a.Cost != float64(want) || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != want {
 			t.Fatalf("stop %d = %+v, want stopped with %d tokens and dollars", i+1, a, want)
 		}
@@ -296,7 +297,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 	if got := h.specs[2].Resume; got != "s1" {
 		t.Errorf("second round resumed %q, want s1", got)
 	}
-	bodies := f.commentsOn(7, markerPrefix(kindLedger))
+	bodies := f.commentsOn(7, issue.MarkerPrefix(issue.KindLedger))
 	if len(bodies) != 1 || strings.Count(bodies[0], "| stopped |") != 2 ||
 		!strings.Contains(bodies[0], "| 7 / 0 / 0 / 0 | $7.00 |") ||
 		!strings.Contains(bodies[0], "Total recorded spend: $10.00") {
@@ -308,14 +309,14 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 func TestOperatorStopPreservesHarnessFailureStreak(t *testing.T) {
 	o := observed{
 		issue: openIssue(),
-		ledger: Ledger{Attempts: []Attempt{
+		ledger: issue.Ledger{Attempts: []issue.Attempt{
 			failedRow(config.RoleImplementer, ""),
 			operatorStoppedRow(config.RoleImplementer),
-			endedRow(config.RoleImplementer, outcomeTimeout),
+			endedRow(config.RoleImplementer, issue.OutcomeTimeout),
 		}},
 	}
 	act := derive(o, withTriage)
-	if act.kind != actEscalate || act.statement.Cause != causeHarness {
+	if act.kind != actEscalate || act.statement.Cause != issue.CauseHarness {
 		t.Fatalf("failure, stop, failure gave %+v, want a harness-failure hold", act)
 	}
 }

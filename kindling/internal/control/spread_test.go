@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -82,16 +83,16 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 				t.Fatalf("repeated edits = %+v", o.spreadHead)
 			}
 			c := o.spreadHead.Candidates[0]
-			var instances []Instance
+			var instances []issue.Instance
 			if name != "test only" {
 				report := scoutResult{Searched: []string{"resolver"}}
 				if name == "mixed" {
 					candidate := duplicateCandidate()
 					candidate.Sites[0].At.Path = "existing.go"
-					report.Candidates = []Candidate{candidate}
+					report.Candidates = []issue.Candidate{candidate}
 					instance := duplicateInstance()
 					instance.Existing[0].Path = "existing.go"
-					instances = []Instance{instance}
+					instances = []issue.Instance{instance}
 				}
 				h.results = append(h.results, mustJSON(report))
 				act := derive(o, f.s.config().Limits)
@@ -113,7 +114,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 				t.Fatal(err)
 			}
 			last := f.lastAttempt(config.RoleArchitecture)
-			if !last.archJudgment() || len(last.SpreadAnswers) != 1 || len(last.Instances) != len(instances) {
+			if !last.ArchJudgment() || len(last.SpreadAnswers) != 1 || len(last.Instances) != len(instances) {
 				t.Fatalf("judgment = %+v", last)
 			}
 			if !strings.Contains(h.specs[len(h.specs)-1].Brief, c.ID) || len(h.specs) != len(h.results) {
@@ -171,7 +172,7 @@ func TestSpreadRefusedJudgment(t *testing.T) {
 // A failed mixed judgment spends the spread candidate's turn, but must leave
 // the scout report available for the duplicate review's existing retries.
 func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
-	for _, name := range []string{"refused then judged", "refusal limit", outcomeTimeout, outcomeAbandoned, "timeout then refused"} {
+	for _, name := range []string{"refused then judged", "refusal limit", issue.OutcomeTimeout, issue.OutcomeAbandoned, "timeout then refused"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			h := &scriptedReviewer{}
@@ -179,7 +180,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			o := spreadObserve(t, f)
 			candidate := duplicateCandidate()
 			candidate.Sites[0].At.Path = "existing.go"
-			h.results = []string{mustJSON(scoutResult{Searched: []string{"resolver"}, Candidates: []Candidate{candidate}})}
+			h.results = []string{mustJSON(scoutResult{Searched: []string{"resolver"}, Candidates: []issue.Candidate{candidate}})}
 			act := derive(o, f.s.config().Limits)
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v", act)
@@ -193,15 +194,15 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			}
 			instance := duplicateInstance()
 			instance.Existing[0].Path = "existing.go"
-			judgment := mustJSON(archResult{Status: "judged", Instances: []Instance{instance}})
-			if name == outcomeTimeout || name == outcomeAbandoned || name == "timeout then refused" {
+			judgment := mustJSON(archResult{Status: "judged", Instances: []issue.Instance{instance}})
+			if name == issue.OutcomeTimeout || name == issue.OutcomeAbandoned || name == "timeout then refused" {
 				// Recover the failed combined attempt from the ledger, as
 				// observation does after a timeout or interrupted launch.
-				outcome := outcomeTimeout
-				if name == outcomeAbandoned {
-					outcome = outcomeAbandoned
+				outcome := issue.OutcomeTimeout
+				if name == issue.OutcomeAbandoned {
+					outcome = issue.OutcomeAbandoned
 				}
-				f.record(append(f.ledger(), Attempt{
+				f.record(append(f.ledger(), issue.Attempt{
 					Role: config.RoleArchitecture, Head: head, PR: 70, PlanStarted: o.planScope(),
 					Outcome: outcome, Candidates: 1, SpreadCandidates: o.spreadHead.Candidates,
 				})...)
@@ -231,7 +232,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			refuseRetry := name == "refusal limit" || name == "timeout then refused"
 			if refuseRetry {
 				instance.Added.Line = 99
-				bad := mustJSON(archResult{Status: "judged", Instances: []Instance{instance}})
+				bad := mustJSON(archResult{Status: "judged", Instances: []issue.Instance{instance}})
 				h.results = append(h.results, bad, bad)
 			} else {
 				h.results = append(h.results, judgment)
@@ -247,7 +248,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 				if !last.Refused {
 					t.Fatalf("invalid duplicate retry accepted: %+v", last)
 				}
-			} else if !last.archJudgment() || len(last.Instances) != 1 {
+			} else if !last.ArchJudgment() || len(last.Instances) != 1 {
 				t.Fatalf("duplicate retry did not record its judgment: %+v", last)
 			}
 			want := actReview
@@ -275,12 +276,12 @@ func TestMixedArchReviewAgreement(t *testing.T) {
 		{"duplicate-only", nil, 1, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			a := Attempt{
-				Role: config.RoleArchitecture, Outcome: outcomeTimeout,
+			a := issue.Attempt{
+				Role: config.RoleArchitecture, Outcome: issue.OutcomeTimeout,
 				Candidates: tt.candidates, SpreadCandidates: tt.spreadCandidates,
 			}
-			l := Ledger{Attempts: []Attempt{a}}
-			n, onlyArchRefusals := l.trailingHarnessFailures()
+			l := issue.Ledger{Attempts: []issue.Attempt{a}}
+			n, onlyArchRefusals := l.TrailingHarnessFailures()
 			if n != 1 || onlyArchRefusals != tt.onlyArchRefusals {
 				t.Errorf("trailingHarnessFailures() = (%d, %t), want (1, %t)", n, onlyArchRefusals, tt.onlyArchRefusals)
 			}
@@ -314,7 +315,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				Change:     "One implementation serves the sites at b.go:3 and existing.go:3.",
 				Acceptance: "One implementation serves the sites at b.go:3 and existing.go:3.", Planning: "plan",
 			}
-			var instances []Instance
+			var instances []issue.Instance
 			if name == "covered" {
 				_, matches, err := f.s.spreadBrief(ctx, o)
 				if err != nil || !matches[0].Matches[91] {
@@ -333,17 +334,17 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			if name == "duplicate" {
 				in := duplicateInstance()
 				in.Existing[0].Path = "existing.go"
-				instances = []Instance{in}
+				instances = []issue.Instance{in}
 				// A scout supplies the existing site for the joint judgment.
 				candidate := duplicateCandidate()
 				candidate.Sites[0].At.Path = "existing.go"
-				o.scoutReport = &scoutReport{Candidates: []Candidate{candidate}}
+				o.scoutReport = &issue.ScoutReport{Candidates: []issue.Candidate{candidate}}
 			}
 			h.results = []string{mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{a}})}
 			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
-			if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() {
+			if last := f.lastAttempt(config.RoleArchitecture); !last.ArchJudgment() {
 				t.Fatalf("invalid judgment: %+v", last)
 			}
 			if len(f.created()) != 0 {

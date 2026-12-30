@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -58,7 +59,7 @@ type windowSummary struct {
 	Units        []spread.Signal `json:",omitempty"` // all qualifying unit levels
 	Deferred     int
 	Gap          bool
-	Attempt      *Attempt
+	Attempt      *issue.Attempt
 	Answers      []roles.SpreadAnswer
 	Unfiled      map[string]string
 	Coverage     *spread.CohortCost        `json:",omitempty"`
@@ -75,10 +76,10 @@ type windowReview struct {
 	Evidence        []spread.Evidence // admitted citation and match IDs
 	Undispatched    int
 	UndispatchedErr string
-	Attempt         *Attempt
+	Attempt         *issue.Attempt
 	Raw             json.RawMessage
 	Answers         []roles.SpreadAnswer
-	Drafts          []draft
+	Drafts          []issue.Draft
 	Validated       bool
 }
 
@@ -174,7 +175,7 @@ type windowController struct {
 		trusts(login string) bool
 	}
 	filing interface {
-		fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, hooks ...filingHooks) ([]standing, error)
+		fileDrafts(ctx context.Context, source, home int, note string, drafts []issue.Draft, hooks ...filingHooks) ([]standing, error)
 	}
 	// borrow publishes the review to status and lends it the loop's services
 	// until done is called.
@@ -206,13 +207,13 @@ type windowLaunches struct{ store *issueStore }
 
 func (windowLaunches) admit(time.Time, config.Limits, bool) error { return nil }
 
-func (w windowLaunches) grant(a Attempt, _ config.Limits, _ bool) error { return w.save(a, nil) }
+func (w windowLaunches) grant(a issue.Attempt, _ config.Limits, _ bool) error { return w.save(a, nil) }
 
 func (windowLaunches) holds(time.Time) bool { return false }
 
 // save commits a completed result together with its usage, so that a restart
 // can validate it against the reserved evidence IDs without relaunching.
-func (w windowLaunches) save(a Attempt, result json.RawMessage) error {
+func (w windowLaunches) save(a issue.Attempt, result json.RawMessage) error {
 	if result == nil {
 		a.Outcome, a.Detail = "", ""
 	}
@@ -501,7 +502,7 @@ const windowSchema = `{"type":"object","additionalProperties":false,"required":[
 type windowResult struct {
 	Status        string               `json:"status"`
 	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
-	Need          Need                 `json:"need"`
+	Need          issue.Need           `json:"need"`
 }
 
 func (r *windowController) brief(ctx context.Context, doc spreadDocument) (string, []spread.Evidence, error) {
@@ -558,7 +559,7 @@ func windowDisplayKey(key spread.Key) spread.Key {
 	return key
 }
 
-func windowDraft(p *windowReview, a roles.SpreadAnswer) (draft, error) {
+func windowDraft(p *windowReview, a roles.SpreadAnswer) (issue.Draft, error) {
 	var evidence strings.Builder
 	fmt.Fprintf(&evidence, "Default-branch spread evidence at %s:", p.End)
 	for _, citation := range a.Candidates {
@@ -584,7 +585,7 @@ func windowDraft(p *windowReview, a roles.SpreadAnswer) (draft, error) {
 
 // validateWindow does no filing. The result and rendered drafts are committed
 // together before any write, including when recovering a completed raw result.
-func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []draft, []string) {
+func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []issue.Draft, []string) {
 	var result windowResult
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return result, nil, []string{err.Error()}
@@ -599,7 +600,7 @@ func validateWindow(p *windowReview, raw json.RawMessage) (windowResult, []draft
 	if result.Status != "done" || result.Need.Kind != "" {
 		return result, nil, []string{"done requires empty need"}
 	}
-	var drafts []draft
+	var drafts []issue.Draft
 	problems := spread.ValidateAnswers(p.Evidence, result.SpreadAnswers, func(a roles.SpreadAnswer) error {
 		d, err := windowDraft(p, a)
 		if err == nil {
@@ -624,9 +625,9 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 		result, drafts, problems := validateWindow(p, p.Raw)
 		if len(problems) != 0 || result.Status != "done" {
 			rec := *p.Attempt
-			rec.Outcome, rec.Detail = outcomeFailed, "interrupted or unjudged window review"
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "interrupted or unjudged window review"
 			if len(problems) == 0 && result.Status == "stopped" {
-				rec.stop(result.Need)
+				rec.Stop(result.Need)
 			} else if len(p.Raw) > 0 {
 				rec.Refused = true
 				rec.Detail = strings.Join(problems, "; ")
@@ -634,7 +635,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 			return r.fail(rec)
 		}
 		rec := *p.Attempt
-		rec.Outcome = outcomeStructured
+		rec.Outcome = issue.OutcomeStructured
 		if err := r.checkpoint(rec, result.SpreadAnswers, drafts); err != nil {
 			return err
 		}
@@ -673,13 +674,13 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 // Count failed preparation passes durably. A crash before or after this edit
 // only shifts which pass reaches the limit, including a crash before failWindow.
 func (r *windowController) undispatched(err error) error {
-	var failed *Attempt
+	var failed *issue.Attempt
 	if storeErr := r.store.editSpread(func(d *spreadDocument) {
 		p := d.Pending
 		p.Undispatched++
 		p.UndispatchedErr = err.Error()
 		if p.Undispatched >= windowDispatchLimit {
-			failed = &Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now(), Outcome: outcomeFailed, Detail: "window review not dispatched: " + p.UndispatchedErr}
+			failed = &issue.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now(), Outcome: issue.OutcomeFailed, Detail: "window review not dispatched: " + p.UndispatchedErr}
 			// The role may have been disabled by a configuration reload.
 			if profiles := r.cfg().Roles[config.RoleArchitecture].Profiles; len(profiles) > 0 {
 				failed.Profile = profiles[0]
@@ -711,9 +712,9 @@ func (r *windowController) judge(ctx context.Context, c jobContext, slot jobSlot
 	if err != nil {
 		return windowUndispatched{err}
 	}
-	rec := Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.envID()}
+	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.envID()}
 	var result windowResult
-	var drafts []draft
+	var drafts []issue.Draft
 	read := func(run jobReply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.outcome, run.detail
 		if run.outcome != "" {
@@ -732,11 +733,11 @@ func (r *windowController) judge(ctx context.Context, c jobContext, slot jobSlot
 	}
 	if rec.Outcome != "" || result.Status != "done" {
 		if rec.Outcome == "" {
-			rec.stop(result.Need)
+			rec.Stop(result.Need)
 		}
 		return r.fail(rec)
 	}
-	rec.Outcome = outcomeStructured
+	rec.Outcome = issue.OutcomeStructured
 	return r.checkpoint(rec, result.SpreadAnswers, drafts)
 }
 
@@ -754,7 +755,7 @@ func (r *windowController) checkout(ctx context.Context, c jobContext, rev strin
 	return work, err
 }
 
-func (r *windowController) checkpoint(rec Attempt, answers []roles.SpreadAnswer, drafts []draft) error {
+func (r *windowController) checkpoint(rec issue.Attempt, answers []roles.SpreadAnswer, drafts []issue.Draft) error {
 	return r.store.editSpread(func(d *spreadDocument) {
 		p := d.Pending
 		p.Attempt, p.Answers, p.Drafts, p.Validated, p.Raw = &rec, answers, drafts, true, nil
@@ -763,10 +764,10 @@ func (r *windowController) checkpoint(rec Attempt, answers []roles.SpreadAnswer,
 
 func windowReason(s string) string {
 	// Neutralisation can add runes, so cap the rendered line as well.
-	return oneLine(neutralise(oneLine(s, field.LineCap)), field.LineCap)
+	return issue.OneLine(issue.Neutralise(issue.OneLine(s, field.LineCap)), field.LineCap)
 }
 
-func (r *windowController) fail(rec Attempt) error {
+func (r *windowController) fail(rec issue.Attempt) error {
 	return r.store.editSpread(func(d *spreadDocument) {
 		summary := d.Summaries[d.Pending.End]
 		summary.Attempt = &rec
@@ -821,8 +822,8 @@ func (r *windowController) file(ctx context.Context, showStep func(string) func(
 		summary := d.Summaries[p.End]
 		summary.Attempt, summary.Answers, summary.Unfiled = p.Attempt, p.Answers, unfiled
 		d.Summaries[p.End] = summary
-		for key, issue := range bindings {
-			d.bind(key, issue)
+		for key, number := range bindings {
+			d.bind(key, number)
 		}
 		for _, a := range p.Answers {
 			key := spreadReviewKey(a, p.End)

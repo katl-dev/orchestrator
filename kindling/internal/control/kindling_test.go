@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -109,7 +110,7 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 
 func TestSelects(t *testing.T) {
 	s := &Kindling{cfg: holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}), authors: []string{"me"}}
-	issue := func(author string, labels ...string) github.Issue {
+	ghIssue := func(author string, labels ...string) github.Issue {
 		i := github.Issue{User: github.User{Login: author}}
 		for _, l := range labels {
 			i.Labels = append(i.Labels, github.Label{Name: l})
@@ -121,9 +122,9 @@ func TestSelects(t *testing.T) {
 		issue github.Issue
 		want  bool
 	}{
-		{"allowed author", issue("me", "kind/task"), true},
-		{"other author", issue("someone", "kind/task"), false},
-		{"excluded label", issue("me", "kind/task", "kindling/skip"), false},
+		{"allowed author", ghIssue("me", "kind/task"), true},
+		{"other author", ghIssue("someone", "kind/task"), false},
+		{"excluded label", ghIssue("me", "kind/task", "kindling/skip"), false},
 	}
 	for _, tt := range tests {
 		if got := s.selects(tt.issue); got != tt.want {
@@ -296,7 +297,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 
 	s.setStatus(observed{issue: fresh}, wait)
 	s.setStatus(observed{issue: withPR, pr: &github.PR{Number: 31}}, wait)
-	s.setStatus(observed{issue: withAttempt, ledger: Ledger{Attempts: []Attempt{attemptRow("implementer")}}}, wait)
+	s.setStatus(observed{issue: withAttempt, ledger: issue.Ledger{Attempts: []issue.Attempt{attemptRow("implementer")}}}, wait)
 
 	got := map[int]IssueState{}
 	for _, is := range s.snapshot().Issues {
@@ -388,7 +389,7 @@ func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
 	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}}
 	o := observed{
 		issue: openIssue(), pr: &github.PR{Number: 70, Merged: true},
-		ledger: Ledger{Attempts: []Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *Attempt) { a.Rounds = 1 })}},
+		ledger: issue.Ledger{Attempts: []issue.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *issue.Attempt) { a.Rounds = 1 })}},
 	}
 	for range 2 {
 		s.setStatus(o, action{kind: actNone})

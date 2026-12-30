@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
@@ -62,7 +63,7 @@ type rebaseState struct {
 	Conflicted []string          `json:"conflicted,omitempty"`
 	Brief      string            `json:"brief,omitempty"`
 	Files      map[string]string `json:"files,omitempty"`
-	Resolved   *Attempt          `json:"resolved,omitempty"`
+	Resolved   *issue.Attempt    `json:"resolved,omitempty"`
 	FixerBrief string            `json:"fixer_brief,omitempty"`
 	FixerTree  string            `json:"fixer_tree,omitempty"`
 }
@@ -74,10 +75,10 @@ func (st *rebaseState) purpose(o observed) string {
 	switch {
 	case !st.Clean || !st.Escalated:
 		return ""
-	case o.ledger.ceilingRemainder() != nil:
-		return purposeCeilingRemainder
+	case o.ledger.CeilingRemainder() != nil:
+		return issue.PurposeCeilingRemainder
 	}
-	return attemptPurpose(Attempt{Role: config.RoleFixer})
+	return attemptPurpose(issue.Attempt{Role: config.RoleFixer})
 }
 
 // rebasing is one run of a rebaseJob.
@@ -88,18 +89,18 @@ type rebasing struct {
 	work workTree
 	st   *rebaseState
 
-	recs    []Attempt // what models did, which every way out records
-	rebased string    // the head of the rebase, before any fix
+	recs    []issue.Attempt // what models did, which every way out records
+	rebased string          // the head of the rebase, before any fix
 }
 
-func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	from := o.pr.Head.SHA
 	work, err := c.checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}
 	// The loop sends a conflict the resolver gave up on to the author.
-	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.ledger.resolverGaveUp(from)}}
+	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.ledger.ResolverGaveUp(from)}}
 	if !c.resume(rebaseKey, r.st) {
 		if err := r.replay(ctx); err != nil {
 			return nil, err
@@ -124,7 +125,7 @@ func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (jobUpdat
 	}
 	switch {
 	case r.st.Resolved != nil:
-		r.recs, r.rebased = []Attempt{*r.st.Resolved}, r.st.Resolved.Head
+		r.recs, r.rebased = []issue.Attempt{*r.st.Resolved}, r.st.Resolved.Head
 	case !r.st.Clean:
 		if resolved, err := r.resolve(ctx); !resolved {
 			return r.spent(ctx, err)
@@ -174,7 +175,7 @@ func (r *rebasing) replay(ctx context.Context) (err error) {
 }
 
 // escalate has the author resolve the conflict the resolver could not.
-func (r *rebasing) escalate(ctx context.Context) (jobUpdate, error) {
+func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
 	o, from := r.o, r.o.pr.Head.SHA
 	profile, _ := chooseAuthor(o.ledger, o.authorRole(), r.cfg().Roles[o.authorRole()].Profiles, r.canResume)
 	d := delivery{work: r.work, expected: from, profile: profile, brief: r.st.Brief, conflicted: r.st.Conflicted, files: r.st.Files}
@@ -185,7 +186,7 @@ func (r *rebasing) escalate(ctx context.Context) (jobUpdate, error) {
 			return nil, err
 		}
 	}
-	var update jobUpdate
+	var update issue.Update
 	err := r.c.withSlot(ctx, func(slot jobSlot) (err error) {
 		update, err = r.author.deliver(ctx, r.c, slot, o, d)
 		return err
@@ -194,17 +195,17 @@ func (r *rebasing) escalate(ctx context.Context) (jobUpdate, error) {
 }
 
 // spent records what models did when the rebase delivers no head.
-func (r *rebasing) spent(ctx context.Context, err error) (jobUpdate, error) {
+func (r *rebasing) spent(ctx context.Context, err error) (issue.Update, error) {
 	if stopping(ctx, err) || len(r.recs) == 0 {
 		return nil, err // the next run starts from the store and GitHub
 	}
 	rows := slices.Clone(r.recs)
 	for i := range rows {
-		if rows[i].rewrote() {
+		if rows[i].Rewrote() {
 			rows[i].Head = ""
 		}
 	}
-	return completed(rows), err
+	return issue.Completed(rows), err
 }
 
 // resolve has the resolver commit a resolution that can be prepared. Without
@@ -215,7 +216,7 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var rec Attempt
+	var rec issue.Attempt
 	err = r.c.withSlot(ctx, func(slot jobSlot) (err error) {
 		rec, _, err = r.mechanic.attempt(ctx, slot, r.o, work, mechanicalTask{
 			role: config.RoleResolver, from: from, brief: r.st.Brief, files: r.st.Files,
@@ -232,23 +233,23 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	if rec.Started.IsZero() {
 		return false, err // no slot, so no attempt
 	}
-	if err == nil && rec.Outcome == outcomeDone {
+	if err == nil && rec.Outcome == issue.OutcomeDone {
 		if rec.Head, err = r.git.Commit(ctx, work.dir(), message); err == nil && rec.Head == "" {
-			rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "resolved without changing any file"
 		}
 	}
 	// A resolution that cannot be prepared is the resolver's failure.
-	if err == nil && rec.Outcome == outcomeDone {
+	if err == nil && rec.Outcome == issue.OutcomeDone {
 		err = prepareResolution(ctx, work)
 	}
 	if err != nil {
 		if stopping(ctx, err) {
 			return false, err
 		}
-		rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
+		rec.Outcome, rec.Detail, rec.Head = issue.OutcomeFailed, err.Error(), ""
 	}
 	r.recs = append(r.recs, rec)
-	if rec.Outcome != outcomeDone {
+	if rec.Outcome != issue.OutcomeDone {
 		return false, err
 	}
 	r.rebased, r.st.Resolved = rec.Head, &rec
@@ -274,7 +275,7 @@ func prepareResolution(ctx context.Context, work workTree) error {
 
 // deliver checks the rebased head, has the fixer repair a failure once, and
 // returns the push of what results.
-func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, error) {
+func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update, error) {
 	n, from, o, st, work := r.o.issue.Number, r.o.pr.Head.SHA, r.o, r.st, r.work
 
 	// A shell that does not load fails the checks the way a failing check does:
@@ -287,7 +288,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, e
 		}
 	}
 	fixerWrote := false
-	var followUps []draft
+	var followUps []issue.Draft
 	if !passed {
 		if st.FixerTree == "" {
 			if st.FixerBrief, err = r.text.rebaseFixBrief(ctx, o, st.Clean, report); err != nil {
@@ -298,7 +299,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, e
 			}
 		}
 
-		var rec Attempt
+		var rec issue.Attempt
 		var fixerChanged bool
 		err = r.c.withSlot(ctx, func(slot jobSlot) (err error) {
 			rec, followUps, err = r.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
@@ -319,14 +320,14 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, e
 		if rec.Started.IsZero() {
 			return r.spent(ctx, err) // no slot, so no attempt
 		}
-		if err == nil && rec.Outcome != outcomeDone {
+		if err == nil && rec.Outcome != issue.OutcomeDone {
 			err = r.git.Discard(ctx, work.dir())
 		}
 		r.recs = append(r.recs, rec)
 		if err != nil {
 			return r.spent(ctx, err)
 		}
-		fixerWrote = rec.Outcome == outcomeDone && fixerChanged
+		fixerWrote = rec.Outcome == issue.OutcomeDone && fixerChanged
 	}
 	// What the fix commands or the fixer changed belongs to the PR's last
 	// commit, whose message the merge takes.
@@ -336,18 +337,18 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, e
 	}
 	recs := r.recs
 	if st.Clean {
-		row := Attempt{Role: roleKindling, Outcome: outcomeRebased, Head: r.rebased, From: from, Started: time.Now()}
-		if writer := o.ledger.writer(from); writer != nil {
+		row := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeRebased, Head: r.rebased, From: from, Started: time.Now()}
+		if writer := o.ledger.Writer(from); writer != nil {
 			row.Profile = *writer
 		}
-		recs = append([]Attempt{row}, recs...)
+		recs = append([]issue.Attempt{row}, recs...)
 	}
 	final := 0
 	// Identify the failed repair inside this batch before staging the push.
 	// A zero identity distinguishes a delivery without a failed repair from
 	// older records and prevents a later standalone fixer from matching it.
 	recs[0].RebaseRepair = new(time.Time)
-	if len(recs) > 1 && recs[1].Outcome != outcomeDone {
+	if len(recs) > 1 && recs[1].Outcome != issue.OutcomeDone {
 		recs[0].RebaseRepair = &recs[1].Started
 	}
 	if fixerWrote && head != r.rebased {
@@ -357,10 +358,10 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (jobUpdate, e
 		followUps = nil
 	}
 	recs[final].Head = head
-	var carry *pushReview
+	var carry *issue.PushReview
 	if !o.rereview && st.Clean && head == r.rebased && o.review != nil && o.review.Head == from {
-		carry = &pushReview{PR: o.pr.Number, Source: *o.review, Note: "kindling rebased it onto the base without conflicts."}
+		carry = &issue.PushReview{PR: o.pr.Number, Source: *o.review, Note: "kindling rebased it onto the base without conflicts."}
 	}
-	r.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !st.Clean, "checks_passed", passed)
-	return stagedDelivery{batch: recs, final: final, expected: from, drafts: followUps, carry: carry}, nil
+	r.log.Info("rebased", "issue", n, "from", issue.ShortSHA(from), "to", issue.ShortSHA(head), "resolved", !st.Clean, "checks_passed", passed)
+	return issue.Delivery{Batch: recs, Final: final, Expected: from, Drafts: followUps, Carry: carry}, nil
 }

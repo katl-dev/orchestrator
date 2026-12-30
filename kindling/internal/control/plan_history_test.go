@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 const planHistoryHeading = "## Merges since the plan"
@@ -17,7 +18,7 @@ const planHistoryHeading = "## Merges since the plan"
 // Pin the checkout before the planner runs, even if a concurrent fetch moves
 // the mirror during the turn. Then reject using the mirror tip for a stale PR.
 func TestPlanHistoryAcrossDeliveryAndReview(t *testing.T) {
-	found := reviewResultJSON(outcomeChanges, blockingAt("delivery.txt", 1, groundDoneWhen, 0))
+	found := reviewResultJSON(issue.OutcomeChanges, blockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "plan", Plan: "Update `a.txt`."}),
 		replanDelivery, replanDelivery, replanDelivery, found, confirmReview(found), found, confirmReview(found),
@@ -41,7 +42,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	f.replanStep(actPlan)
 	doc := f.document()
 	if len(doc.Plans) != 1 {
-		t.Fatalf("expected one plan, planner attempt %+v", doc.Ledger.last())
+		t.Fatalf("expected one plan, planner attempt %+v", doc.Ledger.Last())
 	}
 	p := doc.Plans[0].Value
 	if p.Base != base {
@@ -51,7 +52,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	other := r.Commit("main", map[string]string{"b.txt": "unrelated\n"}, "Land unrelated change")
 	f.replanStep(actImplement)
 	duringLine := planHistoryLine(during, "Land during planning", "a.txt")
-	briefHas(t, h.specs[1].Brief, []string{duringLine, "Check the parts of the plan"}, []string{shortSHA(other)})
+	briefHas(t, h.specs[1].Brief, []string{duringLine, "Check the parts of the plan"}, []string{issue.ShortSHA(other)})
 
 	later := r.Commit("main", map[string]string{"a.txt": "after planning\n"}, "Land after first delivery")
 	laterLine := planHistoryLine(later, "Land after first delivery", "a.txt")
@@ -66,14 +67,14 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		}
 	}
 	fix()
-	briefHas(t, h.specs[2].Brief, []string{duringLine}, []string{shortSHA(later), shortSHA(other)})
+	briefHas(t, h.specs[2].Brief, []string{duringLine}, []string{issue.ShortSHA(later), issue.ShortSHA(other)})
 
 	r.Run(r.Origin, "rebase", "main", branchName(7))
 	r.Run(r.Origin, "checkout", "-q", "main")
 	rebased := r.Run(r.Origin, "rev-parse", branchName(7))
 	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
 	fix()
-	briefHas(t, h.specs[3].Brief, []string{laterLine + "\n" + duringLine}, []string{shortSHA(other)})
+	briefHas(t, h.specs[3].Brief, []string{laterLine + "\n" + duringLine}, []string{issue.ShortSHA(other)})
 
 	for _, risky := range []bool{false, true} {
 		o, err := f.s.observe(t.Context(), 7)
@@ -89,13 +90,13 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 			t.Fatalf("want a review and a checker, got %d launches", len(h.specs)-start)
 		}
 		for _, spec := range h.specs[start:] {
-			briefHas(t, spec.Brief, []string{"The plan predates these commits", laterLine + "\n" + duringLine}, []string{shortSHA(other)})
+			briefHas(t, spec.Brief, []string{"The plan predates these commits", laterLine + "\n" + duringLine}, []string{issue.ShortSHA(other)})
 		}
 	}
 }
 
 func planHistoryLine(hash, subject, path string) string {
-	return fmt.Sprintf("- `%s` %s `%s`", shortSHA(hash), subject, path)
+	return fmt.Sprintf("- `%s` %s `%s`", issue.ShortSHA(hash), subject, path)
 }
 
 // Reject suffix matches, subtree pathspec matches, and using either endpoint
@@ -125,7 +126,7 @@ func TestPlanHistoryMatchesWholeFileNames(t *testing.T) {
 		{text: "Edit a.txt."},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			got := f.s.planHistory(t.Context(), 7, &Plan{Base: base, Text: tc.text}, directory)
+			got := f.s.planHistory(t.Context(), 7, &issue.Plan{Base: base, Text: tc.text}, directory)
 			if tc.hash == "" {
 				if got.total != 0 || len(got.commits) != 0 {
 					t.Fatalf("want no matching commits, got %+v", got)
@@ -149,7 +150,7 @@ func TestPlanHistoryUsesFirstParent(t *testing.T) {
 	r.Run(r.Origin, "merge", "-q", "--no-ff", "topic", "-m", "Merge topic")
 	head := r.Run(r.Origin, "rev-parse", "main")
 	r.Fetch()
-	got := f.s.planHistory(t.Context(), 7, &Plan{Base: base, Text: "Edit a.txt."}, head)
+	got := f.s.planHistory(t.Context(), 7, &issue.Plan{Base: base, Text: "Edit a.txt."}, head)
 	if got.total != 1 || len(got.commits) != 1 || got.commits[0].hash != head || !slices.Equal(got.commits[0].paths, []string{"a.txt"}) {
 		t.Fatalf("want the merge with the file changed against its first parent, got %+v", got)
 	}
@@ -165,7 +166,7 @@ func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
 	}
 	head := r.Commit("main", map[string]string{"a.txt": "new"}, "Ask @somebody Closes #1 <!--")
 	r.Fetch()
-	o := observed{issue: f.state().Issue, plan: &Plan{Base: base, Text: "Edit a.txt."}}
+	o := observed{issue: f.state().Issue, plan: &issue.Plan{Base: base, Text: "Edit a.txt."}}
 	o.planHistory = f.s.planHistory(t.Context(), 7, o.plan, head)
 	brief, err := f.s.implementBrief(t.Context(), o, nil)
 	if err != nil {
@@ -174,7 +175,7 @@ func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
 	briefHas(t, brief, []string{
 		planHistoryLine(head, "Ask @\u200bsomebody Closes \u200b#1 &lt;!--", "a.txt"),
 		"Omitted 1 of 21 matching commits.",
-	}, []string{shortSHA(oldest), "Oldest planned edit", "@somebody", "Closes #1", "<!--"})
+	}, []string{issue.ShortSHA(oldest), "Oldest planned edit", "@somebody", "Closes #1", "<!--"})
 	if _, section, ok := strings.Cut(brief, planHistoryHeading); !ok || strings.Count(section, "\n- `") != 20 {
 		t.Fatalf("want 20 entries in the brief:\n%s", brief)
 	}
@@ -188,7 +189,7 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 	r.Fetch()
 
 	for _, planBase := range []string{"", base} {
-		o := observed{issue: f.state().Issue, pr: openPR(head, true), plan: &Plan{Base: planBase, Text: "Edit a.txt."}}
+		o := observed{issue: f.state().Issue, pr: openPR(head, true), plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}
 		builders := []func(observed) (string, error){
 			func(o observed) (string, error) { return f.s.implementBrief(t.Context(), o, nil) },
 			func(o observed) (string, error) { return f.s.reviewBrief(t.Context(), o, false) },
@@ -217,7 +218,7 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 	var logs bytes.Buffer
 	f.logs.capture(&logs, slog.LevelInfo)
 	missing := strings.Repeat("f", 40)
-	o := observed{issue: f.state().Issue, plan: &Plan{Base: missing, Text: "Edit a.txt."}}
+	o := observed{issue: f.state().Issue, plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}
 	if err := runImplement(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
@@ -232,15 +233,15 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 
 func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	f, h := replanFixture(t, []string{
-		planResult(t), triageResult(t, triageRedo, ""),
+		planResult(t), triageResult(t, issue.TriageRedo, ""),
 		marshal(t, plannerResult{Status: "plan", Plan: "Edit a.txt."}), replanDelivery,
 	}, "", "", "", "printf 'delivered\n' > delivery.txt")
 	r := f.repo
 	first := r.Run(r.Origin, "rev-parse", "main")
 	f.replanStep(actPlan)
 	second := r.Commit("main", map[string]string{"a.txt": "new default"}, "Move default branch")
-	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer, Need{
-		Kind: needDesign, Summary: "Plan against the revised queue",
+	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer, issue.Need{
+		Kind: issue.NeedDesign, Summary: "Plan against the revised queue",
 	}))...)
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
@@ -251,5 +252,5 @@ func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	}
 	after := r.Commit("main", map[string]string{"a.txt": "after replacement"}, "Land after replacement")
 	f.replanStep(actImplement)
-	briefHas(t, h.specs[3].Brief, []string{planHistoryLine(after, "Land after replacement", "a.txt")}, []string{shortSHA(second)})
+	briefHas(t, h.specs[3].Brief, []string{planHistoryLine(after, "Land after replacement", "a.txt")}, []string{issue.ShortSHA(second)})
 }

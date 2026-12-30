@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -29,7 +30,7 @@ type archReviewJob struct {
 		LineChanges(ctx context.Context, from, head string, paths []string) (gitws.LineChanges, error)
 	}
 	text interface {
-		archBrief(ctx context.Context, o observed, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []Instance) (string, error)
+		archBrief(ctx context.Context, o observed, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error)
 	}
 	// spread reads the repeated edits and what the repository's windows recorded.
 	spread interface {
@@ -38,13 +39,13 @@ type archReviewJob struct {
 	}
 }
 
-func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	head := o.pr.Head.SHA
-	profile, err := j.judges.profile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
+	profile, err := j.judges.profile(o, config.RoleArchitecture, o.ledger.LastProfile(config.RoleArchitecture))
 	if err != nil {
 		return nil, err
 	}
-	rec := Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope(), PR: o.pr.Number}
+	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope(), PR: o.pr.Number}
 	work, err := c.open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -58,9 +59,9 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobU
 	if err != nil {
 		return nil, err
 	}
-	moreAllowed := o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 && !o.scoutRan(head, scoutMore)
+	moreAllowed := o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 && !o.scoutRan(head, issue.ScoutMore)
 	if o.scoutReport == nil {
-		o.scoutReport = &scoutReport{}
+		o.scoutReport = &issue.ScoutReport{}
 	}
 	rec.Candidates = len(o.scoutReport.Candidates)
 	rec.SpreadCandidates = o.spreadHead.Candidates
@@ -81,7 +82,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobU
 		}
 	}
 	if earlier := o.latestJudged; earlier != nil {
-		if o.ledger.keptChange(head, earlier.Head) {
+		if o.ledger.KeptChange(head, earlier.Head) {
 			check.judgedOnHead = o.judgedOnHead
 		} else {
 			check.earlier = slices.Clone(earlier.Instances)
@@ -138,7 +139,7 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobU
 		}
 		check.lines = counts.counts
 		problems := validateInstances(check, result)
-		if result.Status == outcomeMore {
+		if result.Status == issue.OutcomeMore {
 			if len(result.SpreadAnswers) != 0 {
 				problems = append(problems, "more requires empty spread_answers")
 			}
@@ -150,9 +151,9 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobU
 		}
 		if result.Status == "judged" && len(problems) == 0 && len(rec.SpreadCandidates) > 0 {
 			display := rec
-			display.Outcome, display.Detail, display.Instances = outcomeStructured, result.Summary, result.Instances
+			display.Outcome, display.Detail, display.Instances = issue.OutcomeStructured, result.Summary, result.Instances
 			display.SpreadAnswers = result.SpreadAnswers
-			if len(renderArchitecture(display)) > maxCommentBody-1024 {
+			if len(renderArchitecture(display)) > issue.MaxCommentBody-1024 {
 				problems = append(problems, "the combined architectural judgment exceeds the comment bound; shorten the answers")
 			}
 		}
@@ -175,10 +176,10 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobU
 		return recordedJudgment{pr: o.pr.Number, rec: rec, show: len(rec.SpreadCandidates) > 0}, nil
 	}
 
-	if result.Status == outcomeMore {
-		rec.Outcome, rec.Detail = outcomeMore, result.More
+	if result.Status == issue.OutcomeMore {
+		rec.Outcome, rec.Detail = issue.OutcomeMore, result.More
 	} else {
-		rec.Outcome, rec.Detail, rec.Instances = outcomeStructured, result.Summary, result.Instances
+		rec.Outcome, rec.Detail, rec.Instances = issue.OutcomeStructured, result.Summary, result.Instances
 		rec.JudgedLines = judgedLines
 		rec.SpreadAnswers = result.SpreadAnswers
 	}
@@ -189,25 +190,25 @@ func (j *archReviewJob) run(ctx context.Context, c jobContext, o observed) (jobU
 // pull request.
 type recordedJudgment struct {
 	pr   int
-	rec  Attempt
+	rec  issue.Attempt
 	show bool
 }
 
-func (r recordedJudgment) apply(n int, d *issueDocument) error {
-	d.completeAttempt(n, r.rec)
+func (r recordedJudgment) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
 	if r.show {
-		d.addArchitectures(r.pr, r.rec)
+		addArchitectures(d, r.pr, r.rec)
 	}
 	return nil
 }
 
-func readArchitectureResult(rec *Attempt, run jobReply, result any) bool {
+func readArchitectureResult(rec *issue.Attempt, run jobReply, result any) bool {
 	rec.Outcome, rec.Detail = run.outcome, run.detail
 	if rec.Outcome != "" {
 		return false
 	}
 	if err := json.Unmarshal(run.result, result); err != nil {
-		rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		return false
 	}
 	return true

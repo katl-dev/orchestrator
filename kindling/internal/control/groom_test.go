@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -16,14 +17,14 @@ func TestGroomFilesFollowupFromReopenedSpike(t *testing.T) {
 	f := newFiling(t, "kind/spike")
 	f.add(github.Issue{Number: 10, Title: "Write an installer"})
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
-	mergeReport := func(number int, head string, followup Followup) {
+	mergeReport := func(number int, head string, followup issue.Followup) {
 		pr := openPR(head, false)
 		pr.Number, pr.Merged, pr.State, pr.Head.Ref = number, true, "closed", branchName(7)
 		f.edit(func(st *ghState) { st.PR = pr })
 		inv := doneRow(config.RoleInvestigator, withHead(head), withStarted(time.Now()))
 		inv.Answer, inv.Report = "answered", "docs/spikes/7-registry.md"
-		inv.Dependants, inv.Followups = []int{10}, []Followup{followup}
-		f.seed(func(d *issueDocument) { d.Ledger.Attempts = append(d.Ledger.Attempts, inv) })
+		inv.Dependants, inv.Followups = []int{10}, []issue.Followup{followup}
+		f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, inv) })
 	}
 	followup := spikeFollowups()[0]
 	mergeReport(70, "first-report", followup)
@@ -81,9 +82,9 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 				t.Fatal("grooming unexpectedly succeeded")
 			}
 			created := f.created()
-			last := f.document().Ledger.last()
-			if len(created) != 2 || f.state().Issue.State != "open" || last.Outcome == outcomeGroomed ||
-				len(f.commentsOn(7, markerPrefix(kindClosing))) != 0 {
+			last := f.document().Ledger.Last()
+			if len(created) != 2 || f.state().Issue.State != "open" || last.Outcome == issue.OutcomeGroomed ||
+				len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 				t.Fatalf("after failure, created = %v, issue = %s, outcome = %s", created, f.state().Issue.State, last.Outcome)
 			}
 			f.edit(func(st *ghState) { st.HideEdges = 0 })
@@ -99,8 +100,8 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 			if f.writes("POST issues") != 2 || st.Issue.State != "closed" || st.Writes[len(st.Writes)-1] != "PATCH issues/7" {
 				t.Errorf("grooming should reuse both filings and close last, state = %s, writes = %v", st.Issue.State, st.Writes)
 			}
-			if !slices.ContainsFunc(f.ledger(), func(row Attempt) bool {
-				return row.Outcome == outcomeGroomed && slices.Equal(row.Filed, []int{a, b})
+			if !slices.ContainsFunc(f.ledger(), func(row issue.Attempt) bool {
+				return row.Outcome == issue.OutcomeGroomed && slices.Equal(row.Filed, []int{a, b})
 			}) {
 				t.Errorf("ledger = %s, want grooming of #%d and #%d", f.outcomes(), a, b)
 			}
@@ -137,10 +138,10 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 			pr.Merged, pr.State = true, "closed"
 			o := observed{
 				issue: f.state().Issue, author: config.RoleInvestigator, pr: pr,
-				investigation: &Attempt{Answer: "answered", Followups: []Followup{followup}, Dependants: tc.dependants},
+				investigation: &issue.Attempt{Answer: "answered", Followups: []issue.Followup{followup}, Dependants: tc.dependants},
 			}
 
-			if err := f.s.groom(context.Background(), o, func(st Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
+			if err := f.s.groom(context.Background(), o, func(st issue.Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
 				t.Fatal(err)
 			}
 			st := f.state()
@@ -148,7 +149,7 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 				t.Fatalf("spike state = %s, want closed", st.Issue.State)
 			}
 			created := f.created()
-			comments := f.commentsOn(10, markerPrefix(kindDraft))
+			comments := f.commentsOn(10, issue.MarkerPrefix(issue.KindDraft))
 			wantBlockers := []int{7}
 			if tc.wantNew {
 				if len(created) != 1 || len(comments) != 0 {
@@ -193,8 +194,8 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f.record(a)
 	f.must()
 	assertHeld(t, f)
-	held := f.document().Ledger.last()
-	if held.Outcome != outcomeEscalated || held.Statement == nil || held.Statement.Cause != causeSpike ||
+	held := f.document().Ledger.Last()
+	if held.Outcome != issue.OutcomeEscalated || held.Statement == nil || held.Statement.Cause != issue.CauseSpike ||
 		len(f.statements()) != 1 || f.writes("POST issues/10/dependencies/blocked_by") != 0 {
 		t.Fatalf("expected a spike hold without writing the refused link: last = %+v, statements = %v, writes = %v", held, f.statements(), f.state().Writes)
 	}
@@ -212,7 +213,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f.must()
 	requireNext(t, f, actImplement)
 	for _, a := range f.ledger()[attemptsBeforeRelease:] {
-		if a.Outcome == outcomeFilingRefused || a.Outcome == outcomeGroomed {
+		if a.Outcome == issue.OutcomeFilingRefused || a.Outcome == issue.OutcomeGroomed {
 			t.Fatalf("grooming outcome after release: %+v", a)
 		}
 	}

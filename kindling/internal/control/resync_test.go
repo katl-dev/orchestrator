@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -63,7 +64,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			reviewDraft := tableDraft()
 			f.postReview("h1", followUpAt("a.go", 1, reviewDraft))
 			if name == "partially filed" {
-				if _, err := f.s.fileDrafts(ctx, 70, 7, note, []draft{leaseDraft()}); err != nil {
+				if _, err := f.s.fileDrafts(ctx, 70, 7, note, []issue.Draft{leaseDraft()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -194,14 +195,14 @@ func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
 			if got := strings.Count(logs.String(), warning); got != 1 {
 				t.Errorf("warnings at the first head = %d, want 1, logs %s", got, &logs)
 			}
-			want := "default branch " + shortSHA(first) + " holds changes under self.sources that this build (" + shortSHA(built) + ") lacks; to run them:\n    build kindling\n    restart kindling"
+			want := "default branch " + issue.ShortSHA(first) + " holds changes under self.sources that this build (" + issue.ShortSHA(built) + ") lacks; to run them:\n    build kindling\n    restart kindling"
 			if st := f.s.snapshot(); st.Behind != want || st.Build != "" {
 				t.Errorf("behind = %q, want %q, build warning = %q", st.Behind, want, st.Build)
 			}
 
 			second := f.repo.Commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
 			f.s.resync(ctx)
-			if got := strings.Count(logs.String(), warning); got != 2 || !strings.Contains(f.s.snapshot().Behind, shortSHA(second)) {
+			if got := strings.Count(logs.String(), warning); got != 2 || !strings.Contains(f.s.snapshot().Behind, issue.ShortSHA(second)) {
 				t.Errorf("new head was not reported once: %s", &logs)
 			}
 
@@ -232,13 +233,13 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 		{name: "source merge with the rule disabled", path: "kindling/x.go", disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision := Triage{Action: triageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
+			decision := issue.Triage{Action: issue.TriageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
 			f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
 			var logs bytes.Buffer
 			f.logs.capture(&logs, slog.LevelInfo)
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
-			f.seedReplan("", stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry is missing."}))
+			f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "Expiry is missing."}))
 			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
 			built := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			absent := strings.Repeat("a", len(built))

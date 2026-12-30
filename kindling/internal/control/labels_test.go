@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -244,8 +245,8 @@ func TestMirrorLabelsPriorityKind(t *testing.T) {
 				if err := f.s.gh.AddLabel(context.Background(), 70, tc.label); err != nil {
 					t.Fatal(err)
 				}
-				f.seed(func(d *issueDocument) {
-					d.editPR(70, func(p *pullRequestRecords) { p.Labels = []string{tc.label} })
+				f.seed(func(d *issue.Document) {
+					d.EditPR(70, func(p *issue.PullRequestRecords) { p.Labels = []string{tc.label} })
 				})
 			}
 			f.must()
@@ -382,8 +383,8 @@ func TestMirrorLabelsHeld(t *testing.T) {
 				st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
 			}
 		})
-		f.seed(func(d *issueDocument) {
-			d.editPR(70, func(p *pullRequestRecords) { p.Labels = []string{"area/old"} })
+		f.seed(func(d *issue.Document) {
+			d.EditPR(70, func(p *issue.PullRequestRecords) { p.Labels = []string{"area/old"} })
 		})
 		f.must()
 		for _, w := range f.state().Writes {

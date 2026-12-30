@@ -20,7 +20,7 @@ func (j judges) family(profile string) string {
 // profile picks the profile of a role that judges the pull request's head,
 // preferring a family other than that of whoever wrote it.
 func (j judges) profile(o observed, role, previous string) (string, error) {
-	return shared.SelectIndependent(j.cfg().Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, j.family)
+	return shared.SelectIndependent(j.cfg().Roles[role].Profiles, o.ledger.Writer(o.pr.Head.SHA), previous, j.family)
 }
 
 func (j judges) relation(writer *string, profile string) (relation, author string) {

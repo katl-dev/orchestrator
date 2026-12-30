@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
@@ -41,7 +42,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			if tc.role == config.RolePlanner {
 				h.results = []string{mustJSON(plannerResult{Status: "met", Met: claim})}
 			} else {
-				h.results = []string{templated(t, implementerResult{Status: outcomeMet, Met: claim})}
+				h.results = []string{templated(t, implementerResult{Status: issue.OutcomeMet, Met: claim})}
 
 				h.scripts = []string{"printf 'local change\\n' > a.txt"}
 			}
@@ -56,7 +57,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				if err := runPlan(f.s, ctx, jobOf(o), o); err != nil {
 					t.Fatal(err)
 				}
-				if f.document().latestPlan() != nil {
+				if f.document().LatestPlan() != nil {
 					t.Fatal("met created a plan")
 				}
 			} else {
@@ -114,8 +115,8 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				}
 			}
 			attempts := f.ledger()
-			if len(attempts) != 2 || attempts[0].Role != tc.role || attempts[0].Outcome != outcomeMet ||
-				attempts[0].Met == nil || attempts[0].Met.Closed || attempts[1].Outcome != outcomeCompleted ||
+			if len(attempts) != 2 || attempts[0].Role != tc.role || attempts[0].Outcome != issue.OutcomeMet ||
+				attempts[0].Met == nil || attempts[0].Met.Closed || attempts[1].Outcome != issue.OutcomeCompleted ||
 				attempts[1].Completion == nil || !attempts[1].Completion.Decision.Equal(attempts[0].Started) || len(h.specs) != 1 {
 				t.Errorf("attempts = %+v, harness calls = %d, want one met attempt and its completion", attempts, len(h.specs))
 			}
@@ -133,9 +134,9 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	f.repo.Commit("main", map[string]string{"later.txt": "later change\n"}, "advance main")
 	claim.Refs = []string{ancestor}
 	h.results = []string{
-		mustTemplated(implementerResult{Status: outcomeMet, Met: claim}),
+		mustTemplated(implementerResult{Status: issue.OutcomeMet, Met: claim}),
 		planResult(t),
-		mustJSON(Triage{Action: triageMaintainer, Summary: "Review the remaining work"}),
+		mustJSON(issue.Triage{Action: issue.TriageMaintainer, Summary: "Review the remaining work"}),
 	}
 	f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 4, 2
 	f.seedReplan("", attemptRow(""))
@@ -144,23 +145,23 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 		f.add(blocker)
 	}
 	f.edit(func(st *ghState) { st.Blockers = blockers })
-	f.seed(func(d *issueDocument) {
+	f.seed(func(d *issue.Document) {
 		for i := 1; i <= 7; i++ {
 			if i == 5 || i == 7 {
 				blocker := blockers[(i-5)/2].Number
 				d.Ledger.Attempts = append(d.Ledger.Attempts,
-					triageRow(Triage{
-						Action: triageExisting, Issue: blocker, Guidance: oldGuidance,
+					triageRow(issue.Triage{
+						Action: issue.TriageExisting, Issue: blocker, Guidance: oldGuidance,
 					}),
-					Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: blocker})
+					issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blocker: blocker})
 			}
-			d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleImplementer, outcomeChecksFailed, withDetail(fmt.Sprintf("check failed on attempt %d", i))))
+			d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleImplementer, issue.OutcomeChecksFailed, withDetail(fmt.Sprintf("check failed on attempt %d", i))))
 		}
 	})
 
 	f.replanStep(actImplement)
 	f.replanStep(actCloseMet)
-	if last := f.document().Ledger.last(); f.state().Issue.State != "closed" || last.Outcome != outcomeCompleted {
+	if last := f.document().Ledger.Last(); f.state().Issue.State != "closed" || last.Outcome != issue.OutcomeCompleted {
 		t.Fatalf("eighth attempt did not close the issue as met: %+v", last)
 	}
 	f.reopenIssue()
@@ -217,10 +218,10 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 			if err := f.s.met.check(ctx, work, claim, &rec); err != nil {
 				t.Fatal(err)
 			}
-			if rec.Outcome != outcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
+			if rec.Outcome != issue.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
 				t.Fatalf("attempt = %+v, evidence = %+v, want unchecked for %q", rec, rec.Met, tc.reason)
 			}
-			o := observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{rec}}}
+			o := observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{rec}}}
 			act := derive(o, withTriage)
 			if act.kind != actTriage || !strings.Contains(act.reason, tc.reason) || !strings.Contains(act.reason, claim.Account) {
 				t.Errorf("next = %s (%s), want triage with evidence", act.kind, act.reason)
@@ -243,11 +244,11 @@ func TestDeriveMet(t *testing.T) {
 		{name: "reopened", closed: true, want: actPlan},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := Attempt{
-				Role: config.RoleImplementer, Outcome: outcomeMet, Started: planStarted.Add(time.Minute),
-				Met: &MetEvidence{Account: "Evidence for the criterion.", Refs: []string{"a.txt"}, Closed: tc.closed},
+			a := issue.Attempt{
+				Role: config.RoleImplementer, Outcome: issue.OutcomeMet, Started: planStarted.Add(time.Minute),
+				Met: &issue.MetEvidence{Account: "Evidence for the criterion.", Refs: []string{"a.txt"}, Closed: tc.closed},
 			}
-			o := observed{issue: openIssue(), pr: tc.pr, plan: inForce, ledger: Ledger{Attempts: []Attempt{planned(), a}}}
+			o := observed{issue: openIssue(), pr: tc.pr, plan: inForce, ledger: issue.Ledger{Attempts: []issue.Attempt{planned(), a}}}
 			if act := derive(o, withTriage); act.kind != tc.want {
 				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tc.want)
 			}

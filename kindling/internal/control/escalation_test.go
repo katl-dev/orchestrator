@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -208,13 +209,13 @@ func TestHandOverRepeats(t *testing.T) {
 					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
 				}
 				doc := f.document()
-				if at < len(writes) && (!doc.Ledger.raised() || doc.Ledger.last().PR != 70) {
-					t.Fatalf("interrupted handoff has last entry %+v, want raised with PR #70", doc.Ledger.last())
+				if at < len(writes) && (!doc.Ledger.Raised() || doc.Ledger.Last().PR != 70) {
+					t.Fatalf("interrupted handoff has last entry %+v, want raised with PR #70", doc.Ledger.Last())
 				}
 				if len(doc.Statements) != 1 {
 					t.Fatalf("interrupted handoff stored %d statements", len(doc.Statements))
 				}
-				original := doc.Statements[0].Display.text()
+				original := doc.Statements[0].Display.Text()
 				if got := f.state().Writes; !slices.Equal(got, writes[:at]) {
 					t.Fatalf("writes before recovery = %q, want %q", got, writes[:at])
 				}
@@ -228,13 +229,13 @@ func TestHandOverRepeats(t *testing.T) {
 				}
 				hold := f.ledger()[2]
 				statement := f.state().Comments[7][0]
-				if hold.PR != 70 || hold.Statement.Cause != causeHarness || hold.Statement.URL != statement.HTMLURL {
+				if hold.PR != 70 || hold.Statement.Cause != issue.CauseHarness || hold.Statement.URL != statement.HTMLURL {
 					t.Errorf("recorded hold for PR %d with statement %+v, want PR #70 and %s", hold.PR, hold.Statement, statement.HTMLURL)
 				}
 				pointers := f.pointers()
 				if len(pointers) != 1 || !strings.HasPrefix(pointers[0].Body, "## Action needed on #7: the harness keeps failing\n") ||
 					!strings.Contains(pointers[0].Body, "[the statement on #7]("+statement.HTMLURL+")") ||
-					!strings.Contains(pointers[0].Body, keyMarker(kindPointer, timeKey(hold.Statement.Raised))) {
+					!strings.Contains(pointers[0].Body, issue.KeyMarker(issue.KindPointer, issue.TimeKey(hold.Statement.Raised))) {
 					t.Errorf("pointers = %+v, want one pointing to %s", pointers, statement.HTMLURL)
 				}
 				expected := slices.Clone(writes)
@@ -272,7 +273,7 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 			}
 			second()
 			f.must()
-			failures, _ := f.document().Ledger.trailingHarnessFailures()
+			failures, _ := f.document().Ledger.TrailingHarnessFailures()
 			assertOutcomes(t, f, "failed failed escalated released")
 			if failures != 0 {
 				t.Errorf("removing both labels did not grant a fresh allowance: %q", f.outcomes())
@@ -321,8 +322,8 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		replace(f)
 		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
 		f.must()
-		hold := f.document().Ledger.last()
-		if got := hold.coveredPRs(); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
+		hold := f.document().Ledger.Last()
+		if got := hold.CoveredPRs(); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
 			f.t.Fatalf("hold covers %v with original PR %d, want [70 71] with original PR 70", got, hold.PR)
 		}
 	}
@@ -419,7 +420,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 				t.Fatalf("the label write did not fail: %q", f.state().Writes)
 			}
 			assertHeld(t, f)
-			if !f.document().Ledger.raised() {
+			if !f.document().Ledger.Raised() {
 				t.Fatalf("ledger %q, want a half-raised hold", f.outcomes())
 			}
 
@@ -430,8 +431,8 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 			if !f.s.queued(7) {
 				t.Error("the recorded hold did not queue the pass that releases it")
 			}
-			if issue, pr := f.writes("POST issues/7/labels"), f.writes("POST issues/70/labels"); issue != 1 || pr != tt.posts {
-				t.Errorf("%d issue and %d pull request label writes, want 1 and %d", issue, pr, tt.posts)
+			if number, pr := f.writes("POST issues/7/labels"), f.writes("POST issues/70/labels"); number != 1 || pr != tt.posts {
+				t.Errorf("%d issue and %d pull request label writes, want 1 and %d", number, pr, tt.posts)
 			}
 			f.edit(func(st *ghState) { st.FailOn = "" })
 			f.must()
@@ -446,7 +447,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 		f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 		f.must()
 		// Both labels landed and the write that records the hold did not.
-		f.seed(func(d *issueDocument) { d.Ledger.last().Outcome = outcomeRaised })
+		f.seed(func(d *issue.Document) { d.Ledger.Last().Outcome = issue.OutcomeRaised })
 		f.removePRLabel(labelActionNeeded)
 		f.must()
 		f.must()
@@ -471,7 +472,7 @@ func TestLaterHoldAddsItsLabels(t *testing.T) {
 	f.must()
 	assertOutcomes(t, f, "failed failed escalated released")
 
-	f.seed(func(d *issueDocument) {
+	f.seed(func(d *issue.Document) {
 		for range 2 {
 			a := failedImpl("", 1)
 			a.Started = time.Now()
@@ -503,7 +504,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 			} else {
 				f.must()
 				assertOutcomes(t, f, "escalated")
-				if f.ledger()[0].Statement.Cause != causeManual || f.next().kind != actNone {
+				if f.ledger()[0].Statement.Cause != issue.CauseManual || f.next().kind != actNone {
 					t.Errorf("open PR did not record a manual hold: ledger %q", f.outcomes())
 				}
 			}
@@ -522,7 +523,7 @@ func TestHandAppliedHold(t *testing.T) {
 	f.must()
 	assertOutcomes(t, f, "escalated")
 	assertNoStatements(t, f)
-	if f.ledger()[0].Statement.Cause != causeManual || len(f.state().Writes) != before {
+	if f.ledger()[0].Statement.Cause != issue.CauseManual || len(f.state().Writes) != before {
 		t.Fatalf("ledger %q, writes %q", f.outcomes(), f.state().Writes)
 	}
 	f.removeLabel(labelActionNeeded)
@@ -557,8 +558,8 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				f.edit(func(st *ghState) { st.Edges = map[int][]int{9: {8}, 8: {7}} })
 			}
 			f.record(
-				stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "cannot finish linking leases"}),
-				triageRow(Triage{Action: triageExisting, Issue: 9, Reason: "another issue settles it"}),
+				stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "cannot finish linking leases"}),
+				triageRow(issue.Triage{Action: issue.TriageExisting, Issue: 9, Reason: "another issue settles it"}),
 			)
 			f.must()
 
@@ -583,22 +584,11 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 
 func TestStatementKeepsEveryPart(t *testing.T) {
 	long := func(c string) string { return strings.Repeat(c, 3000) + "end" + c }
-	st := Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: causeNeed, Category: "access"}
+	st := issue.Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: issue.CauseNeed, Category: "access"}
 	body := renderStatement(st, attemptRow(""), nil, 0, long("e"))
 	for _, c := range []string{"s", "b", "w", "d", "e"} {
 		if !strings.Contains(body, long(c)) {
 			t.Errorf("part %q was cut", c)
 		}
-	}
-}
-
-func TestLedgerShowsNoProse(t *testing.T) {
-	body := renderLedger(Ledger{Attempts: []Attempt{
-		stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "a long question", What: "a long question"}),
-		{Role: "kindling", Outcome: outcomeEscalated, Statement: &Statement{URL: "https://gh.test/c/1"}},
-	}})
-	table, _, _ := strings.Cut(body, "<!--")
-	if strings.Contains(table, "a long question") || !strings.Contains(table, "| escalated | [statement](https://gh.test/c/1) |") {
-		t.Errorf("table:\n%s", table)
 	}
 }

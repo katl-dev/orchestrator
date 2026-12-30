@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -117,7 +118,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		a.Started = planStarted
 		mergedDesign(f, a)
 		d := leaseDraft()
-		if err := f.s.recordDisplay(ctx, 7, func(doc *issueDocument) { doc.addAttemptDrafts(7, a, []draft{d}) }); err != nil {
+		if err := f.s.recordDisplay(ctx, 7, func(doc *issue.Document) { doc.AddAttemptDrafts(7, a, []issue.Draft{d}) }); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:drafts key:"); len(got) != 1 || !strings.Contains(got[0], d.Body) {
@@ -139,8 +140,8 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		head := f.approvedPR(write(t, "kindling/main.go"))
 		requireNext(t, f, actAskMerge)
 		f.must()
-		rec := reviewRow(config.RoleReviewer, outcomeApprove, head, withStarted(time.Now()))
-		if err := f.s.storeUpdate(ctx, &job{issue: 7}, recordedReview{pr: 70, review: Review{Head: head, Verdict: outcomeApprove}, rec: rec}); err != nil {
+		rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, head, withStarted(time.Now()))
+		if err := f.s.storeUpdate(ctx, &job{issue: 7}, recordedReview{pr: 70, review: issue.Review{Head: head, Verdict: issue.OutcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)
@@ -217,7 +218,7 @@ func openTestDatabase(t *testing.T, path string) *sql.DB {
 	return db
 }
 
-func readDocumentAt(t *testing.T, dbPath string, n int) issueDocument {
+func readDocumentAt(t *testing.T, dbPath string, n int) issue.Document {
 	t.Helper()
 	db := openTestDatabase(t, dbPath)
 	defer func() { _ = db.Close() }()
@@ -225,7 +226,7 @@ func readDocumentAt(t *testing.T, dbPath string, n int) issueDocument {
 	if err := db.QueryRow("SELECT document FROM issues WHERE number = ?", n).Scan(&data); err != nil {
 		t.Fatalf("%s issue %d: %v", dbPath, n, err)
 	}
-	var d issueDocument
+	var d issue.Document
 	if err := json.Unmarshal(data, &d); err != nil {
 		t.Fatalf("%s issue %d: %v", dbPath, n, err)
 	}
@@ -384,8 +385,8 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 	if err := s.saveRunning(7, attemptRow(config.RoleImplementer, withStarted(start), withCost(3))); err != nil {
 		t.Fatal(err)
 	}
-	runs := map[time.Time]*storedRun{start: {Result: json.RawMessage(replanDelivery)}}
-	if err := s.suspend(7, []time.Time{start}, suspendedJob{Kind: "implement"}, runs); err != nil {
+	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}
+	if err := s.suspend(7, []time.Time{start}, issue.SuspendedJob{Kind: "implement"}, runs); err != nil {
 		t.Fatal(err)
 	}
 	d, err := s.load(7)
@@ -428,8 +429,8 @@ func TestStoreRefusesNewerFormat(t *testing.T) {
 func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 	// The failed openStore releases the lock only by Close, so keep the reopen clear of forks that can hold the descriptor until exec.
 	f := newSerialFixture(t)
-	f.seed(func(d *issueDocument) {
-		d.Running = []Attempt{attemptRow(config.RoleImplementer, withStarted(planStarted))}
+	f.seed(func(d *issue.Document) {
+		d.Running = []issue.Attempt{attemptRow(config.RoleImplementer, withStarted(planStarted))}
 	})
 	f.writeRawDocument(8, `{"running":[{}],"ledger":{"attempts":{}}}`)
 	path := f.s.store.path
@@ -456,7 +457,7 @@ func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 	f.reopenStore()
 	for _, n := range []int{7, 8} {
 		d := readDocumentAt(t, path, n)
-		if len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Outcome != outcomeAbandoned {
+		if len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Outcome != issue.OutcomeAbandoned {
 			t.Errorf("issue %d after settlement: %+v", n, d)
 		}
 	}
@@ -575,13 +576,13 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	f.s.config().Limits.SpendCap.Ordinary = 2000
 	f.initStore()
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
-	attempts := make([]Attempt, 1200)
+	attempts := make([]issue.Attempt, 1200)
 	for i := range attempts {
 		attempts[i] = doneRow(config.RoleImplementer, withCost(1))
 	}
 	attempts[0].Profile = "oldest"
 	attempts[len(attempts)-1].Profile = "newest"
-	err := f.s.editLedger(context.Background(), 7, func(l *Ledger) { l.Attempts = attempts })
+	err := f.s.editLedger(context.Background(), 7, func(l *issue.Ledger) { l.Attempts = attempts })
 	if err == nil {
 		t.Fatal("lost POST response was not reported")
 	}
@@ -614,22 +615,22 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 func TestStoredStatementCompletesHold(t *testing.T) {
 	f := newFixture(t, labelActionNeeded)
 	f.initStore()
-	st := Statement{Cause: causeStopped, Raised: planStarted, Summary: "An answer."}
+	st := issue.Statement{Cause: issue.CauseStopped, Raised: planStarted, Summary: "An answer."}
 	var posted github.Comment
 	f.edit(func(state *ghState) {
 		posted = state.comment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
 	})
-	d := display{Destination: 7, Marker: keyMarker(kindStatement, timeKey(st.Raised)), Body: st.Summary}
-	d.setAddress(posted)
-	f.seed(func(doc *issueDocument) {
-		doc.Ledger.Attempts = []Attempt{stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "An answer."}, withDetail(""), withStarted(st.Raised))}
-		doc.Statements = []displayRecord[Statement]{{Value: st, Display: d}}
+	d := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindStatement, issue.TimeKey(st.Raised)), Body: st.Summary}
+	d.SetAddress(posted)
+	f.seed(func(doc *issue.Document) {
+		doc.Ledger.Attempts = []issue.Attempt{stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "An answer."}, withDetail(""), withStarted(st.Raised))}
+		doc.Statements = []issue.DisplayRecord[issue.Statement]{{Value: st, Display: d}}
 	})
 	f.reopenStore()
 
 	f.must()
 	attempts := f.ledger()
-	if len(attempts) != 2 || attempts[1].Outcome != outcomeEscalated ||
+	if len(attempts) != 2 || attempts[1].Outcome != issue.OutcomeEscalated ||
 		attempts[1].Statement == nil || attempts[1].Statement.Summary != st.Summary ||
 		attempts[1].Statement.URL != posted.HTMLURL || len(f.statements()) != 1 {
 		t.Fatalf("stored statement did not complete hold: %+v, writes %q", attempts, f.state().Writes)
@@ -642,103 +643,103 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	s := newIssueStore(t.TempDir())
 	t.Cleanup(func() { _ = s.close() })
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	pending := display{Destination: 7, Marker: "pending-key", Body: "Pending ledger", Pending: true}
-	published := func(id int64) display {
-		return display{
+	pending := issue.Display{Destination: 7, Marker: "pending-key", Body: "Pending ledger", Pending: true}
+	published := func(id int64) issue.Display {
+		return issue.Display{
 			ID: id, Destination: 7, Marker: fmt.Sprintf("key-%d", id), Body: "Published record",
 			URL: fmt.Sprintf("https://example.invalid/comments/%d", id), CreatedAt: start,
 		}
 	}
 	ledgerDisplay := published(101)
-	statement := Statement{
+	statement := issue.Statement{
 		Summary: "Need a decision", Blocks: "Delivery", Why: "Requirement changed", Do: "Confirm scope",
-		Category: "requirement", Cause: causeNeed, Raised: start, URL: "https://example.invalid/statement",
+		Category: "requirement", Cause: issue.CauseNeed, Raised: start, URL: "https://example.invalid/statement",
 	}
-	followUp := draft{
+	followUp := issue.Draft{
 		Key: "verify-restart", Title: "Verify restart", Body: "Restart after import.", Kind: "task",
 		Areas: []string{"area/control-plane"}, Parent: 41, ParentDraft: 1,
 		After: []int{1}, BlockedBy: []int{45}, Blocks: []int{46}, KindlingChange: true,
 	}
 	tokens := agent.Usage{Model: "model", Input: 20, Output: 8, CacheRead: 6, CacheWrite: 4}
 	summary := "Implement the change"
-	attempt := Attempt{
-		Role: config.RoleImplementer, Profile: "one/a/low", Session: "s1", Outcome: outcomePushing,
+	attempt := issue.Attempt{
+		Role: config.RoleImplementer, Profile: "one/a/low", Session: "s1", Outcome: issue.OutcomePushing,
 		Detail: "Checked", Rounds: 2, Plan: true, Nit: true, Head: "new", From: "old", EnvID: "flake", Cost: 3, Started: start,
-		Usage: []modelUsage{{
+		Usage: []issue.ModelUsage{{
 			Tokens: tokens, Price: agent.Price{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4}, FallbackModel: "fallback",
 		}},
 		SessionUsage: []agent.Usage{tokens}, OtherModels: []string{"fallback"},
-		Triage: &Triage{
-			Evidence: "Observed failure", Action: triageChange, Reason: "Scope changed", Issue: 41,
+		Triage: &issue.Triage{
+			Evidence: "Observed failure", Action: issue.TriageChange, Reason: "Scope changed", Issue: 41,
 			Title: "Follow-up", Body: "Track the work.", Defect: defectMerged, Guidance: "Preserve the plan.",
 			ReplacementBody: "Updated requirement", PRDisposition: "keep", KindlingChange: true,
 		},
 		Unchanged: true, KeptPRSummary: &summary, KeptPRTitle: "Extend the queue", PlanStarted: start,
-		TriageTarget: &triageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
-		ClosureFor:   start, Replan: &replanCompletion{TriageStarted: start, Blocker: 41},
+		TriageTarget: &issue.TriageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
+		ClosureFor:   start, Replan: &issue.ReplanCompletion{TriageStarted: start, Blocker: 41},
 		Final: true, Statement: &statement, PR: 70,
 	}
 	pointer := published(114)
 	pointer.Destination = 70
 	requirementLink := published(117)
 	requirementLink.Destination = 70
-	nitLine := Location{Path: "kindling/main.go", Line: 6}
-	reviewDraft := draft{Key: "review-finding-1", Title: "Verify restart", Body: "**Done when:** The runner resumes after import.", Kind: draftTask}
-	reviewOrigin := reviewFollowUpOrigin{
-		Head: "old", Round: 1, Finding: 1, At: Location{Path: "kindling/main.go", Line: 4}, Exclusion: "capped-blocker",
+	nitLine := issue.Location{Path: "kindling/main.go", Line: 6}
+	reviewDraft := issue.Draft{Key: "review-finding-1", Title: "Verify restart", Body: "**Done when:** The runner resumes after import.", Kind: draftTask}
+	reviewOrigin := issue.ReviewFollowUpOrigin{
+		Head: "old", Round: 1, Finding: 1, At: issue.Location{Path: "kindling/main.go", Line: 4}, Exclusion: "capped-blocker",
 	}
 	filedRevision := reviewIssueRevision(reviewDraft.Title, reviewDraft.Body)
 	quote := "\t// Check it."
-	pr := pullRequestRecords{
+	pr := issue.PullRequestRecords{
 		Labels:                []string{"kind/task", "area/control-plane"},
 		LegacyClosingRecorded: true,
-		Scouts: []displayRecord[scoutReport]{{
-			Value: scoutReport{
+		Scouts: []issue.DisplayRecord[issue.ScoutReport]{{
+			Value: issue.ScoutReport{
 				Started: start, Head: "new", Searched: []string{"lease parser"},
-				Candidates: []Candidate{{
-					Added: Range{Path: "kindling/new.go", Line: 12, Lines: 3}, Does: "Parse a lease",
-					Sites: []Site{{
-						At: Range{Path: "kindling/lease.go", Line: 4, Lines: 5}, Does: "Parse a lease",
+				Candidates: []issue.Candidate{{
+					Added: issue.Range{Path: "kindling/new.go", Line: 12, Lines: 3}, Does: "Parse a lease",
+					Sites: []issue.Site{{
+						At: issue.Range{Path: "kindling/lease.go", Line: 4, Lines: 5}, Does: "Parse a lease",
 						Used: "Read stored leases", Differs: "Reports malformed fields",
 					}},
 				}},
 			},
 			Display: published(112),
 		}},
-		Architectures: []displayRecord[time.Time]{{Value: start.Add(time.Minute), Display: published(113)}},
-		Reviews: []displayRecord[Review]{{
-			Value: Review{
-				PlanStarted: start, Head: "old", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
-				Nits: reviewNits{Status: nitPending}, ReviewerRole: config.RoleReviewer,
-				Findings: []Finding{{
-					Location: reviewOrigin.At, Severity: severityFollowUp, Body: "Verify restart.",
+		Architectures: []issue.DisplayRecord[time.Time]{{Value: start.Add(time.Minute), Display: published(113)}},
+		Reviews: []issue.DisplayRecord[issue.Review]{{
+			Value: issue.Review{
+				PlanStarted: start, Head: "old", Verdict: issue.OutcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
+				Nits: issue.ReviewNits{Status: issue.NitPending}, ReviewerRole: config.RoleReviewer,
+				Findings: []issue.Finding{{
+					Location: reviewOrigin.At, Severity: issue.SeverityFollowUp, Body: "Verify restart.",
 					Ground: "Restart changed", Carries: 1, Capped: true, Draft: &reviewDraft,
-					DraftEvidence: &reviewDraftEvidence{Members: 1},
+					DraftEvidence: &issue.ReviewDraftEvidence{Members: 1},
 				}, {
-					Location: nitLine, Severity: severityNit, Disposition: "nit", Body: "Name the check.",
-					Edits: []templateLineEdit{{At: nitLine, Text: &quote, Replace: []string{"\t// Check the lease."}}},
+					Location: nitLine, Severity: issue.SeverityNit, Disposition: "nit", Body: "Name the check.",
+					Edits: []issue.TemplateLineEdit{{At: nitLine, Text: &quote, Replace: []string{"\t// Check the lease."}}},
 				}},
 			},
 			Display: published(102),
 		}},
-		MergeRequests:    []displayRecord[ready]{{Value: ready{PlanStarted: start, Author: start}, Display: published(103)}},
-		ReplanClosures:   []displayRecord[time.Time]{{Value: start, Display: published(104)}},
-		HoldPointers:     []displayRecord[time.Time]{{Value: start, Display: pointer}},
-		RequirementLinks: []displayRecord[time.Time]{{Value: start, Display: requirementLink}},
-		Interruptions:    []mergeInterruption{{Head: "new", Added: start.Add(time.Minute), Group: "group", Cause: 42}},
+		MergeRequests:    []issue.DisplayRecord[issue.Ready]{{Value: issue.Ready{PlanStarted: start, Author: start}, Display: published(103)}},
+		ReplanClosures:   []issue.DisplayRecord[time.Time]{{Value: start, Display: published(104)}},
+		HoldPointers:     []issue.DisplayRecord[time.Time]{{Value: start, Display: pointer}},
+		RequirementLinks: []issue.DisplayRecord[time.Time]{{Value: start, Display: requirementLink}},
+		Interruptions:    []issue.MergeInterruption{{Head: "new", Added: start.Add(time.Minute), Group: "group", Cause: 42}},
 	}
 	carried := pr.Reviews[0].Value
-	carried.Nits.Status = nitMade
+	carried.Nits.Status = issue.NitMade
 	push := donePush(2, 3, 2)
 	push.Expected, push.Error = "old", "remote rejected"
-	push.Carry = &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
-	push.Open = &pullRequestText{Title: "Extend the queue", Summary: summary}
+	push.Carry = &issue.PushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."}
+	push.Open = &issue.PullRequestText{Title: "Extend the queue", Summary: summary}
 	epic := issues.IssueRef{Repository: "o/r", Number: 30}
 	first := issues.IssueRef{Repository: "o/r", Number: 31}
 	second := issues.IssueRef{Repository: "o/r", Number: 32}
-	split := epicSplit{
+	split := issue.EpicSplit{
 		Source: 70, Batch: followUp.Key, Key: followUp.Key, Epic: epic.Number,
-		Placements: []epicPlacement{{Key: followUp.Key, Child: 41, Parent: epic.Number}},
+		Placements: []issue.EpicPlacement{{Key: followUp.Key, Child: 41, Parent: epic.Number}},
 		Snapshot: issues.SplitSnapshot{
 			EpicPath: []issues.IssueRef{epic}, Home: 7,
 			PendingChild:    issues.IssueRef{Repository: "o/r", Number: 41},
@@ -766,43 +767,43 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	completedSplit := split
 	completedSplit.Moved, completedSplit.Attached = []int{31, 32}, []int{43}
 	completedSplit.Refused = false
-	docs := []issueDocument{
+	docs := []issue.Document{
 		{
 			EpicSplit:           &split,
-			CompletedEpicSplits: []epicSplit{completedSplit},
-			Ingest:              &ingestion{Asked: new(published(115)), Matched: 41, Done: true},
+			CompletedEpicSplits: []issue.EpicSplit{completedSplit},
+			Ingest:              &issue.Ingestion{Asked: new(published(115)), Matched: 41, Done: true},
 			Push:                push,
-			Ledger: Ledger{
-				Attempts: []Attempt{
-					{Role: roleKindling, Outcome: outcomeCompleted, Completion: &completion{PR: 69}, Started: start.Add(-time.Minute)},
+			Ledger: issue.Ledger{
+				Attempts: []issue.Attempt{
+					{Role: issue.RoleKindling, Outcome: issue.OutcomeCompleted, Completion: &issue.Completion{PR: 69}, Started: start.Add(-time.Minute)},
 					doneRow("", withStarted(start)), attempt,
 				},
 				Writers: map[string]string{"old": "one/a/low"},
 			},
 			LedgerDisplay:     &ledgerDisplay,
-			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
-			Drafts:            []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
-			Statements:        []displayRecord[Statement]{{Value: statement, Display: published(107)}},
-			Requirements:      []displayRecord[time.Time]{{Value: start, Display: published(116)}},
-			PullRequests:      map[int]pullRequestRecords{70: pr},
+			Plans:             []issue.DisplayRecord[issue.Plan]{{Value: issue.Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
+			Drafts:            []issue.DisplayRecord[issue.AttemptDrafts]{{Value: issue.AttemptDrafts{Started: start, Drafts: []issue.Draft{followUp}}, Display: published(106)}},
+			Statements:        []issue.DisplayRecord[issue.Statement]{{Value: statement, Display: published(107)}},
+			Requirements:      []issue.DisplayRecord[time.Time]{{Value: start, Display: published(116)}},
+			PullRequests:      map[int]issue.PullRequestRecords{70: pr},
 			Blocked:           new(published(108)),
 			Closing:           new(published(109)),
-			Completing:        &pendingCompletion{completion: completion{Decision: start}, Reopened: 1},
-			MovedRequirements: &Closing{Moved: []int{41}},
-			ClosureAssessments: []displayRecord[closureResult]{{
-				Value: closureResult{
-					Verdict: "close", Reason: "Moved", Drafts: []draft{followUp},
-					Account: []requirementDisposition{{
+			Completing:        &issue.PendingCompletion{Completion: issue.Completion{Decision: start}, Reopened: 1},
+			MovedRequirements: &issue.Closing{Moved: []int{41}},
+			ClosureAssessments: []issue.DisplayRecord[issue.ClosureResult]{{
+				Value: issue.ClosureResult{
+					Verdict: "close", Reason: "Moved", Drafts: []issue.Draft{followUp},
+					Account: []issue.RequirementDisposition{{
 						Quote: "Verify restart", Disposition: "moved", Evidence: "Tracked in 41", Issue: 41, Draft: followUp.Key,
 					}},
-					Replacements: []closureReplacement{{Issue: 41, Revision: "rev", Body: "Move the requirement."}},
+					Replacements: []issue.ClosureReplacement{{Issue: 41, Revision: "rev", Body: "Move the requirement."}},
 				},
 				Display: published(110),
 			}},
-			Duplicates:  []display{published(111)},
+			Duplicates:  []issue.Display{published(111)},
 			Filed:       map[int]map[string]int{70: {followUp.Key: 41, "spread-lease": 42, reviewDraft.Key: 8}},
 			SpreadPaths: map[int]map[string][]string{70: {"spread-lease": {"kindling/lease.go", "kindling/new.go", "kindling/store.go", "kindling/main.go"}}},
-			SpreadMerges: map[int]spreadMerge{70: {
+			SpreadMerges: map[int]issue.SpreadMerge{70: {
 				Revision: "squash",
 				Decisions: []spread.CheckedDecision{
 					{Decision: "Register the lease", Sites: []spread.CheckedSite{
@@ -811,28 +812,28 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 				},
 				Cohorts: map[string][]spread.HeadIdentity{"spread-lease": {{ID: "lease", Kind: spread.RepeatedEdit}}},
 			}},
-			ReviewFilings: map[int]map[string]reviewFiling{70: {
+			ReviewFilings: map[int]map[string]issue.ReviewFiling{70: {
 				reviewDraft.Key: {Origin: reviewOrigin, Revision: filedRevision},
 			}},
 		},
 		{
-			Running:       []Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},
+			Running:       []issue.Attempt{attemptRow(config.RoleDesigner, withProfile("one/a/low"), withStarted(start.Add(time.Minute)))},
 			LedgerDisplay: &pending,
-			FiledReviewFollowUps: []filedReviewFollowUp{{
+			FiledReviewFollowUps: []issue.FiledReviewFollowUp{{
 				SourcePR: 70, Key: reviewDraft.Key, Origin: reviewOrigin, Revision: filedRevision, Exclusion: reviewOrigin.Exclusion,
 			}},
 		},
 		{
-			Suspended: &suspendedJob{
+			Suspended: &issue.SuspendedJob{
 				State: map[string]json.RawMessage{"brief": json.RawMessage(`"Apply the plan."`)},
 				Kind:  "implement", Work: "/state/work/issue-9/src", Head: "base", Expected: "old",
 				Brief: "Apply the plan.",
-				Attempts: []suspendedAttempt{{
-					Attempt: Attempt{
+				Attempts: []issue.SuspendedAttempt{{
+					Attempt: issue.Attempt{
 						Role: config.RoleImplementer, Profile: "one/a/low", Started: start.Add(2 * time.Minute),
 						Session: "s2", Rounds: 1, Cost: 3, SessionUsage: []agent.Usage{tokens},
 					},
-					Run: &storedRun{
+					Run: &issue.StoredRun{
 						Session: "s2", Result: json.RawMessage(replanDelivery), SessionUsage: []agent.Usage{tokens},
 					},
 				}},
@@ -860,7 +861,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		t.Fatalf("create = %t, %d documents, %v", created, count, err)
 	}
 	for n, original := range files {
-		var source issueDocument
+		var source issue.Document
 		if err := json.Unmarshal(original, &source); err != nil {
 			t.Fatal(err)
 		}
@@ -943,7 +944,7 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 
 		body := strings.Repeat("x", 2000)
 		for n := 1; n <= 300; n++ {
-			if err := s.edit(n, func(d *issueDocument) { d.Blocked = &display{Body: body} }); err != nil {
+			if err := s.edit(n, func(d *issue.Document) { d.Blocked = &issue.Display{Body: body} }); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -985,28 +986,28 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 // source and key. A different source can match the same issue and key.
 func TestStoreKeepsOriginalFiledReviewFollowUp(t *testing.T) {
 	f := newFixture(t)
-	const issue = 100
-	first := filedReviewFollowUp{
+	const number = 100
+	first := issue.FiledReviewFollowUp{
 		SourcePR: 70, Key: "review-finding-1",
-		Origin:   reviewFollowUpOrigin{Head: "merged-head", Round: 1, Finding: 1, At: Location{Path: "lease.go", Line: 7}},
+		Origin:   issue.ReviewFollowUpOrigin{Head: "merged-head", Round: 1, Finding: 1, At: issue.Location{Path: "lease.go", Line: 7}},
 		Revision: reviewIssueRevision("Refresh the lease", "The runner polls again."),
 	}
-	if err := f.s.store.recordReviewFollowUp(issue, first); err != nil {
+	if err := f.s.store.recordReviewFollowUp(number, first); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()
 	replay := first
 	replay.Exclusion, replay.Revision = "changed-revision", reviewIssueRevision("Edited", "Edited body.")
-	if err := f.s.store.recordReviewFollowUp(issue, replay); err != nil {
+	if err := f.s.store.recordReviewFollowUp(number, replay); err != nil {
 		t.Fatal(err)
 	}
 	match := replay
 	match.SourcePR, match.Exclusion = 71, "matched-issue"
-	if err := f.s.store.recordReviewFollowUp(issue, match); err != nil {
+	if err := f.s.store.recordReviewFollowUp(number, match); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := f.s.store.load(issue)
-	if err != nil || !reflect.DeepEqual(doc.FiledReviewFollowUps, []filedReviewFollowUp{first, match}) {
+	doc, err := f.s.store.load(number)
+	if err != nil || !reflect.DeepEqual(doc.FiledReviewFollowUps, []issue.FiledReviewFollowUp{first, match}) {
 		t.Fatalf("stored review follow-ups = %+v, %v", doc.FiledReviewFollowUps, err)
 	}
 }
@@ -1069,15 +1070,15 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 	const retired = `{"key":"old-acceptance","kind":"task","parent":20,"accepts":true}`
 	const survivor = `{"key":"other-work","kind":"task","body":"Work.\n\n**Done when:** Done."}`
 	doc := map[string]any{
-		"ledger": Ledger{Attempts: []Attempt{{Started: started}}},
+		"ledger": issue.Ledger{Attempts: []issue.Attempt{{Started: started}}},
 		"drafts": []map[string]any{{"value": map[string]any{
 			"started": started, "drafts": json.RawMessage("[" + retired + "]"),
 		}}},
 		"closure_assessments": []map[string]any{{
-			"display": display{Marker: keyMarker(kindClosure, timeKey(started))},
+			"display": issue.Display{Marker: issue.KeyMarker(issue.KindClosure, issue.TimeKey(started))},
 			"value": map[string]any{
 				"verdict": closureClose, "reason": "Transfer work",
-				"account": []requirementDisposition{
+				"account": []issue.RequirementDisposition{
 					{Quote: "First requirement", Disposition: "draft", Draft: "old-acceptance"},
 					{Quote: "Second requirement", Disposition: "draft", Draft: "other-work"},
 				},
@@ -1107,11 +1108,11 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := loaded.draftsFor(started); d == nil || len(d.Drafts) != 0 {
+	if d := loaded.DraftsFor(started); d == nil || len(d.Drafts) != 0 {
 		t.Fatalf("retired-only draft set = %+v", d)
 	}
 	assessment := loaded.ClosureAssessments[0].Value
-	if len(assessment.Drafts) != 1 || !isRefusal(assessment.validate(github.Issue{Body: "First requirement. Second requirement."})) {
+	if len(assessment.Drafts) != 1 || !isRefusal(validateClosure(assessment, github.Issue{Body: "First requirement. Second requirement."})) {
 		t.Fatalf("obsolete closure account could still be applied: %+v", assessment)
 	}
 	for _, n := range []int{7, 20, 21} {
@@ -1186,8 +1187,8 @@ func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
 			}
 		}
 	}
-	if err := s.edit(9, func(d *issueDocument) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeEscalated})
+	if err := s.edit(9, func(d *issue.Document) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeEscalated})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1303,8 +1304,8 @@ func TestStoreReleasesAbandonedSplitAfterFilingRefusal(t *testing.T) {
 	if err := s.registerFiling(batch, []filingEndpoint{{number: 30, epic: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.edit(7, func(d *issueDocument) {
-		d.EpicSplit = &epicSplit{Source: 7, Batch: batch.key, Epic: 30}
+	if err := s.edit(7, func(d *issue.Document) {
+		d.EpicSplit = &issue.EpicSplit{Source: 7, Batch: batch.key, Epic: 30}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1340,12 +1341,12 @@ func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
 	if err := s.refuseFiling(batch); err != nil {
 		t.Fatal(err)
 	}
-	for _, outcome := range []string{outcomeRaised, outcomeEscalated} {
-		if err := s.edit(7, func(d *issueDocument) {
-			if last := d.Ledger.last(); last != nil {
+	for _, outcome := range []string{issue.OutcomeRaised, issue.OutcomeEscalated} {
+		if err := s.edit(7, func(d *issue.Document) {
+			if last := d.Ledger.Last(); last != nil {
 				last.Outcome = outcome
 			} else {
-				d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcome})
+				d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: outcome})
 			}
 		}); err != nil {
 			t.Fatal(err)
@@ -1358,8 +1359,8 @@ func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
 			t.Fatalf("membership during %s hold = %+v, %v", outcome, m, err)
 		}
 	}
-	if err := s.edit(7, func(d *issueDocument) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+	if err := s.edit(7, func(d *issue.Document) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReleased})
 	}); err != nil {
 		t.Fatal(err)
 	}

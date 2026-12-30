@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
@@ -19,33 +20,33 @@ const (
 
 func closeFinding(t *testing.T) string {
 	t.Helper()
-	return marshal(t, Triage{Action: triageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses the shared queue.", Defect: defectNone})
+	return marshal(t, issue.Triage{Action: issue.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses the shared queue.", Defect: defectNone})
 }
 
-func moveQueueRequirements() closureResult {
-	return closureResult{
+func moveQueueRequirements() issue.ClosureResult {
+	return issue.ClosureResult{
 		Verdict: closureClose, Reason: "The shared queue superseded this issue.",
-		Account: []requirementDisposition{
+		Account: []issue.RequirementDisposition{
 			{Quote: "Keep the queue observable.", Disposition: "met", Evidence: "The shared queue publishes health on the default branch."},
 			{Quote: "Reports start time.", Disposition: "moved", Issue: 30},
 			{Quote: "Reports elapsed time.", Disposition: "moved", Issue: 30},
 			{Quote: "Reports retries.", Disposition: "draft", Draft: "report-retries"},
 		},
-		Replacements: []closureReplacement{{Issue: 30, Revision: tracker.BodyRevision(closureDestination), Body: closureIntegrated}},
-		Drafts:       []draft{{Key: "report-retries", Kind: draftTask, Title: "Report retries", Body: formBody("Add a retry count.", "Reports retries.")}},
+		Replacements: []issue.ClosureReplacement{{Issue: 30, Revision: tracker.BodyRevision(closureDestination), Body: closureIntegrated}},
+		Drafts:       []issue.Draft{{Key: "report-retries", Kind: draftTask, Title: "Report retries", Body: formBody("Add a retry count.", "Reports retries.")}},
 	}
 }
 
-func closureFixture(t *testing.T, result closureResult, withPR bool, continuation ...string) (*fixture, *scriptedReviewer) {
+func closureFixture(t *testing.T, result issue.ClosureResult, withPR bool, continuation ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
 	results := append([]string{closeFinding(t), marshal(t, result)}, continuation...)
 	f, h := replanFixture(t, results, "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind",
 		"test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind")
 	priorVerdict := ""
 	if withPR {
-		priorVerdict = outcomeDesign
+		priorVerdict = issue.OutcomeDesign
 	}
-	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
+	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	return f, h
@@ -88,8 +89,8 @@ func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
 // Rejects a controller that writes on the triager's closure recommendation
 // or sends the original stop straight to an author after disagreement.
 func TestDesignerDisagreementReturnsToTriage(t *testing.T) {
-	f, h := closureFixture(t, closureResult{Verdict: closureStands, Reason: "The shared queue is only used for reads."}, true,
-		marshal(t, Triage{Action: triageMaintainer, Reason: "Resolve which queue owns writes."}))
+	f, h := closureFixture(t, issue.ClosureResult{Verdict: closureStands, Reason: "The shared queue is only used for reads."}, true,
+		marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "Resolve which queue owns writes."}))
 	f.replanStep(actTriage)
 	f.replanStep(actAssessClosure)
 	f.replanStep(actTriage)
@@ -146,7 +147,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			f.must()
 
 			st := f.state()
-			if len(h.specs) != 2 || len(f.commentsOn(7, markerPrefix(kindClosure))) != 1 || len(f.created()) != 1 {
+			if len(h.specs) != 2 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure))) != 1 || len(f.created()) != 1 {
 				t.Fatalf("closure reran the designer or refiled a draft: %s, writes %v", f.outcomes(), st.Writes)
 			}
 			if i, _ := st.find(30); i.Body != closureIntegrated || f.writes("PATCH issues/30") != 1 {
@@ -158,7 +159,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			}
 			if st.Issue.State != "closed" || st.Issue.StateReason != "not_planned" ||
 				st.PR.State != "closed" || f.writes("PATCH pulls/70") != 1 || branchPushed(f) ||
-				len(f.commentsOn(7, markerPrefix(kindClosing))) != 1 || f.writes("PATCH issues/7") != 2 ||
+				len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 1 || f.writes("PATCH issues/7") != 2 ||
 				st.Writes[len(st.Writes)-1] != "PATCH issues/7" {
 				t.Fatalf("closure did not settle once as the final write: issue %+v, writes %v", st.Issue, st.Writes)
 			}
@@ -170,7 +171,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 				closedDraft, _ := st.find(100)
 				st.SubIssues[20] = []github.Issue{st.Issue, closedDraft}
 				st.Comments[7] = slices.DeleteFunc(st.Comments[7], func(c github.Comment) bool {
-					return strings.Contains(c.Body, markerPrefix(kindClosing))
+					return strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing))
 				})
 			})
 			parentObservation := observed{issue: st.view(20)}
@@ -191,7 +192,7 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			r := moveQueueRequirements()
 			switch name {
 			case "unsure":
-				r = closureResult{Verdict: closureUnsure, Reason: "The queue contract is unresolved."}
+				r = issue.ClosureResult{Verdict: closureUnsure, Reason: "The queue contract is unresolved."}
 			case "missing disposition":
 				r.Account[0].Disposition = ""
 			case "drop without decision":
@@ -235,7 +236,7 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			assertHeld(t, f)
 			if i, _ := st.find(30); i.Body != expected ||
 				st.Issue.State != "open" || st.PR.State != "open" || !branchPushed(f) ||
-				len(f.created()) != 0 || len(f.commentsOn(7, markerPrefix(kindClosing))) != 0 {
+				len(f.created()) != 0 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 				t.Errorf("refusal did not preserve the issue, destination and PR: %v", st.Writes)
 			}
 		})
@@ -258,7 +259,7 @@ func TestClosureDraftNeedsScopeAndDoneWhen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := moveQueueRequirements()
 			r.Drafts[0].Body = tc.body
-			err := r.validate(github.Issue{Number: 7, Body: closureSource})
+			err := validateClosure(r, github.Issue{Number: 7, Body: closureSource})
 			if tc.refused {
 				if !isRefusal(err) || !strings.Contains(err.Error(), "needs its own scope") {
 					t.Fatalf("got %v, want a scope refusal", err)
@@ -319,12 +320,12 @@ func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	f.replanStep(actAssessClosure)
 	f.restartReplan()
 	f.replanStep(actApplyClosure)
-	if len(h.specs) != 2 || f.state().Issue.State != "closed" || len(f.commentsOn(7, markerPrefix(kindClosure))) != 1 {
+	if len(h.specs) != 2 || f.state().Issue.State != "closed" || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure))) != 1 {
 		t.Fatalf("the saved result did not settle the interrupted publication: %s", f.outcomes())
 	}
-	l := Ledger{Attempts: f.ledger()}
+	l := issue.Ledger{Attempts: f.ledger()}
 	// The ledger also recognizes implementer entries as legacy design authors.
-	if a := lastAuthorIn(l.sinceRelease(), config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != outcomeStopped || a.Need == nil || a.Need.Kind != needPrerequisite {
+	if a := issue.LastAuthorIn(l.SinceRelease(), config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != issue.OutcomeStopped || a.Need == nil || a.Need.Kind != issue.NeedPrerequisite {
 		t.Errorf("last design author = %+v, want the original blocked author", a)
 	}
 }

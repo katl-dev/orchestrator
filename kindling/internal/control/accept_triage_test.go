@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -20,31 +21,31 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 		name, action, category, cause, script string
 		spawned                               bool
 	}{
-		{name: "issue at the generation bound returning retry", action: triageRetry, cause: causeBudget, spawned: true},
-		{name: "spent triage requesting closure", action: triageClose, cause: causeBudget},
-		{name: "failed final triage", script: "exit 1", cause: causeBudget, spawned: true},
-		{name: "maintainer statement", action: triageMaintainer, category: categoryInstallation, cause: causeTriage},
-		{name: "unrecognised category", action: triageMaintainer, category: "security", cause: causeTriage, spawned: true},
+		{name: "issue at the generation bound returning retry", action: issue.TriageRetry, cause: issue.CauseBudget, spawned: true},
+		{name: "spent triage requesting closure", action: issue.TriageClose, cause: issue.CauseBudget},
+		{name: "failed final triage", script: "exit 1", cause: issue.CauseBudget, spawned: true},
+		{name: "maintainer statement", action: issue.TriageMaintainer, category: issue.CategoryInstallation, cause: issue.CauseTriage},
+		{name: "unrecognised category", action: issue.TriageMaintainer, category: "security", cause: issue.CauseTriage, spawned: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision := Triage{
+			decision := issue.Triage{
 				Action: tc.action, Reason: "The lease format needs a decision.",
 				Summary: "Choose the lease format", Why: "The choice changes a public contract.",
 				Do: "Record the format in the issue body.", Category: tc.category,
 			}
 			f, h := replanFixture(t, []string{marshal(t, decision)}, tc.script)
 			f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 1, 1
-			f.seedReplan("", endedRow(config.RoleImplementer, outcomeNoProgress))
+			f.seedReplan("", endedRow(config.RoleImplementer, issue.OutcomeNoProgress))
 			if tc.spawned {
-				marker, err := encodeMarker(kindOrigin, origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				marker, err := encodeMarker(issue.KindOrigin, origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 				if err != nil {
 					t.Fatal(err)
 				}
 				f.edit(func(st *ghState) { st.Issue.Body += "\n\n" + marker })
 			} else {
-				f.seed(func(d *issueDocument) {
+				f.seed(func(d *issue.Document) {
 					d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleTriager),
-						kindlingRow(outcomeRefused, withDetail("the named blocker closed")))
+						kindlingRow(issue.OutcomeRefused, withDetail("the named blocker closed")))
 				})
 			}
 
@@ -53,7 +54,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			f.replanStep(actNone)
 			l := f.document().Ledger
 			assertHeld(t, f)
-			if len(h.specs) != 1 || l.spentAttempts(config.RoleImplementer) != 1 ||
+			if len(h.specs) != 1 || l.SpentAttempts(config.RoleImplementer) != 1 ||
 				len(f.statements()) != 1 {
 				t.Fatalf("calls %d, ledger %q, statements %q, labels %q", len(h.specs), f.outcomes(), f.statements(), f.labels())
 			}
@@ -62,11 +63,11 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				reason, other = other, reason
 			}
 			briefHas(t, h.specs[0].Brief, []string{reason, "Return `existing`", "return `maintainer`"}, []string{other, "retry", "close_issue"})
-			st := l.last().Statement
+			st := l.Last().Statement
 			if st == nil || st.Cause != tc.cause {
 				t.Fatalf("statement = %+v, want cause %q", st, tc.cause)
 			}
-			if tc.action == triageMaintainer {
+			if tc.action == issue.TriageMaintainer {
 				wantCategory := tc.category
 				if wantCategory == "security" {
 					wantCategory = ""
@@ -82,7 +83,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				}
 				briefHas(t, f.statements()[0], []string{"1 implementer attempts", want}, nil)
 			}
-			if slices.ContainsFunc(l.Attempts, func(a Attempt) bool { return a.Outcome == outcomeDeferred }) {
+			if slices.ContainsFunc(l.Attempts, func(a issue.Attempt) bool { return a.Outcome == issue.OutcomeDeferred }) {
 				t.Errorf("a final triage granted another attempt: %s", f.outcomes())
 			}
 		})
@@ -103,10 +104,10 @@ func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
 		{name: "plain stop", limit: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, h := replanFixture(t, []string{marshal(t, Triage{Action: triageMaintainer})})
+			f, h := replanFixture(t, []string{marshal(t, issue.Triage{Action: issue.TriageMaintainer})})
 			f.s.config().Limits.Triages = tc.limit
-			need := Need{
-				Kind: needPrerequisite, Summary: "Expiry support is missing.",
+			need := issue.Need{
+				Kind: issue.NeedPrerequisite, Summary: "Expiry support is missing.",
 				What: "The lease parser rejects the expiry field.",
 				Why:  "The parser lives in a separate package outside this issue's scope.",
 			}
@@ -115,14 +116,14 @@ func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
 			}
 			f.seedReplan("", stoppedRow(config.RoleImplementer, need, withDetail("")))
 			if tc.refusal != "" {
-				f.seed(func(d *issueDocument) {
+				f.seed(func(d *issue.Document) {
 					if tc.decision {
-						d.Ledger.Attempts = append(d.Ledger.Attempts, triageRow(Triage{Action: triageExisting, Issue: 9}))
+						d.Ledger.Attempts = append(d.Ledger.Attempts, triageRow(issue.Triage{Action: issue.TriageExisting, Issue: 9}))
 					} else {
 						// An earlier retry spent one triage before the current stop.
-						d.Ledger.Attempts = slices.Insert(d.Ledger.Attempts, 0, triageRow(Triage{Action: triageRetry}))
+						d.Ledger.Attempts = slices.Insert(d.Ledger.Attempts, 0, triageRow(issue.Triage{Action: issue.TriageRetry}))
 					}
-					d.Ledger.Attempts = append(d.Ledger.Attempts, kindlingRow(outcomeRefused, withDetail(tc.refusal)))
+					d.Ledger.Attempts = append(d.Ledger.Attempts, kindlingRow(issue.OutcomeRefused, withDetail(tc.refusal)))
 				})
 			}
 
@@ -154,21 +155,21 @@ func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
 // Triage needs the check failure and the post-release ledger in chronological
 // order. The earlier allowance must not reappear as history.
 func TestTriageBriefOrdersEvidence(t *testing.T) {
-	f, h := replanFixture(t, []string{marshal(t, Triage{Action: triageMaintainer})})
+	f, h := replanFixture(t, []string{marshal(t, issue.Triage{Action: issue.TriageMaintainer})})
 	start := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
 	// The history limit must leave a valid line when trimming Unicode text.
 	padding := strings.Repeat("x", 159-len("lease is missing its expiry "))
-	f.seedReplan(outcomeDesign, stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry support is missing.", What: "The lease has no expiry."}, withDetail("lease is missing\nits expiry "+padding+"é!"), withStarted(start), withProfile("two/c/low")))
+	f.seedReplan(issue.OutcomeDesign, stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "Expiry support is missing.", What: "The lease has no expiry."}, withDetail("lease is missing\nits expiry "+padding+"é!"), withStarted(start), withProfile("two/c/low")))
 	const plannerProfile = "two/d/low"
-	f.seed(func(d *issueDocument) {
+	f.seed(func(d *issue.Document) {
 		for i := range d.Ledger.Attempts {
 			if d.Ledger.Attempts[i].Role == config.RolePlanner {
 				d.Ledger.Attempts[i].Profile = plannerProfile
 			}
 		}
-		d.Ledger.Attempts = append([]Attempt{
-			endedRow(config.RoleImplementer, outcomeChecksFailed, withDetail("obsolete diagnostic")),
-			kindlingRow(outcomeReleased),
+		d.Ledger.Attempts = append([]issue.Attempt{
+			endedRow(config.RoleImplementer, issue.OutcomeChecksFailed, withDetail("obsolete diagnostic")),
+			kindlingRow(issue.OutcomeReleased),
 		}, d.Ledger.Attempts...)
 	})
 	f.add(github.Issue{Number: 9, Title: "Lease expiry follow-up"})
@@ -200,9 +201,9 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 // The next author receives the triager's reason and guidance before the plan.
 // Once the author has acted, the guidance no longer applies to a later run.
 func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
-	decision := Triage{Action: triageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
+	decision := issue.Triage{Action: issue.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
 	f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
-	f.seedReplan("", stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry support is missing."}))
+	f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "Expiry support is missing."}))
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
 	f.replanStep(actImplement)
@@ -225,11 +226,11 @@ func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
 
 // A resolver that gives up must leave the deferral guidance for the author.
 func TestRetryGuidanceReachesAuthorResolvingConflict(t *testing.T) {
-	decision := Triage{Action: triageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
+	decision := issue.Triage{Action: issue.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
 	f, h := replanFixture(t, []string{marshal(t, decision), `{"status":"stopped","need":{"kind":"design","summary":"Choose how to combine the changes","what":"Both sides changed the lease format.","why":"The formats cannot both apply."}}`, replanDelivery},
 		"", "", "printf 'merged lease\n' > old-pr.txt")
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.seedReplan(outcomeApprove, stoppedRow(config.RoleImplementer, Need{Kind: needPrerequisite, Summary: "Expiry support is missing."}))
+	f.seedReplan(issue.OutcomeApprove, stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "Expiry support is missing."}))
 	f.repo.Commit("main", map[string]string{"old-pr.txt": "default branch\n"}, "change the same file")
 	f.edit(func(st *ghState) {
 		st.PR.Mergeable = new(bool)
@@ -263,18 +264,18 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 		disposition  string
 		authorScript string
 	}{
-		{"redo/keep", prKeep, "test -e old-pr.txt\nprintf replacement > replacement.txt"},
-		{"redo/close", prClose, "test ! -e old-pr.txt\nprintf replacement > replacement.txt"},
+		{"redo/keep", issue.PrKeep, "test -e old-pr.txt\nprintf replacement > replacement.txt"},
+		{"redo/close", issue.PrClose, "test ! -e old-pr.txt\nprintf replacement > replacement.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{
-				triageResult(t, triageRedo, tc.disposition), planResult(t), replanDelivery, reviewResultJSON(outcomeApprove),
+				triageResult(t, issue.TriageRedo, tc.disposition), planResult(t), replanDelivery, reviewResultJSON(issue.OutcomeApprove),
 			}, "", "", tc.authorScript)
-			f.seedReplan(outcomeDesign, attemptRow(""))
+			f.seedReplan(issue.OutcomeDesign, attemptRow(""))
 
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)
-			if tc.disposition == prClose {
+			if tc.disposition == issue.PrClose {
 				// The tracker holds only the latest PR once delivery opens a new one.
 				st := f.state()
 				if st.PR == nil || st.PR.Number != 70 || st.PR.State != "closed" ||
@@ -300,13 +301,13 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			if st.PR == nil || st.PR.State != "open" {
 				t.Fatalf("replacement delivery has no open PR: %+v", st.PR)
 			}
-			if tc.disposition == prKeep && (st.PR.Number != 70 || f.writes("POST pulls") != 0) {
+			if tc.disposition == issue.PrKeep && (st.PR.Number != 70 || f.writes("POST pulls") != 0) {
 				t.Errorf("redo replaced the kept PR: got #%d, writes %v", st.PR.Number, st.Writes)
 			}
-			if tc.disposition == prClose && (st.PR.Number == 70 || f.writes("POST pulls") != 1) {
+			if tc.disposition == issue.PrClose && (st.PR.Number == 70 || f.writes("POST pulls") != 1) {
 				t.Errorf("redo did not deliver a new PR after closing #70: got #%d, writes %v", st.PR.Number, st.Writes)
 			}
-			wantBody := strings.TrimSpace(replanDecision(triageRedo, tc.disposition).ReplacementBody)
+			wantBody := strings.TrimSpace(replanDecision(issue.TriageRedo, tc.disposition).ReplacementBody)
 			if st.Issue.Body != wantBody {
 				t.Errorf("issue #7 body = %q, want %q", st.Issue.Body, wantBody)
 			}
@@ -324,7 +325,7 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const backoffRequirement = "Reports retry backoff."
 			result := moveQueueRequirements()
-			result.Account = append(result.Account, requirementDisposition{
+			result.Account = append(result.Account, issue.RequirementDisposition{
 				Quote: backoffRequirement, Disposition: "dropped", Evidence: tc.evidence,
 			})
 			var again []string
@@ -364,7 +365,7 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			st := f.state()
 			destination, _ := st.find(30)
 			created := f.created()
-			closing := f.commentsOn(7, markerPrefix(kindClosing))
+			closing := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))
 			if tc.evidence == "" {
 				assertHeld(t, f)
 				if st.Issue.State != "open" ||

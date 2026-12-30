@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -23,7 +24,7 @@ func splitResult(t *testing.T, members ...int) string {
 	})
 }
 
-func fullEpicFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer, draft) {
+func fullEpicFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer, issue.Draft) {
 	t.Helper()
 	f, h := replanFixture(t, results, "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind", "test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind")
 	f.fillEpic(30)
@@ -52,7 +53,7 @@ func (f *fixture) fillEpic(epic int) {
 	})
 }
 
-func (f *fixture) splitPlan() *epicSplit {
+func (f *fixture) splitPlan() *issue.EpicSplit {
 	f.t.Helper()
 	doc, err := f.s.store.load(7)
 	if err != nil {
@@ -391,7 +392,7 @@ func TestFullEpicSplitReservesFreedPlacesForOriginalBatch(t *testing.T) {
 	f.replanStep(actAssessEpicSplit)
 	f.mustFile(d)
 	f.assertSplitWaiterQueued()
-	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); err != nil {
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []issue.Draft{other}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 1 || len(f.state().SubIssues[30]) != 100 || f.writes("POST issues") != 3 {
@@ -399,12 +400,12 @@ func TestFullEpicSplitReservesFreedPlacesForOriginalBatch(t *testing.T) {
 	}
 }
 
-func (f *fixture) waitForSplitReservation() draft {
+func (f *fixture) waitForSplitReservation() issue.Draft {
 	f.t.Helper()
 	f.add(github.Issue{Number: 8, Title: "Another home"})
 	other := tableDraft()
 	other.Parent, other.Distinct = 30, true
-	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); !errors.Is(err, errEpicSplitPending) {
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []issue.Draft{other}); !errors.Is(err, errEpicSplitPending) {
 		f.t.Fatalf("second filing: %v", err)
 	}
 	f.drain()
@@ -478,7 +479,7 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 	f.must()
 	f.restartReplan()
 	f.must()
-	if next := f.next(); next.kind != actNone || f.document().Ledger.last().Outcome != outcomeFilingRefused ||
+	if next := f.next(); next.kind != actNone || f.document().Ledger.Last().Outcome != issue.OutcomeFilingRefused ||
 		f.state().Issue.State != "open" || len(h.specs) != 1 {
 		t.Fatalf("the second refusal did not terminate filing: %+v, %s", next, f.outcomes())
 	}
@@ -519,7 +520,7 @@ func TestFullEpicSplitHomeCloses(t *testing.T) {
 				t.Fatalf("closed home did not archive its unapplied split: %+v, %+v", doc.EpicSplit, doc.CompletedEpicSplits)
 			}
 			f.add(github.Issue{Number: 8, Title: "Another home"})
-			got, err := f.s.fileDrafts(ctx, 8, 8, note, []draft{d})
+			got, err := f.s.fileDrafts(ctx, 8, 8, note, []issue.Draft{d})
 			if err != nil || f.parentOf(got[0].Issue.Number) != 30 {
 				t.Fatalf("another filing could not use the epic: %v, %v", got, err)
 			}
@@ -557,7 +558,7 @@ func TestFullEpicSplitHomeReopensDuringResync(t *testing.T) {
 	}
 }
 
-func unfinishedEpicSplit(t *testing.T, applying bool) (*fixture, draft) {
+func unfinishedEpicSplit(t *testing.T, applying bool) (*fixture, issue.Draft) {
 	t.Helper()
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
@@ -595,7 +596,7 @@ func TestFullEpicSplitFinishesAbandonedPlan(t *testing.T) {
 				}
 				return nil
 			}
-			got, err := f.s.fileDrafts(context.Background(), home, home, note, []draft{d}, filingHooks{verify: verify})
+			got, err := f.s.fileDrafts(context.Background(), home, home, note, []issue.Draft{d}, filingHooks{verify: verify})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -629,7 +630,7 @@ func TestFullEpicSplitRetryAfterTakeover(t *testing.T) {
 		t.Fatalf("expected a move refusal, got %v", err)
 	}
 	f.edit(func(st *ghState) { st.RefuseParent = 0 })
-	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); err != nil {
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []issue.Draft{other}); err != nil {
 		t.Fatal(err)
 	}
 	f.restartReplan()
@@ -664,9 +665,9 @@ func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
 	}
 	f.restartReplan()
 	f.replanStep(actAssessEpicSplit)
-	if err := f.s.store.edit(7, func(doc *issueDocument) {
-		doc.CompletedEpicSplits = append(doc.CompletedEpicSplits, epicSplit{
-			Source: doc.EpicSplit.Source, Batch: doc.EpicSplit.Batch, Epic: 40, Key: second.originKey(),
+	if err := f.s.store.edit(7, func(doc *issue.Document) {
+		doc.CompletedEpicSplits = append(doc.CompletedEpicSplits, issue.EpicSplit{
+			Source: doc.EpicSplit.Source, Batch: doc.EpicSplit.Batch, Epic: 40, Key: second.FilingKey(),
 		})
 	}); err != nil {
 		t.Fatal(err)
@@ -675,10 +676,10 @@ func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
 		t.Fatalf("the second child should request a split, got %v", err)
 	}
 	doc := f.document()
-	if p := doc.EpicSplit; p == nil || p.Key != second.originKey() || p.Epic != 30 {
+	if p := doc.EpicSplit; p == nil || p.Key != second.FilingKey() || p.Epic != 30 {
 		t.Fatalf("expected a split for the second child at epic 30, got %+v", p)
 	}
-	if len(doc.CompletedEpicSplits) != 2 || doc.CompletedEpicSplits[1].Key != first.originKey() ||
+	if len(doc.CompletedEpicSplits) != 2 || doc.CompletedEpicSplits[1].Key != first.FilingKey() ||
 		doc.CompletedEpicSplits[1].Epic != 30 || doc.CompletedEpicSplits[1].Refused {
 		t.Fatalf("expected the first child's split to be completed: %+v", doc.CompletedEpicSplits)
 	}
@@ -704,7 +705,7 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	f.replanStep(actRelease)
 	f.replanStep(actApplyClosure)
 	ledger := f.document().Ledger
-	if last := ledger.last(); last == nil || last.Outcome != outcomeFilingRefused || last.Head != "" {
+	if last := ledger.Last(); last == nil || last.Outcome != issue.OutcomeFilingRefused || last.Head != "" {
 		t.Fatalf("expected a terminal closure refusal, got %+v", last)
 	}
 	assertNotHeld(t, f)
@@ -716,7 +717,7 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	f.add(github.Issue{Number: 8, Title: "Another home"})
 	d := tableDraft()
 	d.Parent, d.Distinct = epic, true
-	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{d}); err != nil {
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []issue.Draft{d}); err != nil {
 		t.Fatal(err)
 	}
 	if split := f.splitPlan(); split != nil {
@@ -732,7 +733,7 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 		t.Fatalf("reconciliation started another attempt: %s", f.outcomes())
 	}
 	// The ledger alone must also suffice when no archived split is available.
-	f.seed(func(doc *issueDocument) { doc.CompletedEpicSplits = nil })
+	f.seed(func(doc *issue.Document) { doc.CompletedEpicSplits = nil })
 	if next := f.next(); next.kind != actNone || !strings.Contains(next.reason, "filing refused") {
 		t.Fatalf("closure refusal depended on archived splits: %+v", next)
 	}
@@ -761,7 +762,7 @@ func TestFullEpicSplitRecoveredGroupsReturnToReconciliation(t *testing.T) {
 			d := tableDraft()
 			d.Parent, d.Distinct = 30, true
 			ctx := context.Background()
-			if _, err := f.s.fileDrafts(ctx, home, home, note, []draft{d}); err != nil {
+			if _, err := f.s.fileDrafts(ctx, home, home, note, []issue.Draft{d}); err != nil {
 				t.Fatal(err)
 			}
 			f.s.resync(ctx)
@@ -798,9 +799,9 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	waiting, _ := f.state().find(8)
 	d := tableDraft()
 	d.Parent, d.Distinct = 30, true
-	o := observed{issue: waiting, pr: &github.PR{Number: 80, State: "closed", Merged: true}, followUps: []draft{d}}
+	o := observed{issue: waiting, pr: &github.PR{Number: 80, State: "closed", Merged: true}, followUps: []issue.Draft{d}}
 	ctx := context.Background()
-	if err := f.s.fileMerged(ctx, o, func(st Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
+	if err := f.s.fileMerged(ctx, o, func(st issue.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
 		t.Fatal(err)
 	}
 	st := f.state()
@@ -809,7 +810,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hold := doc.Ledger.last(); !waiting.HasLabel(labelActionNeeded) || hold == nil || hold.Statement == nil ||
+	if hold := doc.Ledger.Last(); !waiting.HasLabel(labelActionNeeded) || hold == nil || hold.Statement == nil ||
 		!strings.Contains(hold.Statement.Blocks, "split of #7 at epic #30") ||
 		!strings.Contains(hold.Statement.Blocks, "found #50") {
 		t.Fatalf("waiting source did not get the conflict statement: %+v, labels %v", hold, waiting.Labels)
@@ -837,7 +838,7 @@ func TestFullEpicSplitLiveApplicationKeepsReservation(t *testing.T) {
 	f.add(github.Issue{Number: 8, Title: "Another home"})
 	other := tableDraft()
 	other.Parent, other.Distinct = 30, true
-	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []draft{other}); !errors.Is(err, errEpicSplitPending) {
+	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []issue.Draft{other}); !errors.Is(err, errEpicSplitPending) {
 		t.Fatalf("live application did not keep its reservation: %v", err)
 	}
 	if p := f.splitPlan(); p == nil || !p.Applying || p.Refused || f.parentOf(101) != 0 || f.parentOf(102) != 0 {
@@ -849,22 +850,22 @@ func TestFullEpicSplitLiveApplicationKeepsReservation(t *testing.T) {
 // request it answers may have been archived, and another staged, while the
 // Designer ran.
 func TestEpicGroupingAnswersOnlyItsRequest(t *testing.T) {
-	asked := epicSplit{Source: 1, Batch: "batch", Key: "key", Epic: 2}
+	asked := issue.EpicSplit{Source: 1, Batch: "batch", Key: "key", Epic: 2}
 	for _, tc := range []struct {
 		name   string
-		active *epicSplit
+		active *issue.EpicSplit
 		want   string
 	}{
-		{name: "same", active: &epicSplit{Source: 1, Batch: "batch", Key: "key"}, want: "Epic grouping refused: no groups"},
+		{name: "same", active: &issue.EpicSplit{Source: 1, Batch: "batch", Key: "key"}, want: "Epic grouping refused: no groups"},
 		{name: "archived"},
-		{name: "another source", active: &epicSplit{Source: 3, Batch: "batch", Key: "key"}},
-		{name: "another batch", active: &epicSplit{Source: 1, Batch: "later", Key: "key"}},
-		{name: "another draft", active: &epicSplit{Source: 1, Batch: "batch", Key: "later"}},
+		{name: "another source", active: &issue.EpicSplit{Source: 3, Batch: "batch", Key: "key"}},
+		{name: "another batch", active: &issue.EpicSplit{Source: 1, Batch: "later", Key: "key"}},
+		{name: "another draft", active: &issue.EpicSplit{Source: 1, Batch: "batch", Key: "later"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := issueDocument{EpicSplit: tc.active}
-			rec := Attempt{Role: config.RoleDesigner, Started: time.Now(), Outcome: outcomeFailed, Detail: "no groups"}
-			if err := (groupedEpic{request: asked, rec: rec}).apply(7, &d); err != nil {
+			d := issue.Document{EpicSplit: tc.active}
+			rec := issue.Attempt{Role: config.RoleDesigner, Started: time.Now(), Outcome: issue.OutcomeFailed, Detail: "no groups"}
+			if err := (groupedEpic{request: asked, rec: rec}).Apply(7, &d); err != nil {
 				t.Fatal(err)
 			}
 			got := ""
@@ -888,10 +889,10 @@ func TestEpicGroupingAsksOnTheSplitTemplate(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleDesigner: {Profiles: []string{"two/c/low"}}}}
 	cfg.Limits.AttemptTimeout.Duration = 100 * template.Limits.TurnRuntime
 	j := &epicSplitJob{cfg: func() *config.Config { return cfg }, base: func() string { return "main" }}
-	c := &fakeContext{ask: func(*Attempt, jobTurn) (jobReply, error) {
-		return jobReply{outcome: outcomeFailed}, nil
+	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
+		return jobReply{outcome: issue.OutcomeFailed}, nil
 	}}
-	if _, err := j.run(t.Context(), c, observed{epicSplit: &epicSplit{Brief: "group"}}); err != nil {
+	if _, err := j.run(t.Context(), c, observed{epicSplit: &issue.EpicSplit{Brief: "group"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.turns) != 1 {

@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -29,19 +30,19 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	s := f.s.store
 	limits := spendLimits()
 	start := time.Now()
-	a := Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
+	a := issue.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
 	if err := s.grantRunning(7, a, limits, false); err != nil {
 		t.Fatal(err)
 	}
 	check := func(total, ceiling float64, risky bool) {
 		t.Helper()
 		d := f.document()
-		if d.recordedSpend() != total || d.Ledger.Ceiling == nil || *d.Ledger.Ceiling != (issueCeiling{Dollars: ceiling, Risky: risky}) {
-			t.Fatalf("spend = %v, ceiling = %+v, want %v and %v (risky: %t)", d.recordedSpend(), d.Ledger.Ceiling, total, ceiling, risky)
+		if d.RecordedSpend() != total || d.Ledger.Ceiling == nil || *d.Ledger.Ceiling != (issue.Ceiling{Dollars: ceiling, Risky: risky}) {
+			t.Fatalf("spend = %v, ceiling = %+v, want %v and %v (risky: %t)", d.RecordedSpend(), d.Ledger.Ceiling, total, ceiling, risky)
 		}
 	}
 	check(3, 5, false)
-	if err := s.suspend(7, []time.Time{start}, suspendedJob{Kind: "plan"}, nil); err != nil {
+	if err := s.suspend(7, []time.Time{start}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(3, 5, false)
@@ -59,14 +60,14 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(7, 10, true)
-	a.Outcome = outcomeDone
+	a.Outcome = issue.OutcomeDone
 	for range 2 {
 		if _, err := s.completeAttempt(7, a); err != nil {
 			t.Fatal(err)
 		}
 	}
 	check(7, 10, true)
-	b := Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
+	b := issue.Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
 	if err := s.grantRunning(7, b, limits, true); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	f.reopenStore()
 	check(9, 10, true)
 	got := f.document().Ledger.Attempts[1]
-	if got.Outcome != outcomeAbandoned || !got.CostIncomplete || got.Cost != 2 || got.Purpose != "ordinary" {
+	if got.Outcome != issue.OutcomeAbandoned || !got.CostIncomplete || got.Cost != 2 || got.Purpose != "ordinary" {
 		t.Fatalf("abandoned checkpoint = %+v", got)
 	}
 }
@@ -93,8 +94,8 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	}
 	f.s.config().Limits.RescopeAt.Ordinary = 100
 	f.s.config().Limits.RescopeAt.Risky = 200
-	f.seed(func(d *issueDocument) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleTriager, outcomeDeferred), endedRow(roleKindling, outcomeReplanned))
+	f.seed(func(d *issue.Document) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleTriager, issue.OutcomeDeferred), endedRow(issue.RoleKindling, issue.OutcomeReplanned))
 	})
 	f.reopenStore()
 	o, err = f.s.observe(context.Background(), 7)
@@ -106,10 +107,10 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if err != nil || o.spend.outcome != issues.BelowLimits || o.spend.cap != 40 || o.spend.ceiling != 200 || o.spend.total != 21 {
 		t.Fatalf("changed risk spend = %+v, %v", o.spend, err)
 	}
-	if err := f.s.store.grantRunning(7, Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
+	if err := f.s.store.grantRunning(7, issue.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.store.grantRunning(7, Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
+	if err := f.s.store.grantRunning(7, issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
 		t.Fatalf("grant above ordinary cap = %v", err)
 	}
 }
@@ -166,11 +167,11 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	cfg.Risk.Label = "risk"
 	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 
-	a := Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
+	a := issue.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
 	if err := f.s.store.grantRunning(7, a, cfg.Limits, false); err != nil {
 		t.Fatal(err)
 	}
-	a.Outcome = outcomeAbandoned
+	a.Outcome = issue.OutcomeAbandoned
 	if _, err := f.s.store.completeAttempt(7, a); err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +203,8 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	markRisk()
 	check(10, 10, true, issues.AtCeiling)
 	f.removeLabel("risk")
-	f.seed(func(d *issueDocument) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(roleKindling, outcomeReplanned))
+	f.seed(func(d *issue.Document) {
+		d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(issue.RoleKindling, issue.OutcomeReplanned))
 	})
 	markRisk()
 	check(10, 10, true, issues.AtCeiling)
@@ -216,7 +217,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 func TestIssueSpendRiskMarkCannotLowerCeiling(t *testing.T) {
 	f := newFixture(t)
 	limits := spendLimits()
-	a := Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
+	a := issue.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
 	if err := f.s.store.grantRunning(7, a, limits, false); err != nil {
 		t.Fatal(err)
 	}
@@ -242,12 +243,12 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 				f.s.config().Risk.Paths = []string{"a.go"}
 			case "judge":
 				f.s.config().Roles = map[string]config.RoleSpec{config.RoleRiskJudge: {Profiles: []string{"two/c/low"}}}
-				f.seed(func(d *issueDocument) {
-					d.Ledger.Attempts = append(d.Ledger.Attempts, verdict(outcomeRisky, head))
+				f.seed(func(d *issue.Document) {
+					d.Ledger.Attempts = append(d.Ledger.Attempts, verdict(issue.OutcomeRisky, head))
 				})
 			case "review":
 				f.s.config().Risk.Paths = []string{"a.go"}
-				f.seedReview(Review{Head: head, Verdict: outcomeApprove, Risky: true})
+				f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Risky: true})
 			}
 			o, err := f.s.observe(t.Context(), 7)
 			if err != nil || o.spend.cap != 40 {
@@ -288,7 +289,7 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 	})
 	f.replanStep(actImplement)
 	d := f.document()
-	if len(h.specs) != 0 || len(d.Ledger.Attempts) != 1 || !d.Ledger.Attempts[0].failedPreparation() {
+	if len(h.specs) != 0 || len(d.Ledger.Attempts) != 1 || !d.Ledger.Attempts[0].FailedPreparation() {
 		t.Fatalf("expected pre-launch failure, ledger = %+v", d.Ledger)
 	}
 	if got := d.Ledger.Attempts[0].Purpose; got != "ordinary" {
@@ -314,9 +315,9 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 // A cap reached while applying a split must leave the original decision in
 // force until its issue rewrite and PR disposition have both settled.
 func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
-	f, h := replanFixture(t, []string{triageResult(t, triageSplit, prClose)})
-	f.seedReplan(outcomeDesign, attemptRow(""))
-	f.seed(func(d *issueDocument) { d.Ledger.Attempts[0].Cost = 21 })
+	f, h := replanFixture(t, []string{triageResult(t, issue.TriageSplit, issue.PrClose)})
+	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 21 })
 	f.replanStep(actTriage)
 	f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
 	if err := f.reconcile(); err == nil || len(f.created()) != 1 ||
@@ -328,10 +329,10 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 	f.restartReplan()
 	f.replanStep(actUnblock)
 	d := f.document()
-	decision, _ := d.Ledger.replan()
-	if decision == nil || d.Ledger.last().Replan == nil || d.Ledger.last().Replan.SplitPart != part ||
+	decision, _ := d.Ledger.Replan()
+	if decision == nil || d.Ledger.Last().Replan == nil || d.Ledger.Last().Replan.SplitPart != part ||
 		len(f.created()) != 1 || branchPushed(f) || f.writes("PATCH pulls/70") != 1 ||
-		strings.Contains(f.state().Issue.Body, markerPrefix(kindSplit)) {
+		strings.Contains(f.state().Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
 		t.Fatalf("split did not settle exactly once: %+v", d.Ledger)
 	}
 	f.replanStep(actEscalate)
@@ -348,8 +349,8 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 // Reject settling the author's running checkpoint with just the last
 // handover launch, losing the interrupted launch's reported usage.
 func TestIssueSpendInterruptedHandover(t *testing.T) {
-	stopped := mustTemplated(implementerResult{Status: outcomeStopped, Need: Need{
-		Kind: needHandover, Summary: "The check keeps failing", What: "Tried the repair",
+	stopped := mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
+		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})
 	f, h := switchAuthorFixture(t, []string{replanDelivery, "", stopped}, "", holdChild)
@@ -381,16 +382,16 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("p0 did not acquire the interrupted handover's slot")
 	}
-	eventually(t, "handover checkpoint", func() bool { return f.document().recordedSpend() == 5 })
+	eventually(t, "handover checkpoint", func() bool { return f.document().RecordedSpend() == 5 })
 	// The fixture does not reconcile the p0 job after it finishes. Let the
 	// interrupted author enqueue its slot claim before the p0 job requeues itself.
 	eventually(t, "interrupted handover waiting for slot", func() bool { return s.claimCount() == 1 })
 	finish()
 	s.jobs.Wait()
 	d := f.document()
-	got := d.Ledger.last()
-	if len(h.specs) != 3 || got == nil || got.Outcome != outcomeChecksFailed ||
-		len(got.Turns) != 3 || got.Cost != 12 || d.recordedSpend() != 12 || len(d.Running) != 0 {
+	got := d.Ledger.Last()
+	if len(h.specs) != 3 || got == nil || got.Outcome != issue.OutcomeChecksFailed ||
+		len(got.Turns) != 3 || got.Cost != 12 || d.RecordedSpend() != 12 || len(d.Running) != 0 {
 		t.Fatalf("handover lost spend: %+v, launches %d", d, len(h.specs))
 	}
 	f.replanStep(actEscalate)
@@ -400,7 +401,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 // Reject using the spend label to choose a design's reviewer, and using the
 // design's ordinary reviewer class to select its spend limits.
 func TestIssueSpendDesignRiskLabel(t *testing.T) {
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove)}}
+	h := &scriptedReviewer{results: []string{reviewResultJSON(issue.OutcomeApprove)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Issues.DesignLabel = "kind/design"
 	f.s.config().Risk.Label = "risk"
@@ -435,7 +436,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	f.s.jobs.Wait()
 	d := f.document()
 	if len(h.specs) != 1 || strings.Contains(h.specs[0].Brief, "## Risk") ||
-		len(d.Ledger.Attempts) != 2 || d.Ledger.Attempts[1].Role != config.RoleDesignReviewer || d.recordedSpend() != 24 {
+		len(d.Ledger.Attempts) != 2 || d.Ledger.Attempts[1].Role != config.RoleDesignReviewer || d.RecordedSpend() != 24 {
 		t.Fatalf("design review launches = %d, ledger = %+v", len(h.specs), d.Ledger)
 	}
 }
@@ -453,7 +454,7 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}
 	f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.replanStep(actPlan)
-	if d := f.document(); d.recordedSpend() != 3 || d.Ledger.Ceiling == nil || d.Ledger.Ceiling.Dollars != 2 || !d.Ledger.Ceiling.Risky {
+	if d := f.document(); d.RecordedSpend() != 3 || d.Ledger.Ceiling == nil || d.Ledger.Ceiling.Dollars != 2 || !d.Ledger.Ceiling.Risky {
 		t.Fatalf("plan spend = %+v", d.Ledger)
 	}
 	f.s.config().Models["two/c"] = config.Model{ID: "c"}
@@ -463,13 +464,13 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 	}
 	assertHeld(t, f)
 	d := f.document()
-	if len(h.specs) != 1 || len(d.Statements) != 1 || d.Statements[0].Value.Cause != causeSpend || d.recordedSpend() != 3 {
-		t.Fatalf("hold = %+v, calls = %d, spend = %v", d.Statements, len(h.specs), d.recordedSpend())
+	if len(h.specs) != 1 || len(d.Statements) != 1 || d.Statements[0].Value.Cause != issue.CauseSpend || d.RecordedSpend() != 3 {
+		t.Fatalf("hold = %+v, calls = %d, spend = %v", d.Statements, len(h.specs), d.RecordedSpend())
 	}
 	f.removeLabel(labelActionNeeded)
 	f.must()
 	d = f.document()
-	if d.Ledger.Ceiling != nil || d.recordedSpend() != 0 {
+	if d.Ledger.Ceiling != nil || d.RecordedSpend() != 0 {
 		t.Fatalf("released allowance = %+v", d.Ledger)
 	}
 }
@@ -477,7 +478,7 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 // A finder and checker are separate bounded attempts even when dispatched as
 // one review job. The finder can reach the cap before the checker is granted.
 func TestIssueSpendStopsCheckerGrant(t *testing.T) {
-	result := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
+	result := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
 	h := &scriptedReviewer{results: []string{result, confirmReview(result)}}
 	f, _ := reviewFixture(t, h, false, "")
 	f.s.config().Limits.RescopeAt.Ordinary = 2
@@ -495,11 +496,11 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 	f.s.jobs.Wait()
 	d := f.document()
 	if len(h.specs) != 1 || len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 ||
-		d.recordedSpend() != 3 || len(f.postedReviews()) != 0 {
+		d.RecordedSpend() != 3 || len(f.postedReviews()) != 0 {
 		t.Fatalf("checker admission: calls = %d, document = %+v", len(h.specs), d)
 	}
 	f.must()
-	if d := f.document(); !d.Ledger.escalated() || len(d.Statements) != 1 || d.Statements[0].Value.Cause != causeSpend {
+	if d := f.document(); !d.Ledger.Escalated() || len(d.Statements) != 1 || d.Statements[0].Value.Cause != issue.CauseSpend {
 		t.Fatalf("checker stop did not become a spend hold: %+v", d)
 	}
 }
@@ -510,24 +511,24 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Limits = spendLimits()
 	started := time.Now()
-	a := Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
+	a := issue.Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
 	if err := f.s.store.grantRunning(7, a, f.s.config().Limits, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.store.suspend(7, []time.Time{started}, suspendedJob{Kind: "plan"}, nil); err != nil {
+	if err := f.s.store.suspend(7, []time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()
 	f.must()
 	d := f.document()
-	if d.Suspended != nil || len(d.Running) != 0 || d.recordedSpend() != 21 ||
-		len(d.Ledger.Attempts) != 2 || !d.Ledger.Attempts[0].Started.Equal(started) || !d.Ledger.escalated() {
+	if d.Suspended != nil || len(d.Running) != 0 || d.RecordedSpend() != 21 ||
+		len(d.Ledger.Attempts) != 2 || !d.Ledger.Attempts[0].Started.Equal(started) || !d.Ledger.Escalated() {
 		t.Fatalf("held suspended attempt = %+v", d)
 	}
 	f.removeLabel(labelActionNeeded)
 	f.must()
 	d = f.document()
-	if d.recordedSpend() != 0 || d.Ledger.Ceiling != nil || d.Suspended != nil {
+	if d.RecordedSpend() != 0 || d.Ledger.Ceiling != nil || d.Suspended != nil {
 		t.Fatalf("release retained suspended spend = %+v", d)
 	}
 }
@@ -550,7 +551,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.reopenStore()
-	f.seed(func(d *issueDocument) {
+	f.seed(func(d *issue.Document) {
 		d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleChecker, withCost(30)))
 	})
 	if err := f.s.store.close(); err != nil {
@@ -560,7 +561,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.reopenStore()
-	if d := f.document(); d.recordedSpend() != 4 || d.Ledger.Ceiling.Dollars != 5 {
+	if d := f.document(); d.RecordedSpend() != 4 || d.Ledger.Ceiling.Dollars != 5 {
 		t.Fatalf("restored allowance = %+v", d.Ledger)
 	}
 	if err := f.s.store.close(); err != nil {
@@ -572,7 +573,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 	f.reopenStore()
 	requireNext(t, f, actRecordHold)
 	f.must()
-	if d := f.document(); d.recordedSpend() != 0 || d.Ledger.Ceiling != nil || !d.Ledger.escalated() {
+	if d := f.document(); d.RecordedSpend() != 0 || d.Ledger.Ceiling != nil || !d.Ledger.Escalated() {
 		t.Fatalf("missing store allowance = %+v", d.Ledger)
 	}
 }

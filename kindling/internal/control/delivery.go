@@ -7,86 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// stagedDelivery stages a checked batch, including the author's complete
-// decision account, for a leased push of the head its final row names. The
-// pass settles that row from the observed branch or PR head, retrying an
-// interrupted push if its lease still holds. An unchanged kept PR pushes
-// nothing and only needs the durable plan application before its PR edit.
-type stagedDelivery struct {
-	batch    []Attempt
-	final    int    // index of the row that carries the head
-	expected string // the branch's commit the push must replace
-	drafts   []draft
-	carry    *pushReview
-	open     *pullRequestText // nil when the delivery opens no pull request
-	keptPR   int              // the PR a replacement plan keeps, which must still be open at the head
-}
-
-func (t stagedDelivery) apply(n int, d *issueDocument) error {
-	a := t.batch[t.final]
-	if a.Role == config.RoleDesigner || len(t.drafts) > 0 {
-		d.addAttemptDrafts(n, a, t.drafts)
-	}
-	// Once staged, push recovery owns these records, including on restart.
-	for _, rec := range t.batch {
-		d.removeRunning(rec.Started)
-	}
-	start := len(d.Ledger.Attempts)
-	d.Ledger.Attempts = append(d.Ledger.Attempts, t.batch...)
-	if a.Unchanged {
-		t.open.record(&d.Ledger.Attempts[start+t.final])
-		d.showLedger(n)
-		return nil
-	}
-	d.Push = &pendingPush{Start: start, End: start + len(t.batch), Attempt: start + t.final, Outcome: a.Outcome, Expected: t.expected, Carry: t.carry, Open: t.open}
-	d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
-	return nil
-}
-
-// record puts the pull request's text on the delivered row, from which a
-// later pass can open or edit the pull request.
-func (t *pullRequestText) record(a *Attempt) {
-	if t == nil {
-		return
-	}
-	summary := t.Summary
-	a.KeptPRTitle, a.KeptPRSummary = t.Title, &summary
-}
-
-// pullRequest is what an author's delivery leaves to open or update once its
-// head is on the branch.
-type pullRequest struct {
-	text pullRequestText
-	kept keptPR
-}
-
-// keptPR identifies a pull request whose text is edited only while it is open
-// at the checked head. It is zero otherwise.
-type keptPR struct {
-	number int
-	head   string
-}
-
-// pullRequestUpdate is a jobUpdate after which the loop opens or updates the
+// pullRequestUpdate is an issue.Update after which the loop opens or updates the
 // issue's pull request.
 type pullRequestUpdate interface {
-	pullRequest() (pullRequest, bool)
+	PullRequest() (issue.PullRequest, bool)
 }
 
-func (t stagedDelivery) pullRequest() (pullRequest, bool) {
-	if t.open == nil {
-		return pullRequest{}, false
-	}
-	pr := pullRequest{text: *t.open}
-	if t.keptPR != 0 {
-		pr.kept = keptPR{number: t.keptPR, head: t.batch[t.final].Head}
-	}
-	return pr, true
-}
+// The loop finds the interface by assertion, so a mismatch would only stop pull
+// requests from opening.
+var _ pullRequestUpdate = issue.Delivery{}
 
 // pushPending makes the leased push that issue n's document has staged and
 // settles it as landed. It does nothing without a staged push, or with one
@@ -100,7 +33,7 @@ func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
 	if err != nil {
 		return err
 	}
-	head, pending := doc.pendingHead()
+	head, pending := doc.PendingHead()
 	if !pending || doc.Push.Error != "" {
 		return nil
 	}
@@ -110,9 +43,9 @@ func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
 	if err != nil {
 		if ctx.Err() == nil {
 			// Repeating this write only overwrites the pending push's error field.
-			if storeErr := s.store.edit(n, func(d *issueDocument) {
+			if storeErr := s.store.edit(n, func(d *issue.Document) {
 				if d.Push != nil {
-					d.Push.Error = truncateBytes(err.Error(), 2000)
+					d.Push.Error = issue.TruncateBytes(err.Error(), 2000)
 				}
 			}); storeErr != nil {
 				s.log.Error("record push error", "issue", n, "err", storeErr)
@@ -132,7 +65,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 		if err != nil {
 			return err
 		}
-		if head, pending := doc.pendingHead(); pending {
+		if head, pending := doc.PendingHead(); pending {
 			// A rebase or an amendment can land while the ref holds a stopped
 			// author's unfinished work, which only its own commit may clear.
 			if err := s.ws.DropCommit(ctx, n, head); err != nil {
@@ -140,7 +73,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 			}
 		}
 	}
-	return s.store.edit(n, func(d *issueDocument) {
+	return s.store.edit(n, func(d *issue.Document) {
 		p := d.Push
 		if p == nil {
 			return
@@ -148,19 +81,19 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 		a := &d.Ledger.Attempts[p.Attempt]
 		if landed {
 			a.Outcome = p.Outcome
-			p.Open.record(a)
+			p.Open.Record(a)
 			if p.Carry != nil {
-				d.carryReview(*p.Carry, a.Head, keyMarker(kindReview, timeKey(a.Started)))
+				d.CarryReview(*p.Carry, a.Head, issue.KeyMarker(issue.KindReview, issue.TimeKey(a.Started)))
 			}
 		} else {
 			diagnostic := p.Error
 			if diagnostic == "" {
 				diagnostic = "no push error was recorded"
 			}
-			a.Outcome = outcomePushFailed
+			a.Outcome = issue.OutcomePushFailed
 			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, branchName(n), p.Expected, diagnostic)
-			if a.class().is(kindNit) && p.Carry != nil {
-				d.dropNits(p.Carry.PR, p.Carry.Source, a.Detail)
+			if a.Class().Is(issue.KindNit) && p.Carry != nil {
+				d.DropNits(p.Carry.PR, p.Carry.Source, a.Detail)
 			}
 			for i := p.Start; i < p.End; i++ {
 				if i != p.Attempt {
@@ -170,7 +103,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 			}
 		}
 		d.Push = nil
-		d.showLedger(n)
+		d.ShowLedger(n)
 	})
 }
 
@@ -179,7 +112,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 // Kindling closes the issue after filing the drafts. phase.go compares an
 // observed body with this text, so both must use it.
 func deliveryPRBody(n int, summary string) string {
-	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), issueTrailer(n))
+	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", issue.Neutralise(summary), issueTrailer(n))
 }
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
@@ -187,16 +120,16 @@ func deliveryPRBody(n int, summary string) string {
 // applying a plan to a kept PR, the checked head and PR number must still
 // match. Its title and body are observed again before a future reconcile can
 // review or merge the checked head.
-func (s *Kindling) ensurePR(ctx context.Context, j *job, n int, title, summary string, kept keptPR) error {
+func (s *Kindling) ensurePR(ctx context.Context, j *job, n int, title, summary string, kept issue.KeptPR) error {
 	defer j.showStep(updatingGitHub)()
 	body := deliveryPRBody(n, summary)
 	pr, err := s.gh.PRForBranch(ctx, branchName(n))
 	if err != nil {
 		return err
 	}
-	if kept.number != 0 {
-		if pr == nil || pr.State != "open" || pr.Number != kept.number || pr.Head.SHA != kept.head {
-			return fmt.Errorf("PR #%d is not open at the checked replacement head %s", kept.number, shortSHA(kept.head))
+	if kept.Number != 0 {
+		if pr == nil || pr.State != "open" || pr.Number != kept.Number || pr.Head.SHA != kept.Head {
+			return fmt.Errorf("PR #%d is not open at the checked replacement head %s", kept.Number, issue.ShortSHA(kept.Head))
 		}
 		if pr.Title == title && strings.TrimSpace(pr.Body) == strings.TrimSpace(body) {
 			return nil

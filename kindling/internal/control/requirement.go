@@ -12,156 +12,45 @@ import (
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
-const (
-	requirementDecide = "decide"
-	requirementDesign = "design"
-	requirementRefuse = "refuse"
-	requirementHold   = "hold"
-)
-
-type requirementAnswer struct {
-	Action      string `json:"action"`
-	Reason      string `json:"reason"`
-	Evidence    string `json:"evidence"`
-	Original    string `json:"original,omitempty"`
-	Replacement string `json:"replacement,omitempty"`
-	Rejected    string `json:"rejected,omitempty"`
-	Question    string `json:"question,omitempty"`
-	Missing     string `json:"missing,omitempty"`
-	Steps       string `json:"steps,omitempty"`
-}
-
-type requirementJudgment struct {
-	Stop        time.Time          `json:"stop"`
-	Compactions int                `json:"compactions,omitempty"`
-	Base        string             `json:"base,omitempty"`
-	Inputs      requirementInputs  `json:"inputs"`
-	Answer      *requirementAnswer `json:"answer,omitempty"`
-	Disposition string             `json:"disposition,omitempty"`
-	Applied     time.Time          `json:"applied,omitzero"`
-	Detail      string             `json:"detail,omitempty"`
-}
-
-type requirementInputs struct {
-	Issue    string `json:"issue_revision"`
-	Comments string `json:"comments_revision"`
-	PR       int    `json:"pr,omitempty"`
-	Head     string `json:"head,omitempty"`
-}
-
-type requirementReversal struct {
-	Stop    time.Time      `json:"stop"`
-	Comment github.Comment `json:"comment"`
-}
-
-func requirementStop(a *Attempt) bool {
-	return a != nil && a.Outcome == outcomeStopped && a.Need != nil &&
-		a.Need.Kind == needMaintainer && a.Need.Category == categoryRequirement
-}
-
-func localRequirementStop(a *Attempt) bool {
-	if !requirementStop(a) || !a.class().active(kindAuthor) || a.Need.Scope != requirementLocal ||
-		a.Purpose == purposeCeilingRecovery || a.Purpose == purposeCeilingRemainder {
+func localRequirementStop(a *issue.Attempt) bool {
+	if !issue.RequirementStop(a) || !a.Class().Active(issue.KindAuthor) || a.Need.Scope != issue.RequirementLocal ||
+		a.Purpose == issue.PurposeCeilingRecovery || a.Purpose == issue.PurposeCeilingRemainder {
 		return false
 	}
 	switch a.Role {
-	case config.RolePlanner, roleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
+	case config.RolePlanner, issue.RoleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
 		return len(validateNeed(a.Role, *a.Need)) == 0
 	default:
 		return false
 	}
 }
 
-func (l Ledger) requirementGrantSpent() bool {
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		a := l.Attempts[i]
-		if a.Outcome == outcomeReleased {
-			break
-		}
-		if a.Role == config.RoleRequirementJudge {
-			return true
-		}
-	}
-	return false
+func maintainerNeedStatement(n issue.Need) issue.Statement {
+	return issue.Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: issue.CauseNeed}
 }
 
-func (l Ledger) requirementAuthor(stop time.Time) *Attempt {
-	for i := range l.Attempts {
-		if l.Attempts[i].Started.Equal(stop) && requirementStop(&l.Attempts[i]) {
-			return &l.Attempts[i]
-		}
-	}
-	return nil
-}
-
-// releasedRequirement keeps the saved stop across unfinished attempts and
-// unrelated releases. An author settles it by finishing, with or without a
-// change, or by stopping again with a need. A finished plan settles only a
-// planner's stop.
-func (l Ledger) releasedRequirement() *Attempt {
-	plannerFinished := false
-	for i, a := range slices.Backward(l.Attempts) {
-		if a.Outcome == outcomeReleased {
-			if i == 0 {
-				continue
-			}
-			hold := l.Attempts[i-1]
-			if hold.Outcome != outcomeEscalated || hold.Statement == nil {
-				continue
-			}
-			prior := Ledger{Attempts: l.Attempts[:i-1]}
-			stop := prior.requirementAuthor(hold.Statement.Raised)
-			if judge := prior.last(); stop == nil && judge != nil && judge.Requirement != nil {
-				stop = prior.requirementAuthor(judge.Requirement.Stop)
-			}
-			if stop != nil {
-				if plannerFinished && authored(*stop, config.RolePlanner) {
-					return nil
-				}
-				return stop
-			}
-		}
-		if !a.class().active(kindAuthor) {
-			continue
-		}
-		switch a.Outcome {
-		case outcomeStopped, outcomeMet, outcomeMetUnchecked, outcomeNoChanges:
-			return nil
-		case outcomeDone:
-			if !authored(a, config.RolePlanner) {
-				return nil
-			}
-			plannerFinished = true
-		}
-	}
-	return nil
-}
-
-func maintainerNeedStatement(n Need) Statement {
-	return Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed}
-}
-
-func (c cascade) requirementRoute(o observed, limits config.Limits, stop *Attempt) action {
+func (c cascade) requirementRoute(o observed, limits config.Limits, stop *issue.Attempt) action {
 	st := maintainerNeedStatement(*stop.Need)
 	hold := action{kind: actEscalate, reason: st.Summary, statement: &st}
-	if !localRequirementStop(stop) || o.ledger.ceilingRemainder() != nil || o.ledger.ceilingTriage() != nil ||
+	if !localRequirementStop(stop) || o.ledger.CeilingRemainder() != nil || o.ledger.CeilingTriage() != nil ||
 		o.recoveryProblem != nil || o.needsBuild != nil || o.suspended != nil || o.mergeQueue.Queued {
 		return hold
 	}
 	role := o.authorRole()
-	if authored(*stop, config.RolePlanner) {
+	if issue.Authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
 	switch {
-	case o.ledger.requirementGrantSpent():
+	case o.ledger.RequirementGrantSpent():
 		st.Blocks += "\n\nThe Requirement judge grant between maintainer releases is spent."
 	case o.spend.outcome == issues.AtCeiling || o.spend.outcome == issues.AtCap:
 		st.Blocks += fmt.Sprintf("\n\nThe Requirement judge needs spend below the issue ceiling. Recorded spend is $%.2f, ceiling $%.2f, cap $%.2f.", o.spend.total, o.spend.ceiling, o.spend.cap)
-	case o.ledger.spentAttempts(role) >= o.ledger.attemptAllowance(role, limits.Attempts, o.blockedBy):
+	case o.ledger.SpentAttempts(role) >= attemptAllowance(o.ledger, role, limits.Attempts, o.blockedBy):
 		st.Blocks += "\n\nThere is no ordinary attempt left for the interrupted job."
 	default:
 		return action{kind: actJudgeRequirement, reason: st.Summary, statement: &st, job: c.jobs.requirement}
@@ -189,13 +78,13 @@ func (s *Kindling) requirementComments(ctx context.Context, n int) ([]github.Com
 	return comments, nil
 }
 
-func requirementInput(issue github.Issue, pr *github.PR, comments []github.Comment) requirementInputs {
+func requirementInput(ghIssue github.Issue, pr *github.PR, comments []github.Comment) issue.RequirementInputs {
 	revisions := make([]string, 0, len(comments))
 	for _, c := range comments {
 		revisions = append(revisions, fmt.Sprintf("%d %s %s %s %s", c.ID, c.User.Login, c.CreatedAt, c.UpdatedAt, tracker.BodyRevision(c.Body)))
 	}
-	input := requirementInputs{
-		Issue:    tracker.BodyRevision(issue.User.Login + "\n" + issue.Title + "\n" + issue.Body),
+	input := issue.RequirementInputs{
+		Issue:    tracker.BodyRevision(ghIssue.User.Login + "\n" + ghIssue.Title + "\n" + ghIssue.Body),
 		Comments: tracker.BodyRevision(strings.Join(revisions, "\n")),
 	}
 	if pr != nil && pr.State == "open" && !pr.Merged {
@@ -218,33 +107,33 @@ type requirementJob struct {
 	}
 	// live reads the issue as it is now, after what the pass observed.
 	live interface {
-		Observe(ctx context.Context, issue int, branch string) (github.Observation, error)
+		Observe(ctx context.Context, number int, branch string) (github.Observation, error)
 	}
 	facts interface {
-		selects(issue github.Issue) bool
+		selects(ghIssue github.Issue) bool
 		requirementComments(ctx context.Context, n int) ([]github.Comment, error)
-		requirementBrief(o observed, comments []github.Comment, stop *Attempt, j requirementJudgment) string
+		requirementBrief(o observed, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string
 	}
 }
 
-func (j *requirementJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
-	stop := o.ledger.last()
-	rec := Attempt{
+func (j *requirementJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
+	stop := o.ledger.Last()
+	rec := issue.Attempt{
 		Role: config.RoleRequirementJudge, Started: time.Now(),
-		Requirement: &requirementJudgment{Stop: stop.Started},
+		Requirement: &issue.RequirementJudgment{Stop: stop.Started},
 	}
 	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
 		// A stop before the launch was recorded leaves the grant available.
 		if (ctx.Err() != nil || errors.Is(err, errSwitching)) && !launched {
 			return nil, err
 		}
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
-	return completed{rec}, nil
+	return issue.Completed{rec}, nil
 }
 
 // ask takes the judgment into rec and reports whether the judge was launched.
-func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop, rec *Attempt) (launched bool, err error) {
+func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop, rec *issue.Attempt) (launched bool, err error) {
 	n := o.issue.Number
 	cfg := j.cfg()
 	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.family)
@@ -283,7 +172,7 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop
 	if err != nil {
 		return false, err
 	}
-	live.PR = o.ledger.withoutCompletedPR(live.Issue, live.PR)
+	live.PR = o.ledger.WithoutCompletedPR(live.Issue, live.PR)
 	if held(live.Issue, live.PR) {
 		return false, fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
 	}
@@ -308,7 +197,7 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop
 		answer, problems := decodeRequirementAnswer(template, run.result)
 		if len(problems) == 0 {
 			judgment.Answer = answer
-			rec.Outcome, rec.Detail = outcomeDone, answer.Action+": "+answer.Reason
+			rec.Outcome, rec.Detail = issue.OutcomeDone, answer.Action+": "+answer.Reason
 		}
 		return problems, nil
 	}
@@ -337,28 +226,28 @@ func (j *requirementJob) ask(ctx context.Context, c jobContext, o observed, stop
 // inputs. Recording the disposition and its keyed display together lets
 // publication recover without applying a late answer or asking again.
 func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
-	last := o.ledger.last()
+	last := o.ledger.Last()
 	j := last.Requirement
 	n := o.issue.Number
 	v, err := s.gh.Observe(ctx, n, branchName(n))
 	if err != nil {
 		return err
 	}
-	v.PR = o.ledger.withoutCompletedPR(v.Issue, v.PR)
+	v.PR = o.ledger.WithoutCompletedPR(v.Issue, v.PR)
 	if held(v.Issue, v.PR) {
 		return s.recordHold(ctx, observed{issue: v.Issue, pr: v.PR})
 	}
 	if v.Issue.State != "open" || v.PR != nil && v.PR.Merged {
 		return nil
 	}
-	stop := o.ledger.requirementAuthor(j.Stop)
+	stop := o.ledger.RequirementAuthor(j.Stop)
 	why := ""
 	switch {
 	case !s.selects(v.Issue):
 		why = "The issue is no longer admitted."
 	case !localRequirementStop(stop):
 		why = "The original stop no longer grants local authority."
-	case j.Answer == nil || last.Outcome != outcomeDone:
+	case j.Answer == nil || last.Outcome != issue.OutcomeDone:
 		why = "The Requirement judge did not produce a usable answer. " + last.Detail
 	default:
 		comments, err := s.requirementComments(ctx, n)
@@ -376,25 +265,25 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 		}
 	}
 
-	err = s.recordDisplay(ctx, n, func(d *issueDocument) {
-		if a := d.Ledger.last(); a == nil || !a.Started.Equal(last.Started) {
+	err = s.recordDisplay(ctx, n, func(d *issue.Document) {
+		if a := d.Ledger.Last(); a == nil || !a.Started.Equal(last.Started) {
 			return
 		}
-		entry := d.Ledger.last().Requirement
+		entry := d.Ledger.Last().Requirement
 		if entry.Disposition != "" {
 			return
 		}
 		entry.Applied = time.Now()
-		entry.Disposition, entry.Detail = requirementHold, why
+		entry.Disposition, entry.Detail = issue.RequirementHold, why
 		if why == "" {
 			entry.Disposition = entry.Answer.Action
 		}
 		switch entry.Disposition {
-		case requirementDecide:
-			addRecord(&d.Requirements, entry.Stop, n, keyMarker(kindRequirement, timeKey(entry.Stop)), entry.account())
-		case requirementDesign:
+		case issue.RequirementDecide:
+			issue.AddRecord(&d.Requirements, entry.Stop, n, issue.KeyMarker(issue.KindRequirement, issue.TimeKey(entry.Stop)), entry.Account())
+		case issue.RequirementDesign:
 			a := entry.Answer
-			d.Ledger.last().Need = &Need{Kind: needDesign, Summary: oneLine(a.Question, 120), What: a.Question, Why: a.Reason + "\n\n" + a.Evidence}
+			d.Ledger.Last().Need = &issue.Need{Kind: issue.NeedDesign, Summary: issue.OneLine(a.Question, 120), What: a.Question, Why: a.Reason + "\n\n" + a.Evidence}
 		}
 	})
 	if err == nil {
@@ -403,27 +292,21 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	return err
 }
 
-func (j requirementJudgment) account() string {
-	a := j.Answer
-	return fmt.Sprintf("## Requirement decision\n\n**Original.** %s\n\n**Replacement.** %s\n\n**Reason.** %s\n\n**Evidence.** %s\n\n**Rejected alternatives.** %s\n\nJudged against default-branch revision `%s`.",
-		neutralise(a.Original), neutralise(a.Replacement), neutralise(a.Reason), neutralise(a.Evidence), neutralise(a.Rejected), j.Base)
-}
-
-func (c cascade) requirementNext(o observed, limits config.Limits, a *Attempt) (action, bool) {
+func (c cascade) requirementNext(o observed, limits config.Limits, a *issue.Attempt) (action, bool) {
 	j := a.Requirement
 	switch j.Disposition {
 	case "":
 		return action{kind: actApplyRequirement, reason: "apply the recorded requirement judgment"}, true
-	case requirementDesign:
+	case issue.RequirementDesign:
 		return c.ordinaryTriageStep(o, limits, "The Requirement judge identified a separate design question.\n\n"+
 			a.Need.What+"\n\n"+a.Need.Why), true
-	case requirementHold, requirementRefuse:
-		stop := o.ledger.requirementAuthor(j.Stop)
-		if !requirementStop(stop) {
-			return escalation(causeNeed, "Requirement judgment has no live author stop", j.Detail), true
+	case issue.RequirementHold, issue.RequirementRefuse:
+		stop := o.ledger.RequirementAuthor(j.Stop)
+		if !issue.RequirementStop(stop) {
+			return escalation(issue.CauseNeed, "Requirement judgment has no live author stop", j.Detail), true
 		}
 		st := maintainerNeedStatement(*stop.Need)
-		if j.Disposition == requirementRefuse {
+		if j.Disposition == issue.RequirementRefuse {
 			a := j.Answer
 			st.Blocks += "\n\nOptions in the original stop: " + st.Do +
 				"\n\nThe Requirement judge refused. " + a.Missing + "\n\n" + a.Reason + "\n\n" + a.Evidence
@@ -436,47 +319,15 @@ func (c cascade) requirementNext(o observed, limits config.Limits, a *Attempt) (
 	return action{}, false
 }
 
-// requirementDirection returns the last accepted change to the delivery
-// criterion. A release with qualifying direction binds it to the old decision.
-func (l Ledger) requirementDirection() (*Attempt, time.Time) {
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		a := &l.Attempts[i]
-		switch {
-		case a.Reversal != nil:
-			return a, a.Started
-		case a.Requirement != nil && a.Requirement.Disposition == requirementDecide:
-			return a, a.Requirement.Applied
-		}
-	}
-	return nil, time.Time{}
-}
-
-func (l Ledger) requirementDecisions() []*requirementJudgment {
-	var decisions []*requirementJudgment
-	var reversed []time.Time
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		a := l.Attempts[i]
-		if a.Reversal != nil {
-			reversed = append(reversed, a.Reversal.Stop)
-		}
-		j := a.Requirement
-		if j != nil && j.Disposition == requirementDecide && !slices.ContainsFunc(reversed, j.Stop.Equal) {
-			decisions = append(decisions, j)
-		}
-	}
-	slices.Reverse(decisions)
-	return decisions
-}
-
 // resumeRequirement keeps the old head out of review and merge until the
 // interrupted author has delivered under the changed criterion.
 func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bool) {
-	direction, since := o.ledger.requirementDirection()
-	saved := o.ledger.releasedRequirement()
+	direction, since := o.ledger.RequirementDirection()
+	saved := o.ledger.ReleasedRequirement()
 	if direction == nil && saved == nil {
 		return action{}, false
 	}
-	var stop *Attempt
+	var stop *issue.Attempt
 	reason := "resume delivery under the Requirement judge's decision"
 	switch {
 	case saved != nil:
@@ -485,15 +336,15 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 	case direction.Reversal != nil:
 		reason = "deliver the maintainer's replacement direction"
 	case direction.Requirement != nil:
-		stop = o.ledger.requirementAuthor(direction.Requirement.Stop)
+		stop = o.ledger.RequirementAuthor(direction.Requirement.Stop)
 	}
 	role := o.authorRole()
-	if stop != nil && authored(*stop, config.RolePlanner) {
+	if stop != nil && issue.Authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
 	// A delivery satisfies this direction across releases and deferrals.
-	if saved == nil && slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
-		return a.Outcome == outcomeDone && a.Started.After(since) && authored(a, role)
+	if saved == nil && slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
+		return a.Outcome == issue.OutcomeDone && a.Started.After(since) && issue.Authored(a, role)
 	}) {
 		return action{}, false
 	}
@@ -515,30 +366,30 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 	}
 	fix := &fixInput{
 		head: o.pr.Head.SHA, review: o.latestReview, asked: o.asked, requested: o.requested,
-		ci: o.ciFailed, interrupted: o.groupInterrupted, repair: o.ledger.failedRebaseRepair(o.pr.Head.SHA),
+		ci: o.ciFailed, interrupted: o.groupInterrupted, repair: o.ledger.FailedRebaseRepair(o.pr.Head.SHA),
 	}
 	if len(o.groupFailed) > 0 || o.groupOwnCause {
 		fix.ci, fix.group = o.groupFailed, true
 	}
-	if fix.review != nil && fix.review.Verdict == outcomeApprove {
+	if fix.review != nil && fix.review.Verdict == issue.OutcomeApprove {
 		fix.review = nil
 	}
 	return c.withFreshAuthor(c.implement(o, limits, fix, reason), fix), true
 }
 
-func (s *Kindling) requirementReversal(ctx context.Context, o observed, l Ledger) (*requirementReversal, error) {
-	active := l.requirementDecisions()
+func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.Ledger) (*issue.RequirementReversal, error) {
+	active := l.RequirementDecisions()
 	if len(active) == 0 {
 		return nil, nil
 	}
 	j := active[len(active)-1]
 	// The label event can predate Kindling's first observation of a manual
 	// hold. Read the interval from GitHub, with the observed hold as fallback.
-	hold := l.last()
+	hold := l.Last()
 	start := hold.Started
 	since := j.Applied
 	for i := len(l.Attempts) - 2; i >= 0; i-- {
-		if prior := l.Attempts[i]; prior.Outcome == outcomeReleased {
+		if prior := l.Attempts[i]; prior.Outcome == issue.OutcomeReleased {
 			if prior.Started.After(since) {
 				since = prior.Started
 			}
@@ -555,7 +406,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l Ledger
 		numbers = append(numbers, o.pr.Number)
 	}
 	// Covered PRs kept the hold in force even after closing.
-	covered := hold.coveredPRs()
+	covered := hold.CoveredPRs()
 	for _, n := range covered {
 		if !slices.Contains(numbers, n) {
 			numbers = append(numbers, n)
@@ -613,22 +464,22 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l Ledger
 	if latestAt.IsZero() {
 		return nil, nil
 	}
-	return &requirementReversal{Stop: j.Stop, Comment: latest}, nil
+	return &issue.RequirementReversal{Stop: j.Stop, Comment: latest}, nil
 }
 
 // linkRequirementDecisions stages a pointer on each open PR for the issue.
 // The issue notice URL is the persisted address and the stop key recovers
 // the pointer after a lost POST.
-func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc issueDocument) error {
+func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc issue.Document) error {
 	if o.pr == nil || o.pr.State != "open" || o.held() {
 		return nil
 	}
 	pr := o.pr.Number
-	var missing []displayRecord[time.Time]
-	for _, j := range o.ledger.requirementDecisions() {
+	var missing []issue.DisplayRecord[time.Time]
+	for _, j := range o.ledger.RequirementDecisions() {
 		for _, notice := range doc.Requirements {
 			if notice.Value.Equal(j.Stop) && notice.Display.URL != "" &&
-				!slices.ContainsFunc(doc.PullRequests[pr].RequirementLinks, func(link displayRecord[time.Time]) bool {
+				!slices.ContainsFunc(doc.PullRequests[pr].RequirementLinks, func(link issue.DisplayRecord[time.Time]) bool {
 					return link.Value.Equal(j.Stop)
 				}) {
 				missing = append(missing, notice)
@@ -638,10 +489,10 @@ func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc
 	if len(missing) == 0 {
 		return nil
 	}
-	return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) {
-		d.editPR(pr, func(p *pullRequestRecords) {
+	return s.recordDisplay(ctx, o.issue.Number, func(d *issue.Document) {
+		d.EditPR(pr, func(p *issue.PullRequestRecords) {
 			for _, notice := range missing {
-				addRecord(&p.RequirementLinks, notice.Value, pr, keyMarker(kindRequirementLink, timeKey(notice.Value)),
+				issue.AddRecord(&p.RequirementLinks, notice.Value, pr, issue.KeyMarker(issue.KindRequirementLink, issue.TimeKey(notice.Value)),
 					fmt.Sprintf("See the [recorded requirement decision](%s) for this work.", notice.Display.URL))
 			}
 		})

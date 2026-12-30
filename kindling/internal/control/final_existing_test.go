@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func finalLinkStop() Attempt {
+func finalLinkStop() issue.Attempt {
 	need := prerequisiteNeed()
 	return stoppedRow(config.RolePlanner, need, withDetail(""))
 }
@@ -24,11 +25,11 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 		{"generation", "ends a chain of issues that triage filed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, h := replanFixture(t, []string{marshal(t, Triage{
-				Action: triageExisting, BlockedBy: []int{30}, Reason: "Issue #30 supplies the parser.",
+			f, h := replanFixture(t, []string{marshal(t, issue.Triage{
+				Action: issue.TriageExisting, BlockedBy: []int{30}, Reason: "Issue #30 supplies the parser.",
 			})})
 			f.add(github.Issue{Number: 30})
-			var history []Attempt
+			var history []issue.Attempt
 			if tc.name == "allowance" {
 				for range f.s.config().Limits.Triages {
 					history = append(history, failedRow(config.RoleTriager, ""))
@@ -37,17 +38,17 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 				f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 			}
 			f.record(append(history, finalLinkStop())...)
-			before := f.document().Ledger.triages()
+			before := f.document().Ledger.Triages()
 
 			f.replanStep(actTriage)
 			ledger := f.document().Ledger
-			if len(h.specs) != 1 || ledger.last().Role != config.RoleTriager || !ledger.last().Final {
+			if len(h.specs) != 1 || ledger.Last().Role != config.RoleTriager || !ledger.Last().Final {
 				t.Fatalf("calls = %d, ledger = %s, want one final triage", len(h.specs), f.outcomes())
 			}
 			briefHas(t, h.specs[0].Brief, []string{tc.reason, "Return `existing`", "return `maintainer`"}, []string{"task"})
 			f.replanStep(actUnblock)
 			requireFinalLinkWait(t, f, 30)
-			if got := f.document().Ledger.triages(); got != before+1 {
+			if got := f.document().Ledger.Triages(); got != before+1 {
 				t.Errorf("triage count = %d, want %d after one run", got, before+1)
 			}
 		})
@@ -56,8 +57,8 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 
 // Checking for cycles before releasing the stale dependant rejects a valid link.
 func TestFinalExistingReleasesBeforeCycleCheck(t *testing.T) {
-	f, _ := replanFixture(t, []string{marshal(t, Triage{
-		Action: triageExisting, BlockedBy: []int{43}, ReleaseDependants: []int{51},
+	f, _ := replanFixture(t, []string{marshal(t, issue.Triage{
+		Action: issue.TriageExisting, BlockedBy: []int{43}, ReleaseDependants: []int{51},
 		Reason: "Issue #51 no longer needs the source. The source needs #43.",
 	})})
 	f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
@@ -87,8 +88,8 @@ func TestFinalExistingRefusalStopsTriage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{
-				marshal(t, Triage{Action: triageExisting, BlockedBy: []int{39}, Reason: "Use the parser in #39."}),
-				marshal(t, Triage{Action: triageRetry, Reason: "The parser has landed."}),
+				marshal(t, issue.Triage{Action: issue.TriageExisting, BlockedBy: []int{39}, Reason: "Use the parser in #39."}),
+				marshal(t, issue.Triage{Action: issue.TriageRetry, Reason: "The parser has landed."}),
 			})
 			if tc.final {
 				f.s.config().Limits.Triages = 0
@@ -100,15 +101,15 @@ func TestFinalExistingRefusalStopsTriage(t *testing.T) {
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)
 			const refused = "#39 is not an open issue"
-			last := f.document().Ledger.last()
-			if last.Outcome != outcomeRefused || !strings.Contains(last.Detail, refused) {
+			last := f.document().Ledger.Last()
+			if last.Outcome != issue.OutcomeRefused || !strings.Contains(last.Detail, refused) {
 				t.Fatalf("last attempt = %+v, want refusal for a closed issue", last)
 			}
 			if tc.restart {
 				f.restartReplan()
 			}
 			if tc.final {
-				if got := f.document().Ledger.finalLinks(); got != 1 {
+				if got := f.document().Ledger.FinalLinks(); got != 1 {
 					t.Errorf("final links = %d, want the refused decision to count", got)
 				}
 				requireFinalLinkHold(t, f, "Kindling could not carry out the previous decision (existing): "+refused, stop.Need.Summary)
@@ -119,7 +120,7 @@ func TestFinalExistingRefusalStopsTriage(t *testing.T) {
 				}
 			} else {
 				f.replanStep(actTriage)
-				if len(h.specs) != 2 || f.document().Ledger.last().Final {
+				if len(h.specs) != 2 || f.document().Ledger.Last().Final {
 					t.Fatalf("calls = %d, ledger = %s, want a second ordinary triage", len(h.specs), f.outcomes())
 				}
 				briefHas(t, h.specs[1].Brief, []string{refused}, nil)
@@ -130,9 +131,9 @@ func TestFinalExistingRefusalStopsTriage(t *testing.T) {
 
 // Applying either valid filing result would extend a chain from final triage.
 func TestFinalTriageCannotFile(t *testing.T) {
-	for _, action := range []string{triageTask, triageSplit} {
+	for _, action := range []string{issue.TriageTask, issue.TriageSplit} {
 		t.Run(action, func(t *testing.T) {
-			f, h := replanFixture(t, []string{marshal(t, Triage{
+			f, h := replanFixture(t, []string{marshal(t, issue.Triage{
 				Action: action, Title: "Extract the lease parser", Defect: defectNone,
 				Body: formBody("Read lease files.", "malformed leases are rejected."), Reason: "The lease parser must land first.",
 				Guidance: "Use the extracted parser.",
@@ -163,21 +164,21 @@ func TestFinalExistingCap(t *testing.T) {
 		{name: "allowed after release", prior: 4, release: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision := Triage{Action: triageExisting, BlockedBy: []int{30}, Reason: "Issue #30 supplies the parser."}
+			decision := issue.Triage{Action: issue.TriageExisting, BlockedBy: []int{30}, Reason: "Issue #30 supplies the parser."}
 			f, h := replanFixture(t, []string{marshal(t, decision)})
 			f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 			f.add(github.Issue{Number: 29, State: "closed"})
 			f.add(github.Issue{Number: 30})
-			var history []Attempt
+			var history []issue.Attempt
 			for range tc.prior {
 				history = append(history,
-					triageRow(decision, func(a *Attempt) { a.Final = true }),
-					kindlingRow(outcomeDeferred),
+					triageRow(decision, func(a *issue.Attempt) { a.Final = true }),
+					kindlingRow(issue.OutcomeDeferred),
 				)
 			}
-			history = append(history, Attempt{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{29}})
+			history = append(history, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeLinked, Blockers: []int{29}})
 			if tc.release {
-				history = append(history, kindlingRow(outcomeReleased))
+				history = append(history, kindlingRow(issue.OutcomeReleased))
 			}
 			f.record(append(history, finalLinkStop())...)
 			if tc.restart {
@@ -207,7 +208,7 @@ func requireFinalLinkWait(t *testing.T, f *fixture, blocker int) {
 	requireNext(t, f, actWait)
 	st := f.state()
 	assertNotHeld(t, f)
-	if !slices.Equal(st.Edges[7], []int{blocker}) || f.document().Ledger.last().Outcome != outcomeDeferred || len(f.created()) != 0 {
+	if !slices.Equal(st.Edges[7], []int{blocker}) || f.document().Ledger.Last().Outcome != issue.OutcomeDeferred || len(f.created()) != 0 {
 		t.Fatalf("dependencies = %v, labels = %v, ledger = %s, filed = %v, want to wait on #%d",
 			st.Edges, f.labels(), f.outcomes(), f.created(), blocker)
 	}

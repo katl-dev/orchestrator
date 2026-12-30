@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -74,17 +75,17 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 		// examples here so the context cannot crowd out the actual candidates.
 		const examples = 3
 		for _, move := range structure.Moves[:min(examples, len(structure.Moves))] {
-			fmt.Fprintf(&b, "Move %q -> %q\n", truncateBytes(move.From, 128), truncateBytes(move.To, 128))
+			fmt.Fprintf(&b, "Move %q -> %q\n", issue.TruncateBytes(move.From, 128), issue.TruncateBytes(move.To, 128))
 		}
 		for _, split := range structure.Splits[:min(examples, len(structure.Splits))] {
-			fmt.Fprintf(&b, "Split %q into %d new paths, including", truncateBytes(split.Source, 128), len(split.Destinations))
+			fmt.Fprintf(&b, "Split %q into %d new paths, including", issue.TruncateBytes(split.Source, 128), len(split.Destinations))
 			for _, dest := range split.Destinations[:min(examples, len(split.Destinations))] {
-				fmt.Fprintf(&b, " %q", truncateBytes(dest, 128))
+				fmt.Fprintf(&b, " %q", issue.TruncateBytes(dest, 128))
 			}
 			b.WriteByte('\n')
 		}
 		for _, edit := range structure.NameEdits[:min(examples, len(structure.NameEdits))] {
-			fmt.Fprintf(&b, "Name substitutions in %q (%d lines)\n", truncateBytes(edit.Path, 128), edit.Lines)
+			fmt.Fprintf(&b, "Name substitutions in %q (%d lines)\n", issue.TruncateBytes(edit.Path, 128), edit.Lines)
 		}
 	}
 	var evidence []spread.Evidence
@@ -137,7 +138,7 @@ func spreadDescription(c spread.Candidate, limit int) string {
 	if c.Kind == spread.AuthorDecision {
 		return "Author decision " + quoteSpread(c.Decision)
 	}
-	return fmt.Sprintf("Edit %s -> %s", quoteSpread(truncateBytes(c.Edit.Before, limit)), quoteSpread(truncateBytes(c.Edit.After, limit)))
+	return fmt.Sprintf("Edit %s -> %s", quoteSpread(issue.TruncateBytes(c.Edit.Before, limit)), quoteSpread(issue.TruncateBytes(c.Edit.After, limit)))
 }
 
 func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int) spread.Evidence {
@@ -151,7 +152,7 @@ func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int)
 			if len(text) <= width {
 				return text, omitted
 			}
-			prefix := strings.TrimSuffix(truncateBytes(text, width), "…")
+			prefix := strings.TrimSuffix(issue.TruncateBytes(text, width), "…")
 			return prefix, omitted + len(text) - len(prefix)
 		}
 		display := c
@@ -166,7 +167,7 @@ func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int)
 			before, omittedBefore := clip(site.Before, site.OmittedBeforeBytes)
 			after, omittedAfter := clip(site.After, site.OmittedAfterBytes)
 			fmt.Fprintf(&block, "Evidence %s at %s (old line %d, new line %d): %s -> %s",
-				labels[i], quoteSpread(truncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, quoteSpread(before), quoteSpread(after))
+				labels[i], quoteSpread(issue.TruncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, quoteSpread(before), quoteSpread(after))
 			writeOmittedBytes(&block, omittedBefore, omittedAfter)
 			block.WriteByte('\n')
 		}
@@ -194,7 +195,7 @@ func writeOmittedBytes(b *strings.Builder, before, after int) {
 
 func writeDiscardedSites(b *strings.Builder, sites []roles.DecisionSite) {
 	for _, site := range sites {
-		fmt.Fprintf(b, "\nDiscarded author site %s:%d (no verified remaining addition).\n", quoteSpread(truncateBytes(site.Path, 128)), site.Line)
+		fmt.Fprintf(b, "\nDiscarded author site %s:%d (no verified remaining addition).\n", quoteSpread(issue.TruncateBytes(site.Path, 128)), site.Line)
 	}
 }
 
@@ -204,7 +205,7 @@ func clipSpreadContext(context string) string {
 		return context
 	}
 	const notice = "\nAdditional spread context omitted.\n"
-	return truncateBytes(context, limit-len(notice)-len("…")) + notice
+	return issue.TruncateBytes(context, limit-len(notice)-len("…")) + notice
 }
 
 func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text {
@@ -223,11 +224,11 @@ func writeSpreadMatches(b *strings.Builder, corpus map[int]issues.Text, numbers 
 	for i, number := range numbers {
 		t := corpus[number]
 		label := fmt.Sprintf("Possible coverage #%d: ", number)
-		excerpt := t.Title + "\n" + truncateBytes(t.Body, 2000)
+		excerpt := t.Title + "\n" + issue.TruncateBytes(t.Body, 2000)
 		if allowance >= 0 {
 			room := allowance/(len(numbers)-i) - len(label) - 1
 			if len(excerpt) > room {
-				excerpt = truncateBytes(excerpt, room-len("…"))
+				excerpt = issue.TruncateBytes(excerpt, room-len("…"))
 			}
 			allowance -= len(label) + len(excerpt) + 1
 		}
@@ -290,7 +291,7 @@ func spreadPaths(a roles.SpreadAnswer, candidates []spread.Candidate) []string {
 	return slices.Compact(paths)
 }
 
-func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (draft, error) {
+func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (issue.Draft, error) {
 	var evidence strings.Builder
 	heading := "Repeated-edit evidence"
 	for _, citation := range a.Candidates {
@@ -307,7 +308,7 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 				if err == nil && index >= 1 && index <= len(c.Sites) {
 					site := c.Sites[index-1]
 					fmt.Fprintf(&evidence, "  - %s:%d: %s to %s\n", quoteSpread(site.Path), site.NewLine,
-						quoteSpread(truncateBytes(site.Before, 256)), quoteSpread(truncateBytes(site.After, 256)))
+						quoteSpread(issue.TruncateBytes(site.Before, 256)), quoteSpread(issue.TruncateBytes(site.After, 256)))
 				}
 			}
 		}
@@ -315,7 +316,7 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (d
 	return renderSpreadDraft(a, spreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
 }
 
-func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...string) (draft, error) {
+func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...string) (issue.Draft, error) {
 	c := a.Correction
 	details := fmt.Sprintf("\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
 		a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
@@ -333,12 +334,12 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...stri
 	_, titleErr := field.NewLine(title, field.LineCap)
 	_, bodyErr := field.NewProse(body, field.ProseCap)
 	if len(body) > maxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
-		return draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
+		return issue.Draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
 	}
 	kindlingChange := mentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {
 		return mentionsKindling("", path)
 	})
-	return draft{
+	return issue.Draft{
 		Key: key, Title: title, Body: body, Kind: c.Kind,
 		KindlingChange: kindlingChange, NoPlan: c.Planning == "direct",
 	}, nil
@@ -379,11 +380,11 @@ func spreadDraftPathLine(paths []string, room int) string {
 	return ""
 }
 
-func writeSpreadAnswers(b *strings.Builder, a Attempt) {
+func writeSpreadAnswers(b *strings.Builder, a issue.Attempt) {
 	if len(a.SpreadAnswers) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "\nRepeated-edit answers on %s:\n", shortSHA(a.Head))
+	fmt.Fprintf(b, "\nRepeated-edit answers on %s:\n", issue.ShortSHA(a.Head))
 	if slices.ContainsFunc(a.SpreadCandidates, func(c spread.Candidate) bool { return c.Kind == spread.AuthorDecision }) {
 		b.WriteString("Includes checked author decisions.\n")
 	}
@@ -407,18 +408,18 @@ type spreadBinding struct {
 	Cohort       []spread.HeadIdentity
 }
 
-func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplicates []draft) ([]draft, error) {
+func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplicates []issue.Draft) ([]issue.Draft, error) {
 	cfg := s.config().Architecture
 	if len(cfg.Code)+len(cfg.Tests) == 0 {
 		return nil, nil
 	}
 	byHead := map[string][]spreadJudgment{}
 	var first string
-	author, _ := o.ledger.authorship(o.pr.Head.SHA, config.RoleImplementer, false)
+	author, _ := o.ledger.Authorship(o.pr.Head.SHA, config.RoleImplementer, false)
 	recordAccount := o.pr.Merged && author != nil && author.DecisionAccount != nil && len(author.DecisionAccount.Groups) > 0
 	accounts := recordAccount
 	for i, a := range o.ledger.Attempts {
-		if a.PR != o.pr.Number || !a.archJudgment() {
+		if a.PR != o.pr.Number || !a.ArchJudgment() {
 			continue
 		}
 		kinds := map[string]spread.CandidateKind{}
@@ -500,7 +501,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 		return nil, err
 	}
 	if o.pr.Merged {
-		o.spreadMerged = &spreadMerge{Revision: head.Revision}
+		o.spreadMerged = &issue.SpreadMerge{Revision: head.Revision}
 		for _, group := range head.Decisions {
 			if len(group.Sites) > 0 {
 				o.spreadMerged.Decisions = append(o.spreadMerged.Decisions, group)
@@ -530,9 +531,9 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	for i, duplicate := range duplicates {
 		corpus[i+1] = issues.Text{Title: duplicate.Title, Body: duplicate.Body}
 	}
-	var drafts []draft
+	var drafts []issue.Draft
 	for i, a := range o.ledger.Attempts {
-		if a.PR != o.pr.Number || !a.archJudgment() {
+		if a.PR != o.pr.Number || !a.ArchJudgment() {
 			continue
 		}
 		for _, answer := range a.SpreadAnswers {
@@ -548,11 +549,11 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 			binding := spreadBinding{Key: key, Paths: spreadPaths(answer, candidates), Cohort: cohort}
 			if answer.CoveredBy != nil {
 				// Recheck coverage at merge. Closed coverage awaits fresh evidence.
-				issue, problem, err := s.openIssueByNumber(ctx, *answer.CoveredBy)
+				ghIssue, problem, err := s.openIssueByNumber(ctx, *answer.CoveredBy)
 				if err != nil {
 					return nil, err
 				}
-				if problem == "" && s.trusts(issue.User.Login) && !isEpic(issue) {
+				if problem == "" && s.trusts(ghIssue.User.Login) && !isEpic(ghIssue) {
 					binding.Issue = *answer.CoveredBy
 					o.spreadBindings = append(o.spreadBindings, binding)
 				} else if o.pr.Merged {
@@ -598,7 +599,7 @@ func spreadIdentitiesByID(head spread.Head) map[string]spread.HeadIdentity {
 	return identities
 }
 
-func (e spreadFilingEvidence) correction(a Attempt, attempt int, cited []roles.SpreadCitation) ([]roles.SpreadCitation, []spread.Candidate, []spread.HeadIdentity) {
+func (e spreadFilingEvidence) correction(a issue.Attempt, attempt int, cited []roles.SpreadCitation) ([]roles.SpreadCitation, []spread.Candidate, []spread.HeadIdentity) {
 	var citations []roles.SpreadCitation
 	var candidates []spread.Candidate
 	var cohort []spread.HeadIdentity
@@ -743,7 +744,7 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 	var account spread.DecisionAccount
 	var revisions []string
 	if m.accounts {
-		author, rewrites := m.o.ledger.authorship(revision, config.RoleImplementer, false)
+		author, rewrites := m.o.ledger.Authorship(revision, config.RoleImplementer, false)
 		if author != nil {
 			if author.DecisionAccount != nil {
 				account = *author.DecisionAccount
@@ -799,14 +800,14 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 // follows the previous delivery or restore. A restore abandons the nit
 // delivery, and its Head is the predecessor of what follows, even when
 // no delivery recorded that head.
-func spreadRevisions(attempts []Attempt, from, head string) []string {
-	var rows []*Attempt
+func spreadRevisions(attempts []issue.Attempt, from, head string) []string {
+	var rows []*issue.Attempt
 	for i := range attempts {
 		a := &attempts[i]
 		switch {
-		case a.Outcome == outcomeRestored:
+		case a.Outcome == issue.OutcomeRestored:
 			for j, previous := range slices.Backward(rows) {
-				if previous.Outcome != outcomeRestored && previous.Head == a.From {
+				if previous.Outcome != issue.OutcomeRestored && previous.Head == a.From {
 					rows = rows[:j]
 					break
 				}
@@ -819,7 +820,7 @@ func spreadRevisions(attempts []Attempt, from, head string) []string {
 
 	deliveries := map[string]int{}
 	for _, a := range rows {
-		if a.Outcome != outcomeRestored {
+		if a.Outcome != issue.OutcomeRestored {
 			deliveries[a.Head]++
 		}
 	}
@@ -829,7 +830,7 @@ func spreadRevisions(attempts []Attempt, from, head string) []string {
 		if head == from {
 			break
 		}
-		if a.Outcome == outcomeRestored {
+		if a.Outcome == issue.OutcomeRestored {
 			if seekDelivery {
 				if a.Head != head {
 					head = a.Head
@@ -847,7 +848,7 @@ func spreadRevisions(attempts []Attempt, from, head string) []string {
 		if a.Head != head || head == from {
 			continue
 		}
-		seekDelivery = !a.rewrote() || a.From == a.Head
+		seekDelivery = !a.Rewrote() || a.From == a.Head
 		if !seekDelivery {
 			head = a.From
 			revisions = append(revisions, head)
@@ -858,9 +859,9 @@ func spreadRevisions(attempts []Attempt, from, head string) []string {
 	return revisions
 }
 
-func spreadDelivery(a Attempt) bool {
+func spreadDelivery(a issue.Attempt) bool {
 	return a.Head != "" && !a.Unchanged &&
-		(a.rewrote() && a.From != a.Head || a.Outcome == outcomeDone && writes(a.Role))
+		(a.Rewrote() && a.From != a.Head || a.Outcome == issue.OutcomeDone && issue.Writes(a.Role))
 }
 
 type spreadJudgment struct {
@@ -936,7 +937,7 @@ func spreadIDs(head spread.Head) map[string]bool {
 // A nit delivery settles the author identities it leaves on its head
 // without creating a judgment or a filing.
 func (m *spreadMeasurement) nitSettled(head spread.Head) []string {
-	if !m.accounts || m.o.ledger.nitDelivery(head.Revision) == nil {
+	if !m.accounts || m.o.ledger.NitDelivery(head.Revision) == nil {
 		return nil
 	}
 	var ids []string
@@ -953,7 +954,7 @@ func (m *spreadMeasurement) pending(ctx context.Context, head spread.Head) (spre
 	var first string
 	settled := map[string]bool{}
 	for i, a := range m.o.ledger.Attempts {
-		if a.PR != m.o.pr.Number || a.Outcome == outcomeMore || len(a.SpreadCandidates) == 0 {
+		if a.PR != m.o.pr.Number || a.Outcome == issue.OutcomeMore || len(a.SpreadCandidates) == 0 {
 			continue
 		}
 		for _, c := range a.SpreadCandidates {

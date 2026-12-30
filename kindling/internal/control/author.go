@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // author runs the issue's authoring role on a prepared worktree, with
@@ -40,7 +41,7 @@ type author struct {
 	text interface {
 		outsidePaths(ctx context.Context, work, role string) (string, error)
 		checkFixBrief(ctx context.Context, o observed, failure string) (string, error)
-		checkResultDrafts(ctx context.Context, n int, role string, drafts []draft, limit int, kept []draft) (string, error)
+		checkResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
 		writeLastReport(n int, report string)
 	}
 }
@@ -99,14 +100,14 @@ type authorship struct {
 
 	res           roundsResult
 	investigation investigatorResult
-	reportPath    string    // a spike's report
-	embedded      []Attempt // the finished attempts of the design's fixer
+	reportPath    string          // a spike's report
+	embedded      []issue.Attempt // the finished attempts of the design's fixer
 }
 
 // deliver runs the issue's author and, if the checks pass, commits and returns
 // the delivery for the loop to push and open or update the pull request with.
 // Work that is not delivered is kept for the next attempt.
-func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o observed, d delivery) (jobUpdate, error) {
+func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o observed, d delivery) (issue.Update, error) {
 	n := o.issue.Number
 	started := time.Now()
 	r := &authorship{author: a, c: c, o: o, d: d}
@@ -131,7 +132,7 @@ func (a *author) deliver(ctx context.Context, c jobContext, slot jobSlot, o obse
 	// only, which leaves any prior snapshot intact.
 	settled := false
 	defer func() {
-		if !settled && r.res.record.Outcome != outcomeMet {
+		if !settled && r.res.record.Outcome != issue.OutcomeMet {
 			r.keepWork(ctx, startingCommit)
 		}
 	}()
@@ -197,7 +198,7 @@ func (r *authorship) keepWork(ctx context.Context, startingCommit string) {
 
 // prepare loads the shell and, for a fresh attempt, runs the prepare command.
 // An update says that the attempt ended here.
-func (r *authorship) prepare(ctx context.Context, started time.Time, applied bool) (jobUpdate, error) {
+func (r *authorship) prepare(ctx context.Context, started time.Time, applied bool) (issue.Update, error) {
 	n, work, conflicted := r.o.issue.Number, r.d.work, r.state.Conflicted
 	unloadable, err := work.shell(ctx, r.resuming || applied || len(conflicted) != 0)
 	if err != nil || r.resuming {
@@ -223,12 +224,12 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 		r.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(failure, 3))
 		return nil, nil
 	}
-	rec := Attempt{
-		Role: r.o.authorRole(), Profile: r.d.profile, Outcome: outcomeFailed,
-		Detail: prepareFailedPrefix + lastLines(failure, 3), EnvID: work.envID(), Started: started, Resumed: r.d.resume != "",
+	rec := issue.Attempt{
+		Role: r.o.authorRole(), Profile: r.d.profile, Outcome: issue.OutcomeFailed,
+		Detail: issue.PrepareFailedPrefix + lastLines(failure, 3), EnvID: work.envID(), Started: started, Resumed: r.d.resume != "",
 	}
 	r.c.stamp(&rec)
-	return completed{rec}, nil
+	return issue.Completed{rec}, nil
 }
 
 // runRounds has the author work until its checks pass or the attempt ends.
@@ -237,12 +238,12 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 	n := o.issue.Number
 
 	var fixerFailure string
-	var priorInvestigation *Attempt
+	var priorInvestigation *issue.Attempt
 	if o.spike() && o.pr != nil {
-		priorInvestigation = o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator)
+		priorInvestigation = o.ledger.Author(o.pr.Head.SHA, config.RoleInvestigator)
 	}
 	// What a resumed session had already used when this attempt took it over.
-	baseline := o.ledger.sessionBaseline(d.resume)
+	baseline := o.ledger.SessionBaseline(d.resume)
 
 	rs := rounds{
 		max:     cfg.Limits.Rounds,
@@ -251,7 +252,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 		reload: func(tools []string) (string, error) {
 			return reloadEnvironment(ctx, work, tools)
 		},
-		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
+		attempt: func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 			reply, err := slot.ask(ctx, work, rec, jobTurn{
 				text: turn.text, session: turn.resume, fresh: turn.freshBrief, files: st.Files,
 				progress: turn.progress, baseline: baseline,
@@ -280,7 +281,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 				if err != nil || report != "" {
 					return false, report, err
 				}
-				if priorInvestigation != nil && !slices.EqualFunc(priorInvestigation.Followups, r.investigation.Followups, func(a, b Followup) bool {
+				if priorInvestigation != nil && !slices.EqualFunc(priorInvestigation.Followups, r.investigation.Followups, func(a, b issue.Followup) bool {
 					return a.Key == b.Key && a.Kind == b.Kind && a.Title == b.Title && a.Body == b.Body &&
 						slices.Equal(a.Blocks, b.Blocks) && slices.Equal(a.After, b.After)
 				}) {
@@ -332,7 +333,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 			return decodeImplementer(template, raw, o.authorDrafts())
 		}
 		rs.refusalRound = true
-		rs.handover = func(rec *Attempt) (Need, bool, error) {
+		rs.handover = func(rec *issue.Attempt) (issue.Need, bool, error) {
 			// Checkpoint directly into the attempt that will be completed,
 			// including usage from any interrupted handover launch.
 			reply, err := slot.ask(ctx, work, rec, jobTurn{
@@ -340,21 +341,21 @@ func (r *authorship) runRounds(ctx context.Context, slot jobSlot, started time.T
 				timeout: cfg.Limits.HandoverTimeout.Duration, schema: template.Schema(),
 			})
 			if errors.Is(err, errSwitching) {
-				return Need{}, false, err
+				return issue.Need{}, false, err
 			}
 			if err != nil || reply.outcome != "" {
-				return Need{}, false, nil
+				return issue.Need{}, false, nil
 			}
 			result, problems := decodeImplementer(template, reply.result, nil)
 			if len(problems) > 0 {
-				return Need{}, false, nil
+				return issue.Need{}, false, nil
 			}
-			return result.Need, result.Status == outcomeStopped && result.Need.Kind == needHandover &&
+			return result.Need, result.Status == issue.OutcomeStopped && result.Need.Kind == issue.NeedHandover &&
 				len(validateNeed(rs.role, result.Need)) == 0, nil
 		}
 	}
 	var err error
-	r.res, err = rs.run(Attempt{
+	r.res, err = rs.run(issue.Attempt{
 		Role: o.authorRole(), Profile: d.profile, EnvID: work.envID(), Started: started, PlanStarted: o.planScope(), Resumed: d.resume != "",
 		ContinuesCodeHead: o.pr != nil && !o.spike() && !o.designReview(),
 	}, st.Brief, d.resume)
@@ -377,13 +378,13 @@ func (r *authorship) fixDesign(ctx context.Context, slot jobSlot, failure *strin
 	if err == nil || !stopping(ctx, err) {
 		r.embedded = append(r.embedded, rec)
 	}
-	if err == nil && rec.Outcome != outcomeDone {
+	if err == nil && rec.Outcome != issue.OutcomeDone {
 		*failure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
 	}
 	if !errors.Is(err, errSwitching) {
 		r.state.DesignFix = nil
 	}
-	return rec.Outcome == outcomeDone, phase.Report, err
+	return rec.Outcome == issue.OutcomeDone, phase.Report, err
 }
 
 func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -402,7 +403,7 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 	if len(problems) > 0 {
 		return fmt.Sprintf("Your result's follow-ups cannot be filed: %s. Correct them and end your turn with the result again.", strings.Join(problems, "; ")), nil
 	}
-	drafts := make([]draft, len(found.Followups))
+	drafts := make([]issue.Draft, len(found.Followups))
 	for i, f := range found.Followups {
 		drafts[i] = followupDraft(f, nil, f.Blocks)
 	}
@@ -413,7 +414,7 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 // record ends the attempt without a delivery. Once a model has run, every way
 // out records the attempt, so its spend counts and the attempt limit holds even
 // when kindling's own step fails.
-func (r *authorship) record(ctx context.Context, rec Attempt, err error) (jobUpdate, error) {
+func (r *authorship) record(ctx context.Context, rec issue.Attempt, err error) (issue.Update, error) {
 	n := r.o.issue.Number
 	if stopping(ctx, err) {
 		if errors.Is(err, errSwitching) && r.res.report != "" {
@@ -422,28 +423,28 @@ func (r *authorship) record(ctx context.Context, rec Attempt, err error) (jobUpd
 		return nil, err
 	}
 	if err != nil {
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
 	r.text.writeLastReport(n, r.res.report)
-	return completed(append(r.embedded, rec)), err
+	return issue.Completed(append(r.embedded, rec)), err
 }
 
 // result commits a finished result and returns its delivery. committed says
 // that nothing is left for the worktree to keep.
-func (r *authorship) result(ctx context.Context) (update jobUpdate, committed bool, err error) {
+func (r *authorship) result(ctx context.Context) (update issue.Update, committed bool, err error) {
 	o, st, work, res := r.o, r.state, r.d.work.dir(), r.res
 	n, rec := o.issue.Number, res.record
-	end := func(err error) (jobUpdate, bool, error) {
+	end := func(err error) (issue.Update, bool, error) {
 		update, err := r.record(ctx, rec, err)
 		return update, false, err
 	}
-	if rec.Outcome == outcomeMet {
+	if rec.Outcome == issue.OutcomeMet {
 		if err := r.met.check(ctx, work, res.result.Met, &rec); err != nil {
 			return end(err)
 		}
 		return end(nil)
 	}
-	if rec.Outcome != outcomeDone {
+	if rec.Outcome != issue.OutcomeDone {
 		return end(nil)
 	}
 
@@ -454,7 +455,7 @@ func (r *authorship) result(ctx context.Context) (update jobUpdate, committed bo
 	unpublished, err := r.git.Commit(ctx, work, msg)
 	drafts := res.result.Drafts
 	if err == nil && unpublished == "" && o.design() && o.pr != nil &&
-		renderDrafts(rec.Role, attemptDrafts{Drafts: drafts}) != renderDrafts(rec.Role, attemptDrafts{Drafts: o.authorDrafts()}) {
+		issue.RenderDrafts(rec.Role, issue.AttemptDrafts{Drafts: drafts}) != issue.RenderDrafts(rec.Role, issue.AttemptDrafts{Drafts: o.authorDrafts()}) {
 		unpublished, err = r.git.CommitEmpty(ctx, work, msg)
 	}
 	if err != nil {
@@ -467,7 +468,7 @@ func (r *authorship) result(ctx context.Context) (update jobUpdate, committed bo
 		}
 	}
 	// failed ends an attempt whose commit is already kept.
-	failed := func(err error) (jobUpdate, bool, error) {
+	failed := func(err error) (issue.Update, bool, error) {
 		update, _, err := end(err)
 		return update, unpublished != "", err
 	}
@@ -475,7 +476,7 @@ func (r *authorship) result(ctx context.Context) (update jobUpdate, committed bo
 	kept := o.applyingPlan() && o.pr != nil
 	if head == "" {
 		if !kept || res.result.Status != "done" {
-			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
+			rec.Outcome, rec.Detail = issue.OutcomeNoChanges, "reported done without changing any file"
 			return failed(nil)
 		}
 		head, rec.Unchanged = st.Expected, true
@@ -498,12 +499,12 @@ func (r *authorship) result(ctx context.Context) (update jobUpdate, committed bo
 		rec.Detail = res.result.Summary
 		drafts = nil
 	}
-	staged := stagedDelivery{
-		batch: append(r.embedded, rec), final: len(r.embedded), expected: st.Expected, drafts: drafts,
-		open: &pullRequestText{Title: deliveryPRTitle(message), Summary: res.result.Summary},
+	staged := issue.Delivery{
+		Batch: append(r.embedded, rec), Final: len(r.embedded), Expected: st.Expected, Drafts: drafts,
+		Open: &issue.PullRequestText{Title: deliveryPRTitle(message), Summary: res.result.Summary},
 	}
 	if kept {
-		staged.keptPR = o.pr.Number
+		staged.KeptPR = o.pr.Number
 	}
 	return staged, true, nil
 }

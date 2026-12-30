@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // runImplement runs the author as the loop would for act, without admission.
@@ -21,7 +22,7 @@ func runRebase(s *Kindling, ctx context.Context, j *job, o observed, _ action) e
 func runDelivery(s *Kindling, ctx context.Context, j *job, o observed, dir string, d delivery) error {
 	d.work = &issueTree{s: s, j: j, path: dir}
 	j.slotted = true // deliver runs inside the slot its caller took
-	m := jobFunc(func(ctx context.Context, c jobContext, o observed) (update jobUpdate, err error) {
+	m := jobFunc(func(ctx context.Context, c jobContext, o observed) (update issue.Update, err error) {
 		slotErr := c.withSlot(ctx, func(slot jobSlot) error {
 			update, err = s.author.deliver(ctx, c, slot, o, d)
 			return err

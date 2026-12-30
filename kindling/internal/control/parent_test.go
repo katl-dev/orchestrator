@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -36,7 +37,7 @@ func (f *fixture) other(i github.Issue, parent int, blockers ...github.Issue) {
 // closingComment posts a closing marker on issue n as author.
 func (f *fixture) closingComment(n int, author string, moved ...int) {
 	f.t.Helper()
-	marker, err := encodeMarker(kindClosing, Closing{Moved: moved})
+	marker, err := encodeMarker(issue.KindClosing, issue.Closing{Moved: moved})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func (f *fixture) closingComment(n int, author string, moved ...int) {
 func (f *fixture) closings() []string {
 	var found []string
 	for _, c := range f.state().Comments[7] {
-		if strings.Contains(c.Body, markerPrefix(kindClosing)) {
+		if strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing)) {
 			found = append(found, c.Body)
 		}
 	}

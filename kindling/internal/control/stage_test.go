@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -14,10 +15,10 @@ func TestPRStage(t *testing.T) {
 		o    observed
 	}{
 		{"Running CI", observed{ci: ciPending, blockedBy: []int{9}}},
-		{"Blocked", observed{ci: ciPending, blockedBy: []int{9}, ledger: Ledger{Attempts: []Attempt{kindlingRow(outcomeDeferred)}}}},
+		{"Blocked", observed{ci: ciPending, blockedBy: []int{9}, ledger: issue.Ledger{Attempts: []issue.Attempt{kindlingRow(issue.OutcomeDeferred)}}}},
 		{"Resolving conflicts", observed{conflict: true}},
 		{"Review", observed{ci: ciSuccess}},
-		{"Fixing findings", rejected(inForce, reviewed(outcomeChanges))},
+		{"Fixing findings", rejected(inForce, reviewed(issue.OutcomeChanges))},
 	} {
 		o := tt.o
 		o.issue = openIssue()

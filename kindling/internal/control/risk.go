@@ -8,12 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-)
-
-const (
-	outcomeRisky    = "risky"    // risk judge: the change needs the risky-change reviewer
-	outcomeOrdinary = "ordinary" // risk judge: the ordinary reviewer is enough
-	outcomeLowRisk  = "low_risk" // risky-change reviewer: handed the change to the ordinary reviewer unreviewed
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // riskMarks is what makes the head risky. The paths and the label are the
@@ -23,7 +18,7 @@ type riskMarks struct {
 	label bool
 	// judged is the attempt behind the judge's mark: its risky verdict, or its
 	// last failure when it could not judge the change.
-	judged *Attempt
+	judged *issue.Attempt
 	// unjudged is set when the judge has yet to see the head's change and
 	// nothing else marks it.
 	unjudged bool
@@ -50,38 +45,6 @@ func (o observed) reviewRole() string {
 	return config.RoleReviewer
 }
 
-// judgedRisk reads the judge's standing verdict on head in one plan's scope. A
-// risky verdict survives later changes to the diff until the risky-change
-// reviewer returns the change as low risk. That return and an ordinary verdict
-// hold only while the change is kept, so a new change is unjudged. A judge that
-// keeps failing on a change leaves it marked, because a missed mark costs more
-// than a needless one.
-//
-// The scope is the plan's and not the current allowance's, so that a release
-// does not drop a mark while the reviews it selected are still in force.
-func (l Ledger) judgedRisk(head string, scope time.Time) (mark *Attempt, unjudged bool) {
-	unjudged = true
-	failures := 0
-	for i := range l.Attempts {
-		a := &l.Attempts[i]
-		if !a.PlanStarted.Equal(scope) {
-			continue
-		}
-		switch {
-		case a.Role == config.RoleRiskJudge && a.Outcome == outcomeRisky:
-			mark, unjudged, failures = a, false, 0
-		case a.Role == config.RoleRiskJudge && a.Outcome == outcomeOrdinary,
-			a.Role == config.RoleRiskyReviewer && a.Outcome == outcomeLowRisk:
-			mark, unjudged, failures = nil, !l.keptChange(head, a.Head), 0
-		case a.Role == config.RoleRiskJudge && harnessFailure(a.Outcome) && a.class().active(kindJudge) && l.keptChange(head, a.Head):
-			if failures++; unjudged && failures >= maxHarnessFailures {
-				mark, unjudged = a, false
-			}
-		}
-	}
-	return mark, unjudged
-}
-
 type riskVerdict struct {
 	Verdict  string `json:"verdict"`
 	Category string `json:"category"`
@@ -100,8 +63,8 @@ func (s *Kindling) writeRisk(b *strings.Builder, o observed) {
 	if o.risk.label {
 		fmt.Fprintf(b, "- The issue or pull request carries the %q label\n", s.config().Risk.Label)
 	}
-	if a := o.risk.judged; a != nil && a.Outcome == outcomeRisky {
-		fmt.Fprintf(b, "- A cheap model judged it risky. Its reason, which is a claim to check: %s\n", neutralise(oneLine(a.Detail, 600)))
+	if a := o.risk.judged; a != nil && a.Outcome == issue.OutcomeRisky {
+		fmt.Fprintf(b, "- A cheap model judged it risky. Its reason, which is a claim to check: %s\n", issue.Neutralise(issue.OneLine(a.Detail, 600)))
 	} else if a != nil {
 		b.WriteString("- The risk judge could not run on it\n")
 	}
@@ -154,10 +117,10 @@ type riskJob struct {
 	}
 }
 
-func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	head := o.pr.Head.SHA
 	profile := escalate(o.ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
-	rec := Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
+	rec := issue.Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
 	work, err := c.open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -187,14 +150,14 @@ func (j *riskJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 		err := json.Unmarshal(reply.result, &result)
 		switch {
 		case err != nil:
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		case result.Verdict == outcomeOrdinary:
-			rec.Outcome, rec.Detail = outcomeOrdinary, result.Reason
-		case result.Verdict == outcomeRisky:
-			rec.Outcome, rec.Detail = outcomeRisky, fmt.Sprintf("%s in %s: %s", result.Category, result.Path, result.Reason)
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
+		case result.Verdict == issue.OutcomeOrdinary:
+			rec.Outcome, rec.Detail = issue.OutcomeOrdinary, result.Reason
+		case result.Verdict == issue.OutcomeRisky:
+			rec.Outcome, rec.Detail = issue.OutcomeRisky, fmt.Sprintf("%s in %s: %s", result.Category, result.Path, result.Reason)
 		default:
-			rec.Outcome, rec.Detail = outcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
 		}
 	}
-	return completed{rec}, nil
+	return issue.Completed{rec}, nil
 }

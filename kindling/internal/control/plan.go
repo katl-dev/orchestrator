@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // planJob asks for an initial or replacement plan. The attempt and plan
@@ -30,7 +31,7 @@ type planJob struct {
 	}
 }
 
-func (j *planJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *planJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	profile := escalate(o.ledger, config.RolePlanner, j.cfg().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
 	work, err := c.open(ctx, j.base())
@@ -45,10 +46,10 @@ func (j *planJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 	if err != nil {
 		return nil, err
 	}
-	rec := Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.envID(), Started: started}
-	ceilingRemainder := o.ledger.ceilingRemainder() != nil
+	rec := issue.Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.envID(), Started: started}
+	ceilingRemainder := o.ledger.CeilingRemainder() != nil
 	if ceilingRemainder {
-		rec.Purpose = purposeCeilingRemainder
+		rec.Purpose = issue.PurposeCeilingRemainder
 	}
 
 	var result plannerResult
@@ -60,21 +61,21 @@ func (j *planJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 		result = plannerResult{}
 		switch err := json.Unmarshal(run.result, &result); {
 		case err != nil:
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		case result.Status == outcomeStopped:
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
+		case result.Status == issue.OutcomeStopped:
 			problems := validateNeed(rec.Role, result.Need)
 			if len(problems) == 0 {
-				rec.stop(result.Need)
+				rec.Stop(result.Need)
 			}
 			return problems, nil
-		case result.Status == outcomeMet:
+		case result.Status == issue.OutcomeMet:
 			return nil, j.met.check(ctx, work.dir(), result.Met, &rec)
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
-			rec.Outcome, rec.Detail = outcomeFailed, "returned no plan"
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "returned no plan"
 		case ceilingRemainder && !issues.SameOutcome(result.ExcludedOutcome, o.replan.Triage.MovedOutcome):
-			rec.Outcome, rec.Detail = outcomeFailed, "The replacement plan must exclude the recorded moved outcome."
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		default:
-			rec.Outcome = outcomeDone
+			rec.Outcome = issue.OutcomeDone
 		}
 		return nil, nil
 	}
@@ -98,10 +99,10 @@ func (j *planJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 		}
 		return nil, err
 	}
-	if rec.Outcome != outcomeDone {
-		return completed{rec}, nil
+	if rec.Outcome != issue.OutcomeDone {
+		return issue.Completed{rec}, nil
 	}
-	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, Base: base, ExcludedOutcome: result.ExcludedOutcome}
+	plan := issue.Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan, Base: base, ExcludedOutcome: result.ExcludedOutcome}
 	if ceilingRemainder {
 		// Preserve the recorded quote for the scope check in remainderAction.
 		plan.ExcludedOutcome = o.replan.Triage.MovedOutcome
@@ -111,13 +112,13 @@ func (j *planJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate,
 
 // recordedPlan stores a plan with the attempt that wrote it.
 type recordedPlan struct {
-	rec  Attempt
-	plan Plan
+	rec  issue.Attempt
+	plan issue.Plan
 }
 
-func (r recordedPlan) apply(n int, d *issueDocument) error {
-	d.completeAttempt(n, r.rec)
-	addRecord(&d.Plans, r.plan, n, keyMarker(kindPlan, timeKey(r.plan.Started)), renderPlan(r.plan))
+func (r recordedPlan) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	issue.AddRecord(&d.Plans, r.plan, n, issue.KeyMarker(issue.KindPlan, issue.TimeKey(r.plan.Started)), renderPlan(r.plan))
 	return nil
 }
 
@@ -133,7 +134,7 @@ type planCommit struct {
 	paths         []string
 }
 
-func (s *Kindling) planHistory(ctx context.Context, n int, plan *Plan, head string) planHistory {
+func (s *Kindling) planHistory(ctx context.Context, n int, plan *issue.Plan, head string) planHistory {
 	if plan == nil || plan.Base == "" {
 		return planHistory{}
 	}
@@ -147,7 +148,7 @@ func (s *Kindling) planHistory(ctx context.Context, n int, plan *Plan, head stri
 	return history
 }
 
-func readPlanHistory(git func(...string) ([]byte, error), plan *Plan, head, defaultRef string) (planHistory, error) {
+func readPlanHistory(git func(...string) ([]byte, error), plan *issue.Plan, head, defaultRef string) (planHistory, error) {
 	var history planHistory
 	common, err := git("merge-base", head, defaultRef)
 	if err != nil {
@@ -247,9 +248,9 @@ func writePlanHistory(b *strings.Builder, history planHistory, author bool) {
 		b.WriteString("The plan predates these commits, which changed files it names.\n\n")
 	}
 	for _, commit := range history.commits {
-		fmt.Fprintf(b, "- `%s` %s", shortSHA(commit.hash), neutralise(oneLine(commit.subject, 200)))
+		fmt.Fprintf(b, "- `%s` %s", issue.ShortSHA(commit.hash), issue.Neutralise(issue.OneLine(commit.subject, 200)))
 		for _, path := range commit.paths {
-			fmt.Fprintf(b, " %s", field.CodeSpan(neutralise(path)))
+			fmt.Fprintf(b, " %s", field.CodeSpan(issue.Neutralise(path)))
 		}
 		b.WriteByte('\n')
 	}
@@ -264,21 +265,21 @@ func writePlanHistory(b *strings.Builder, history planHistory, author bool) {
 // request or from the default branch. Nothing else is written, so the issue
 // body and its comments are untouched.
 //
-// The ledger write is the only effect, and completeAttempt makes a repeat after
+// The ledger write is the only effect, and CompleteAttempt makes a repeat after
 // a crash append nothing more: the entry names its own start as the decision it
 // completes, and planFirst finds no second entry eligible once one exists.
 func (s *Kindling) planStop(ctx context.Context, o observed, act action) error {
 	started := time.Now()
-	t := Triage{Action: triageRedo, Reason: act.reason}
-	target := &triageTarget{Stop: act.reason}
+	t := issue.Triage{Action: issue.TriageRedo, Reason: act.reason}
+	target := &issue.TriageTarget{Stop: act.reason}
 	if o.pr != nil && o.pr.State == "open" {
-		t.PRDisposition = prKeep
+		t.PRDisposition = issue.PrKeep
 		target.PR, target.Head = o.pr.Number, o.pr.Head.SHA
 	}
 	s.log.Info("planning before triage", "issue", o.issue.Number, "reason", act.reason)
-	err := s.appendAttempt(ctx, nil, o.issue.Number, Attempt{
-		Role: roleKindling, Outcome: outcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
-		Triage: &t, TriageTarget: target, Replan: &replanCompletion{TriageStarted: started},
+	err := s.appendAttempt(ctx, nil, o.issue.Number, issue.Attempt{
+		Role: issue.RoleKindling, Outcome: issue.OutcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
+		Triage: &t, TriageTarget: target, Replan: &issue.ReplanCompletion{TriageStarted: started},
 	})
 	if err != nil {
 		return err

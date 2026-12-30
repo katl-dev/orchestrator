@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -155,7 +156,7 @@ func withConsolidated(schema json.RawMessage) (json.RawMessage, error) {
 // decodeImplementer validates an implementer result against its template and
 // translates it into the result type the rest of kindling reads. A non-empty
 // list of problems means the result is refused and the list says why.
-func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) (implementerResult, []string) {
+func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []issue.Draft) (implementerResult, []string) {
 	var ids []*string
 	raw, problems := splitProperty(raw, consolidatedField, &ids)
 	if len(problems) > 0 {
@@ -211,24 +212,18 @@ type templateReview struct {
 
 type templateFinding struct {
 	Question    reviewpolicy.Question    `json:"question"`
-	At          Location                 `json:"at"`
+	At          issue.Location           `json:"at"`
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
 	Effect      string                   `json:"effect"`
 	OnMain      string                   `json:"on_main"`
-	Elsewhere   []Location               `json:"elsewhere"`
+	Elsewhere   []issue.Location         `json:"elsewhere"`
 	Evidence    string                   `json:"evidence"`
-	Edit        []templateLineEdit       `json:"edit"`
+	Edit        []issue.TemplateLineEdit `json:"edit"`
 	Title       string                   `json:"title"`
 	DoneWhen    string                   `json:"done_when"`
 	Carries     *string                  `json:"carries"`
-}
-
-type templateLineEdit struct {
-	At      Location `json:"at"`
-	Text    *string  `json:"text"`
-	Replace []string `json:"replace"`
 }
 
 type finderFinding struct {
@@ -242,7 +237,7 @@ type reviewerResult struct {
 	OpenDecision bool
 }
 
-func reviewContext(earlier *Review) roles.Context {
+func reviewContext(earlier *issue.Review) roles.Context {
 	c := roles.Context{LaterRound: earlier != nil}
 	if earlier != nil {
 		c.EarlierFindings = len(earlier.Findings)
@@ -309,7 +304,7 @@ type templateCheck struct {
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
-	Confirmed   []Location               `json:"confirmed"`
+	Confirmed   []issue.Location         `json:"confirmed"`
 	Duplicate   *string                  `json:"duplicate"`
 	Group       *string                  `json:"group"`
 }
@@ -342,7 +337,7 @@ func decodeChecker(t *roles.Template, raw json.RawMessage, c roles.Context) ([]f
 			Duplicate: deref(entry.Duplicate), Group: deref(entry.Group),
 		}
 		for _, site := range c.Elsewhere[number-1] {
-			if slices.Contains(entry.Confirmed, Location{Path: site.Path(), Line: site.Line()}) {
+			if slices.Contains(entry.Confirmed, issue.Location{Path: site.Path(), Line: site.Line()}) {
 				check.Confirmed = append(check.Confirmed, site)
 			}
 		}
@@ -351,11 +346,11 @@ func decodeChecker(t *roles.Template, raw json.RawMessage, c roles.Context) ([]f
 	return checks, nil
 }
 
-func decodeRequirementAnswer(template *roles.Template, raw json.RawMessage) (*requirementAnswer, []string) {
+func decodeRequirementAnswer(template *roles.Template, raw json.RawMessage) (*issue.RequirementAnswer, []string) {
 	if err := template.Validate(raw, roles.Context{}); err != nil {
 		return nil, validationProblems(err)
 	}
-	var answer requirementAnswer
+	var answer issue.RequirementAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		return nil, []string{err.Error()}
 	}
@@ -364,15 +359,15 @@ func decodeRequirementAnswer(template *roles.Template, raw json.RawMessage) (*re
 
 // translateNeed maps the template's need onto the Need kindling stores and
 // acts on, with the meanings its fields document.
-func translateNeed(in templateNeed) Need {
-	n := Need{
+func translateNeed(in templateNeed) issue.Need {
+	n := issue.Need{
 		Kind: in.Kind, Summary: in.Missing, Issue: deref(in.Issue), Tools: in.Commands,
 		State: deref(in.State), Suggest: deref(in.Suggest), Category: deref(in.Category), Scope: deref(in.Scope), Do: deref(in.Steps),
 	}
 	switch in.Kind {
-	case needHandover:
+	case issue.NeedHandover:
 		n.What, n.Why = deref(in.Tried), deref(in.Concluded)
-	case needEnvironment:
+	case issue.NeedEnvironment:
 		// The template asks an environment need for nothing but the commands.
 		n.What = in.Missing
 		n.Why = "The development shell lacks " + strings.Join(in.Commands, ", ") + "."
@@ -391,10 +386,10 @@ func translateNeed(in templateNeed) Need {
 // renders drafts from verified findings. This path preserves the author's
 // draft text and metadata. Revisit if both sources need the same body layout
 // or a third role produces drafts.
-func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft, []string) {
+func translateFollowUps(prefix string, in []followUp, inForce []issue.Draft) ([]issue.Draft, []string) {
 	var problems []string
 	positions := map[string]int{}
-	drafts := make([]draft, 0, len(in))
+	drafts := make([]issue.Draft, 0, len(in))
 	for i, f := range in {
 		earlier := func(path, key string) int {
 			at, ok := positions[key]
@@ -403,7 +398,7 @@ func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft,
 			}
 			return at
 		}
-		d := draft{
+		d := issue.Draft{
 			Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind,
 			Areas: nonNil(f.Areas), Parent: deref(f.Parent),
 			After: []int{}, BlockedBy: nonNil(f.BlockedBy), Blocks: nonNil(f.Blocks),
@@ -414,7 +409,7 @@ func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft,
 		// unchanged keeps what was recorded for its key, true or false, because a
 		// fixer may have set it against the text. Any other follow-up is
 		// classified from its current title and body alone.
-		if i := slices.IndexFunc(inForce, func(k draft) bool {
+		if i := slices.IndexFunc(inForce, func(k issue.Draft) bool {
 			return k.Key == f.Key && k.Title == f.Title && k.Body == f.Body
 		}); i >= 0 {
 			d.KindlingChange = inForce[i].KindlingChange
@@ -446,7 +441,7 @@ func nonNil[T any](s []T) []T {
 // renderFollowUps is translateFollowUps reversed: the drafts in the form of the
 // template's follow_up group, with each position named by its draft's key, so
 // that a brief shows an agent what its result is to contain.
-func renderFollowUps(drafts []draft) []map[string]any {
+func renderFollowUps(drafts []issue.Draft) []map[string]any {
 	keys := func(positions []int) []string {
 		out := []string{}
 		for _, p := range positions {
