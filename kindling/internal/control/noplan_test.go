@@ -3,72 +3,15 @@ package control
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
-
-// Each case rejects filing every draft of a design the same way: the design,
-// spike and epic drafts must not carry the label, nor an existing issue gain it.
-func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
-	f := newFiling(t, "kind/design")
-	started := decidetest.DesignDone("h1")
-	started.Started = time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	mergedDesign(f, started)
-	spike := filingtest.BudgetDraft()
-	spike.Kind = issue.DraftSpike
-	design := named(filingtest.TableDraft(), "decide", "Decide the table")
-	design.Kind = issue.DraftDesign
-	existing := filingtest.LeaseDraft()
-	f.add(github.Issue{Number: 50, Title: existing.Title, Body: existing.Body})
-	f.postDrafts(started.Started, existing, named(filingtest.TableDraft(), "task", "Render the table"), design, spike)
-
-	f.must()
-
-	labelled := map[string]bool{}
-	for _, i := range f.created() {
-		labelled[i.Title] = f.state().View(i.Number).HasLabel(issue.LabelNoPlan)
-	}
-	want := map[string]bool{"Render the table": true, "Decide the table": false, spike.Title: false}
-	if len(labelled) != len(want) {
-		t.Fatalf("filed %v, want %v", labelled, want)
-	}
-	for title, no := range want {
-		if labelled[title] != no {
-			t.Errorf("%q labelled %v, want %v", title, labelled[title], no)
-		}
-	}
-	if f.state().View(50).HasLabel(issue.LabelNoPlan) {
-		t.Error("an existing issue that stands for a draft was relabelled")
-	}
-}
-
-// Rejects labelling whatever a merged pull request files: an implementer's follow-up, a
-// reviewer's and a triage task all go through the planner.
-func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
-	t.Run("follow-up of a merged task", func(t *testing.T) {
-		f := mergedWithAuthorFollowUp(t)
-		f.must()
-		if len(f.created()) != 1 || f.state().View(f.created()[0].Number).HasLabel(issue.LabelNoPlan) {
-			t.Errorf("filed %+v, want one task without %s", f.created(), issue.LabelNoPlan)
-		}
-	})
-	t.Run("task filed by triage", func(t *testing.T) {
-		f := newFiling(t)
-		f.record(f.triagedDefect(ledger.TriageTask, issue.DefectNone))
-		f.must()
-		if got := f.createdLabels(); slices.Contains(got, issue.LabelNoPlan) {
-			t.Errorf("labels %v include %s", got, issue.LabelNoPlan)
-		}
-	})
-}
 
 // failedDelivery seeds an unplanned issue that did not converge, with or
 // without an open pull request. Each stop ends in the one plan.

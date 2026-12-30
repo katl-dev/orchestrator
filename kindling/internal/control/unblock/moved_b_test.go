@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,6 +57,12 @@ type movedHarness struct {
 }
 
 func newMovedHarness(t *testing.T) *movedHarness {
+	return newMovedHarnessOver(t, func(g githubtest.GitHub) http.RoundTripper { return g })
+}
+
+// newMovedHarnessOver is newMovedHarness with over between the client and the
+// fake GitHub.
+func newMovedHarnessOver(t *testing.T, over func(githubtest.GitHub) http.RoundTripper) *movedHarness {
 	t.Helper()
 	t.Parallel()
 	repo := gitwstest.NewRepo(t)
@@ -69,7 +76,7 @@ func newMovedHarness(t *testing.T) *movedHarness {
 	}).Save(g.File)
 	controltest.GuardActionNeeded(t, g)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gh, err := github.New("o/r", githubtest.App(t), g, log)
+	gh, err := github.New("o/r", githubtest.App(t), over(g), log)
 	if err != nil {
 		t.Fatal(err)
 	}

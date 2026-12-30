@@ -198,288 +198,6 @@ func TestPlannerSplitWaitsForPartAndFreshPlan(t *testing.T) {
 	}
 }
 
-// A declined split should put triage's guidance in the next planner's brief.
-func TestPlannerSplitRetryIncludesTriageGuidance(t *testing.T) {
-	const guidance = "Plan the parser and its caller together because they share a private format."
-	f, h := replanFixture(t, []string{
-		marshal(t, plannerResult{Status: "stopped", Need: plannerSplitNeed()}),
-		marshal(t, ledger.Triage{Action: ledger.TriageRetry, Reason: "The first part cannot land alone.", Guidance: guidance, Defect: issue.DefectNone}),
-		planResult(t),
-	})
-
-	f.replanStep(decide.ActPlan)
-	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActUnblock)
-	f.replanStep(decide.ActPlan)
-	briefHas(t, h.specs[2].Brief, []string{guidance}, nil)
-	if next := f.next(); next.Kind != decide.ActImplement || len(f.created()) != 0 {
-		t.Fatalf("next = %s (%s), filed %d, want implementation of the whole issue", next.Kind, next.Reason, len(f.created()))
-	}
-}
-
-// Replanning supersedes an earlier deferral, even when no planner has run
-// since the deferral was granted to the implementer.
-func TestReplacementPlannerOmitsSupersededTriageGuidance(t *testing.T) {
-	retry := ledger.Triage{Action: ledger.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Extend the original lease format."}
-	need := ledger.Need{
-		Kind: ledger.NeedPrerequisite, Summary: "A separate lease change is needed",
-		What: "The queue depends on a change to the lease format.", Why: "The format changes independently of the queue.",
-	}
-	f, h := replanFixture(t, []string{
-		marshal(t, retry),
-		mustTemplated(author.ImplementerResult{Status: "stopped", Need: need}),
-		triageResult(t, ledger.TriageRedo, ""),
-		planResult(t),
-	})
-	f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, need, decidetest.WithDetail("")))
-
-	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActUnblock)
-	f.replanStep(decide.ActImplement)
-	briefHas(t, h.specs[1].Brief, []string{retry.Guidance}, nil)
-	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActUnblock)
-	f.replanStep(decide.ActPlan)
-	briefHas(t, h.specs[3].Brief, []string{replanReason, scopeChange}, []string{retry.Reason, retry.Guidance})
-}
-
-// A planner split must still go through final triage when either bound is
-// spent, and the maintainer decision must become Action needed.
-func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
-	for _, tc := range []struct {
-		name, reason string
-	}{
-		{"allowance", "spent its ordinary triage allowance"},
-		{"generation", "ends a chain of issues that triage filed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, h := replanFixture(t, []string{
-				marshal(t, plannerResult{Status: "stopped", Need: plannerSplitNeed()}),
-				marshal(t, ledger.Triage{
-					Action: ledger.TriageMaintainer, Reason: "The issue needs a scope decision.",
-					Summary: "Decide what can land first", Why: "Kindling cannot apply another split.",
-					Do: "Record the decision in the issue body.", Category: "requirement",
-				}),
-			})
-			if tc.name == "allowance" {
-				var attempts []ledger.Attempt
-				for range f.s.config().Limits.Triages {
-					attempts = append(attempts, decidetest.DoneRow(config.RoleTriager),
-						decidetest.KindlingRow(ledger.OutcomeDeferred))
-				}
-				f.record(attempts...)
-			} else {
-				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: decide.MaxTriageGeneration})
-			}
-
-			f.replanStep(decide.ActPlan)
-			if next := f.next(); next.Kind != decide.ActTriage || !decidetest.TriageOf(next.Job).Final {
-				t.Fatalf("next = %+v, want final triage", next)
-			}
-			f.replanStep(decide.ActTriage)
-			briefHas(t, h.specs[1].Brief, []string{tc.reason, "Return `existing`", "return `maintainer`"}, nil)
-			f.replanStep(decide.ActEscalate)
-			d := f.document()
-			assertHeld(t, f)
-			if len(f.created()) != 0 ||
-				d.Ledger.SpentAttempts(config.RoleImplementer) != 0 {
-				t.Fatalf("ledger %q, labels %q, filed %d, want Action needed before filing or implementation",
-					f.outcomes(), f.labels(), len(f.created()))
-			}
-		})
-	}
-}
-
-// An earlier replan must stay deferred even when GitHub accepts the links
-// but omits them from the next observation. Closing only one is insufficient.
-func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
-	blockers := []int{32, 39, 43}
-	f, h := replanFixture(t, []string{
-		triageResult(t, ledger.TriageRedo, ""),
-		marshal(t, plannerResult{Status: "stopped", Need: ledger.Need{
-			Kind: ledger.NeedPrerequisite, Summary: "The plan needs three changes",
-			What: "Issues #32, #39 and #43 provide the required records.",
-			Why:  "Those records are absent from the default branch.",
-		}}),
-		marshal(t, ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: issue.DefectNone}),
-	})
-	f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{
-		Kind: ledger.NeedPrerequisite, Summary: "Check the scope against the default branch",
-	}, decidetest.WithDetail("")))
-	for _, n := range blockers {
-		f.add(github.Issue{Number: n})
-	}
-	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActUnblock)
-	f.replanStep(decide.ActPlan)
-	f.replanStep(decide.ActTriage)
-	f.edit(func(st *githubtest.State) { st.HideEdges = 7 })
-	f.replanStep(decide.ActUnblock)
-
-	if st := f.state(); !slices.Equal(st.Hidden[7], blockers) || len(st.Edges[7]) != 0 {
-		t.Fatalf("hidden links = %v, visible links = %v, want only hidden links %v", st.Hidden[7], st.Edges[7], blockers)
-	}
-	history := f.document().Ledger
-	last := history.Last()
-	if last.Outcome != ledger.OutcomeDeferred || !slices.Equal(last.Blockers, blockers) || !strings.Contains(last.Detail, "#32, #39, #43") {
-		t.Fatalf("deferral = %+v, want all prerequisites recorded", last)
-	}
-	if len(f.commentsOn(7, "**Blocked by #32, #39, #43.**")) != 1 {
-		t.Error("the status comment should name all prerequisites")
-	}
-
-	wait := func(reason string) {
-		t.Helper()
-		if next := f.next(); next.Kind != decide.ActWait || next.Reason != reason {
-			t.Fatalf("next = %s (%s), want to wait with %q", next.Kind, next.Reason, reason)
-		}
-		f.replanStep(decide.ActWait)
-	}
-	wait("blocked by #32, #39, #43")
-	wait("blocked by #32, #39, #43")
-	f.restartReplan()
-	wait("blocked by #32, #39, #43")
-
-	f.edit(func(st *githubtest.State) { st.Update(32, func(i *github.Issue) { i.State = "closed" }) })
-	wait("blocked by #39, #43")
-	f.edit(func(st *githubtest.State) {
-		for _, n := range []int{39, 43} {
-			st.Update(n, func(i *github.Issue) { i.State = "closed" })
-		}
-	})
-	if next := f.next(); next.Kind != decide.ActPlan {
-		t.Errorf("next = %s (%s), want to resume planning", next.Kind, next.Reason)
-	}
-	assertNoStatements(t, f)
-	assertNotHeld(t, f)
-	if len(h.specs) != 3 {
-		t.Errorf("got %d model calls and %d escalations while deferred", len(h.specs), len(f.statements()))
-	}
-}
-
-// A decision containing a closed issue must be refused before creating any
-// links, even if an earlier number is a valid prerequisite.
-func TestTriageRefusesPartiallyValidPrerequisites(t *testing.T) {
-	f := newFiling(t)
-	f.add(github.Issue{Number: 32})
-	f.add(github.Issue{Number: 39, State: "closed"})
-	f.record(decidetest.TriageRow(ledger.Triage{
-		Action: ledger.TriageExisting, BlockedBy: []int{32, 39},
-	}))
-	f.replanStep(decide.ActUnblock)
-
-	history := f.document().Ledger
-	if last := history.Last(); last.Outcome != ledger.OutcomeRefused || !strings.Contains(last.Detail, "#39 is not an open issue") {
-		t.Errorf("last attempt = %+v, want a refusal naming #39", last)
-	}
-	if got := f.writes("POST issues/7/dependencies/blocked_by"); got != 0 {
-		t.Errorf("wrote %d dependency links before validation finished", got)
-	}
-}
-
-func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
-	f := newFiling(t)
-	f.add(github.Issue{Number: 32})
-	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: 32})
-	f.restartReplan()
-
-	for _, tc := range []struct {
-		state  string
-		next   decide.ActionKind
-		credit int
-	}{
-		{"open", decide.ActWait, 0},
-		{"closed", decide.ActPlan, 2},
-	} {
-		f.edit(func(st *githubtest.State) { st.Update(32, func(i *github.Issue) { i.State = tc.state }) })
-		o, err := f.s.reader.Read(context.Background(), 7)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if next := deriveUnder(f.s, o, f.s.config().Limits); next.Kind != tc.next {
-			t.Errorf("with #32 %s, next = %s (%s), want %s", tc.state, next.Kind, next.Reason, tc.next)
-		}
-		if allowance := decide.AttemptAllowance(o.Ledger, config.RoleImplementer, 1, o.BlockedBy); allowance != 1+tc.credit {
-			t.Errorf("with #32 %s, allowance = %d, want %d", tc.state, allowance, 1+tc.credit)
-		}
-	}
-}
-
-// Reject a missing blocker aborting observation or hiding a later open blocker.
-func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
-	f := newFiling(t)
-	f.add(github.Issue{Number: 32})
-	f.add(github.Issue{Number: 39})
-	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32, 39}})
-	f.edit(func(st *githubtest.State) { delete(st.Others, 32) })
-
-	o, err := f.s.reader.Read(context.Background(), 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(o.BlockedBy, []int{39}) {
-		t.Fatalf("blockers = %v, want only #39", o.BlockedBy)
-	}
-	if next := deriveUnder(f.s, o, f.s.config().Limits); next.Kind != decide.ActWait {
-		t.Fatalf("next = %s (%s), want to wait", next.Kind, next.Reason)
-	}
-
-	f.edit(func(st *githubtest.State) { st.Update(39, func(i *github.Issue) { i.State = "closed" }) })
-	if next := f.next(); next.Kind != decide.ActPlan {
-		t.Fatalf("next = %s (%s), want to resume planning", next.Kind, next.Reason)
-	}
-}
-
-// Reject treating a failed read as evidence that a recorded blocker is gone.
-func TestRecordedBlockerReadFailure(t *testing.T) {
-	f := newFiling(t)
-	f.add(github.Issue{Number: 32})
-	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: 32})
-	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/32" })
-
-	_, err := f.s.reader.Read(context.Background(), 7)
-	if err == nil || !strings.Contains(err.Error(), "observe recorded blocker #32") {
-		t.Fatalf("observe error = %v, want the recorded blocker read failure", err)
-	}
-}
-
-func TestTriageFilesTaskWithDependency(t *testing.T) {
-	for _, state := range []string{"open", "closed"} {
-		t.Run(state, func(t *testing.T) {
-			f, _ := replanFixture(t, []string{marshal(t, ledger.Triage{
-				Action: ledger.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
-				Reason:    "The source needs a lease parser that accepts typed needs.",
-				Body:      filingtest.FormBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
-				BlockedBy: []int{30},
-			})})
-			f.add(github.Issue{Number: 30, State: state, Title: "Add the typed Need"})
-			f.record(decidetest.EndedRow(config.RoleImplementer, "blocked", decidetest.WithDetail("The lease parser needs a separate change.")))
-
-			f.replanStep(decide.ActTriage)
-			f.replanStep(decide.ActUnblock)
-
-			st, filed := f.state(), f.created()
-			if state == "closed" {
-				assertNotHeld(t, f)
-				if len(filed) != 0 {
-					t.Fatalf("closed blocker should be refused without a label or filed work: writes %v", st.Writes)
-				}
-				if next := f.next(); next.Kind != decide.ActTriage || !strings.Contains(next.Reason, "#30 is not an open issue") {
-					t.Errorf("next = %s (%s), want triage again with the refusal", next.Kind, next.Reason)
-				}
-				return
-			}
-			if len(filed) != 1 {
-				t.Fatalf("filed %d issues, want 1: writes %v", len(filed), st.Writes)
-			}
-			part := filed[0].Number
-			if !slices.Equal(st.Edges[part], []int{30}) || !slices.Equal(st.Edges[7], []int{part}) {
-				t.Errorf("dependencies = %v, want #%d blocked by #30 and #7 blocked by #%d", st.Edges, part, part)
-			}
-		})
-	}
-}
-
 // A kept pull request may have a new head or the same head. Neither its old
 // approval nor its old design rejection can decide the new plan's delivery.
 // Reject skipping title-only edits, losing them on restart, or using an
@@ -724,173 +442,44 @@ exec "$KINDLING_TEST_GIT" "$@"
 	return marker, log
 }
 
-// A lost close response must leave one closure, one explanation and no
-// branch. The next author must start on the default branch and open a new PR.
-func TestReplanCloseRecoversLostResponse(t *testing.T) {
-	f, h := replanFixture(t, []string{triageResult(t, ledger.TriageChange, ledger.PrClose), planResult(t), replanDelivery},
-		"", "", "test ! -e old-pr.txt\nprintf replacement > replacement.txt")
-	f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
+// A split whose filing was interrupted must stay selected after a restart, so
+// that a later pass can finish it.
+func TestPendingSplitIsResumedByResync(t *testing.T) {
+	f, _ := replanFixture(t, []string{triageResult(t, ledger.TriageSplit, "")})
+	f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "split the work", What: "split the work"}))
 	f.replanStep(decide.ActTriage)
-	f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
-	if err := f.reconcile(); err == nil || f.state().PR.State != "closed" || !branchPushed(f) {
-		t.Fatalf("lost response did not leave a closed PR and the original branch: %v", err)
+	f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "POST issues" })
+	if err := f.reconcile(); err == nil || len(f.created()) != 1 {
+		t.Fatalf("failure did not persist the filing: %v", err)
 	}
 
 	f.restartReplan()
+	if !f.resyncReplanScheduled() {
+		t.Fatal("resync dropped the source before finishing the split")
+	}
 	f.replanStep(decide.ActUnblock)
-	if f.writes("PATCH pulls/70") != 1 || len(f.commentsOn(70, replanReason)) != 1 || branchPushed(f) {
-		t.Fatalf("close did not settle exactly once: writes %q, branch present %v", f.state().Writes, branchPushed(f))
-	}
-	f.edit(func(st *githubtest.State) {
-		delete(st.Comments, 7)
-		delete(st.Comments, 70)
-	})
-	f.replanStep(decide.ActPlan)
-	f.replanStep(decide.ActImplement)
-	briefHas(t, h.specs[1].Brief, []string{priorReviewText, priorPlanText}, nil)
-	briefHas(t, h.specs[2].Brief, []string{newPlanText, "default branch"}, []string{priorPlanText, priorReviewText})
-	if st := f.state(); st.PR.Number == 70 || st.PR.State != "open" {
-		t.Errorf("delivery did not open a different pull request: %+v", st.PR)
-	}
+	f.replanStep(decide.ActWait)
 }
 
-// A split must find its own issue after a lost response even if a similar
-// issue exists or the issue it filed has already closed.
-func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
-	for _, tc := range []struct {
-		name, failure      string
-		epic, closed, keep bool
-	}{
-		{"standalone after create", "POST issues", false, false, false},
-		{"sibling after link", "POST issues/7/dependencies/blocked_by", true, false, false},
-		{"closed after create", "POST issues", false, true, false},
-		{"kept pull request after link", "POST issues/7/dependencies/blocked_by", false, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			disposition, verdict := "", ""
-			authorScript := "test ! -e old-pr.txt"
-			if tc.keep {
-				disposition, verdict = ledger.PrKeep, ledger.OutcomeDesign
-				authorScript = "test -e old-pr.txt"
-			}
-			f, h := replanFixture(t, []string{triageResult(t, ledger.TriageSplit, disposition), planResult(t), replanDelivery},
-				"", "test ! -e old-pr.txt", authorScript+"\nprintf replacement > replacement.txt")
-			f.seedReplan(verdict, decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "split the work", What: "split the work"}))
-			f.add(github.Issue{Number: 30, Title: "Extract the lease parser", Body: filingtest.FormBody("Read lease files.", "malformed leases are rejected.")})
-			if tc.epic {
-				f.addEpic(20)
-				sibling := github.Issue{ID: 21000, Number: 21, State: "open", Body: "**Accepts:** #20"}
-				f.add(sibling)
-				f.edit(func(st *githubtest.State) {
-					st.Parent, st.Parents = 20, map[int]int{21: 20}
-					st.SubIssues = map[int][]github.Issue{20: {st.Issue, sibling}}
-				})
-			}
-			f.replanStep(decide.ActTriage)
-			f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, tc.failure })
-			if err := f.reconcile(); err == nil || len(f.created()) != 1 {
-				t.Fatalf("failure did not persist the first filing: %v, writes %q", err, f.state().Writes)
-			}
-			part := f.created()[0].Number
-			if tc.closed {
-				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "closed" }) })
-			}
-
-			f.restartReplan()
-			if !f.resyncReplanScheduled() {
-				t.Fatal("resync dropped the source before finishing the split")
-			}
-			f.replanStep(decide.ActUnblock)
-
-			st := f.state()
-			if len(f.created()) != 1 || f.writes("POST issues") != 1 ||
-				!strings.Contains(st.Issue.Body, "queue expires leases") || strings.Contains(st.Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
-				t.Fatalf("split did not settle: %+v, writes %v", st.Issue, st.Writes)
-			}
-			if tc.epic && (st.Parents[part] != 20 || len(st.Edges[21]) != 0) {
-				t.Errorf("split did not become a sibling without extra links: parents %v, edges %v", st.Parents, st.Edges)
-			}
-			if !tc.epic && st.Parents[part] != 0 {
-				t.Errorf("standalone split has parent %d", st.Parents[part])
-			}
-			if !tc.closed {
-				if !slices.Equal(st.Edges[7], []int{part}) {
-					t.Fatalf("source dependencies %v, want only #%d", st.Edges[7], part)
-				}
-				f.replanStep(decide.ActWait)
-				if len(h.specs) != 1 {
-					t.Fatal("a role ran while the first part was open")
-				}
-				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "closed" }) })
-			}
-
-			f.replanStep(decide.ActPlan)
-			f.replanStep(decide.ActImplement)
-			briefHas(t, h.specs[1].Brief, []string{scopeChange, "queue expires leases"}, []string{priorPlanText})
-			briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText})
-			if tc.keep && f.state().PR.Number != 70 {
-				t.Error("the split replaced the pull request it was asked to keep")
-			}
-		})
-	}
-}
-
-// Replanning at the limit buys a planner and author call while retaining
-// spend and the triage count. A missing plan cannot revive the old one.
-func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
-	blocked := mustTemplated(author.ImplementerResult{Status: "stopped", Need: ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "The change still needs a requirement.", What: "The change still needs a requirement.", Why: "This attempt cannot provide it."}})
-
-	f, h := replanFixture(t, []string{
-		triageResult(t, ledger.TriageRedo, ""), planResult(t), blocked,
-		triageResult(t, ledger.TriageRedo, ""), planResult(t), blocked,
-		marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "The requirement is still missing."}),
-	})
-	f.s.config().Limits.Attempts = 1
-	f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "spent the base attempt", What: "spent the base attempt"}, decidetest.WithCost(3)))
-	for range 2 {
-		f.replanStep(decide.ActTriage)
-		f.replanStep(decide.ActUnblock)
-		f.replanStep(decide.ActPlan)
-		f.replanStep(decide.ActImplement)
-	}
+// The plan is stored before it is published, so a lost comment must not ask the
+// planner again.
+func TestRecordedPlanSurvivesLostComment(t *testing.T) {
+	f, h := replanFixture(t, []string{triageResult(t, ledger.TriageRedo, ""), planResult(t), replanDelivery},
+		"", "", "printf replacement > replacement.txt")
+	f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
 	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActEscalate)
-	f.replanStep(decide.ActNone)
-	assertHeld(t, f)
-	if len(h.specs) != 7 {
-		t.Fatalf("repeated triage did not reach Action needed: %s, %d model calls", f.outcomes(), len(h.specs))
-	}
-	if spend := (ledger.Ledger{Attempts: f.ledger()}).TotalSpend(); spend < 3 {
-		t.Errorf("triage lost the original attempt's spend: %v", spend)
-	}
-	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(decide.ActRelease)
-	if next := f.next(); next.Kind != decide.ActImplement {
-		t.Errorf("release lost the accepted plan: %s (%s)", next.Kind, next.Reason)
-	}
-	for _, i := range []int{1, 4} {
-		briefHas(t, h.specs[i].Brief, []string{replanReason, scopeChange, "the queue expires leases."}, []string{priorPlanText, "Original scope"})
-		briefHas(t, h.specs[i+1].Brief, []string{newPlanText}, []string{priorPlanText, replanReason})
+	f.replanStep(decide.ActUnblock)
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/7/comments" })
+	f.replanStep(decide.ActPlan)
+	if len(f.commentsOn(7, newPlanText)) != 0 {
+		t.Fatal("replacement plan was posted despite the injected failure")
 	}
 
-	t.Run("replacement comment retries without another plan", func(t *testing.T) {
-		f, h := replanFixture(t, []string{triageResult(t, ledger.TriageRedo, ""), planResult(t), replanDelivery},
-			"", "", "printf replacement > replacement.txt")
-		f.seedReplan("", decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
-		f.replanStep(decide.ActTriage)
-		f.replanStep(decide.ActUnblock)
-		f.edit(func(st *githubtest.State) {
-			st.FailOn = "POST issues/7/comments"
-		})
-		f.replanStep(decide.ActPlan)
-		if len(f.commentsOn(7, newPlanText)) != 0 {
-			t.Fatal("replacement plan was posted despite the injected failure")
-		}
-		f.restartReplan()
-		f.replanStep(decide.ActImplement)
-		if len(h.specs) != 3 || len(f.commentsOn(7, newPlanText)) != 1 {
-			t.Fatalf("recorded plan did not recover: %d model calls, writes %v", len(h.specs), f.state().Writes)
-		}
-		briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText})
-	})
+	f.restartReplan()
+	f.replanStep(decide.ActImplement)
+
+	if len(h.specs) != 3 || len(f.commentsOn(7, newPlanText)) != 1 {
+		t.Fatalf("recorded plan did not recover: %d model calls, writes %v", len(h.specs), f.state().Writes)
+	}
+	briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText})
 }

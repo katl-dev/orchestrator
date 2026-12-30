@@ -207,22 +207,6 @@ func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 	}
 }
 
-func writeMovedLegacyStore(t *testing.T, dir string, documents map[int][]byte) {
-	t.Helper()
-	issues := filepath.Join(dir, "issues")
-	if err := os.MkdirAll(issues, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "store.json"), []byte(`{"repository":"o/r","version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for n, data := range documents {
-		if err := os.WriteFile(filepath.Join(issues, fmt.Sprintf("%d.json", n)), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // A per-file commit would leave issue 7 imported when issue 8 fails. Reimporting
 // the archive would later replace issue 7 with a different ledger.
 func TestImportIsAllOrNothing(t *testing.T) {
@@ -232,7 +216,7 @@ func TestImportIsAllOrNothing(t *testing.T) {
 		7: []byte(`{"ledger":{"attempts":[{"cost":7}]}}`),
 		8: []byte("{"),
 	}
-	writeMovedLegacyStore(t, legacy, documents)
+	writeLegacyStore(t, legacy, documents)
 
 	invalid := filepath.Join(legacy, "issues", "8.json")
 	if err := m.start(); err == nil || !strings.Contains(err.Error(), invalid) {

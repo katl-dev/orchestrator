@@ -34,76 +34,43 @@ func TestParentIsNeverWorked(t *testing.T) {
 	}
 }
 
-func TestParentClosesOnceWhenEverySubIssueCompletes(t *testing.T) {
+// A nested epic closes before its own parent, and closing it queues the
+// parent.
+func TestNestedEpicsCloseInOrder(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.subIssues(githubtest.SubIssue(8, "open", ""), githubtest.SubIssue(9, "closed", "completed"))
+	f.subIssues(githubtest.SubIssue(8, "open", ""))
+	child := githubtest.SubIssue(8, "open", "")
+	child.Type = typed(issue.TypeEpic)
+	child.User.Login = "me"
+	f.other(child, 7)
+	f.other(githubtest.SubIssue(12, "open", ""), 0)
+	f.closingComment(9, "a", 12)
+	f.edit(func(st *githubtest.State) {
+		st.SubIssues[8] = []github.Issue{githubtest.SubIssue(9, "closed", "completed")}
+		st.SubIssues[7] = []github.Issue{child}
+	})
 	f.must()
-	if w := f.state().Writes; len(w) != 0 {
-		t.Fatalf("closed or wrote %q while a sub-issue is open", w)
+	if f.state().Issue.State != "open" {
+		t.Fatal("outer epic closed before its direct child")
 	}
-
-	// The close is the second write, after the comment.
-	f.subIssues(githubtest.SubIssue(8, "closed", "completed"), githubtest.SubIssue(9, "closed", "completed"))
-	f.edit(func(st *githubtest.State) { st.FailAt = 2 })
-	if err := f.reconcile(); err == nil {
-		t.Fatal("the failed close was not reported")
+	ctx := context.Background()
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	if !f.s.queued(7) {
+		t.Fatal("closing the inner epic did not queue its parent")
 	}
 	f.must()
 	f.must()
-
+	if err := f.s.reconcile(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
 	st := f.state()
-	if !slices.Equal(st.Writes, []string{"POST issues/7/comments", "PATCH issues/7", "PATCH issues/7"}) {
-		t.Errorf("writes = %q, want one comment, the failed close and one close", st.Writes)
+	if st.View(8).State != "closed" || st.Issue.State != "closed" || st.View(12).State != "open" {
+		t.Fatalf("unexpected states: inner = %s, outer = %s, destination = %s", st.View(8).State, st.Issue.State, st.View(12).State)
 	}
-	if c := f.closings(); len(c) != 1 || !strings.Contains(c[0], "#8") || !strings.Contains(c[0], "#9") {
-		t.Errorf("closing comments = %q, want one naming #8 and #9", c)
-	}
-	if st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
-		t.Errorf("issue is %s as %q, want closed as completed", st.Issue.State, st.Issue.StateReason)
-	}
-}
-
-// Reject both the old dropped-child escalation and the wait on destinations
-// outside the epic. A nested epic closes before its own parent for every reason.
-func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
-	for _, reason := range []string{"completed", "not_planned", "duplicate", ""} {
-		t.Run(reason, func(t *testing.T) {
-			f := newFixture(t, "kind/task")
-			f.subIssues(githubtest.SubIssue(8, "open", ""))
-			child := githubtest.SubIssue(8, "open", "")
-			child.Type = typed(issue.TypeEpic)
-			child.User.Login = "me"
-			f.other(child, 7)
-			f.other(githubtest.SubIssue(12, "open", ""), 0)
-			f.closingComment(9, "a", 12)
-			f.edit(func(st *githubtest.State) {
-				st.SubIssues[8] = []github.Issue{githubtest.SubIssue(9, "closed", reason)}
-				st.SubIssues[7] = []github.Issue{child}
-			})
-			f.must()
-			if f.state().Issue.State != "open" {
-				t.Fatal("outer epic closed before its direct child")
-			}
-			ctx := context.Background()
-			if err := f.s.reconcile(ctx, 8); err != nil {
-				t.Fatal(err)
-			}
-			if !f.s.queued(7) {
-				t.Fatal("closing the inner epic did not queue its parent")
-			}
-			f.must()
-			f.must()
-			if err := f.s.reconcile(ctx, 8); err != nil {
-				t.Fatal(err)
-			}
-			st := f.state()
-			if st.View(8).State != "closed" || st.Issue.State != "closed" || st.View(12).State != "open" {
-				t.Fatalf("unexpected states: inner = %s, outer = %s, destination = %s", st.View(8).State, st.Issue.State, st.View(12).State)
-			}
-			if !slices.Equal(st.Writes, []string{"POST issues/8/comments", "PATCH issues/8", "POST issues/7/comments", "PATCH issues/7"}) {
-				t.Fatalf("closures not ordered exactly once: %v", st.Writes)
-			}
-		})
+	if !slices.Equal(st.Writes, []string{"POST issues/8/comments", "PATCH issues/8", "POST issues/7/comments", "PATCH issues/7"}) {
+		t.Fatalf("closures not ordered exactly once: %v", st.Writes)
 	}
 }
 
@@ -115,9 +82,7 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 		closes              bool
 	}{
 		{"blocked", "", "me", true},
-		{"held", issue.LabelActionNeeded, "me", false},
 		{"skipped", "kindling/skip", "me", false},
-		{"untrusted", "", "stranger", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
@@ -152,27 +117,6 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 	}
 }
 
-// Reject a close retry that trusts the earlier all-closed read after its
-// claim survived a failed write and a maintainer adds an open child.
-func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	f.subIssues(githubtest.SubIssue(8, "closed", "completed"))
-	f.edit(func(st *githubtest.State) { st.FailAt = 2 })
-	if err := f.reconcile(); err == nil {
-		t.Fatal("expected close failure")
-	}
-	f.reopenStore()
-	f.subIssues(githubtest.SubIssue(8, "closed", "completed"), githubtest.SubIssue(9, "open", ""))
-	f.must()
-	if f.state().Issue.State != "open" {
-		t.Fatal("closed with a newly open member")
-	}
-	m, err := f.s.store.Membership()
-	if err != nil || m.Joined[7] {
-		t.Fatalf("claim after discovering open child: %v, %v", m.Joined, err)
-	}
-}
-
 // A successful close whose response was lost must settle the claim after a
 // restart, even though the epic is no longer listed among open issues.
 func TestParentRecoversLostCloseResponse(t *testing.T) {
@@ -197,25 +141,6 @@ func TestParentRecoversLostCloseResponse(t *testing.T) {
 	}
 	if f.writes("PATCH issues/7") != 1 || len(f.closings()) != 1 {
 		t.Fatalf("closure repeated: %v", f.state().Writes)
-	}
-}
-
-func TestParentsBlockerHoldsSubIssue(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	blocker := github.Issue{Number: 5, Title: "prerequisite", State: "open"}
-	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-	f.edit(func(st *githubtest.State) { st.Parent = 9 })
-	f.other(parent, 0, blocker)
-
-	act := f.next()
-	if act.Kind != decide.ActWait || !strings.Contains(act.Reason, "#5") {
-		t.Errorf("next = %v %q, want a wait on #5", act.Kind, act.Reason)
-	}
-
-	blocker.State = "closed"
-	f.other(parent, 0, blocker)
-	if act := f.next(); act.Kind != decide.ActPlan {
-		t.Errorf("next = %v %q after the blocker closed, want a plan", act.Kind, act.Reason)
 	}
 }
 

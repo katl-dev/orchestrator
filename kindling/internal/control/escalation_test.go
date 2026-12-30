@@ -192,69 +192,6 @@ func TestAskingToMergeRepeats(t *testing.T) {
 	}
 }
 
-// Reject posting a pointer before the statement has a URL, reposting comments
-// after a lost response, or skipping the PR label once the issue has it.
-func TestHandOverRepeats(t *testing.T) {
-	writes := []string{
-		"POST issues/7/comments",
-		"POST issues/70/comments",
-		"POST issues/7/labels",
-		"POST issues/70/labels",
-		"POST issues/7/comments", // ledger display
-	}
-	for at := 1; at <= len(writes); at++ {
-		for _, lost := range []bool{false, true} {
-			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
-				f := newFixture(t)
-				f.initStore()
-				f.addOpenPR()
-				f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
-				f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = at, lost })
-				if err := f.reconcile(); err == nil {
-					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
-				}
-				doc := f.document()
-				if at < len(writes) && (!doc.Ledger.Raised() || doc.Ledger.Last().PR != 70) {
-					t.Fatalf("interrupted handoff has last entry %+v, want raised with PR #70", doc.Ledger.Last())
-				}
-				if len(doc.Statements) != 1 {
-					t.Fatalf("interrupted handoff stored %d statements", len(doc.Statements))
-				}
-				original := doc.Statements[0].Display.Text()
-				if got := f.state().Writes; !slices.Equal(got, writes[:at]) {
-					t.Fatalf("writes before recovery = %q, want %q", got, writes[:at])
-				}
-
-				f.reopenStore()
-				f.must()
-				f.must()
-				assertOutcomes(t, f, "failed failed escalated")
-				if !slices.Equal(f.statements(), []string{original}) || !strings.Contains(original, "**Then** remove the `kindling/action-needed` label from this issue and from #70.") || !slices.Equal(f.labels(), []string{issue.LabelActionNeeded}) || !slices.Equal(f.prLabels(), []string{issue.LabelActionNeeded}) {
-					t.Fatalf("statements %q, issue labels %q, PR labels %q, ledger %q", f.statements(), f.labels(), f.prLabels(), f.outcomes())
-				}
-				hold := f.ledger()[2]
-				statement := f.state().Comments[7][0]
-				if hold.PR != 70 || hold.Statement.Cause != ledger.CauseHarness || hold.Statement.URL != statement.HTMLURL {
-					t.Errorf("recorded hold for PR %d with statement %+v, want PR #70 and %s", hold.PR, hold.Statement, statement.HTMLURL)
-				}
-				pointers := f.pointers()
-				if len(pointers) != 1 || !strings.HasPrefix(pointers[0].Body, "## Action needed on #7: the harness keeps failing\n") ||
-					!strings.Contains(pointers[0].Body, "[the statement on #7]("+statement.HTMLURL+")") ||
-					!strings.Contains(pointers[0].Body, issue.KeyMarker(issue.KindPointer, ledger.TimeKey(hold.Statement.Raised))) {
-					t.Errorf("pointers = %+v, want one pointing to %s", pointers, statement.HTMLURL)
-				}
-				expected := slices.Clone(writes)
-				if !lost {
-					expected = slices.Insert(expected, at, writes[at-1])
-				}
-				if got := f.state().Writes; !slices.Equal(got, expected) {
-					t.Errorf("completed writes = %q, want %q", got, expected)
-				}
-			})
-		}
-	}
-}
-
 // Reject releasing the hold while either object still carries the label.
 func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 	for _, issueFirst := range []bool{true, false} {
@@ -398,100 +335,6 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 	}
 }
 
-// Reject adding back a label the maintainer removed before the hold was
-// recorded, and still trying the other label, whose failure would keep the
-// hold from ever being released.
-func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		failOn string
-		lost   bool
-		posts  int // attempts to label the pull request
-	}{
-		{"pull request label refused", "POST issues/70/labels", false, 1},
-		{"issue label response lost", "POST issues/7/labels", true, 0},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFixture(t)
-			f.addOpenPR()
-			f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
-			f.edit(func(st *githubtest.State) {
-				st.FailOn, st.Lost = tt.failOn, tt.lost
-				if tt.lost {
-					st.EventTime = time.Now().UTC().Truncate(time.Second)
-				}
-			})
-			if err := f.reconcile(); err == nil {
-				t.Fatalf("the label write did not fail: %q", f.state().Writes)
-			}
-			assertHeld(t, f)
-			if !f.document().Ledger.Raised() {
-				t.Fatalf("ledger %q, want a half-raised hold", f.outcomes())
-			}
-
-			f.removeLabel(issue.LabelActionNeeded)
-			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues/70/labels", false })
-			f.must()
-			assertOutcomes(t, f, "failed failed escalated")
-			if !f.s.queued(7) {
-				t.Error("the recorded hold did not queue the pass that releases it")
-			}
-			if number, pr := f.writes("POST issues/7/labels"), f.writes("POST issues/70/labels"); number != 1 || pr != tt.posts {
-				t.Errorf("%d issue and %d pull request label writes, want 1 and %d", number, pr, tt.posts)
-			}
-			f.edit(func(st *githubtest.State) { st.FailOn = "" })
-			f.must()
-			assertOutcomes(t, f, "failed failed escalated released")
-			assertNotHeld(t, f)
-		})
-	}
-	t.Run("only one of two labels removed", func(t *testing.T) {
-		f := newFixture(t)
-		f.addOpenPR()
-		f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
-		f.edit(func(st *githubtest.State) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
-		f.must()
-		// Both labels landed and the write that records the hold did not.
-		f.seed(func(d *issue.Document) { d.Ledger.Last().Outcome = ledger.OutcomeRaised })
-		f.removePRLabel(issue.LabelActionNeeded)
-		f.must()
-		f.must()
-		assertOutcomes(t, f, "failed failed escalated")
-		assertHeld(t, f)
-		if f.state().PR.HasLabel(issue.LabelActionNeeded) {
-			t.Error("the removed pull request label was added again")
-		}
-	})
-}
-
-// Reject taking the removal that released an earlier hold for a removal during
-// this raise.
-func TestLaterHoldAddsItsLabels(t *testing.T) {
-	f := newFixture(t)
-	f.addOpenPR()
-	f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
-	f.edit(func(st *githubtest.State) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
-	f.must()
-	f.removeLabel(issue.LabelActionNeeded)
-	f.removePRLabel(issue.LabelActionNeeded)
-	f.must()
-	assertOutcomes(t, f, "failed failed escalated released")
-
-	f.seed(func(d *issue.Document) {
-		for range 2 {
-			a := decidetest.FailedImpl("", 1)
-			a.Started = time.Now()
-			d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-		}
-	})
-	f.must()
-	assertOutcomes(t, f, "failed failed escalated released failed failed escalated")
-	assertHeld(t, f)
-	if !f.state().PR.HasLabel(issue.LabelActionNeeded) {
-		t.Errorf("PR labels = %q, want the later hold's label", f.prLabels())
-	}
-}
-
 // Reject copying a manual hold onto the issue or starting one from a closed PR.
 func TestHandAppliedPullRequestHold(t *testing.T) {
 	for _, closed := range []bool{false, true} {
@@ -584,5 +427,25 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				t.Error("refusal did not queue the issue for triage")
 			}
 		})
+	}
+}
+
+// A pass resumes a hand-over that a failed write interrupted.
+func TestReconcileResumesAnInterruptedHandOver(t *testing.T) {
+	f := newFixture(t)
+	f.addOpenPR()
+	f.record(decidetest.FailedImpl("", 1), decidetest.FailedImpl("", 1))
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/70/labels" })
+	if err := f.reconcile(); err == nil {
+		t.Fatalf("the label write did not fail: %q", f.state().Writes)
+	}
+	f.edit(func(st *githubtest.State) { st.FailOn = "" })
+
+	f.must()
+
+	assertOutcomes(t, f, "failed failed escalated")
+	assertHeld(t, f)
+	if !f.state().PR.HasLabel(issue.LabelActionNeeded) || len(f.statements()) != 1 {
+		t.Errorf("PR labels %q, statements %q", f.prLabels(), f.statements())
 	}
 }

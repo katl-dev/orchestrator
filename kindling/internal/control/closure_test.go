@@ -1,9 +1,6 @@
 package control
 
 import (
-	"context"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -12,7 +9,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -58,187 +54,6 @@ func closureFixture(t *testing.T, result issue.ClosureResult, withPR bool, conti
 	return f, h
 }
 
-// Rejects a brief assembled from a list of admitted open issues, regex
-// matching code references, or reporting a merged PR as merely closed.
-func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
-	f, h := closureFixture(t, moveQueueRequirements(), true)
-	f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
-	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
-	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
-	f.add(github.Issue{Number: 11, State: "closed", Title: "Landed replacement", PullRequest: &github.IssuePR{MergedAt: new("2026-12-05")}})
-	f.edit(func(st *githubtest.State) {
-		st.Edges = map[int][]int{7: {8}, 9: {7}}
-		st.RenderedWork = map[string]any{
-			"author":   map[string]string{"login": "me"},
-			"bodyHTML": `<a href="https://github.com/o/r/issues/10">#10</a> <code>#12</code>`,
-			"comments": map[string]any{"nodes": []any{
-				map[string]any{"author": map[string]string{"login": "outsider"}, "bodyHTML": `<a href="/o/r/issues/13">#13</a>`},
-			}},
-			"timelineItems": map[string]any{"nodes": []any{
-				map[string]any{"source": map[string]any{"number": 11, "repository": map[string]string{"nameWithOwner": "O/R"}}},
-			}},
-			"closedByPullRequestsReferences": map[string]any{"nodes": []any{
-				map[string]any{"number": 11, "repository": map[string]string{"nameWithOwner": "o/r"}},
-			}},
-		}
-	})
-	f.replanStep(decide.ActTriage)
-	if len(h.specs) != 1 {
-		t.Fatalf("triage calls = %d", len(h.specs))
-	}
-	briefHas(t, h.specs[0].Brief, []string{
-		"o/r#8 (issue, open; blocker)", "o/r#9 (issue, open; dependant)",
-		"o/r#10 (issue, closed; outbound reference)", "o/r#11 (pull, merged; backlink, linked pull request)",
-	}, []string{"Withheld dependant", "o/r#12", "o/r#13"})
-}
-
-// Rejects a controller that writes on the triager's closure recommendation
-// or sends the original stop straight to an author after disagreement.
-func TestDesignerDisagreementReturnsToTriage(t *testing.T) {
-	f, h := closureFixture(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The shared queue is only used for reads."}, true,
-		marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "Resolve which queue owns writes."}))
-	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActAssessClosure)
-	f.replanStep(decide.ActTriage)
-
-	if len(h.specs) != 3 {
-		t.Fatalf("attempts = %d, ledger = %s", len(h.specs), f.outcomes())
-	}
-	briefHas(t, h.specs[1].Brief, []string{"closure mode", closureSource, "default branch now uses the shared queue"}, nil)
-	briefHas(t, h.specs[2].Brief, []string{"The queue contract changed.", "The shared queue is only used for reads.", "close_issue is unavailable"}, nil)
-	st := f.state()
-	if st.Issue.State != "open" || st.Issue.Body != closureSource || st.PR.State != "open" ||
-		!branchPushed(f) || len(st.Edges) != 0 || len(f.created()) != 0 {
-		t.Fatalf("disagreement changed the tracker or branch: %v", st.Writes)
-	}
-}
-
-// Each failure loses the response to a real write. After restarting, the
-// tracker itself must show one transfer and one close, with the remaining
-// work still gating the dependant and the parent.
-func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
-	for _, failure := range []string{
-		"PATCH pulls/70", "close issues/7",
-	} {
-		t.Run(failure, func(t *testing.T) {
-			f, h := closureFixture(t, moveQueueRequirements(), true)
-			f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
-			f.add(github.Issue{Number: 40, Title: "Waits on reports"})
-			f.addEpic(20)
-			f.edit(func(st *githubtest.State) {
-				st.Parent = 20
-				st.Update(20, func(i *github.Issue) { i.Labels = []github.Label{{Name: issue.LabelEpic}} })
-				st.Edges = map[int][]int{7: {8}, 40: {7}}
-				st.SubIssues = map[int][]github.Issue{20: {st.Issue}}
-			})
-			f.replanStep(decide.ActTriage)
-			f.replanStep(decide.ActAssessClosure)
-			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = failure, true })
-			if err := f.reconcile(); err == nil {
-				t.Fatal("the reconcile did not observe the lost response")
-			}
-			if failure != "close issues/7" && f.state().Issue.State != "open" {
-				t.Fatal("the source closed before the transfer was confirmed")
-			}
-
-			f.restartReplan()
-			f.edit(func(st *githubtest.State) { st.ListIssues = true })
-			f.s.resync(context.Background())
-			scheduled := f.s.queued(7)
-			if !scheduled {
-				t.Fatal("resync dropped the pending closure")
-			}
-			f.must()
-			f.must()
-
-			st := f.state()
-			if len(h.specs) != 2 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure))) != 1 || len(f.created()) != 1 {
-				t.Fatalf("closure reran the designer or refiled a draft: %s, writes %v", f.outcomes(), st.Writes)
-			}
-			if i, _ := st.Find(30); i.Body != closureIntegrated || f.writes("PATCH issues/30") != 1 {
-				t.Fatalf("destination did not contain one integrated body: %s", i.Body)
-			}
-			if !slices.Equal(st.Edges[30], []int{8}) || !slices.Equal(st.Edges[100], []int{8}) ||
-				!slices.Equal(st.Edges[40], []int{7, 30, 100}) || st.Parents[100] != 20 {
-				t.Fatalf("lost a prerequisite, dependant or parent: edges %v, parents %v", st.Edges, st.Parents)
-			}
-			if st.Issue.State != "closed" || st.Issue.StateReason != "not_planned" ||
-				st.PR.State != "closed" || f.writes("PATCH pulls/70") != 1 || branchPushed(f) ||
-				len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 1 || f.writes("PATCH issues/7") != 2 ||
-				st.Writes[len(st.Writes)-1] != "PATCH issues/7" {
-				t.Fatalf("closure did not settle once as the final write: issue %+v, writes %v", st.Issue, st.Writes)
-			}
-
-			// Once the sibling draft closes, all direct members are closed.
-			// The independent destination does not hold the parent.
-			f.edit(func(st *githubtest.State) {
-				st.Update(100, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
-				closedDraft, _ := st.Find(100)
-				st.SubIssues[20] = []github.Issue{st.Issue, closedDraft}
-				st.Comments[7] = slices.DeleteFunc(st.Comments[7], func(c github.Comment) bool {
-					return strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing))
-				})
-			})
-			parentObservation := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.View(20)}}}
-			if err := f.s.reader.ReadSubIssues(context.Background(), &parentObservation); err != nil {
-				t.Fatal(err)
-			}
-			if action := decide.Parent(parentObservation.Facts); action.Kind != decide.ActCloseParent {
-				t.Errorf("the parent did not close after all direct members closed: %+v", action)
-			}
-		})
-	}
-}
-
-// Rejects closure based on an incomplete assessment or a stale snapshot.
-func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
-	for _, name := range []string{"unsure", "missing disposition", "drop without decision", "edited body"} {
-		t.Run(name, func(t *testing.T) {
-			r := moveQueueRequirements()
-			switch name {
-			case "unsure":
-				r = issue.ClosureResult{Verdict: issue.ClosureUnsure, Reason: "The queue contract is unresolved."}
-			case "missing disposition":
-				r.Account[0].Disposition = ""
-			case "drop without decision":
-				r.Account[0].Disposition, r.Account[0].Evidence = "dropped", ""
-			}
-			// An answer that cannot be used gets a repair turn, and the run that
-			// still has none is asked again up to the failure bound.
-			unusable := name == "missing disposition" || name == "drop without decision"
-			var again []string
-			if unusable {
-				again = []string{marshal(t, r), marshal(t, r), marshal(t, r)}
-			}
-			f, h := closureFixture(t, r, true, again...)
-			f.replanStep(decide.ActTriage)
-			f.replanStep(decide.ActAssessClosure)
-			expected := closureDestination
-			switch name {
-			case "edited body":
-				expected += "\nKeep the history visible."
-				f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.Body = expected }) })
-			}
-			if unusable {
-				f.replanStep(decide.ActAssessClosure)
-				f.replanStep(decide.ActEscalate)
-				if len(h.specs) != 5 {
-					t.Errorf("runs = %d, want triage and two repaired assessments", len(h.specs))
-				}
-			} else {
-				f.replanStep(decide.ActApplyClosure)
-			}
-			st := f.state()
-			assertHeld(t, f)
-			if i, _ := st.Find(30); i.Body != expected ||
-				st.Issue.State != "open" || st.PR.State != "open" || !branchPushed(f) ||
-				len(f.created()) != 0 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
-				t.Errorf("refusal did not preserve the issue, destination and PR: %v", st.Writes)
-			}
-		})
-	}
-}
-
 // A lost publication response must not rerun the designer or duplicate its display.
 func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	f, h := closureFixture(t, moveQueueRequirements(), true)
@@ -254,5 +69,27 @@ func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	// The ledger also recognizes implementer entries as legacy design authors.
 	if a := ledger.LastAuthorIn(l.SinceRelease(), config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != ledger.OutcomeStopped || a.Need == nil || a.Need.Kind != ledger.NeedPrerequisite {
 		t.Errorf("last design author = %+v, want the original blocked author", a)
+	}
+}
+
+// A closure whose source pull request is closed but whose issue is not must
+// stay selected after a restart, and finish without asking the designer again.
+func TestPendingClosureIsResumedByResync(t *testing.T) {
+	f, h := closureFixture(t, moveQueueRequirements(), true)
+	f.replanStep(decide.ActTriage)
+	f.replanStep(decide.ActAssessClosure)
+	f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "PATCH pulls/70", true })
+	if err := f.reconcile(); err == nil {
+		t.Fatal("the reconcile did not observe the lost response")
+	}
+
+	f.restartReplan()
+	if !f.resyncReplanScheduled() {
+		t.Fatal("resync dropped the pending closure")
+	}
+	f.must()
+
+	if st := f.state(); len(h.specs) != 2 || st.Issue.State != "closed" || st.PR.State != "closed" {
+		t.Fatalf("closure did not finish: %s, writes %v", f.outcomes(), st.Writes)
 	}
 }

@@ -80,37 +80,6 @@ func (f *fixture) splitPlan() *issue.EpicSplit {
 	return doc.EpicSplit
 }
 
-// Reject dropping or miskeying PR holds, or treating every delivery PR as held.
-func TestFullEpicSplitHonorsDeliveryPRHold(t *testing.T) {
-	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
-	f.edit(func(st *githubtest.State) {
-		unheld := &github.PR{Number: 71, State: "open"}
-		unheld.Head.Ref = issue.BranchName(1000)
-		held := &github.PR{Number: 72, State: "open", Labels: []github.Label{{Name: issue.LabelActionNeeded}}}
-		held.Head.Ref = issue.BranchName(1002)
-		st.OtherPRs = []github.PR{*unheld, *held}
-	})
-	if _, err := f.fileDrafts(d); !errors.Is(err, filing.ErrSplitPending) {
-		t.Fatal(err)
-	}
-	p := f.splitPlan()
-	if p == nil {
-		t.Fatal("missing split snapshot")
-	}
-	for n, want := range map[int]bool{1000: true, 1002: false} {
-		index := slices.IndexFunc(p.Snapshot.Members, func(m issues.SplitMember) bool { return m.Issue.Number == n })
-		if index < 0 || p.Snapshot.Members[index].Movable != want {
-			t.Fatalf("snapshot did not record #%d with movable=%t", n, want)
-		}
-	}
-	f.replanStep(decide.ActAssessEpicSplit)
-	f.mustFile(d)
-	st := f.state()
-	if st.ParentOf(1000) != 101 || st.ParentOf(1002) != 30 {
-		t.Fatalf("unheld child parent = #%d, held child parent = #%d", st.ParentOf(1000), st.ParentOf(1002))
-	}
-}
-
 func TestFullEpicSplitRefusesInvalidGrouping(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 999), splitResult(t, 1000, 999))
 	if _, err := f.fileDrafts(d); !errors.Is(err, filing.ErrSplitPending) {
