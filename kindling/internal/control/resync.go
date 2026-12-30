@@ -92,7 +92,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	if err != nil {
 		s.log.Error("list recent closed pull requests", "err", err)
 	}
-	openPR := openPRByIssue(prs, s.gh.Repo)
+	openPR := issue.OpenByIssue(prs, s.gh.Repo)
 	withPR := make(map[int]bool, len(openPR))
 	for n := range openPR {
 		withPR[n] = true

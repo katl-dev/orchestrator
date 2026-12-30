@@ -20,7 +20,7 @@ func (s *Kindling) applyUnblock(ctx context.Context, o observe.Observation, limi
 	// Once the refusal is recorded, the next pass retries cleanup and
 	// derives the fallback without retrying the same links.
 	n := o.Issue.Number
-	if err := s.appendAttempt(ctx, nil, n, issue.RefusedDecision(refused.Error())); err != nil {
+	if err := s.publisher.Append(ctx, n, issue.RefusedDecision(refused.Error())); err != nil {
 		return err
 	}
 	if err := s.unblocker.ClearSplitMarker(ctx, n); err != nil {

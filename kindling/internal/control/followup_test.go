@@ -674,7 +674,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, nil, 7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h0"), decidetest.WithStarted(started))); err != nil {
+	if err := f.s.publisher.Append(ctx, 7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h0"), decidetest.WithStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
@@ -744,7 +744,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, nil, 7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h0"), decidetest.WithStarted(started))); err != nil {
+	if err := f.s.publisher.Append(ctx, 7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h0"), decidetest.WithStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))

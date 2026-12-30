@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/delivery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 
@@ -113,7 +112,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return err
 	}
 	if v.Issue.State != "open" && doc.Suspended != nil {
-		if _, err := takeSuspended(s.store, n, false); err != nil {
+		if _, err := s.takeSuspended(n, false); err != nil {
 			return err
 		}
 	}
@@ -191,7 +190,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// even on the same head. Settle that identity before admission.
 		if act.Restricted && len(o.Suspended.Attempts) > 0 &&
 			o.Suspended.Attempts[0].Attempt.Purpose != ledger.PurposeCeilingTriage {
-			if _, err := takeSuspended(s.store, n, false); err != nil {
+			if _, err := s.takeSuspended(n, false); err != nil {
 				return err
 			}
 			s.sched.Add(n)
@@ -202,7 +201,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			if act.Statement.Cause != ledger.CauseSpend && act.Statement.Cause != ledger.CauseCeiling {
 				break
 			}
-			if _, err := takeSuspended(s.store, n, false); err != nil {
+			if _, err := s.takeSuspended(n, false); err != nil {
 				return err
 			}
 			doc, err := s.store.Load(n)
@@ -217,7 +216,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			}
 			fallthrough
 		case decide.ActMerge, decide.ActQueue, decide.ActCloseMet, decide.ActCloseParent, decide.ActApplyClosure:
-			if _, err := takeSuspended(s.store, n, false); err != nil {
+			if _, err := s.takeSuspended(n, false); err != nil {
 				return err
 			}
 			doc, err := s.store.Load(n)
@@ -430,23 +429,13 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		_, resumed := j.ResumedWork()
 		if len(attempts) > 0 && (err != nil || ctx.Err() != nil || resumed) {
 			settle := true
-			outcome, detail := ledger.OutcomeStopped, "operator stopped kindling"
+			outcome, detail := jobs.Disposition(ctx, err)
 			if errors.Is(err, jobs.ErrSuspended) {
-				detail = switchStopDetail
 				if suspendErr := s.suspendJob(ctx, j); suspendErr == nil {
 					settle = false
 				} else {
 					s.log.Warn("save suspended job", "issue", n, "job", kind, "err", suspendErr)
 				}
-			} else if err != nil && !jobs.Stopping(ctx, err) {
-				outcome, detail = ledger.OutcomeFailed, err.Error()
-			} else if errors.Is(err, jobs.ErrSpendCap) {
-				detail = jobs.ErrSpendCap.Error()
-			}
-			if err == nil && ctx.Err() == nil {
-				// A resumed job can take a different path after rechecking. Any
-				// checkpoints it did not finish are uncharged stops with spend.
-				detail = switchStopDetail
 			}
 			if settle {
 				if _, settleErr := s.store.Update(n, func(d *issue.Document) bool {
@@ -652,33 +641,5 @@ To merge it yourself instead, squash-merge it:
 		d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) {
 			issue.AddRecord(&p.MergeRequests, request, o.PR.Number, issue.KeyMarker(issue.KindReady, request.Key()), body)
 		})
-	})
-}
-
-// appendAttempt adds one line to the issue's ledger. The ledger is read again
-// first, so it never overwrites an entry written since the job observed it.
-// A reconcile pass has no job and passes nil for j.
-func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a ledger.Attempt) error {
-	added, err := s.store.Update(n, func(d *issue.Document) bool {
-		return d.CompleteAttempt(n, a)
-	})
-	if err != nil {
-		return err
-	}
-	if !added {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	defer j.ShowStep(delivery.UpdatingGitHub)()
-	return s.publisher.Pending(ctx, n)
-}
-
-// editLedger applies an edit to the latest issue document before displaying it.
-func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*ledger.Ledger)) error {
-	return s.publisher.Record(ctx, n, func(d *issue.Document) {
-		edit(&d.Ledger)
-		d.ShowLedger(n)
 	})
 }

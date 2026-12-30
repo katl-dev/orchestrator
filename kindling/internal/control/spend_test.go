@@ -45,14 +45,20 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 		}
 	}
 	check(3, 5, false)
-	if err := suspendAttempts(s, 7, []time.Time{start}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
+	if _, err := s.Update(7, func(d *issue.Document) bool {
+		return d.Suspend([]time.Time{start}, issue.SuspendedJob{Kind: "plan"}, nil)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	check(3, 5, false)
 	f.reopenStore()
 	s = f.s.store
 	check(3, 5, false)
-	sj, err := takeSuspended(s, 7, true)
+	var sj *issue.SuspendedJob
+	_, err := s.Update(7, func(d *issue.Document) bool {
+		sj = d.TakeSuspended(7, true)
+		return sj != nil
+	})
 	if err != nil || sj == nil || sj.Attempts[0].Attempt.Purpose != "ordinary" {
 		t.Fatalf("adopt = %+v, %v", sj, err)
 	}
@@ -503,7 +509,9 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := suspendAttempts(f.s.store, 7, []time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
+	if _, err := f.s.store.Update(7, func(d *issue.Document) bool {
+		return d.Suspend([]time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()

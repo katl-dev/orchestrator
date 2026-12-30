@@ -826,7 +826,7 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 		t.Fatalf("resume did not settle the original round at its recorded cost: %+v", d)
 	}
 	for _, a := range d.Ledger.Attempts {
-		if a.Detail == switchStopDetail {
+		if a.Detail == issue.SwitchStopDetail {
 			t.Fatalf("manual hold stopped the suspended attempt: %+v", a)
 		}
 	}
@@ -861,7 +861,7 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 	if len(h.specs) != 1 || doc.Suspended != nil || len(doc.Running) != 0 ||
 		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != ledger.OutcomeDone ||
 		got.Profile != original || !got.Started.Equal(entry.Attempt.Started) || got.Cost != entry.Attempt.Cost ||
-		slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool { return a.Detail == switchStopDetail }) {
+		slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool { return a.Detail == issue.SwitchStopDetail }) {
 		t.Fatalf("resume made %d launches and settled %+v, want the original author", len(h.specs), doc.Ledger.Attempts)
 	}
 }

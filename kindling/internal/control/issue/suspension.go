@@ -2,6 +2,8 @@ package issue
 
 import (
 	"encoding/json"
+	"slices"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -42,4 +44,60 @@ type StoredRun struct {
 	Result       json.RawMessage `json:"result,omitempty"`
 	SessionUsage []agent.Usage   `json:"session_usage,omitempty"`
 	Progress     *RoundProgress  `json:"progress,omitempty"`
+}
+
+// The job kinds a suspended record names, which persist across builds.
+const (
+	JobImplement = "implement"
+	JobRebase    = "rebase"
+)
+
+// SwitchStopDetail is the detail of an attempt that a switch of builds stopped.
+const SwitchStopDetail = "kindling stopped to switch to a newer build"
+
+// PredatesState reports a suspended author or rebase recorded before these jobs
+// kept their inputs in State. It cannot be continued, only settled.
+func (sj SuspendedJob) PredatesState() bool {
+	return sj.State == nil && (sj.Kind == JobImplement || sj.Kind == JobRebase)
+}
+
+// Suspend moves the owned checkpoints out of Running into sj, with the run of
+// each, and reports whether it moved any. A repeat finds none and changes
+// nothing.
+func (d *Document) Suspend(owned []time.Time, sj SuspendedJob, runs map[time.Time]*StoredRun) bool {
+	sj.Attempts = nil
+	d.Running = slices.DeleteFunc(d.Running, func(a ledger.Attempt) bool {
+		if !slices.ContainsFunc(owned, a.Started.Equal) {
+			return false
+		}
+		sj.Attempts = append(sj.Attempts, SuspendedAttempt{Attempt: a, Run: runs[a.Started.UTC()]})
+		return true
+	})
+	if len(sj.Attempts) == 0 {
+		return false
+	}
+	d.Suspended = &sj
+	return true
+}
+
+// TakeSuspended consumes the suspended record of issue n and returns it, or nil
+// when there is none. Its attempts run again when resume is set and are settled
+// as stopped otherwise.
+func (d *Document) TakeSuspended(n int, resume bool) *SuspendedJob {
+	sj := d.Suspended
+	if sj == nil {
+		return nil
+	}
+	d.Suspended = nil
+	for _, entry := range sj.Attempts {
+		d.Running = append(d.Running, entry.Attempt)
+	}
+	if !resume {
+		owned := make([]time.Time, 0, len(sj.Attempts))
+		for _, entry := range sj.Attempts {
+			owned = append(owned, entry.Attempt.Started)
+		}
+		d.Settle(n, owned, ledger.OutcomeStopped, SwitchStopDetail)
+	}
+	return sj
 }

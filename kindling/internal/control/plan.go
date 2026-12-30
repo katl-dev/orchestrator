@@ -27,7 +27,7 @@ func (s *Kindling) planStop(ctx context.Context, o observe.Observation, act deci
 		target.PR, target.Head = o.PR.Number, o.PR.Head.SHA
 	}
 	s.log.Info("planning before triage", "issue", o.Issue.Number, "reason", act.Reason)
-	err := s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+	err := s.publisher.Append(ctx, o.Issue.Number, ledger.Attempt{
 		Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Detail: "one plan before triage: " + act.Reason, Started: started,
 		Triage: &t, TriageTarget: target, Replan: &ledger.ReplanCompletion{TriageStarted: started},
 	})

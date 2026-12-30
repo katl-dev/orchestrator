@@ -79,7 +79,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			f.closeBeforeFiling()
 
 			f.restart()
-			lock, _, err := f.s.openStore()
+			lock, _, err := f.s.store.Start(f.s.config().Repo, f.s.log)
 			if err != nil {
 				t.Fatal(err)
 			}

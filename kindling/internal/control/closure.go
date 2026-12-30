@@ -25,13 +25,13 @@ func (s *Kindling) applyClosure(ctx context.Context, o observe.Observation) erro
 			return err
 		}
 		if doc.EpicSplit.RefusedAgain(o.Issue.Number) {
-			return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+			return s.publisher.Append(ctx, o.Issue.Number, ledger.Attempt{
 				Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
 			})
 		}
 		// The same condition the assessment checks takes the same route here.
 		if rejected == obsolete.SourceChanged || rejected == obsolete.SourceChangedDuringTransfer {
-			if err := s.appendAttempt(ctx, nil, o.Issue.Number, issue.RefusedDecision(rejected.Error())); err != nil {
+			if err := s.publisher.Append(ctx, o.Issue.Number, issue.RefusedDecision(rejected.Error())); err != nil {
 				return err
 			}
 			s.sched.Add(o.Issue.Number)

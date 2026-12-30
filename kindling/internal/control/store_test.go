@@ -44,7 +44,7 @@ func (f *fixture) reopenStore() {
 	if err := f.s.store.Close(); err != nil {
 		f.t.Fatal(err)
 	}
-	lock, _, err := f.s.openStore()
+	lock, _, err := f.s.store.Start(f.s.config().Repo, f.s.log)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil || o.Plan == nil || o.Plan.Text != "Keep the saved plan." || h.calls != 1 {
 			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.Plan, h.calls, err)
 		}
-		if err := f.s.appendAttempt(ctx, nil, 7, decidetest.FailedImpl("", 1)); err != nil {
+		if err := f.s.publisher.Append(ctx, 7, decidetest.FailedImpl("", 1)); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:ledger "); len(got) != 0 {
@@ -297,7 +297,9 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}
-	if err := suspendAttempts(s, 7, []time.Time{start}, issue.SuspendedJob{Kind: "implement"}, runs); err != nil {
+	if _, err := s.Update(7, func(d *issue.Document) bool {
+		return d.Suspend([]time.Time{start}, issue.SuspendedJob{Kind: "implement"}, runs)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := s.Load(7)
@@ -313,7 +315,7 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 
 // A per-issue commit would leave issue 7 settled when decoding issue 8 fails.
 func TestStartupSettlementIsAllOrNothing(t *testing.T) {
-	// The failed openStore releases the lock only by Close, so keep the reopen clear of forks that can hold the descriptor until exec.
+	// The failed Start releases the lock only by Close, so keep the reopen clear of forks that can hold the descriptor until exec.
 	f := newSerialFixture(t)
 	f.seed(func(d *issue.Document) {
 		d.Running = []ledger.Attempt{decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(decidetest.PlanStarted))}
@@ -324,7 +326,7 @@ func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lock, _, err := f.s.openStore()
+	lock, _, err := f.s.store.Start(f.s.config().Repo, f.s.log)
 	if lock != nil {
 		_ = lock.Close()
 	}
@@ -469,7 +471,10 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	}
 	attempts[0].Profile = "oldest"
 	attempts[len(attempts)-1].Profile = "newest"
-	err := f.s.editLedger(context.Background(), 7, func(l *ledger.Ledger) { l.Attempts = attempts })
+	err := f.s.publisher.Record(context.Background(), 7, func(d *issue.Document) {
+		d.Ledger.Attempts = attempts
+		d.ShowLedger(7)
+	})
 	if err == nil {
 		t.Fatal("lost POST response was not reported")
 	}
