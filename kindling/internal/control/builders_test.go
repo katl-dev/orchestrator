@@ -7,6 +7,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func impl(outcome, head string, cost float64) issue.Attempt {
@@ -123,6 +124,9 @@ func donePush(start, end, attempt int) *issue.PendingPush {
 }
 
 // plannerResult is what a scripted planner returns.
+//
+// Deliberate duplication: result in jobs/plan decodes the same. Join them if
+// the job's answer is exported.
 type plannerResult struct {
 	ExcludedOutcome string          `json:"excluded_outcome"`
 	Status          string          `json:"status"`
@@ -132,6 +136,21 @@ type plannerResult struct {
 }
 
 // renderPlan is the comment of a plan that a test seeds.
+//
+// Deliberate duplication: render in jobs/plan writes the same. Join them if
+// these tests can seed plans by running the job.
 func renderPlan(p issue.Plan) string {
 	return fmt.Sprintf("**Kindling plan** by `%s`\n\n%s", p.Profile, issue.Neutralise(p.Text))
+}
+
+// archResult is what a scripted architectural review returns.
+//
+// Deliberate duplication: result in jobs/architecture decodes the same. Join them
+// if the job's answer is exported.
+type archResult struct {
+	Status        string               `json:"status"`
+	More          string               `json:"more"`
+	Summary       string               `json:"summary"`
+	Instances     []issue.Instance     `json:"instances"`
+	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
 }

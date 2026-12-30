@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -343,7 +344,7 @@ func (s *Kindling) importWindowCorrections(ctx context.Context, doc *spreadDocum
 	legacy := map[int][]string{}
 	for end, summary := range doc.Summaries {
 		for _, answer := range summary.Answers {
-			n := doc.Filed[spreadReviewKey(answer, end)]
+			n := doc.Filed[issue.SpreadReviewKey(answer, end)]
 			if n == 0 {
 				continue
 			}

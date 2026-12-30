@@ -126,7 +126,7 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 		k.Issue = 90
 		d.Dispositions[id] = k
 		answer := windowAnswer(hotKey("a.go"), "issue")
-		d.bind(spreadReviewKey(answer, end), 90)
+		d.bind(issue.SpreadReviewKey(answer, end), 90)
 		summary := d.Summaries[end]
 		summary.Findings = nil
 		summary.Answers = []roles.SpreadAnswer{answer}

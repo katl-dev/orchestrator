@@ -818,13 +818,13 @@ func TestDerivePlan(t *testing.T) {
 // that omits the plan or invents one when there is none.
 func TestWritePlan(t *testing.T) {
 	var b strings.Builder
-	writePlan(&b, &issue.Plan{Text: "  Change package x.  "})
+	issue.WritePlan(&b, &issue.Plan{Text: "  Change package x.  "})
 	if !strings.Contains(b.String(), "Change package x.") {
 		t.Errorf("brief lacks the plan: %q", b.String())
 	}
 
 	b.Reset()
-	writePlan(&b, nil)
+	issue.WritePlan(&b, nil)
 	if b.Len() != 0 {
 		t.Errorf("brief without a plan holds %q", b.String())
 	}
@@ -1614,7 +1614,7 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 		}, actReview, ""},
 		{"leave with no marks proceeds to correctness review", func(o *observed) {
 			in := duplicateInstance()
-			in.Decision = decisionLeave
+			in.Decision = issue.DecisionLeave
 			o.arch = &issue.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: issue.OutcomeStructured, Instances: []issue.Instance{in}}
 		}, actReview, ""},
 		{"two restructuring decisions proceed to correctness review", func(o *observed) {

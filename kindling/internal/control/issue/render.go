@@ -97,3 +97,10 @@ func WriteTriageGuidance(b *strings.Builder, o Snapshot, role string) {
 		fmt.Fprintf(b, "\n## %s\n\n%s\n\n%s\n", heading, decision.Triage.Reason, decision.Triage.Guidance)
 	}
 }
+
+// WritePlan adds the recorded plan the change is held to.
+func WritePlan(b *strings.Builder, p *Plan) {
+	if p != nil {
+		fmt.Fprintf(b, "\n## Plan\n\n%s\n", strings.TrimSpace(p.Text))
+	}
+}

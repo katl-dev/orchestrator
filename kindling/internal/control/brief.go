@@ -12,7 +12,6 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
@@ -172,7 +171,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fi
 		b.WriteString("\n")
 		writeCompletedPrerequisites(&b, o)
 		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
-		writePlan(&b, o.Plan)
+		issue.WritePlan(&b, o.Plan)
 		writePlanHistory(&b, o.PlanHistory, true)
 		issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
 		return b.String(), nil
@@ -189,7 +188,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fi
 	if o.Plan != nil {
 		b.WriteString("\nFollow the plan below. The review holds the change to its scope and decisions, and accepts a corrected detail or choice of package that you explain.\n")
 	}
-	writePlan(&b, o.Plan)
+	issue.WritePlan(&b, o.Plan)
 	writePlanHistory(&b, o.PlanHistory, true)
 	if fix != nil {
 		writeAuthorDrafts(&b, o, replaceNote(o))
@@ -364,7 +363,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 		return err
 	}
 	consolidations := slices.DeleteFunc(followUps, func(f architectureFollowUp) bool {
-		return f.instance.Decision != decisionConsolidate
+		return f.instance.Decision != issue.DecisionConsolidate
 	})
 	if len(consolidations) == 0 {
 		return nil
@@ -380,7 +379,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	}
 	for _, f := range consolidations {
 		fmt.Fprintf(b, "\n### %s (judged at %s)\n", f.draft.Key, issue.ShortSHA(f.head))
-		writeInstances(b, []issue.Instance{f.instance})
+		issue.WriteInstances(b, []issue.Instance{f.instance})
 	}
 	return nil
 }
@@ -550,7 +549,7 @@ Review pull request #%d, which %s. /work holds its head
 the default branch is in /launch/diff.patch.
 `, o.PR.Number, purpose, o.PR.Head.SHA)
 	s.writeRisk(&b, o)
-	writePlan(&b, o.Plan)
+	issue.WritePlan(&b, o.Plan)
 	writePlanHistory(&b, o.PlanHistory, false)
 	if err := s.writeReviewSource(ctx, &b, o, reviewDraftsNote); err != nil {
 		return "", err
@@ -562,7 +561,7 @@ the default branch is in /launch/diff.patch.
 			fmt.Fprintf(&b, "\n%s\n", o.LatestJudged.Detail)
 			instances = o.LatestJudged.Instances
 		}
-		writeInstances(&b, instances)
+		issue.WriteInstances(&b, instances)
 	}
 	if o.Review == nil {
 		b.WriteString("\nThis is a full review. Report every finding and leave carries null.\n")
@@ -590,7 +589,7 @@ func (s *Kindling) checkerBrief(ctx context.Context, o issue.Snapshot, findings 
 	var b strings.Builder
 	b.WriteString(text)
 	fmt.Fprintf(&b, "\n# Task\n\nVerify the findings for pull request #%d at head %s. /work is read-only and /launch/diff.patch holds the change against the default branch.\n", o.PR.Number, o.PR.Head.SHA)
-	writePlan(&b, o.Plan)
+	issue.WritePlan(&b, o.Plan)
 	writePlanHistory(&b, o.PlanHistory, false)
 	if err := s.writeReviewSource(ctx, &b, o, "These are the author's follow-ups that will be filed at merge. Cite the draft's key if a finding duplicates it."); err != nil {
 		return "", err
@@ -716,86 +715,6 @@ func (s *Kindling) writeOpenBlockerChains(b *strings.Builder, drafts []issue.Dra
 	}
 }
 
-func (s *Kindling) archBrief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error) {
-	text, err := s.IssueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	head := o.PR.Head.SHA
-	fmt.Fprintf(&b, "\n# Task\n\nJudge the supplied architecture candidates for pull request #%d. The read-only head is %s and /launch/diff.patch shows the change against the merge base.\n", o.PR.Number, head)
-	writePlan(&b, o.Plan)
-	for _, a := range o.Ledger.Attempts {
-		if a.PR == o.PR.Number && len(a.SpreadAnswers) > 0 {
-			b.WriteString("\nEarlier spread judgment, including any checked author decisions. Judge only the supplied candidates.\n")
-			writeSpreadAnswers(&b, a)
-		}
-	}
-	if earlier := o.LatestJudged; earlier != nil {
-		fmt.Fprintf(&b, "\n## Earlier architectural judgment on %s\n\n%s\n", issue.ShortSHA(earlier.Head), earlier.Detail)
-		if o.Ledger.KeptChange(head, earlier.Head) {
-			b.WriteString("Judge the newly reported candidates. Earlier decisions at the locations below are settled.\n")
-			writeInstances(&b, o.JudgedOnHead)
-		} else {
-			if haveChanges {
-				b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier judged head to this head. After a rebase, the diff also includes what the default branch gained.\n")
-				b.WriteString("For a new instance, cite in `added` the line of changes.patch where the changed responsibility lives.\n")
-			}
-			b.WriteString("Judge lines added since that head. Earlier decisions stand, and Kindling files applicable consolidate and issue decisions as follow-ups when the pull request merges. Omit earlier decisions that still stand, including earlier `leave` entries. If nothing added since warrants a new judgment, return `status: judged` with `instances: []`.\n")
-			b.WriteString("For a repeated consolidation, its existing locations below are the surviving lines in this head. Other locations from the earlier judgment are historical.\n")
-			writeInstances(&b, earlierInstances)
-		}
-	}
-	if moreAllowed {
-		b.WriteString("\nA wider search is available once on this head. Return more with a specific search instruction if you need it.\n")
-	} else {
-		b.WriteString("\nNo wider scout search is available. Return judged.\n")
-	}
-
-	writeRange := func(r issue.Range) error {
-		code, err := excerpt(ctx, s.ws, head, r)
-		if err != nil {
-			return err
-		}
-		fence := "```"
-		for strings.Contains(code, fence) {
-			fence += "`"
-		}
-		fmt.Fprintf(&b, "\nExcerpt of %s:%d (%d lines)\n%s\n%s", r.Path, r.Line, r.Lines, fence, code)
-		if !strings.HasSuffix(code, "\n") {
-			b.WriteByte('\n')
-		}
-		fmt.Fprintln(&b, fence)
-		return nil
-	}
-	fmt.Fprintf(&b, "\nSearch terms: %s\n", strings.Join(o.ScoutReport.Searched, ", "))
-	for i, c := range o.ScoutReport.Candidates {
-		fmt.Fprintf(&b, "\n## Candidate %d\n\nAdded responsibility: %s\n", i+1, c.Does)
-		if err := writeRange(c.Added); err != nil {
-			return "", err
-		}
-		for _, site := range c.Sites {
-			fmt.Fprintf(&b, "\nSite responsibility: %s\nUsed by: %s\nDifference: %s\n", site.Does, site.Used, site.Differs)
-			if err := writeRange(site.At); err != nil {
-				return "", err
-			}
-			if len(site.Callers) > 0 {
-				fmt.Fprintf(&b, "Callers: %s\n", issue.Locations(site.Callers))
-			}
-			for _, m := range marks {
-				if m.Path == site.At.Path && m.Line >= site.At.Line-3 && m.Line-site.At.Line < site.At.Lines+3 {
-					fmt.Fprintf(&b, "Duplication record at %s:%d: %s\n", m.Path, m.Line, m.Text)
-				}
-			}
-		}
-		if len(c.Designs) > 0 {
-			fmt.Fprintf(&b, "Designs: %s\n", issue.Locations(c.Designs))
-		}
-	}
-	return b.String(), nil
-}
-
 // writeEarlierRounds lists the reviews before the latest one, one line each, so
 // a reader sees how the review moved without the full text of each.
 func writeEarlierRounds(b *strings.Builder, reviews []issue.Review) {
@@ -811,13 +730,6 @@ func writeEarlierRounds(b *strings.Builder, reviews []issue.Review) {
 			}
 		}
 		fmt.Fprintf(b, "- %s, `%s`: %s, %d blocking. %s\n", issue.ShortSHA(r.Head), r.Profile, r.Verdict, blocking, issue.OneLine(r.Summary, 300))
-	}
-}
-
-// writePlan adds the recorded plan the change is held to.
-func writePlan(b *strings.Builder, p *issue.Plan) {
-	if p != nil {
-		fmt.Fprintf(b, "\n## Plan\n\n%s\n", strings.TrimSpace(p.Text))
 	}
 }
 

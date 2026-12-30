@@ -55,8 +55,8 @@ for a `duplicate` or an instance with `present` risk.
 
 <!--
 Deliberate duplication: The recorded-duplication and Later heads rules here,
-archBrief in kindling/internal/control/brief.go, and the refusal in
-validateInstances in kindling/internal/control/architecture.go present the
+brief in kindling/internal/control/jobs/architecture/brief.go, and the refusal in
+validateInstances in its result.go present the
 settled-decision rule at different points in the review. Update them together
 when validation changes. Share the brief and refusal wording if they keep drifting.
 -->

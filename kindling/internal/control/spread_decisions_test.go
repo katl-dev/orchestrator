@@ -212,7 +212,7 @@ func TestDecisionSpreadCarriesThroughRenameAndDelivery(t *testing.T) {
 		t.Fatalf("fixture must defeat endpoint matching: %v", err)
 	}
 	squashSpreadHead(t, f)
-	key := spreadKey(answer, 70)
+	key := issue.SpreadKey(answer, 70)
 	doc, created := f.document(), f.created()
 	if len(created) != 1 || doc.Filed[70][key] != created[0].Number || !strings.Contains(created[0].Body, `"renamed.go":4`) {
 		t.Fatalf("renamed correction under original key %s: filed %v, created %+v", key, doc.Filed, created)
@@ -265,7 +265,7 @@ func TestDecisionSpreadRechecksSquash(t *testing.T) {
 				record.Decisions[0].Sites[0].Path != "b.go" {
 				t.Fatalf("squash record = %+v, want %d surviving sites", record, filesBefore-1)
 			}
-			key := spreadKey(answer, 70)
+			key := issue.SpreadKey(answer, 70)
 			cohort := record.Cohorts[key]
 			if filesBefore == 3 {
 				if len(created) != 0 || len(record.Cohorts) != 0 || doc.Filed[70][key] != 0 {
@@ -362,7 +362,7 @@ func TestDecisionSpreadOversizedSquashEvidence(t *testing.T) {
 	})
 	f.must()
 	doc := f.document()
-	key := spreadKey(answer, 70)
+	key := issue.SpreadKey(answer, 70)
 	if f.state().Issue.State != "closed" || len(f.created()) != 0 || doc.Filed[70][key] != 0 ||
 		len(f.commentsOn(7, key+": rendered correction exceeds")) != 1 || doc.SpreadMerges[70].Revision != merge {
 		t.Fatalf("oversized correction blocked closure or was filed: %+v", f.created())
@@ -382,7 +382,7 @@ func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
 			c := o.SpreadHead.Candidates[0]
 			answer := answerSpread(c, decision)
 			if decision == "issue" {
-				_, matches, err := f.s.spreadBrief(t.Context(), o.Snapshot)
+				_, matches, err := f.s.SpreadBrief(t.Context(), o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered coverage: %v, %v", matches, err)
 				}
@@ -395,7 +395,7 @@ func TestDecisionSpreadKeepsUnfiledSitesAndBindsCoverage(t *testing.T) {
 			if len(f.created()) != 0 || len(record.Decisions) != 1 || len(record.Decisions[0].Sites) != 3 {
 				t.Fatalf("merge context %+v, created %+v", record, f.created())
 			}
-			key := spreadKey(answer, 70)
+			key := issue.SpreadKey(answer, 70)
 			cohort := record.Cohorts[key]
 			if decision == "leave" && (len(cohort) != 0 || doc.Filed[70][key] != 0) {
 				t.Fatalf("leave recorded as correction: %+v", cohort)
@@ -434,7 +434,7 @@ func TestRepeatedSpreadCarriesThroughUnrecordedPush(t *testing.T) {
 		t.Errorf("rebasing an unrecorded push reopened its judgment: %+v", got.Candidates)
 	}
 	squashSpreadHead(t, f)
-	doc, key := f.document(), spreadKey(a, 70)
+	doc, key := f.document(), issue.SpreadKey(a, 70)
 	if len(f.created()) != 1 || doc.Filed[70][key] != f.created()[0].Number {
 		t.Fatalf("expected one filing from the original judgment: %+v", f.created())
 	}
@@ -722,7 +722,7 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 			if len(candidates) != 2 || candidates[0].Kind != spread.RepeatedEdit || candidates[1].Kind != spread.AuthorDecision {
 				t.Fatalf("expected a wide repeated edit followed by an author decision, got %d candidates", len(candidates))
 			}
-			brief, evidence, err := f.s.spreadBrief(t.Context(), o.Snapshot)
+			brief, evidence, err := f.s.SpreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -747,7 +747,7 @@ func TestSpreadBriefKeepsWholeCandidatesWithinSharedBudget(t *testing.T) {
 				}
 				block := blocks[i]
 				for _, label := range labels {
-					line := fmt.Sprintf("\nEvidence %s at %s (", label, quoteSpread(want.Sites[label]))
+					line := fmt.Sprintf("\nEvidence %s at %s (", label, issue.QuoteSpread(want.Sites[label]))
 					_, rest, found := strings.Cut(block, line)
 					if !found {
 						t.Fatalf("candidate %d is missing ordered citation %q", c.Number, strings.TrimSpace(line))
@@ -812,7 +812,7 @@ func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
 	}
 	body := created[0].Body
 	for _, site := range wide.Sites[:2] {
-		if !strings.Contains(body, fmt.Sprintf("%s:%d:", quoteSpread(site.Path), site.NewLine)) {
+		if !strings.Contains(body, fmt.Sprintf("%s:%d:", issue.QuoteSpread(site.Path), site.NewLine)) {
 			t.Errorf("filed correction lost cited site %s", site.Path)
 		}
 	}
@@ -849,7 +849,7 @@ func TestDecisionSpreadClipsRenderedEvidence(t *testing.T) {
 			if len(o.SpreadHead.Candidates) != 2 {
 				t.Fatalf("long evidence dropped a candidate: %d candidates", len(o.SpreadHead.Candidates))
 			}
-			brief, evidence, err := f.s.spreadBrief(t.Context(), o.Snapshot)
+			brief, evidence, err := f.s.SpreadBrief(t.Context(), o.Snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -913,7 +913,7 @@ func TestRepeatedSpreadFilesAfterRename(t *testing.T) {
 	if len(created) != 1 || !strings.Contains(created[0].Body, `"a.go":3`) {
 		t.Fatalf("expected one filing with judged evidence: %+v", created)
 	}
-	key := spreadKey(a, 70)
+	key := issue.SpreadKey(a, 70)
 	if paths := f.document().SpreadPaths[70][key]; !slices.Contains(paths, "a.go") {
 		t.Fatalf("judged paths = %v", paths)
 	}

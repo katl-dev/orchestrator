@@ -375,3 +375,21 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		t.Errorf("last attempt = %+v", got)
 	}
 }
+
+// recordedJudgment stores a judgment as the architectural review's update does.
+//
+// Deliberate duplication: judged in jobs/architecture stores the same. Join them
+// if this test can run the job.
+type recordedJudgment struct {
+	pr   int
+	rec  issue.Attempt
+	show bool
+}
+
+func (r recordedJudgment) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	if r.show {
+		d.AddArchitectures(r.pr, r.rec)
+	}
+	return nil
+}

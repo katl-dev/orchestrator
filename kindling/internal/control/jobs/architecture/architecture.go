@@ -1,0 +1,225 @@
+// Package architecture judges the scout's candidates and the repeated edits on
+// a pull request's head. Whether a head is judged, how repeated edits are read,
+// and what is filed from a judgment are not its decisions.
+package architecture
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/review/spread"
+	"github.com/katl-dev/orchestrator/roles"
+)
+
+// Job is the architectural review.
+type Job struct {
+	cfg    func() *config.Config
+	base   func() string
+	judges judges.Chooser
+	git    tree
+	text   issueText
+	spread repeats
+}
+
+// tree is the Git that the review reads.
+type tree interface {
+	answers.BlobReader
+	ChangeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error)
+	ChangesSince(ctx context.Context, dir, prev string) (string, error)
+	Diff(ctx context.Context, dir, base string) (string, error)
+	LineChanges(ctx context.Context, from, head string, paths []string) (gitws.LineChanges, error)
+	Marked(ctx context.Context, rev, marker string) ([]gitws.Mark, error)
+}
+
+type issueText interface {
+	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
+}
+
+// repeats reads the repeated edits and what the repository's windows recorded.
+type repeats interface {
+	SpreadBrief(ctx context.Context, o issue.Snapshot) (string, []spread.Evidence, error)
+	UnitContext(o issue.Snapshot, rendered int) string
+	// CheckSpreadAnswer says why an answer cannot be filed.
+	CheckSpreadAnswer(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) error
+}
+
+// New returns the architectural review. base names the ref a change is compared
+// against.
+func New(cfg func() *config.Config, base func() string, chooser judges.Chooser, git tree, text issueText, spread repeats) *Job {
+	return &Job{cfg: cfg, base: base, judges: chooser, git: git, text: text, spread: spread}
+}
+
+// Run judges the head of o's pull request.
+func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
+	head := o.PR.Head.SHA
+	profile, err := j.judges.Profile(o, config.RoleArchitecture, o.Ledger.LastProfile(config.RoleArchitecture))
+	if err != nil {
+		return nil, err
+	}
+	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), PR: o.PR.Number}
+	work, err := c.Open(ctx, head)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := j.git.Diff(ctx, work.Dir(), j.base())
+	if err != nil {
+		return nil, err
+	}
+	rec.EnvID = work.EnvID()
+	marks, err := j.git.Marked(ctx, head, j.cfg().Architecture.Marker)
+	if err != nil {
+		return nil, err
+	}
+	moreAllowed := o.ScoutReport != nil && len(o.ScoutReport.Candidates) > 0 && !o.ScoutRan(head, issue.ScoutMore)
+	if o.ScoutReport == nil {
+		o.ScoutReport = &issue.ScoutReport{}
+	}
+	rec.Candidates = len(o.ScoutReport.Candidates)
+	rec.SpreadCandidates = o.SpreadHead.Candidates
+	rec.SpreadDiscarded = o.SpreadHead.Discarded
+	spreadText, evidence, err := j.spread.SpreadBrief(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{"diff.patch": diff}
+	added, err := j.git.ChangeAdded(ctx, work.Dir(), j.base())
+	if err != nil {
+		return nil, err
+	}
+	check := instanceCheck{added: added, moreAllowed: moreAllowed}
+	for _, c := range o.ScoutReport.Candidates {
+		for _, site := range c.Sites {
+			check.sites = append(check.sites, site.At)
+		}
+	}
+	if earlier := o.LatestJudged; earlier != nil {
+		if o.Ledger.KeptChange(head, earlier.Head) {
+			check.judgedOnHead = o.JudgedOnHead
+		} else {
+			check.earlier = slices.Clone(earlier.Instances)
+			changes, err := j.git.ChangesSince(ctx, work.Dir(), earlier.Head)
+			if err != nil {
+				return nil, err
+			}
+			files["changes.patch"] = changes
+			check.since = gitws.AddedLines(changes)
+
+			paths := map[string]bool{}
+			for _, in := range check.earlier {
+				if in.Decision == issue.DecisionConsolidate {
+					for _, at := range in.Existing {
+						paths[at.Path] = true
+					}
+				}
+			}
+			shifts, err := j.git.LineChanges(ctx, earlier.Head, head, slices.Sorted(maps.Keys(paths)))
+			if err != nil {
+				return nil, err
+			}
+			for i := range check.earlier {
+				in := &check.earlier[i]
+				if in.Decision == issue.DecisionConsolidate {
+					in.Existing = answers.CurrentLocations(shifts, in.Existing)
+				}
+			}
+		}
+	}
+	_, haveChanges := files["changes.patch"]
+	brief, err := j.brief(ctx, o, marks, moreAllowed, haveChanges, check.earlier)
+	if err != nil {
+		return nil, err
+	}
+
+	brief += spreadText + j.spread.UnitContext(o, len(spreadText))
+
+	var answer result
+	var judgedLines []string
+	read := func(run jobs.Reply) ([]string, error) {
+		answer = result{}
+		if !answers.Decode(&rec, run, &answer) {
+			return nil, nil
+		}
+		counts := answers.HeadLines{Git: j.git, Ctx: ctx, Rev: head, Counts: map[string]int{}, Contents: map[string][]string{}}
+		if answer.Status == "judged" {
+			for _, in := range answer.Instances {
+				counts.Read(in.Added.Path)
+				for _, at := range in.Existing {
+					counts.Read(at.Path)
+				}
+			}
+		}
+		check.lines = counts.Counts
+		problems := validateInstances(check, answer)
+		if answer.Status == issue.OutcomeMore {
+			if len(answer.SpreadAnswers) != 0 {
+				problems = append(problems, "more requires empty spread_answers")
+			}
+		} else {
+			problems = append(problems, spread.ValidateAnswers(evidence, answer.SpreadAnswers, func(a roles.SpreadAnswer) error {
+				return j.spread.CheckSpreadAnswer(a, rec.SpreadCandidates, o.PR.Number)
+			})...)
+		}
+		if answer.Status == "judged" && len(problems) == 0 && len(rec.SpreadCandidates) > 0 {
+			display := rec
+			display.Outcome, display.Detail, display.Instances = issue.OutcomeStructured, answer.Summary, answer.Instances
+			display.SpreadAnswers = answer.SpreadAnswers
+			if len(issue.RenderArchitecture(display)) > issue.MaxCommentBody-1024 {
+				problems = append(problems, "the combined architectural judgment exceeds the comment bound; shorten the answers")
+			}
+		}
+		if answer.Status == "judged" && len(problems) == 0 && counts.Err == nil {
+			judgedLines = make([]string, len(answer.Instances))
+			for i, in := range answer.Instances {
+				judgedLines[i] = strings.TrimSpace(counts.Contents[in.Added.Path][in.Added.Line-1])
+			}
+		}
+		return problems, counts.Err
+	}
+	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
+		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files}, read)
+	})
+	if err != nil {
+		return jobs.FailedRepair(ctx, rec, err)
+	}
+	if rec.Outcome != "" {
+		// A failed judgment is shown only where it settles repeated edits.
+		return judged{pr: o.PR.Number, rec: rec, show: len(rec.SpreadCandidates) > 0}, nil
+	}
+
+	if answer.Status == issue.OutcomeMore {
+		rec.Outcome, rec.Detail = issue.OutcomeMore, answer.More
+	} else {
+		rec.Outcome, rec.Detail, rec.Instances = issue.OutcomeStructured, answer.Summary, answer.Instances
+		rec.JudgedLines = judgedLines
+		rec.SpreadAnswers = answer.SpreadAnswers
+	}
+	return judged{pr: o.PR.Number, rec: rec, show: true}, nil
+}
+
+// judged stores a judgment's attempt and, with show, its display on the
+// pull request.
+//
+// Deliberate duplication: recordedJudgment in control's delivery_test.go stores the
+// same. Join them if that test can run the job.
+type judged struct {
+	pr   int
+	rec  issue.Attempt
+	show bool
+}
+
+func (r judged) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	if r.show {
+		d.AddArchitectures(r.pr, r.rec)
+	}
+	return nil
+}

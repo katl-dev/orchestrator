@@ -3,9 +3,12 @@ package answers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 )
@@ -86,4 +89,39 @@ func (h *HeadLines) Line(path string, line int) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSuffix(lines[line-1], "\n"), true
+}
+
+// CurrentRange maps a cited range onto head and refuses one that grew past
+// the scout limit.
+func CurrentRange(shifts gitws.LineChanges, r issue.Range) (issue.Range, bool) {
+	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
+	if !ok {
+		return issue.Range{}, false
+	}
+	r.Line, r.Lines = line, count
+	return r, r.Lines <= MaxRangeLines
+}
+
+// CurrentLocations maps cited lines onto head, dropping those that do not survive.
+func CurrentLocations(shifts gitws.LineChanges, old []issue.Location) []issue.Location {
+	var current []issue.Location
+	for _, at := range old {
+		r, ok := CurrentRange(shifts, issue.Range{Path: at.Path, Line: at.Line, Lines: 1})
+		if ok {
+			current = append(current, issue.Location{Path: r.Path, Line: r.Line})
+		}
+	}
+	return current
+}
+
+// Excerpt returns the cited lines of a file at rev.
+func Excerpt(ctx context.Context, git BlobReader, rev string, r issue.Range) (string, error) {
+	lines, found, err := git.BlobLines(ctx, rev, r.Path)
+	if err != nil {
+		return "", err
+	}
+	if !found || !ValidRange(r, len(lines)) {
+		return "", fmt.Errorf("range %s:%d (%d lines) is outside the file", r.Path, r.Line, r.Lines)
+	}
+	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
 }

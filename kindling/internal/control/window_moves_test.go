@@ -48,7 +48,7 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	h.results = []string{hotAnswers(map[string]string{"a.go": "leave", "b.go": "issue"})}
 	f.windowPass()
 	doc := f.windowDoc()
-	filing := spreadReviewKey(windowAnswer(hotKey("b.go"), "issue"), end)
+	filing := issue.SpreadReviewKey(windowAnswer(hotKey("b.go"), "issue"), end)
 	number := doc.Filed[filing]
 	if doc.Cursor != end || doc.Pending != nil || number == 0 || doc.Dispositions[windowKey(hotKey("b.go"))].Issue != number {
 		t.Fatalf("delayed result did not settle at its own end: %+v", doc)

@@ -583,7 +583,7 @@ func windowDraft(p *windowReview, a roles.SpreadAnswer) (issue.Draft, error) {
 			fmt.Fprintf(&evidence, "\n- %+v: %d (denominator %d, thresholds %d/%d)", windowDisplayKey(c.Key), c.Count, c.Denominator, c.Threshold, c.CountThreshold)
 			for _, id := range citation.Evidence {
 				if site, ok := p.Evidence[i].WindowSites[id]; ok {
-					fmt.Fprintf(&evidence, "\n  - commit %s, file %s", site.Commit, quoteSpread(site.Path))
+					fmt.Fprintf(&evidence, "\n  - commit %s, file %s", site.Commit, issue.QuoteSpread(site.Path))
 					if site.Side != "" {
 						fmt.Fprintf(&evidence, " (%s side)", site.Side)
 					}
@@ -593,7 +593,7 @@ func windowDraft(p *windowReview, a roles.SpreadAnswer) (issue.Draft, error) {
 			}
 		}
 	}
-	return renderSpreadDraft(a, spreadReviewKey(a, p.End), evidence.String())
+	return renderSpreadDraft(a, issue.SpreadReviewKey(a, p.End), evidence.String())
 }
 
 // validateWindow does no filing. The result and rendered drafts are committed
@@ -811,7 +811,7 @@ func (r *windowController) file(ctx context.Context, showStep func(string) func(
 		if err != nil {
 			return err
 		}
-		key := spreadReviewKey(a, p.End)
+		key := issue.SpreadReviewKey(a, p.End)
 		if problem == "" && r.issues.trusts(i.User.Login) && !isEpic(i) {
 			bindings[key] = i.Number
 		} else {
@@ -839,7 +839,7 @@ func (r *windowController) file(ctx context.Context, showStep func(string) func(
 			d.bind(key, number)
 		}
 		for _, a := range p.Answers {
-			key := spreadReviewKey(a, p.End)
+			key := issue.SpreadReviewKey(a, p.End)
 			for _, citation := range a.Candidates {
 				k := d.Dispositions[citation.Candidate]
 				for _, c := range p.Selected {

@@ -286,7 +286,7 @@ func TestMixedArchReviewAgreement(t *testing.T) {
 				t.Errorf("trailingHarnessFailures() = (%d, %t), want (1, %t)", n, onlyArchRefusals, tt.onlyArchRefusals)
 			}
 			if len(a.SpreadCandidates) > 0 {
-				comment := renderArchitecture(a)
+				comment := issue.RenderArchitecture(a)
 				retainsPolicy := strings.Contains(comment, "retain their normal review policy")
 				if retainsPolicy != !tt.onlyArchRefusals || retainsPolicy == onlyArchRefusals {
 					t.Errorf("comment %q disagrees with expected refusal streak %t or actual streak %t", comment, tt.onlyArchRefusals, onlyArchRefusals)
@@ -317,7 +317,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			}
 			var instances []issue.Instance
 			if name == "covered" {
-				_, matches, err := f.s.spreadBrief(ctx, o.Snapshot)
+				_, matches, err := f.s.SpreadBrief(ctx, o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered match: %v, %v", matches, err)
 				}
@@ -380,7 +380,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				t.Fatalf("filed %d corrections, want %d: %+v", len(f.created()), want, f.created())
 			}
 			doc := f.document()
-			key := spreadKey(a, 70)
+			key := issue.SpreadKey(a, 70)
 			standing := doc.Filed[70][key]
 			if paths := doc.SpreadPaths[70][key]; standing > 0 && len(paths) != 4 || standing == 0 && len(paths) != 0 {
 				t.Fatalf("stored comparison paths = %v for standing issue %d", paths, standing)
