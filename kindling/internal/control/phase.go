@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -38,24 +39,12 @@ type observed struct {
 	// recordedPRHeld says a pull request covered by the hold still carries
 	// kindling/action-needed, even if it is closed or merged.
 	recordedPRHeld bool
-	// laneAhead is the pull request this one waits behind to be rebased, or
-	// zero: it is in the merge lane and another lane member goes first.
-	laneAhead int
+	// place is what the capacity board read for this issue.
+	place lane.Place
 	// overlap holds current movement and complete changed-directory facts.
 	overlap spread.OverlapHead
-	// laneUnsettled says kindling has not yet seen every issue once since it
-	// started, so the merge order and ready implementation count are incomplete.
-	laneUnsettled bool
 	// noPlan says the issue's labels send it to the implementer without a plan.
-	noPlan bool
-	// openPRs counts the other open pull requests that kindling would merge,
-	// and p0 says the issue is exempt from the cap on them.
-	openPRs int
-	p0      bool
-	// readyImplementations counts other issues ready for a first
-	// implementation with at least this issue's effective priority.
-	readyImplementations int
-
+	noPlan          bool
 	queueConfigured bool
 	mergeQueue      github.MergeQueueState // zero until the queue is read
 	defaultBranch   string
@@ -193,8 +182,19 @@ func (k actionKind) String() string {
 	}[k]
 }
 
+// waitCause names a wait on shared capacity, which the loop records so that
+// freeing capacity requeues the issue.
+type waitCause int
+
+const (
+	waitOther        waitCause = iota
+	waitOpenPRs                // limits.open_prs
+	waitPlannedAhead           // limits.planned_ahead
+)
+
 type action struct {
 	kind           actionKind
+	cause          waitCause // why an actWait waits
 	waitStage      string
 	reason         string
 	waitOnBlockers bool
@@ -277,6 +277,31 @@ func mergeReady(act action) bool {
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
 func (c cascade) derive(o observed, limits config.Limits) action {
+	return c.gate(o, c.spendGated(o, limits))
+}
+
+// gate holds back a step that no configured role can take, and any work on a
+// blocked design or spike.
+func (c cascade) gate(o observed, act action) action {
+	if act.kind == actJudgeRequirement && c.noRequirementJudge {
+		act.kind, act.job = actEscalate, nil
+		act.statement.Blocks += "\n\nNo Requirement judge profile is available."
+	}
+	if act.kind == actDiagnose && c.noDiagnoser {
+		act.kind, act.job = actEscalate, nil
+		act.statement.Blocks += "\n\nThe diagnoser is disabled."
+	}
+	if (o.Design() || o.Spike()) && len(o.blockedBy) > 0 {
+		switch act.kind {
+		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
+			return awaitBlockers(o)
+		}
+	}
+	return act
+}
+
+// spendGated is the next step within the issue's spend limits.
+func (c cascade) spendGated(o observed, limits config.Limits) action {
 	act := c.deriveNext(o, limits)
 	if o.Spend.Outcome == issues.AtCap {
 		switch act.kind {
@@ -811,11 +836,11 @@ func (c cascade) step(o observed, limits config.Limits) action {
 		// rebasing lets CI check exactly what the merge will produce. Only
 		// the lane's head rebases, or every merge sends all the others to CI
 		// at once.
-		if o.laneUnsettled {
+		if o.place.Unsettled {
 			return action{kind: actWait, waitStage: stage.WaitingToMerge, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.PR.Number)}
 		}
-		if o.laneAhead != 0 {
-			return action{kind: actWait, waitStage: stage.WaitingToMerge, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.PR.Number, o.laneAhead)}
+		if o.place.Ahead != 0 {
+			return action{kind: actWait, waitStage: stage.WaitingToMerge, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.PR.Number, o.place.Ahead)}
 		}
 		return c.rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.PR.Number))
 	case reviewed && o.Review.Nits.Status == issue.NitPending:

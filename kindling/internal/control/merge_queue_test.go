@@ -234,7 +234,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	}
 	causeWork := observed{Snapshot: issue.Snapshot{Issue: ghIssue}}
 	f.s.noteLane(&causeWork)
-	if causeWork.openPRs != 0 || f.s.lane[7].inLane {
+	if causeWork.place.OpenPRs != 0 || f.entry(7).InLane {
 		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")
 	}
 	waiting, err := f.s.observe(context.Background(), 7)

@@ -192,7 +192,7 @@ func TestDesignReviewGatesMerge(t *testing.T) {
 				o.Review.Verdict = tc.verdict
 				o.Ledger.Attempts = append(o.Ledger.Attempts, reviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
 			}
-			if entry, ok := o.laneEntry(); !ok || entry.inLane != tc.inLane {
+			if entry, ok := o.laneEntry(); !ok || entry.InLane != tc.inLane {
 				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
 			}
 			if act := derive(o, testLimits); act.kind != tc.want {

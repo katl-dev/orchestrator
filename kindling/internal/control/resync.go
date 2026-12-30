@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
@@ -407,7 +408,6 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.mu.Lock()
 	s.ranks = s.ranks.Next(keys)
 	s.selected = selected
-	s.listedPRs = openPR
 	s.epicOf = epicOf
 	if graph != nil {
 		s.recordStalls(report)
@@ -416,28 +416,14 @@ func (s *Kindling) resync(ctx context.Context) {
 	// Publish the graph before reporting first sync, and record what to
 	// await before queuing any of it.
 	first := s.awaitFirstSyncLocked(readyIssues)
-	maps.DeleteFunc(s.lane, func(n int, entry laneEntry) bool {
-		if entry.pr == 0 && s.running[n] != nil {
-			return false
-		}
-		return !selected[n] || (!withPR[n] && !ready[n])
-	})
 	// Count listed pull requests and recover places for unfinished delivery
-	// before queuing any issue. The issue's pass corrects the count, and an
-	// entry it already recorded takes precedence.
-	for n, pr := range capCandidates {
-		if _, known := s.lane[n]; known {
-			continue
-		}
-		// A running first implementation already claimed its place at launch.
-		if _, seen := s.seen[n]; pr == 0 && (seen || !ready[n] || s.running[n] != nil) {
-			continue
-		}
-		s.setLaneLocked(n, laneEntry{pr: pr, owned: true})
-	}
+	// before queuing any issue.
+	s.board.Resync(lane.Listing{
+		Open: openPR, Candidates: capCandidates, WithPR: withPR, Ready: ready, Selected: selected,
+		Running: func(n int) bool { return s.running[n] != nil },
+		Seen:    func(n int) bool { _, seen := s.seen[n]; return seen },
+	})
 	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
-	maps.DeleteFunc(s.readyImplementations, func(n int, _ bool) bool { return !ready[n] || !selected[n] })
-	maps.DeleteFunc(s.heldPlans, func(n int, _ backlog.Priority) bool { return !ready[n] || !selected[n] })
 	sweep := time.Since(s.swept) >= sweepInterval
 	if sweep {
 		s.swept = time.Now()
@@ -451,12 +437,11 @@ func (s *Kindling) resync(ctx context.Context) {
 		// A design or a spike starts no job while it has an open blocker.
 		blockedEarly := (i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0
 		mayWait[n] = !issue.Held(i, pr) && !blockedEarly
-		_, hasPlace := s.lane[n]
-		_, planHeld := s.heldPlans[n]
+		_, hasPlace := s.board.Entry(n)
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
 		if sweep || ((withPR[n] || issue.IsParent(i)) && !issue.Held(i, pr)) || landed[n] || membership.Homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
-			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || planHeld || s.seen[n] != s.listed[n] {
+			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.board.Capped(n) || s.board.PlanHeld(n) || s.seen[n] != s.listed[n] {
 			queue = append(queue, n)
 		}
 	}
@@ -578,7 +563,7 @@ func (s *Kindling) reconciled(n int) {
 	delete(s.awaiting, n)
 	s.synced = len(s.awaiting) == 0
 	if s.synced {
-		s.requeuePlansLocked()
+		s.wakeLocked(s.board.Synced(s.viewLocked()))
 	}
 }
 

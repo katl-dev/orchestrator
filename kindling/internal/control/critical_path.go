@@ -27,7 +27,7 @@ func (s *Kindling) criticalPathLocked(g *backlog.Graph, target int64) status.Cri
 				continue
 			}
 			row.Title = i.Title
-			onHold = issue.Held(i, s.listedPRs[i.Number])
+			onHold = issue.Held(i, s.board.Listed(i.Number))
 		}
 		if why, out := s.classify(i, listed, listed && s.selected[i.Number], false, onHold); out {
 			row.Reason = "not worked: " + why.Reason()

@@ -17,9 +17,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 
 	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -117,9 +117,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	if v.Issue.State == "open" && doc.Ledger.Raised() {
 		s.mu.Lock()
-		delete(s.heldPlans, n)
-		s.removeReadyImplementationLocked(n)
-		s.releaseImplementationLocked(n)
+		s.wakeLocked(s.board.StandDown(s.viewLocked(), n))
 		s.mu.Unlock()
 		return s.holds.Finish(ctx, v.Issue, v.PR)
 	}
@@ -173,22 +171,6 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.noteLane(&o)
 	limits := s.config().Limits
 	act := s.cascade().derive(o, limits)
-	if act.kind == actJudgeRequirement && len(s.config().Roles[config.RoleRequirementJudge].Profiles) == 0 {
-		act.kind, act.job = actEscalate, nil
-		act.statement.Blocks += "\n\nNo Requirement judge profile is available."
-	}
-	if act.kind == actDiagnose {
-		if _, enabled := s.config().Roles[config.RoleDiagnoser]; !enabled {
-			act.kind, act.job = actEscalate, nil
-			act.statement.Blocks += "\n\nThe diagnoser is disabled."
-		}
-	}
-	if (o.Design() || o.Spike()) && len(o.blockedBy) > 0 {
-		switch act.kind {
-		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
-			act = awaitBlockers(o)
-		}
-	}
 	if act.kind == actMerge && s.merges.Load() != merges {
 		s.sched.Add(n)
 		act = action{kind: actWait, waitStage: prStage(o, act), reason: "the default branch moved during this pass"}
@@ -244,27 +226,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 	}
 
-	capWait, atLimit := atCap(o, s.config().Limits)
-	planWait, planningHeld := atPlannedAhead(o, limits)
-	capped := atLimit && o.PR == nil && act == capWait
 	s.mu.Lock()
-	if capped {
-		s.markCappedLocked(n)
-	} else {
-		delete(s.capped, n)
-	}
-	delete(s.heldPlans, n)
-	s.settleReadyImplementationLocked(o, capped || act.kind == actImplement)
-	s.settleImplementationLocked(o, act)
-	if planningHeld && act == planWait && (s.selected == nil || s.selected[n]) {
-		if s.heldPlans == nil {
-			s.heldPlans = map[int]backlog.Priority{}
-		}
-		explicit := backlog.ExplicitPriority(o.Issue)
-		s.heldPlans[n] = explicit
-		// Capacity or the first sync may have settled since noteLane read it.
-		s.requeuePlanIfReadyLocked(n, explicit, s.config().Limits)
-	}
+	s.wakeLocked(s.board.Settle(s.viewLocked(), lane.Outcome{
+		Issue: n, HasPR: o.PR != nil,
+		CapWait: act.cause == waitOpenPRs, PlanWait: act.cause == waitPlannedAhead,
+		Implements: act.kind == actImplement, Resumes: continuesImplementation(o.Suspended),
+		OpensPR: act.kind == actOpenPR, Blocked: len(o.blockedBy) > 0,
+		P0: o.place.P0, Explicit: backlog.ExplicitPriority(o.Issue),
+	}))
 	if o.needsBuild != nil {
 		s.awaitingBuild[n] = true
 	} else {
@@ -440,9 +409,9 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	}
 	firstImplementation := act.kind == actImplement && o.PR == nil
 	if firstImplementation {
-		o.openPRs = s.countLaneLocked(n)
+		o.place.OpenPRs = s.board.Count(n)
 		if wait, capped := atCap(o, s.config().Limits); capped {
-			s.markCappedLocked(n)
+			s.board.MarkCapped(n)
 			s.sched.Settle(n, sched.NoSlot)
 			s.mu.Unlock()
 			s.setStatus(o, wait)
@@ -458,8 +427,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		return nil
 	}
 	if firstImplementation {
-		s.setLaneLocked(n, laneEntry{owned: true})
-		s.removeReadyImplementationLocked(n)
+		s.wakeLocked(s.board.Claim(s.viewLocked(), n))
 	}
 	head := o.BranchHead
 	if o.PR != nil {

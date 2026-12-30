@@ -45,6 +45,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
@@ -145,22 +146,7 @@ type Kindling struct {
 	seen   map[int]string
 	swept  time.Time
 
-	// lane holds open pull requests and first implementations. After resync
-	// chooses a selection, an entry belongs to a selected issue or a running
-	// first implementation. capped holds issues waiting for room under the cap.
-	// Both are runtime state.
-	lane   map[int]laneEntry
-	capped map[int]bool
-
-	// Runtime state guarded by mu. Ready first implementations can wait on
-	// either the open PR cap or a slot. Held plans record their last observed
-	// explicit priority for reconsideration between passes.
-	readyImplementations map[int]bool
-	heldPlans            map[int]backlog.Priority
-
-	// listedPRs is runtime state guarded by mu. The last resync's open pull
-	// requests name overlap peers to observe and supply no readiness evidence.
-	listedPRs map[int]*github.PR
+	board lane.Board // shared capacity and the merge order, guarded by mu
 
 	// awaiting holds the issues the first resync queued that are not yet
 	// reconciled, nil until that resync has chosen them; synced is true once it
