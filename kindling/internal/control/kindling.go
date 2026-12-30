@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
@@ -44,6 +45,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
@@ -60,6 +62,7 @@ import (
 
 type Kindling struct {
 	publisher     *publish.Publisher
+	holds         *hold.Holder
 	judges        judges.Chooser
 	review        *reviewjob.Job
 	recheck       *recheck.Job
@@ -143,22 +146,7 @@ type Kindling struct {
 	seen   map[int]string
 	swept  time.Time
 
-	// lane holds open pull requests and first implementations. After resync
-	// chooses a selection, an entry belongs to a selected issue or a running
-	// first implementation. capped holds issues waiting for room under the cap.
-	// Both are runtime state.
-	lane   map[int]laneEntry
-	capped map[int]bool
-
-	// Runtime state guarded by mu. Ready first implementations can wait on
-	// either the open PR cap or a slot. Held plans record their last observed
-	// explicit priority for reconsideration between passes.
-	readyImplementations map[int]bool
-	heldPlans            map[int]backlog.Priority
-
-	// listedPRs is runtime state guarded by mu. The last resync's open pull
-	// requests name overlap peers to observe and supply no readiness evidence.
-	listedPRs map[int]*github.PR
+	board lane.Board // shared capacity and the merge order, guarded by mu
 
 	// awaiting holds the issues the first resync queued that are not yet
 	// reconciled, nil until that resync has chosen them; synced is true once it
@@ -257,6 +245,11 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.publisher = &publish.Publisher{
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
+	}
+	s.holds = &hold.Holder{
+		Store: s.store, Publisher: s.publisher, GitHub: s.gh, Log: s.log, Wake: s.sched.Add,
+		Append:   func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Reversal: s.requirementReversal, LastCheckReport: s.facts.LastCheckReport,
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},

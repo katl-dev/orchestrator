@@ -901,3 +901,23 @@ func prNumber(pr *github.PR) int {
 	}
 	return pr.Number
 }
+
+// recordedPRHeld checks whether any covered PR still carries the label, even
+// if it is closed or merged. Skip the reads when the issue or open PR already
+// holds the issue.
+func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l ledger.Ledger) (bool, error) {
+	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
+		return false, nil
+	}
+	return issues.CoveredHoldPRHeld(l.Last().CoveredHoldPRs(), func(n int) (bool, error) {
+		pr := v.PR
+		if pr == nil || pr.Number != n {
+			var err error
+			pr, err = s.gh.PR(ctx, n)
+			if err != nil {
+				return false, err
+			}
+		}
+		return pr.HasLabel(issue.LabelActionNeeded), nil
+	}, github.IsNotFound)
+}

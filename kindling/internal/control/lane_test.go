@@ -16,11 +16,18 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
+
+// entry is the place issue n holds, or the zero Entry.
+func (f *fixture) entry(n int) lane.Entry {
+	e, _ := f.s.board.Entry(n)
+	return e
+}
 
 // lanePR is issue n's approved, green pull request, behind the default branch,
 // whose number is 70+n. Lower issue numbers rank first.
@@ -74,6 +81,9 @@ func prerequisiteOutcome(blocker int, row ledger.Attempt) func(*observed) {
 
 var waitsOnPrerequisite = prerequisiteOutcome(5, kindlingRow(ledger.OutcomeLinked))
 
+// bareKindling is a loop with no configuration, for what needs only the board.
+func bareKindling() *Kindling { return &Kindling{cfg: holding(&config.Config{})} }
+
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
 func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observed) action {
@@ -94,7 +104,7 @@ func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observe
 // at once, which sends each through CI and merges only one of them.
 func TestOnlyTheHeadOfTheLaneRebases(t *testing.T) {
 	for _, subject := range []int{3, 5} {
-		s := &Kindling{}
+		s := bareKindling()
 		act := decideInLane(s, testLimits, subject, lanePR(5), lanePR(3))
 		switch {
 		case subject == 3 && act.kind != actRebase:
@@ -108,7 +118,7 @@ func TestOnlyTheHeadOfTheLaneRebases(t *testing.T) {
 // Reject keeping a blocked pull request at the head of the lane or counting it
 // against the open pull request cap, which would stop its prerequisite starting.
 func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
-	s := &Kindling{}
+	s := bareKindling()
 	waiting, prerequisite := lanePR(3, waitsOnPrerequisite), lanePR(5)
 	if act := decideInLane(s, testLimits, 5, waiting, prerequisite); act.kind != actRebase {
 		t.Errorf("prerequisite PR: %v (%s), want rebase", act.kind, act.reason)
@@ -117,8 +127,8 @@ func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
 		t.Errorf("blocked PR: %v (%s), want a wait naming issue #5", act.kind, act.reason)
 	}
 	s.noteLane(&prerequisite)
-	if prerequisite.openPRs != 0 {
-		t.Errorf("openPRs = %d, want 0: a PR waiting on a prerequisite does not use the cap", prerequisite.openPRs)
+	if prerequisite.place.OpenPRs != 0 {
+		t.Errorf("openPRs = %d, want 0: a PR waiting on a prerequisite does not use the cap", prerequisite.place.OpenPRs)
 	}
 }
 
@@ -127,34 +137,8 @@ func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
 func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
 	first := lanePR(3, waitsOnPrerequisite)
 	first.blockedBy = nil
-	if act := decideInLane(&Kindling{}, testLimits, 5, first, lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
+	if act := decideInLane(bareKindling(), testLimits, 5, first, lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
 		t.Errorf("newer PR: %v (%s), want a wait behind PR #73", act.kind, act.reason)
-	}
-}
-
-// Reject ordering the lane by issue rank, under which a low-priority pull
-// request waits for as long as better-ranked ones keep arriving.
-func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
-	older := func(o *observed) { o.PR.Number = 60 }
-	s := &Kindling{ranks: new(backlog.Ranking).Next(map[int]backlog.Key{3: {Number: 3, Priority: backlog.P1}, 5: {Number: 5}})}
-
-	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5, older)); act.kind != actRebase {
-		t.Errorf("the older PR of the lower-ranked issue: %v (%s), want rebase", act.kind, act.reason)
-	}
-	if act := decideInLane(s, testLimits, 3, lanePR(3), lanePR(5, older)); act.kind != actWait || !strings.Contains(act.reason, "PR #60") {
-		t.Errorf("the newer PR of the better-ranked issue: %v (%s), want a wait behind PR #60", act.kind, act.reason)
-	}
-}
-
-// Reject making a p0 wait its turn behind older pull requests.
-func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
-	s := &Kindling{ranks: new(backlog.Ranking).Next(map[int]backlog.Key{5: {Number: 5, Priority: backlog.P0}})}
-
-	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5)); act.kind != actRebase {
-		t.Errorf("the p0's PR: %v (%s), want rebase", act.kind, act.reason)
-	}
-	if act := decideInLane(s, testLimits, 3, lanePR(3), lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #75") {
-		t.Errorf("the older PR: %v (%s), want a wait behind PR #75", act.kind, act.reason)
 	}
 }
 
@@ -184,8 +168,8 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.s.noteLane(&o)
-			if o.p0 != tc.wantP0 {
-				t.Errorf("lane marks issue as p0 = %v, want %v", o.p0, tc.wantP0)
+			if o.place.P0 != tc.wantP0 {
+				t.Errorf("lane marks issue as p0 = %v, want %v", o.place.P0, tc.wantP0)
 			}
 			if tc.failLookup {
 				if strings.Count(logs.String(), "level=WARN") != 1 ||
@@ -203,7 +187,8 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 // Reject rebasing whichever pull request reconciles first after a start, before
 // kindling has seen the better-ranked ones.
 func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
-	s := &Kindling{sched: sched.New(sched.Options{Order: &backlog.Ranking{}})}
+	s := bareKindling()
+	s.sched = sched.New(sched.Options{Order: &backlog.Ranking{}})
 	s.mu.Lock()
 	s.awaitFirstSyncLocked([]github.Issue{{Number: 3}, {Number: 5}})
 	s.mu.Unlock()
@@ -232,28 +217,11 @@ func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
 		"review not yet rechecked": lanePR(3, upToDate, ciRunning, rewriteLaneHead),
 	} {
 		t.Run(name, func(t *testing.T) {
-			act := decideInLane(&Kindling{}, testLimits, 5, lanePR(5), head)
+			act := decideInLane(bareKindling(), testLimits, 5, lanePR(5), head)
 			if act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
 				t.Errorf("%v (%s), want a wait behind PR #73", act.kind, act.reason)
 			}
 		})
-	}
-}
-
-// Reject ranking a pull request that still has to rebase ahead of one that is up
-// to date and in CI: it would rebase while the other awaits its CI, and the two
-// race. The rule is the order, not a stored head, so it holds when either
-// reconciles first.
-func TestAnUpToDatePullRequestKeepsItsPlaceAheadOfABetterRankedOne(t *testing.T) {
-	a := lanePR(5, upToDate, ciRunning) // rebased, awaiting CI
-	b := lanePR(3)                      // ranks first, approved and green, but behind
-	if act := decideInLane(&Kindling{}, testLimits, 3, a, b); act.kind != actWait || !strings.Contains(act.reason, "PR #75") {
-		t.Errorf("better ranked, behind: %v (%s), want a wait behind PR #75", act.kind, act.reason)
-	}
-
-	// Once A merges, B is the head and rebases.
-	if act := decideInLane(&Kindling{}, testLimits, 3, b); act.kind != actRebase {
-		t.Errorf("after A left the lane: %v (%s), want rebase", act.kind, act.reason)
 	}
 }
 
@@ -283,7 +251,7 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := lanePR(3, upToDate, edit)
-			if act := decideInLane(&Kindling{}, testLimits, 5, first, lanePR(5)); act.kind != actRebase {
+			if act := decideInLane(bareKindling(), testLimits, 5, first, lanePR(5)); act.kind != actRebase {
 				t.Errorf("%v (%s), want rebase", act.kind, act.reason)
 			}
 		})
@@ -292,14 +260,14 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 
 // A pull request outside the lane rebases as before, whatever the lane holds.
 func TestAMaintainerMergedPullRequestIsStillRebased(t *testing.T) {
-	if act := decideInLane(&Kindling{}, testLimits, 5, lanePR(3), lanePR(5, maintainers)); act.kind != actRebase {
+	if act := decideInLane(bareKindling(), testLimits, 5, lanePR(3), lanePR(5, maintainers)); act.kind != actRebase {
 		t.Errorf("%v (%s), want the rebase it always had", act.kind, act.reason)
 	}
 	o := lanePR(5, maintainers)
-	s := &Kindling{}
+	s := bareKindling()
 	s.noteLane(&o)
-	if o.laneAhead != 0 {
-		t.Errorf("laneAhead = %d for a pull request outside the lane", o.laneAhead)
+	if o.place.Ahead != 0 {
+		t.Errorf("laneAhead = %d for a pull request outside the lane", o.place.Ahead)
 	}
 }
 
@@ -310,7 +278,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 	limits := testLimits
 	limits.OpenPRs = 2
 	withOpen := func(prs ...observed) *Kindling {
-		s := &Kindling{}
+		s := bareKindling()
 		for _, o := range prs {
 			s.noteLane(&o)
 		}
@@ -401,47 +369,6 @@ func TestOpenPullRequestCap(t *testing.T) {
 	})
 }
 
-// Reject counting lower priority work, missing inherited priority, or using
-// slot ordering to compare issues of the same priority.
-func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
-	limits := testLimits
-	limits.OpenPRs, limits.PlannedAhead = 1, 2
-	inherited := labelled(7, issue.LabelTask)
-	issues := []github.Issue{
-		inherited,
-		labelled(11, issue.LabelTask, issue.LabelNoPlan),
-		githubtest.Prioritised(labelled(12, issue.LabelTask, issue.LabelNoPlan), "p2"),
-		githubtest.Prioritised(labelled(13), "p2"),
-		githubtest.Prioritised(labelled(14), "p1"),
-	}
-	s := &Kindling{
-		lane:                 map[int]laneEntry{10: {owned: true}},
-		readyImplementations: map[int]bool{11: true, 12: true},
-		ranks:                new(backlog.Ranking).Next(backlog.Keys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}})),
-	}
-	for _, tt := range []struct {
-		name  string
-		issue github.Issue
-		want  actionKind
-	}{
-		{"p0", githubtest.Prioritised(labelled(8), "p0"), actPlan},
-		{"p1", githubtest.Prioritised(labelled(8), "p1"), actPlan},
-		{"p2", githubtest.Prioritised(labelled(8), "p2"), actWait},
-		{"p3", githubtest.Prioritised(labelled(8), "p3"), actWait},
-		{"inherited p1", inherited, actPlan},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Issue: tt.issue}}
-			o.Issue.State = "open"
-			s.noteLane(&o)
-			act := derive(o, limits)
-			if act.kind != tt.want || tt.want == actWait && !strings.Contains(act.reason, "2 first implementations") {
-				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tt.want)
-			}
-		})
-	}
-}
-
 // Reject holding replans, saved sessions or triage, and applying the limit
 // when either setting is disabled.
 func TestPlannedAheadExemptions(t *testing.T) {
@@ -474,7 +401,7 @@ func TestPlannedAheadExemptions(t *testing.T) {
 		{"zero pull request cap", func(_ *observed, limits *config.Limits) { limits.OpenPRs = 0 }, actPlan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}, openPRs: 1, readyImplementations: 1, laneUnsettled: true}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}, place: lane.Place{OpenPRs: 1, Ready: 1, Unsettled: true}}
 			limits := limits
 			tt.edit(&o, &limits)
 			if act := derive(o, limits); act.kind != tt.want {
@@ -516,10 +443,10 @@ func (f *fixture) requireCapWait(n, count int) {
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
 	st := f.s.status[n]
-	if f.s.running[n] != nil || !f.s.capped[n] || f.s.waitsForSlot(n) || st.Action != actWait.String() ||
+	if f.s.running[n] != nil || !f.s.board.Capped(n) || f.s.waitsForSlot(n) || st.Action != actWait.String() ||
 		!strings.Contains(st.Reason, fmt.Sprintf("%d open", count)) || !strings.Contains(st.Reason, "limits.open_prs is") {
 		f.t.Fatalf("issue #%d: running %t, capped %t, waiting for slot %t, status %+v. Want a cap wait with count %d",
-			n, f.s.running[n] != nil, f.s.capped[n], f.s.waitsForSlot(n), st, count)
+			n, f.s.running[n] != nil, f.s.board.Capped(n), f.s.waitsForSlot(n), st, count)
 	}
 }
 
@@ -584,7 +511,7 @@ func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 		f.stepCapQueue(ctx)
 	}
 	for _, n := range []int{7, 8} {
-		if f.s.capped[n] || !f.s.waitsForSlot(n) {
+		if f.s.board.Capped(n) || !f.s.waitsForSlot(n) {
 			t.Fatalf("issue #%d should now be waiting for a slot", n)
 		}
 	}
@@ -1100,9 +1027,9 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	}
 	checkTask := func(t *testing.T, f *fixture, capped bool) {
 		t.Helper()
-		if f.s.capped[7] != capped || f.s.waitsForSlot(7) == capped {
+		if f.s.board.Capped(7) != capped || f.s.waitsForSlot(7) == capped {
 			t.Fatalf("issue #7 capped = %t, waiting for a slot = %t, want %t and %t",
-				f.s.capped[7], f.s.waitsForSlot(7), capped, !capped)
+				f.s.board.Capped(7), f.s.waitsForSlot(7), capped, !capped)
 		}
 	}
 
@@ -1187,7 +1114,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		if err := f.s.reconcile(t.Context(), 12); err != nil {
 			t.Fatal(err)
 		}
-		if entry, ok := f.s.lane[12]; !ok || entry.owned {
+		if entry, ok := f.s.board.Entry(12); !ok || entry.Owned {
 			t.Fatalf("pull request pass recorded lane entry %+v, want an unowned entry", entry)
 		}
 		f.s.resync(t.Context())
@@ -1230,48 +1157,24 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		newer := lanePR(7, func(o *observed) { o.PR.Number = 83 })
 		f.s.noteLane(&older)
 		f.s.noteLane(&newer)
-		if newer.laneAhead != 82 || newer.openPRs != 1 {
-			t.Fatalf("PR #83 has PR #%d ahead and %d other open PRs, want #82 and 1", newer.laneAhead, newer.openPRs)
+		if newer.place.Ahead != 82 || newer.place.OpenPRs != 1 {
+			t.Fatalf("PR #83 has PR #%d ahead and %d other open PRs, want #82 and 1", newer.place.Ahead, newer.place.OpenPRs)
 		}
 
 		skipPRIssue(f, true)
 		f.s.resync(t.Context())
 		f.s.noteLane(&newer)
-		if newer.laneAhead != 0 || newer.openPRs != 0 {
-			t.Fatalf("after deselection, PR #83 has laneAhead = %d and openPRs = %d, want both 0", newer.laneAhead, newer.openPRs)
+		if newer.place.Ahead != 0 || newer.place.OpenPRs != 0 {
+			t.Fatalf("after deselection, PR #83 has laneAhead = %d and openPRs = %d, want both 0", newer.place.Ahead, newer.place.OpenPRs)
 		}
 		t.Run("pass in flight cannot restore the entry", func(t *testing.T) {
 			f.s.noteLane(&older)
 			f.s.noteLane(&newer)
-			if newer.laneAhead != 0 || newer.openPRs != 0 {
-				t.Fatalf("after the late pass, PR #83 has laneAhead = %d and openPRs = %d, want both 0", newer.laneAhead, newer.openPRs)
+			if newer.place.Ahead != 0 || newer.place.OpenPRs != 0 {
+				t.Fatalf("after the late pass, PR #83 has laneAhead = %d and openPRs = %d, want both 0", newer.place.Ahead, newer.place.OpenPRs)
 			}
 		})
 	})
-}
-
-// Reject leaving work held by the cap until the next resync when a counted
-// pull request starts waiting on its prerequisite or closes.
-func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
-	for name, edit := range map[string]func(*observed){
-		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(ledger.OutcomeLinked)),
-		"closes":                  func(o *observed) { o.PR.State = "closed" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := &Kindling{sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), capped: map[int]bool{7: true, 8: false}}
-			o := lanePR(11)
-			s.noteLane(&o)
-			edit(&o)
-			s.noteLane(&o)
-			s.noteLane(&o)
-			if got := s.queueLen(); got != 1 {
-				t.Fatalf("queued %d issues, want 1", got)
-			}
-			if n, _ := s.sched.Next(context.Background()); n != 7 {
-				t.Errorf("queued issue #%d, want #7", n)
-			}
-		})
-	}
 }
 
 // Reject leaving the other pull requests to the next resync after a merge: each
@@ -1283,9 +1186,11 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Self = config.Self{}
 	f.approvedPR(write(t, "docs/a.md"))
-	f.s.lane = map[int]laneEntry{8: {pr: 78, owned: true}, 9: {pr: 79}}
-	f.s.listedPRs = map[int]*github.PR{7: f.state().PR}
-	f.s.capped = map[int]bool{10: true, 11: false}
+	v := f.s.viewLocked()
+	f.s.board.Resync(lane.Listing{Open: map[int]*github.PR{7: f.state().PR}})
+	f.s.board.Note(v, lane.Sighting{Issue: 8, Open: true, Entry: lane.Entry{PR: 78, Owned: true}})
+	f.s.board.Note(v, lane.Sighting{Issue: 9, Open: true, Entry: lane.Entry{PR: 79}})
+	f.s.board.MarkCapped(10)
 
 	f.must()
 
@@ -1302,10 +1207,10 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	if fmt.Sprint(queued) != "[7 8 9 10]" {
 		t.Errorf("queued %v after the merge, want [7 8 9 10]", queued)
 	}
-	if _, ok := f.s.lane[7]; ok {
+	if _, ok := f.s.board.Entry(7); ok {
 		t.Error("the merged pull request is still in the lane")
 	}
-	if _, ok := f.s.listedPRs[7]; ok {
+	if f.s.board.Listed(7) != nil {
 		t.Error("the merged pull request is still in the listing")
 	}
 }
@@ -1316,18 +1221,18 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 // head and let a new implementation start at the cap.
 func TestAnApprovedChangeToKindlingJoinsTheLaneAndTheCap(t *testing.T) {
 	approved := lanePR(3, maintainers, maintainerApproves)
-	if act := decideInLane(&Kindling{}, testLimits, 5, approved, lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
+	if act := decideInLane(bareKindling(), testLimits, 5, approved, lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
 		t.Errorf("the other PR: %v (%s), want a wait behind PR #73", act.kind, act.reason)
 	}
 	// While approval is pending it stays outside, as before.
 	pending := lanePR(3, maintainers)
-	if act := decideInLane(&Kindling{}, testLimits, 5, pending, lanePR(5)); act.kind != actRebase {
+	if act := decideInLane(bareKindling(), testLimits, 5, pending, lanePR(5)); act.kind != actRebase {
 		t.Errorf("behind a change awaiting approval: %v (%s), want rebase", act.kind, act.reason)
 	}
 
 	limits := testLimits
 	limits.OpenPRs = 2
-	s := &Kindling{}
+	s := bareKindling()
 	for _, o := range []observed{lanePR(11), lanePR(12, maintainers, maintainerApproves)} {
 		s.noteLane(&o)
 	}

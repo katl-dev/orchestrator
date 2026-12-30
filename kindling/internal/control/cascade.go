@@ -22,8 +22,13 @@ import (
 
 // cascade is derive with the job values its steps are built from. A branch
 // that chooses a model job builds it, with its order, onto the action. The
-// cascade only holds the jobs: deciding does no I/O.
-type cascade struct{ jobs jobSet }
+// cascade only holds the jobs and which roles are unavailable: deciding does no
+// I/O.
+type cascade struct {
+	jobs               jobSet
+	noRequirementJudge bool // no profile is configured for the role
+	noDiagnoser        bool
+}
 
 type jobSet struct {
 	implement   *implement.Job
@@ -45,7 +50,9 @@ type jobSet struct {
 }
 
 func (s *Kindling) cascade() cascade {
-	return cascade{jobSet{
+	roles := s.config().Roles
+	_, diagnoser := roles[config.RoleDiagnoser]
+	return cascade{noRequirementJudge: len(roles[config.RoleRequirementJudge].Profiles) == 0, noDiagnoser: !diagnoser, jobs: jobSet{
 		implement: s.implement, fix: s.fix, rebase: s.rebase, nits: s.nits, restoreNits: s.restoreNits,
 		plan: s.plan, scout: s.scout, archReview: s.archReview, risk: s.risk, review: s.review, recheck: s.recheck,
 		triage: s.triage, diagnose: s.diagnose, requirement: s.requirement, grouping: s.grouping, closure: s.closure,

@@ -1,9 +1,13 @@
-package control
+// Package hold owns how an issue is held for the maintainer: the statement of
+// what to do, its publication and labels, the record of a label applied by
+// hand, and the record of its release. A repeat of any of them finds what an
+// earlier one wrote. It leaves why and when to hold or release to its caller.
+package hold
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -13,19 +17,56 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// handOver records the hold and its statement before writing to GitHub.
+// Store is the recorded documents a hold reads and writes.
+type Store interface {
+	Load(n int) (issue.Document, error)
+	Edit(n int, edit func(*issue.Document)) error
+	Update(n int, edit func(*issue.Document) bool) (bool, error)
+}
+
+// Publisher publishes what a hold records.
+type Publisher interface {
+	Record(ctx context.Context, n int, edit func(*issue.Document)) error
+	Pending(ctx context.Context, n int) error
+}
+
+// GitHub is the label calls a hold makes.
+type GitHub interface {
+	AddLabel(ctx context.Context, n int, label string) error
+	IssueTimeline(ctx context.Context, n int) ([]github.IssueEvent, error)
+}
+
+// Holder raises and releases holds. All its fields are required.
+type Holder struct {
+	Store     Store
+	Publisher Publisher
+	GitHub    GitHub
+	Log       *slog.Logger
+	// Append records a completed ledger entry and publishes it.
+	Append func(ctx context.Context, n int, a ledger.Attempt) error
+	// Reversal reads whether the maintainer reversed a requirement decision
+	// during the hold being released.
+	Reversal func(context.Context, issue.Snapshot, ledger.Ledger) (*ledger.RequirementReversal, error)
+	// LastCheckReport is the report a statement gives as evidence.
+	LastCheckReport func(issue.Snapshot) string
+	// Wake queues another pass over an issue.
+	Wake func(n int)
+}
+
+// Raise records the hold and its statement before writing to GitHub.
 // The ledger and statement key identify a hold already recorded.
-// An update can succeed after observation, ending the reason for a new
-// failed-update installation hold.
-func (s *Kindling) handOver(ctx context.Context, o observed, st ledger.Statement) error {
+//
+// The reason for a hold can end after the caller observed it, so moot is asked
+// under the issue's document lock, only when no hold is recorded yet. When it
+// reports true nothing is recorded or written and dropped is true.
+func (h *Holder) Raise(ctx context.Context, o issue.Snapshot, st ledger.Statement, moot func() bool) (dropped bool, err error) {
 	n := o.Issue.Number
-	var updateRecovered bool
-	if err := s.store.Edit(n, func(d *issue.Document) {
+	if err := h.Store.Edit(n, func(d *issue.Document) {
 		if d.Ledger.Escalated() || d.Ledger.Raised() {
 			return
 		}
-		if st.Category == ledger.CategoryInstallation && errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) && !s.updates.Failing() {
-			updateRecovered = true
+		if moot() {
+			dropped = true
 			return
 		}
 		var raisedBy ledger.Attempt
@@ -42,7 +83,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st ledger.Statement
 			st = *saved
 		} else {
 			issue.AddRecord(&d.Statements, st, n, issue.KeyMarker(issue.KindStatement, ledger.TimeKey(st.Raised)),
-				renderStatement(st, raisedBy, o.PR, hold.PR, s.evidence(o)))
+				renderStatement(st, raisedBy, o.PR, hold.PR, h.evidence(o)))
 		}
 		hold.Statement = &st
 		if o.PR != nil && o.PR.Merged {
@@ -50,31 +91,29 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st ledger.Statement
 		}
 		d.Ledger.Attempts = append(d.Ledger.Attempts, hold)
 	}); err != nil {
-		return err
+		return false, err
 	}
-	if updateRecovered {
-		s.log.Info("skipping installation hold after a successful kindling update", "issue", n)
-		s.sched.Add(n)
-		return nil
+	if dropped {
+		return true, nil
 	}
-	return s.finishHold(ctx, o.Issue, o.PR)
+	return false, h.Finish(ctx, o.Issue, o.PR)
 }
 
-// finishHold resumes the writes for the recorded hold.
-func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *github.PR) error {
+// Finish resumes the writes for the recorded hold.
+func (h *Holder) Finish(ctx context.Context, ghIssue github.Issue, pr *github.PR) error {
 	n := ghIssue.Number
-	doc, err := s.store.Load(n)
+	doc, err := h.Store.Load(n)
 	if err != nil || !doc.Ledger.Raised() {
 		return err
 	}
 	// Publication recovers the statement's URL by its marker after a lost POST.
-	if err := s.publisher.Pending(ctx, n); err != nil {
+	if err := h.Publisher.Pending(ctx, n); err != nil {
 		return err
 	}
 	hold := doc.Ledger.Last()
 	if hold.PR != 0 {
 		// The raise's marker deduplicates the pointer in the store and on GitHub.
-		if err := s.publisher.Record(ctx, n, func(d *issue.Document) {
+		if err := h.Publisher.Record(ctx, n, func(d *issue.Document) {
 			st := d.Statement(hold.Statement.Raised)
 			d.EditPR(hold.PR, func(p *issue.PullRequestRecords) {
 				issue.AddRecord(&p.HoldPointers, st.Raised, hold.PR, issue.KeyMarker(issue.KindPointer, ledger.TimeKey(st.Raised)), renderHoldPointer(n, *st))
@@ -84,7 +123,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 		}
 	}
 	// Publication stored the GitHub addresses of the statement and pointer.
-	if doc, err = s.store.Load(n); err != nil {
+	if doc, err = h.Store.Load(n); err != nil {
 		return err
 	}
 	// The observation settles a repeat for each label it shows. An absent one
@@ -98,7 +137,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	if hold.PR != 0 && (pr == nil || pr.Number != hold.PR || !pr.HasLabel(issue.LabelActionNeeded)) {
 		unlabelled = append(unlabelled, hold.PR)
 	}
-	removed, err := s.holdLabelRemoved(ctx, unlabelled, doc, hold)
+	removed, err := h.labelRemoved(ctx, unlabelled, doc, hold)
 	if err != nil {
 		return err
 	}
@@ -106,14 +145,14 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	// label write that keeps failing cannot keep the hold from being released.
 	if !removed {
 		for _, item := range unlabelled {
-			if err := s.gh.AddLabel(ctx, item, issue.LabelActionNeeded); err != nil {
+			if err := h.GitHub.AddLabel(ctx, item, issue.LabelActionNeeded); err != nil {
 				return err
 			}
 		}
 	}
 	// The updated outcome skips this transition on a later pass. The ledger
 	// display keeps its key if publication of that transition is interrupted.
-	if err := s.store.Edit(n, func(d *issue.Document) {
+	if err := h.Store.Edit(n, func(d *issue.Document) {
 		hold := d.Ledger.Last()
 		hold.Outcome = ledger.OutcomeEscalated
 		hold.Statement = d.Statement(hold.Statement.Raised)
@@ -124,19 +163,19 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	if removed {
 		// The removal came before this record, so no later change on GitHub
 		// would bring the pass that releases the hold.
-		s.sched.Add(n)
+		h.Wake(n)
 	}
 	st := hold.Statement
-	s.log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
-	return s.publisher.Pending(ctx, n)
+	h.Log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
+	return h.Publisher.Pending(ctx, n)
 }
 
-// holdLabelRemoved checks each unlabelled item for a removal during the raise.
-func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issue.Document, hold *ledger.Attempt) (bool, error) {
+// labelRemoved checks each unlabelled item for a removal during the raise.
+func (h *Holder) labelRemoved(ctx context.Context, items []int, doc issue.Document, hold *ledger.Attempt) (bool, error) {
 	raised := hold.Statement.Raised
 	statement := doc.StatementRecord(raised).Display
 	for _, n := range items {
-		timeline, err := s.gh.IssueTimeline(ctx, n)
+		timeline, err := h.GitHub.IssueTimeline(ctx, n)
 		if err != nil {
 			return false, err
 		}
@@ -167,15 +206,15 @@ func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issue.
 	return false, nil
 }
 
-// recordHold completes the ledger for a labelled issue or open PR and records
+// Record completes the ledger for a labelled issue or open PR and records
 // each open PR seen carrying the label so it can keep the hold after closing.
-func (s *Kindling) recordHold(ctx context.Context, o observed) error {
+func (h *Holder) Record(ctx context.Context, o issue.Snapshot) error {
 	n := o.Issue.Number
 	var pr int
-	if o.openPRHeld() {
+	if issue.Held(github.Issue{}, o.PR) {
 		pr = o.PR.Number
 	}
-	doc, err := s.store.Load(n)
+	doc, err := h.Store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -183,7 +222,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 		if pr == 0 {
 			return nil
 		}
-		_, err := s.store.Update(n, func(d *issue.Document) bool {
+		_, err := h.Store.Update(n, func(d *issue.Document) bool {
 			if !d.Ledger.Escalated() {
 				return false
 			}
@@ -205,35 +244,15 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 	if st == nil {
 		st = &ledger.Statement{Cause: ledger.CauseManual, Raised: raised}
 	}
-	return s.appendAttempt(ctx, nil, n, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
+	return h.Append(ctx, n, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
 }
 
-// recordedPRHeld checks whether any covered PR still carries the label, even
-// if it is closed or merged. Skip the reads when the issue or open PR already
-// holds the issue.
-func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l ledger.Ledger) (bool, error) {
-	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
-		return false, nil
-	}
-	return issues.CoveredHoldPRHeld(l.Last().CoveredHoldPRs(), func(n int) (bool, error) {
-		pr := v.PR
-		if pr == nil || pr.Number != n {
-			var err error
-			pr, err = s.gh.PR(ctx, n)
-			if err != nil {
-				return false, err
-			}
-		}
-		return pr.HasLabel(issue.LabelActionNeeded), nil
-	}, github.IsNotFound)
-}
-
-// release records that the label is gone from the issue, its open PR and all
+// Release records that the label is gone from the issue, its open PR and all
 // covered PRs.
 // A repeat finds the ledger no longer ending with the hold.
-func (s *Kindling) release(ctx context.Context, o observed) error {
+func (h *Holder) Release(ctx context.Context, o issue.Snapshot) error {
 	n := o.Issue.Number
-	doc, err := s.store.Load(n)
+	doc, err := h.Store.Load(n)
 	if err != nil || !doc.Ledger.Escalated() {
 		return err
 	}
@@ -243,23 +262,23 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 	if st != nil && st.Cause == ledger.CauseUnassignedDrafts {
 		released.Head = l.Last().Head
 	}
-	released.Reversal, err = s.requirementReversal(ctx, o, l)
+	released.Reversal, err = h.Reversal(ctx, o, l)
 	if err != nil {
 		return err
 	}
-	if err := s.appendAttempt(ctx, nil, n, released); err != nil {
+	if err := h.Append(ctx, n, released); err != nil {
 		return err
 	}
-	s.log.Info("released", "issue", n)
-	s.sched.Add(n)
+	h.Log.Info("released", "issue", n)
+	h.Wake(n)
 	return nil
 }
 
 // evidence is the last failing check report, the findings of a review that did
 // not approve and the diagnosis of the stop, as far as kindling holds them.
-func (s *Kindling) evidence(o observed) string {
+func (h *Holder) evidence(o issue.Snapshot) string {
 	var b strings.Builder
-	b.WriteString(s.facts.LastCheckReport(o.Snapshot))
+	b.WriteString(h.LastCheckReport(o))
 	if o.Review != nil && o.Review.Verdict != ledger.OutcomeApprove {
 		b.WriteString("\nLatest review:\n")
 		issue.WriteReview(&b, o.Review)

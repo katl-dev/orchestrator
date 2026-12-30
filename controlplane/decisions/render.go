@@ -82,7 +82,7 @@ func (d *Decisions) thenRemove(pr int, purpose string) string {
 // statement on its issue (docs/design/issues.md, On the pull request).
 //
 // Deliberate duplication: renderHoldPointer in
-// kindling/internal/control/statement.go renders the same template for the
+// kindling/internal/control/hold/statement.go renders the same template for the
 // holds kindling raises. Joining them is worth it when the control plane's
 // holds replace kindling's and kindling's copy goes.
 func (d *Decisions) renderPointer(issue int, heading, url string) string {

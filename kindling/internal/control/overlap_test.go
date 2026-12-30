@@ -124,10 +124,10 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						t.Fatalf("resync selected %v, want issues 6 and 7", f.s.selected)
 					}
 					// Resync can count the peer toward the cap before its pass.
-					if pr := f.s.lane[6].overlap.PR; pr != 0 {
+					if pr := f.entry(6).Overlap.PR; pr != 0 {
 						t.Fatalf("lane already has observed overlap facts for peer PR #%d", pr)
 					}
-					if pr := f.s.listedPRs[6]; pr == nil || pr.Number != peer.Number || pr.Head.SHA != peer.Head.SHA {
+					if pr := f.s.board.Listed(6); pr == nil || pr.Number != peer.Number || pr.Head.SHA != peer.Head.SHA {
 						t.Fatalf("resync listed peer %v, want #%d at %s", pr, peer.Number, peer.Head.SHA)
 					}
 					// Dequeue the resync work so only the move's pass can
@@ -217,7 +217,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 							if err := f.s.reconcile(ctx, 6); err != nil {
 								t.Fatal(err)
 							}
-							if _, ok := f.s.listedPRs[6]; ok {
+							if f.s.board.Listed(6) != nil {
 								t.Error("the closed peer is still in the listing")
 							}
 						}

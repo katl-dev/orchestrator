@@ -2858,7 +2858,7 @@ func TestCeilingRemainderReview(t *testing.T) {
 			if mode != "changes-changes" {
 				f.edit(func(st *githubtest.State) { st.Update(part, func(i *github.Issue) { i.State = "open" }) })
 				f.replanStep(actWait)
-				if f.s.lane[7].inLane || f.s.lane[7].owned {
+				if f.entry(7).InLane || f.entry(7).Owned {
 					t.Fatal("the remainder's approved PR blocked other deliveries while its part was open")
 				}
 				f.edit(func(st *githubtest.State) {

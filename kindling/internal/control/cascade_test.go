@@ -27,7 +27,7 @@ import (
 
 // testCascade holds jobs that reach nothing, which is all deciding needs.
 func testCascade() cascade {
-	return cascade{jobSet{
+	return cascade{jobs: jobSet{
 		implement: &implement.Job{}, fix: &fix.Job{}, rebase: &rebase.Job{}, nits: &nits.Job{}, restoreNits: &nits.RestoreJob{},
 		plan: &plan.Job{}, scout: &scout.Job{}, archReview: &architecture.Job{}, risk: &risk.Job{}, review: &reviewjob.Job{}, recheck: &recheck.Job{},
 		triage: &triage.Job{}, diagnose: &diagnose.Job{}, requirement: &requirement.Job{}, grouping: &epicsplit.Job{}, closure: &closure.Job{},
