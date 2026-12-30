@@ -49,7 +49,7 @@ func TestRelationCapacity(t *testing.T) {
 		{"same number foreign", relations, IssueRef{Number: 2, Repository: "other/repo"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			settled, fits := RelationCapacity(tc.relations, tc.requested)
+			settled, fits := RelationCapacity(tc.relations, tc.requested, 0)
 			if settled != tc.settled || fits != tc.fits {
 				t.Fatalf("settled=%t fits=%t, want %t %t", settled, fits, tc.settled, tc.fits)
 			}

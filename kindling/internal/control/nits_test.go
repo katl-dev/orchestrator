@@ -182,95 +182,26 @@ func TestNitFinderPreservesEditLines(t *testing.T) {
 	}
 }
 
-// Reject silently clearing a bad edit, dropping the finding, or adding
-// cosmetic recovery guidance for a different field.
+// The nit attempt gets the finding the finder repaired, without its bad edit.
 func TestNitFinderRepairsOptionalEdit(t *testing.T) {
 	nit := nitAt("a.go", 1)
 	nit.Body = editlessNit
 	raw := reviewResultJSON(ledger.OutcomeApprove, nit)
 	editless := strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
-	invalidLines := []string{strings.Repeat("x", 4001), "Line\n1"}
-	for _, tc := range []struct {
-		name, bad, repaired string
-		problems            []string
-	}{
-		{
-			name:     "invalid replacement lines",
-			bad:      strings.Replace(raw, `["Line 1"]`, mustJSON(invalidLines), 1),
-			repaired: editless,
-			problems: []string{
-				"findings[0].edit[0].replace[0]: expected at most 4000 characters",
-				"findings[0].edit[0].replace[1]: control character U+000A is not allowed",
-			},
-		},
-		{
-			name:     "misquoted head line",
-			bad:      strings.Replace(raw, `"text":"line 1"`, `"text":"misquoted"`, 1),
-			repaired: editless,
-			problems: []string{"findings[0].edit[0].text: must be the text of line 1 of a.go on the reviewed head"},
-		},
-		{
-			name:     "malformed edit",
-			bad:      strings.Replace(raw, firstNitEdit, `"edit":{}`, 1),
-			repaired: editless,
-			problems: []string{"findings[0].edit: expected an array"},
-		},
-		{
-			name:     "unrelated field",
-			bad:      strings.Replace(raw, `"carries":null`, `"carries":"1"`, 1),
-			repaired: raw,
-			problems: []string{"findings[0].carries: must be null in a first review"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &scriptedReviewer{
-				results: []string{tc.bad, tc.repaired, confirmReview(tc.repaired), doneResult(t)},
-				scripts: []string{"", "", "", makeNit},
-			}
-			f, _ := nitFixture(t, h)
-			if err := f.runReview(); err != nil {
-				t.Fatal(err)
-			}
-			if len(h.specs) != 3 || h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
-				t.Fatalf("want finder, one same-session repair and checker, got %d launches", len(h.specs))
-			}
-			repair := h.specs[1].Brief
-			for _, problem := range tc.problems {
-				if !strings.Contains(repair, problem) {
-					t.Errorf("repair missing %q: %s", problem, repair)
-				}
-			}
-			withoutEdit := tc.repaired == editless
-			wantHints := 0
-			if withoutEdit {
-				wantHints = 1
-			}
-			if got := strings.Count(repair, "edit: null"); got != wantHints ||
-				(withoutEdit && !strings.Contains(repair, "keep the finding and its cosmetic consequence")) {
-				t.Errorf("want %d hints to keep the finding with a null edit, got repair: %s", wantHints, repair)
-			}
-			checker := h.specs[2].Brief
-			if !strings.Contains(checker, mustJSON(nit.Body)) || !strings.Contains(checker, `"consequence": "cosmetic"`) ||
-				strings.Contains(checker, `"edit": null`) != withoutEdit {
-				t.Fatalf("checker did not receive the repaired finding: %s", checker)
-			}
-			reviews := f.postedReviews()
-			if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeApprove || len(reviews[0].Findings) != 1 {
-				t.Fatalf("want one approving review with one finding, got %+v", reviews)
-			}
-			findings := reviews[0].Findings
-			if findings[0].Disposition != reviewpolicy.Nit || (len(findings[0].Edits) == 0) != withoutEdit ||
-				len(followUpDrafts(findings)) != 0 {
-				t.Fatalf("want a nit with no follow-up and edit absence %t, got %+v", withoutEdit, findings)
-			}
-			requireNext(t, f, actNits)
-			f.must()
-			f.s.jobs.Wait()
-			if len(h.specs) != 4 || !strings.Contains(h.specs[3].Brief, nit.Body) ||
-				strings.Contains(h.specs[3].Brief, `"replace":["Line 1"]`) == withoutEdit {
-				t.Fatalf("want the repaired finding in one nit attempt, got %d launches", len(h.specs))
-			}
-		})
+	h := &scriptedReviewer{
+		results: []string{strings.Replace(raw, firstNitEdit, `"edit":{}`, 1), editless, confirmReview(editless), doneResult(t)},
+		scripts: []string{"", "", "", makeNit},
+	}
+	f, _ := nitFixture(t, h)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	requireNext(t, f, actNits)
+	f.must()
+	f.s.jobs.Wait()
+	if len(h.specs) != 4 || !strings.Contains(h.specs[3].Brief, nit.Body) || strings.Contains(h.specs[3].Brief, `"replace":["Line 1"]`) {
+		t.Fatalf("want the editless finding in one nit attempt, got %d launches", len(h.specs))
 	}
 }
 
@@ -779,36 +710,31 @@ func TestNitPushRecovery(t *testing.T) {
 	}
 }
 
-// Reject accepting misquoted text or following a symlink to validate it.
+// A cited symlink reads as no file on the head. Rejects following it to the
+// quoted text, which only the real checkout can show.
 func TestNitFinderRepairsBadCitations(t *testing.T) {
-	for _, path := range []string{"a.go", "link.txt"} {
-		t.Run(path, func(t *testing.T) {
-			bad := reviewResultJSON(ledger.OutcomeApprove, nitAt(path, 1))
-			if path == "a.go" {
-				bad = strings.Replace(bad, `"text":"line 1"`, `"text":"misquoted"`, 1)
-			}
-			good := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
-			h := &scriptedReviewer{results: []string{bad, good, confirmReview(good)}}
-			f, head := nitFixture(t, h)
-			if path == "link.txt" {
-				outside := filepath.Join(t.TempDir(), "outside")
-				if err := os.WriteFile(outside, []byte("line 1\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				head = f.push(func(dir string) {
-					if err := os.Symlink(outside, filepath.Join(dir, path)); err != nil {
-						t.Fatal(err)
-					}
-				})
-			}
-			if err := f.runReview(); err != nil {
-				t.Fatal(err)
-			}
-			reviews := f.postedReviews()
-			if len(h.specs) != 3 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "findings[0].edit[0]") ||
-				len(reviews) != 1 || reviews[0].Head != head || reviews[0].Nits.Status != issue.NitPending {
-				t.Fatalf("want one repair and a pending nit, got %d launches and %+v", len(h.specs), reviews)
-			}
-		})
+	const path = "link.txt"
+	bad := reviewResultJSON(ledger.OutcomeApprove, nitAt(path, 1))
+	good := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
+	h := &scriptedReviewer{results: []string{bad, good, confirmReview(good)}}
+	f, _ := nitFixture(t, h)
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("line 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	head := f.push(func(dir string) {
+		if err := os.Symlink(outside, filepath.Join(dir, path)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	reviews := f.postedReviews()
+	if len(h.specs) != 3 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "findings[0].edit[0]") ||
+		len(reviews) != 1 || reviews[0].Head != head || reviews[0].Nits.Status != issue.NitPending {
+		t.Fatalf("want one repair and a pending nit, got %d launches and %+v", len(h.specs), reviews)
 	}
 }

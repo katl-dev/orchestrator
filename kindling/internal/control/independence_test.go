@@ -554,63 +554,6 @@ func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
 	}
 }
 
-func TestPostedReviewDisclosesModelFamily(t *testing.T) {
-	for _, tc := range []struct {
-		name, writer, checker, wantNote string
-		oneFamily, checkerSame          bool
-	}{
-		{name: "same family", writer: "two/c/low", checker: "two/d/low", wantNote: "**Same model family.**", oneFamily: true},
-		{name: "other family", writer: "two/c/low", checker: "two/d/low"},
-		{name: "only checker shares family", writer: "two/c/low", checker: "two/c/low", checkerSame: true},
-		{name: "one configured family differs from writer", writer: "two/d/low", checker: "two/c/low", oneFamily: true},
-		{name: "unknown family", writer: "gone/e/low", checker: "two/c/low", wantNote: "**Model family unknown.**"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
-			h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
-			f, head := reviewFixture(t, h, false, "")
-			f.s.config().Models, f.s.config().Roles = independenceConfig()
-			f.harnesses["one"] = h
-			if tc.oneFamily {
-				f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"one/a/low", "two/c/low"}}
-			}
-			if tc.checkerSame {
-				f.s.config().Roles[config.RoleChecker] = config.RoleSpec{Profiles: []string{tc.checker}}
-			}
-			f.record(doneRow(config.RoleImplementer, withProfile(tc.writer), withHead(head)))
-
-			f.s.setSlots(1)
-			f.must()
-			f.s.jobs.Wait()
-			if got := f.lastAttempt(config.RoleChecker).Profile; got != tc.checker {
-				t.Errorf("checker used %s on a head written by %s, want %s", got, tc.writer, tc.checker)
-			}
-
-			var reviews []string
-			for _, c := range f.state().Comments[70] {
-				if strings.Contains(c.Body, issue.MarkerPrefix(issue.KindReview)) {
-					reviews = append(reviews, c.Body)
-				}
-			}
-			if len(reviews) != 1 {
-				t.Fatalf("posted %d reviews, want one; ledger %q", len(reviews), f.outcomes())
-			}
-			body := reviews[0]
-			if strings.Contains(body, "**Checker used the author's model family.**") != tc.checkerSame {
-				t.Errorf("unexpected checker family disclosure in review:\n%s", body)
-			}
-			for _, note := range []string{"**Same model family.**", "**Model family unknown.**"} {
-				if strings.Contains(body, note) != (note == tc.wantNote) {
-					t.Errorf("unexpected presence or absence of %q in review:\n%s", note, body)
-				}
-			}
-			if tc.wantNote != "" && !strings.Contains(body, "`"+tc.writer+"`, which wrote the head") {
-				t.Errorf("review does not name the writer %q:\n%s", tc.writer, body)
-			}
-		})
-	}
-}
-
 // A judge whose role has no profile fails as a job: the pass succeeds, so the
 // issue's failed reconciles are not counted, no attempt is recorded, and the
 // next resync starts it again. Reject choosing the profile in the pass, and

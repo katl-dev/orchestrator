@@ -73,13 +73,16 @@ type Kindling struct {
 	rebase      *rebase.Job
 	diagnose    *diagnose.Job
 	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
-	gh          *github.Client
-	store       *store.Store
-	ws          *gitws.Workspace
-	harnesses   map[string]agent.Harness
-	log         *slog.Logger
-	CA          string // pinned certificate bundle from the installation
-	attempts    *attempt.Runner
+	// childLimit is how many sub-issues an epic holds, or zero for GitHub's
+	// issues.RelationLimit. Tests lower it.
+	childLimit int
+	gh         *github.Client
+	store      *store.Store
+	ws         *gitws.Workspace
+	harnesses  map[string]agent.Harness
+	log        *slog.Logger
+	CA         string // pinned certificate bundle from the installation
+	attempts   *attempt.Runner
 
 	self          string   // the gh user kindling acts as
 	trusted       []string // configured trusted logins

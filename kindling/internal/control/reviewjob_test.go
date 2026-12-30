@@ -74,6 +74,9 @@ func followUpDrafts(findings []issue.Finding) []issue.Draft {
 
 // scriptedRun lends a review job a head whose every file has a hundred lines
 // and no changes, and answers its turns in order.
+//
+// Deliberate duplication: reviewRun in jobs/review lends the job the same, for
+// tests of its behaviour. This one only stores or briefs for tests of the loop.
 type scriptedRun struct {
 	jobs.Context
 	jobs.Work

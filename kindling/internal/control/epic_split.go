@@ -74,6 +74,7 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 	snap := issues.SplitSnapshot{
 		Home: home, PendingChild: issues.IssueRef{Repository: s.gh.Repo, Number: pending},
 		RequiredSection: doneWhenName, BatchCap: s.config().Limits.FiledDrafts,
+		ChildLimit: s.childLimit,
 	}
 	var b strings.Builder
 	for n := epic; n != 0; {
@@ -211,7 +212,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch store.Batch, p *iss
 			return err
 		}
 		pending := issues.IssueRef{Number: p.Snapshot.PendingChild.Number, Repository: s.gh.Repo}
-		settled, fits := issues.RelationCapacity(s.issueRefs(members), pending)
+		settled, fits := issues.RelationCapacity(s.issueRefs(members), pending, s.childLimit)
 		if settled || fits {
 			return nil
 		}

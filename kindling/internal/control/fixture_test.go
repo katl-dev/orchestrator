@@ -46,6 +46,7 @@ type fixture struct {
 	harnesses  map[string]agent.Harness
 	tracker    *tracker.Server
 	ca         string // the certificate bundle's path; fakeDelivery writes it
+	childLimit int    // set by fillEpic
 }
 
 // swapTransport sends requests to a transport that can be replaced while a
@@ -193,7 +194,9 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 func (f *fixture) fake() fakeGitHub { return fakeGitHub{file: f.file, origin: f.repo.Origin} }
 
 func (f *fixture) construct(cfg *config.Config) *Kindling {
-	return newKindling(cfg, f.gh, f.harnesses, f.log, handles{ws: f.repo.WS, tracker: f.tracker, CA: f.ca})
+	s := newKindling(cfg, f.gh, f.harnesses, f.log, handles{ws: f.repo.WS, tracker: f.tracker, CA: f.ca})
+	s.childLimit = f.childLimit
+	return s
 }
 
 // restart stands in for a new process over the same state directory: a new

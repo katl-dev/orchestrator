@@ -21,10 +21,18 @@ func (r IssueRef) same(other IssueRef) bool {
 
 // RelationCapacity reports whether a requested relation already exists and
 // whether it fits (including an existing relation). Relations must include
-// closed issues and any preceding additions in the batch.
-func RelationCapacity(relations []IssueRef, requested IssueRef) (settled, fits bool) {
+// closed issues and any preceding additions in the batch. A limit of zero is
+// RelationLimit.
+func RelationCapacity(relations []IssueRef, requested IssueRef, limit int) (settled, fits bool) {
 	if slices.ContainsFunc(relations, requested.same) {
 		return true, true
 	}
-	return false, len(relations) < RelationLimit
+	return false, len(relations) < relationLimit(limit)
+}
+
+func relationLimit(limit int) int {
+	if limit == 0 {
+		return RelationLimit
+	}
+	return limit
 }
