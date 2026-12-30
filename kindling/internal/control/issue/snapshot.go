@@ -327,3 +327,15 @@ func RecoveryResult(grants []ledger.Attempt) (started, finished, failed bool) {
 	}
 	return
 }
+
+// AreaLabels are the area/ labels of an issue, which the issues filed from it
+// carry too.
+func AreaLabels(i github.Issue) []string {
+	var areas []string
+	for _, label := range i.Labels {
+		if strings.HasPrefix(label.Name, "area/") {
+			areas = append(areas, label.Name)
+		}
+	}
+	return areas
+}

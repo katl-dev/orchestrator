@@ -151,14 +151,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if last := o.Ledger.Last(); o.Issue.State == "open" && last != nil && o.Ledger.PendingCeilingSplit() == nil &&
 		(last.Outcome == ledger.OutcomeReplanned || last.Outcome == ledger.OutcomeRefused || last.Outcome == ledger.OutcomeEscalated || last.Outcome == ledger.OutcomeReleased) &&
 		strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
-		if err := s.clearSplitMarker(ctx, n); err != nil {
+		if err := s.unblocker.ClearSplitMarker(ctx, n); err != nil {
 			return err
 		}
 	}
 	if o.Suspended != nil || o.PR != nil || len(o.Ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
-	if err := s.linkRequirementDecisions(ctx, o, doc); err != nil {
+	if err := s.judgments.Link(ctx, o.Facts, doc); err != nil {
 		return err
 	}
 	if o.canShowPRLabels() {
@@ -305,9 +305,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case decide.ActEscalate:
 		return hold(*act.Statement)
 	case decide.ActApplyRequirement:
-		return s.applyRequirement(ctx, o)
+		held, err := s.judgments.Apply(ctx, o.Snapshot)
+		if err != nil || held == nil {
+			return err
+		}
+		return s.holds.Record(ctx, *held)
 	case decide.ActUnblock:
-		return s.unblock(ctx, o, limits)
+		return s.applyUnblock(ctx, o, limits)
 	case decide.ActApplyClosure:
 		return s.applyClosure(ctx, o)
 	case decide.ActMerge:
@@ -631,7 +635,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o Observation) error {
 		return nil
 	}
 	issues := s.config().Issues
-	desired := areaLabels(o.Issue)
+	desired := issue.AreaLabels(o.Issue)
 	for _, label := range []string{issue.LabelTask, issue.LabelEpic, issue.LabelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
 		if label != "" && o.Issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
 			!strings.HasPrefix(label, issue.LabelPriorityPrefix) && !slices.Contains(desired, label) {
@@ -778,16 +782,5 @@ func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*ledger.Ledg
 	return s.publisher.Record(ctx, n, func(d *issue.Document) {
 		edit(&d.Ledger)
 		d.ShowLedger(n)
-	})
-}
-
-// stateBlocked updates the singleton triage display at its recorded address.
-func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
-	marker, err := issue.EncodeMarker(issue.KindBlocked, struct{}{})
-	if err != nil {
-		return err
-	}
-	return s.publisher.Record(ctx, n, func(d *issue.Document) {
-		issue.SetDisplay(&d.Blocked, n, marker, text)
 	})
 }

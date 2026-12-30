@@ -22,7 +22,7 @@ func (s *Kindling) groom(ctx context.Context, o Observation, hold func(ledger.St
 		return err
 	}
 
-	areas := areaLabels(o.Issue)
+	areas := issue.AreaLabels(o.Issue)
 	earlierReport := slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
 		return a.Completion != nil && a.Completion.PR != 0
 	})

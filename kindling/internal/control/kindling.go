@@ -47,9 +47,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/judgment"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
@@ -58,6 +60,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/triagepr"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/unblock"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -65,6 +69,9 @@ import (
 type Kindling struct {
 	publisher     *publish.Publisher
 	holds         *hold.Holder
+	judgments     *judgment.Judgments
+	unblocker     *unblock.Unblocker
+	closer        *obsolete.Closer
 	judges        judges.Chooser
 	consolidation *consolidation.Heads
 	met           *author.MetChecker
@@ -162,11 +169,17 @@ type Kindling struct {
 	briefs *author.Briefs
 }
 
+// requirementComments is the comments a triager reads beside a judgment.
+type requirementComments interface {
+	RequirementComments(ctx context.Context, n int) ([]github.Comment, error)
+}
+
 // loopText is the shared sections and the facts of an issue only the loop
 // holds.
 type loopText struct {
 	*Kindling
 	*facts.Facts
+	requirementComments
 }
 
 // authorText is what the jobs that change code read: the shared sections and
@@ -227,15 +240,19 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Published: s.store.Published,
 		Trusts: s.trusts, DefaultRef: s.defaultRef, Git: s.ws, Waits: s.publishedWaits,
 	}
-	told := loopText{s, s.facts}
 	s.publisher = &publish.Publisher{
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
 	}
+	s.judgments = &judgment.Judgments{
+		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.Selects, Wake: s.sched.Add,
+		Self: func() string { return s.self }, Trusted: func() []string { return s.trusted },
+	}
+	told := loopText{s, s.facts, s.judgments}
 	s.holds = &hold.Holder{
 		Store: s.store, Publisher: s.publisher, GitHub: s.gh, Log: s.log, Wake: s.sched.Add,
 		Append:   func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
-		Reversal: s.requirementReversal, LastCheckReport: s.facts.LastCheckReport,
+		Reversal: s.judgments.Reversal, LastCheckReport: s.facts.LastCheckReport,
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
@@ -243,6 +260,16 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
+	prs := &triagepr.Guard{GitHub: s.gh, Git: s.ws, Publisher: s.publisher}
+	s.unblocker = &unblock.Unblocker{
+		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher, Git: s.ws, Log: s.log,
+		Append:  func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Refresh: func(ctx context.Context) { s.inflight.Go(func() { s.resync(ctx) }) },
+	}
+	s.closer = &obsolete.Closer{
+		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher,
+		Repo: func() string { return s.gh.Repo }, Render: s.facts.Render,
+	}
 	s.main = mainci.New(s.gh, s.filer, func() string { return s.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,

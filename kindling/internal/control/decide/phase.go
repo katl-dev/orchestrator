@@ -370,7 +370,7 @@ func (o Facts) filingRefused() bool {
 	return last != nil && last.Outcome == ledger.OutcomeFilingRefused && last.Head == o.PR.Head.SHA
 }
 
-// Only applyClosure records a filing refusal with no head. It is terminal
+// Only applying a closure records a filing refusal with no head. It is terminal
 // until the maintainer's hold and release append later ledger entries.
 func (o Facts) closureRefused() bool {
 	last := o.Ledger.Last()
