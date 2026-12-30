@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -72,7 +73,7 @@ func (s *Kindling) resetScheduler() {
 }
 
 // rankBy replaces the ranks as a resync does, without its other effects.
-func (s *Kindling) rankBy(keys map[int]rankKey) {
+func (s *Kindling) rankBy(keys map[int]backlog.Key) {
 	next := s.ranks.next(keys)
 	s.ranks.mu.Lock()
 	defer s.ranks.mu.Unlock()
@@ -130,7 +131,7 @@ func claimSlot(t *testing.T, s *Kindling, n int) {
 // interruptForP0 has a p0 ask for the only slot, which interrupts its holder.
 func interruptForP0(t *testing.T, s *Kindling, p0Issue int) {
 	t.Helper()
-	s.rankBy(map[int]rankKey{p0Issue: {number: p0Issue, priority: p0}})
+	s.rankBy(map[int]backlog.Key{p0Issue: {Number: p0Issue, Priority: backlog.P0}})
 	s.setSlots(1)
 	if s.sched.Start(p0Issue, true) {
 		t.Fatal("the p0 found a free slot")
@@ -191,7 +192,7 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	s := slotFixture(4)
 	start := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	last := start.Add(-time.Minute)
-	s.rankBy(map[int]rankKey{1: {number: 1, priority: p0}})
+	s.rankBy(map[int]backlog.Key{1: {Number: 1, Priority: backlog.P0}})
 	s.sched.Add(1)
 	for _, n := range []int{9, windowJob, 7} {
 		takeSlot(t, s, n)
@@ -242,10 +243,10 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := slotFixture(2)
-			s.rankBy(map[int]rankKey{
-				1: {number: 1, priority: p1},
-				2: {number: 2, priority: p2},
-				3: {number: 3, priority: p0},
+			s.rankBy(map[int]backlog.Key{
+				1: {Number: 1, Priority: backlog.P1},
+				2: {Number: 2, Priority: backlog.P2},
+				3: {Number: 3, Priority: backlog.P0},
 			})
 			s.mu.Lock()
 			s.running[1] = &attempt.Job{Kind: "implement"}
@@ -350,7 +351,7 @@ func TestQueuedIssueThatHasNotAskedHoldsNoSlotBack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := slotFixture(2)
-			s.rankBy(map[int]rankKey{1: {number: 1, started: true}, 2: {number: 2}})
+			s.rankBy(map[int]backlog.Key{1: {Number: 1, Started: true}, 2: {Number: 2}})
 			switch {
 			case tc.running:
 				defer holdSlot(t, s, 1)()

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
@@ -447,24 +446,24 @@ func (s *Kindling) WriteOpenBlockerChains(b *brief.Brief, drafts []issue.Draft) 
 	b.Text("These chains come from the last complete poll. Each lists work in the order it can start and ends at the named blocker. A parent waits on its open sub-issues.")
 	for _, n := range blockers {
 		b.Subsection("Blocker #%d", n)
-		id, listed := g.listed[n]
+		id, listed := g.ID(n)
 		if !listed {
 			b.Text("This issue was absent from the last complete poll's list of open issues. It may be closed or may have opened since that poll, so no chain is shown.")
 			continue
 		}
-		chain, cycles := issues.LongestChain(id, g.edges)
+		chain, cycles := g.Chain(id)
 		if len(cycles) > 0 {
 			b.Text("A dependency cycle prevents a chain from being shown.")
 			var shown []string
 			for _, cycle := range cycles {
-				shown = append(shown, renderCycle(cycle, g.nodes, "waits for").Text)
+				shown = append(shown, cycle.Text)
 			}
 			b.List(shown)
 			continue
 		}
 		var lines []string
-		for i, id := range chain {
-			node := g.nodes[id]
+		for i, link := range chain {
+			node := link.Issue
 			repo := s.gh.RepositoryOf(node)
 			if strings.EqualFold(repo, s.gh.Repo) {
 				repo = ""
@@ -511,7 +510,7 @@ func (s *Kindling) WriteStop(b *brief.Brief, o issue.Snapshot) {
 	} else if stop := o.ReleasedPrerequisite(); stop != nil && len(o.NamedOpen) > 0 {
 		// The release starts the history below, so the need is shown here.
 		need = stop.Need
-		b.Text("The maintainer released the hold while %s, which the need below names, remained open.", issueRefs(o.NamedOpen))
+		b.Text("The maintainer released the hold while %s, which the need below names, remained open.", issue.NumberList(o.NamedOpen))
 	}
 	if need != nil {
 		b.Text("**Need.** %s\n\n%s\n\n%s", issue.Neutralise(need.Kind), issue.Neutralise(need.What), issue.Neutralise(need.Why))

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -153,8 +154,8 @@ type Status struct {
 	Epics        []EpicState       `json:"epics"`
 	Reports      []Report          `json:"reports"`
 	Stalled      bool              `json:"stalled"`
-	DeadEnds     []DeadEndState    `json:"dead_ends"`
-	Cycles       []CycleState      `json:"cycles"`
+	DeadEnds     []backlog.DeadEnd `json:"dead_ends"`
+	Cycles       []backlog.Cycle   `json:"cycles"`
 
 	// LegacyJobs is populated when reading a service that lacks slot rows.
 	// Its jobs have unknown slot occupancy.
@@ -458,12 +459,12 @@ func (s *Kindling) snapshot() Status {
 	}
 	st.Measures = measure(s.merged)
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
-	st.Stalled = s.stalls.stalled(len(s.running))
-	st.DeadEnds = slices.Clone(s.stalls.deadEnds)
+	st.Stalled = s.stalls.Stalled(len(s.running))
+	st.DeadEnds = slices.Clone(s.stalls.DeadEnds)
 	for i := range st.DeadEnds {
 		st.DeadEnds[i].Holds = slices.Clone(st.DeadEnds[i].Holds)
 	}
-	st.Cycles = slices.Clone(s.stalls.cycles)
+	st.Cycles = slices.Clone(s.stalls.Cycles)
 	for i := range st.Cycles {
 		st.Cycles[i].Members = slices.Clone(st.Cycles[i].Members)
 	}

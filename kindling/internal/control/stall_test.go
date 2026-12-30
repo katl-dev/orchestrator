@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -18,6 +19,14 @@ func stallIssue(n int, labels ...string) github.Issue {
 	i := labelled(n, labels...)
 	i.ID, i.State, i.User.Login = int64(n)*1000, "open", "me"
 	return i
+}
+
+// findStalls runs the verdicts and the report as resync does.
+func (s *Kindling) findStalls(chosen []github.Issue, local map[int]github.Issue, blockersOf map[int][]github.Issue,
+	selected map[int]bool, openPR map[int]*github.PR, running map[int]bool,
+) backlog.Stalls {
+	verdicts := s.unworkedBlockers(chosen, local, blockersOf, selected, openPR, running)
+	return backlog.FindStalls(chosen, blockersOf, selected, openPR, running, verdicts)
 }
 
 // Reject a direct-only report, actions aimed at transitive dependants, and
@@ -46,13 +55,13 @@ func TestStallsClassifiesDeadEnds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := stallIssue(13, tc.label)
 			b.User.Login = tc.author
-			report := s.stallsOf([]github.Issue{root, worked, otherRoot}, map[int]github.Issue{13: b, 25: worked, 30: root, 31: otherRoot},
+			report := s.findStalls([]github.Issue{root, worked, otherRoot}, map[int]github.Issue{13: b, 25: worked, 30: root, 31: otherRoot},
 				map[int][]github.Issue{30: {worked}, 31: {worked}, 25: {b}}, map[int]bool{25: true, 30: true, 31: true}, nil, nil)
 
-			if len(report.deadEnds) != 1 {
-				t.Fatalf("dead ends = %+v, want one", report.deadEnds)
+			if len(report.DeadEnds) != 1 {
+				t.Fatalf("dead ends = %+v, want one", report.DeadEnds)
 			}
-			d := report.deadEnds[0]
+			d := report.DeadEnds[0]
 			if d.Number != 13 || d.Reason != tc.reason || d.Action != tc.action || !slices.Equal(d.Holds, []int{25, 30, 31}) {
 				t.Errorf("dead end = %+v, want #13 holding #25, #30 and #31, reason %q, action %q", d, tc.reason, tc.action)
 			}
@@ -78,17 +87,17 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	selected := map[int]bool{30: true, 25: true, 15: true}
 	running := map[int]bool{20: true}
 
-	blocked := s.stallsOf(list, local, edges, selected, nil, running)
-	if blocked.ready {
+	blocked := s.findStalls(list, local, edges, selected, nil, running)
+	if blocked.Ready {
 		t.Error("a selected parent with no blockers hid the stall")
 	}
 	openPRs := map[int]*github.PR{25: githubtest.OpenPR("head", false)}
-	progress := s.stallsOf(list, local, edges, selected, openPRs, running)
-	if !progress.ready || len(progress.deadEnds) != 0 || len(progress.cycles) != 0 {
+	progress := s.findStalls(list, local, edges, selected, openPRs, running)
+	if !progress.Ready || len(progress.DeadEnds) != 0 || len(progress.Cycles) != 0 {
 		t.Errorf("in-flight work should make the selection ready with no reported blockage, got %+v", progress)
 	}
 	for _, b := range []github.Issue{prIssue, jobIssue} {
-		if reason := progress.reasons[b.ID]; reason != "" {
+		if reason := progress.Reasons[b.ID]; reason != "" {
 			t.Errorf("in-flight issue #%d classified as %q", b.Number, reason)
 		}
 	}
@@ -97,9 +106,9 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	jobIssue.Labels = []github.Label{{Name: issue.LabelTask}}
 	list[2], local[20], edges[30][1] = jobIssue, jobIssue, jobIssue
 	selected[20] = true
-	progress = s.stallsOf(list, local, edges, selected, openPRs, running)
-	if len(progress.deadEnds) != 0 {
-		t.Errorf("running selected issue exposed its own blockers: %+v", progress.deadEnds)
+	progress = s.findStalls(list, local, edges, selected, openPRs, running)
+	if len(progress.DeadEnds) != 0 {
+		t.Errorf("running selected issue exposed its own blockers: %+v", progress.DeadEnds)
 	}
 }
 
@@ -119,7 +128,7 @@ func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 	f.s.resync(context.Background())
 	ends := f.s.snapshot().DeadEnds
 	if len(ends) != 1 || ends[0].Number != 13 || ends[0].Reason != "is Action needed" ||
-		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.stalls.stalled(0) {
+		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.stalls.Stalled(0) {
 		t.Errorf("resync reported %+v, want a stall on #13 holding #7", f.s.stalls)
 	}
 }
@@ -130,13 +139,13 @@ func TestStallsReportsExternalBlockerWithLocalNumber(t *testing.T) {
 	local := stallIssue(25)
 	external := local
 	external.ID = 999
-	report := s.stallsOf([]github.Issue{local}, map[int]github.Issue{25: local},
+	report := s.findStalls([]github.Issue{local}, map[int]github.Issue{25: local},
 		map[int][]github.Issue{25: {external}}, map[int]bool{25: true}, nil, nil)
 
-	if len(report.cycles) != 0 || len(report.deadEnds) != 1 {
-		t.Fatalf("cycles = %+v, dead ends = %+v, want one dead end and no cycle", report.cycles, report.deadEnds)
+	if len(report.Cycles) != 0 || len(report.DeadEnds) != 1 {
+		t.Fatalf("cycles = %+v, dead ends = %+v, want one dead end and no cycle", report.Cycles, report.DeadEnds)
 	}
-	got := report.deadEnds[0]
+	got := report.DeadEnds[0]
 	if got.Number != 25 || got.Reason != "is in another repository" ||
 		got.Action != "remove the blocked-by link to #25 from #25" || !slices.Equal(got.Holds, []int{25}) {
 		t.Errorf("external dead end = %+v", got)
@@ -148,12 +157,12 @@ func TestStallsReportsExternalBlockerWithLocalNumber(t *testing.T) {
 func TestRecordStallsLogsChanges(t *testing.T) {
 	var log bytes.Buffer
 	s := &Kindling{log: slog.New(slog.NewJSONHandler(&log, nil))}
-	r := stallReport{
-		selected: 5,
-		deadEnds: []DeadEndState{{Number: 13, Holds: []int{25}, id: 13000}},
-		cycles: []CycleState{{
+	r := backlog.Stalls{
+		Selected: 5,
+		DeadEnds: []backlog.DeadEnd{{Number: 13, Holds: []int{25}, ID: 13000}},
+		Cycles: []backlog.Cycle{{
 			Members: []int{3, 5, 7}, Text: "#3 is blocked by #5; #5 is blocked by #7; #7 is blocked by #3",
-			key: "cycle:[3000 5000 7000]",
+			Key: "cycle:[3000 5000 7000]",
 		}},
 	}
 	count := func(message string, want int) {
@@ -178,12 +187,12 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 	count("dependency cycle", 1)
 	count("selection stalled", 1)
 
-	r.deadEnds = slices.Clone(r.deadEnds)
-	r.deadEnds[0].Holds = []int{25, 30}
+	r.DeadEnds = slices.Clone(r.DeadEnds)
+	r.DeadEnds[0].Holds = []int{25, 30}
 	s.recordStalls(r)
-	r.ready = true
+	r.Ready = true
 	s.recordStalls(r)
-	r.ready = false
+	r.Ready = false
 	s.recordStalls(r)
 	count("dead end", 2)
 	count("dependency cycle", 1)

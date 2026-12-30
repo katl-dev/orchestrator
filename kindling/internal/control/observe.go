@@ -242,7 +242,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			o.blockedBy = append(o.blockedBy, b.Number)
 		}
 		// An open ancestor's blockers hold the issue as its own do.
-		ancestors, err := s.lineage(ctx, o.Issue.Parent, nil)
+		ancestors, err := s.filer.Lineage(ctx, o.Issue.Parent, nil)
 		if err != nil {
 			return o, err
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -334,7 +335,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	f, _ := reviewFixture(t, h, false, "")
 	s := f.s
 	s.setSlots(1)
-	s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
+	s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(func() { cancel(); s.jobs.Wait() })
 	o, err := s.observe(ctx, 7)

@@ -84,7 +84,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.State
 				blockers = append(blockers, st.Issue.Number)
 			}
 		}
-		wait := fmt.Sprintf("#%d waits on %s", d.Number, issueRefs(blockers))
+		wait := fmt.Sprintf("#%d waits on %s", d.Number, issue.NumberList(blockers))
 		if len(blockers) == 0 {
 			wait = fmt.Sprintf("#%d waits on no follow-up", d.Number)
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -135,7 +136,7 @@ func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
 // request waits for as long as better-ranked ones keep arriving.
 func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
 	older := func(o *observed) { o.PR.Number = 60 }
-	s := &Kindling{ranks: &ranking{keys: map[int]rankKey{3: {number: 3, priority: p1}, 5: {number: 5}}}}
+	s := &Kindling{ranks: &ranking{keys: map[int]backlog.Key{3: {Number: 3, Priority: backlog.P1}, 5: {Number: 5}}}}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5, older)); act.kind != actRebase {
 		t.Errorf("the older PR of the lower-ranked issue: %v (%s), want rebase", act.kind, act.reason)
@@ -147,7 +148,7 @@ func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
 
 // Reject making a p0 wait its turn behind older pull requests.
 func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
-	s := &Kindling{ranks: &ranking{keys: map[int]rankKey{5: {number: 5, priority: p0}}}}
+	s := &Kindling{ranks: &ranking{keys: map[int]backlog.Key{5: {Number: 5, Priority: backlog.P0}}}}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5)); act.kind != actRebase {
 		t.Errorf("the p0's PR: %v (%s), want rebase", act.kind, act.reason)
@@ -416,7 +417,7 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 	s := &Kindling{
 		lane:                 map[int]laneEntry{10: {owned: true}},
 		readyImplementations: map[int]bool{11: true, 12: true},
-		ranks:                &ranking{keys: rankKeys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}})},
+		ranks:                &ranking{keys: backlog.Keys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}})},
 	}
 	for _, tt := range []struct {
 		name  string

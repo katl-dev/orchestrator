@@ -100,7 +100,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 			links = append(links, filing.Link{Waiting: o.Issue, Blocker: b})
 		}
 		if len(links) == 0 && (!ceilingFault || len(blockers) == 0) {
-			return refuse(fmt.Sprintf("None of the named prerequisites (%s) is open.", issueRefs(named)))
+			return refuse(fmt.Sprintf("None of the named prerequisites (%s) is open.", issue.NumberList(named)))
 		}
 		// Released first, since a stale wait on this issue can be what makes a
 		// new blocker close a cycle. What these issues needed has merged, so the
@@ -184,7 +184,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 
 	text := "**Unblocked: retrying.**\n\n" + issue.Neutralise(t.Reason)
 	if len(blockers) > 0 {
-		text = fmt.Sprintf("**Blocked by %s.** Kindling continues once all blockers close.\n\n%s", issueRefs(blockers), issue.Neutralise(t.Reason))
+		text = fmt.Sprintf("**Blocked by %s.** Kindling continues once all blockers close.\n\n%s", issue.NumberList(blockers), issue.Neutralise(t.Reason))
 	}
 	if t.Replans() {
 		body := issue.ReplacementBody(o.Issue, t.ReplacementBody)
@@ -224,7 +224,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		for _, d := range released {
 			numbers = append(numbers, d.Number)
 		}
-		text += fmt.Sprintf("\n\nNo longer waiting on this issue: %s.", issueRefs(numbers))
+		text += fmt.Sprintf("\n\nNo longer waiting on this issue: %s.", issue.NumberList(numbers))
 	}
 	if ceilingFault {
 		text += "\n\nAffected attempts, with their recorded charges:"
@@ -240,7 +240,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 	}
 	detail := t.Reason
 	if len(blockers) > 0 {
-		detail = fmt.Sprintf("blocked by %s: %s", issueRefs(blockers), t.Reason)
+		detail = fmt.Sprintf("blocked by %s: %s", issue.NumberList(blockers), t.Reason)
 	}
 	s.log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
 	completed := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Detail: detail, Started: time.Now()}

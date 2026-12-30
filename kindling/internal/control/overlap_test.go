@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -186,7 +187,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					f.edit(func(st *githubtest.State) { st.OtherQueued = map[int]bool{peer.Number: true} })
 				}
 				if tc.top {
-					f.s.rankBy(map[int]rankKey{7: {number: 7, priority: p0}})
+					f.s.rankBy(map[int]backlog.Key{7: {Number: 7, Priority: backlog.P0}})
 				}
 				f.must()
 				st := f.state()

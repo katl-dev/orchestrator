@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -163,7 +164,7 @@ type Kindling struct {
 	// either the open PR cap or a slot. Held plans record their last observed
 	// explicit priority for reconsideration between passes.
 	readyImplementations map[int]bool
-	heldPlans            map[int]priority
+	heldPlans            map[int]backlog.Priority
 
 	// listedPRs is runtime state guarded by mu. The last resync's open pull
 	// requests name overlap peers to observe and supply no readiness evidence.
@@ -184,10 +185,10 @@ type Kindling struct {
 	// Before then, empty epics means unknown.
 	epicsRead bool
 
-	stalls        stallReport       // the last complete dependency report
+	stalls        backlog.Stalls    // the last complete dependency report
 	loggedStalls  map[string]string // rendered warnings by issue or cycle identity
 	stalledLogged bool
-	waitGraph     *waitGraph // the last complete wait graph, guarded by mu
+	waitGraph     *backlog.Graph // the last complete wait graph, guarded by mu
 
 	resyncMu sync.Mutex // serializes graph reads through publication
 
@@ -244,7 +245,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.Render,
-		Lineage: s.lineage, Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
+		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}

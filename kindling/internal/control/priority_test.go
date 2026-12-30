@@ -247,7 +247,7 @@ touch %q
 	if got := step(); got != 8 {
 		t.Fatalf("first p0 issue = %d, want 8", got)
 	}
-	for step() != 8 { // the released slot requeues the first p0
+	for step() != 8 { // the released slot requeues the first backlog.P0
 	}
 	waitForFile("first.pid") // child 8 checks that child 7 was already reaped
 

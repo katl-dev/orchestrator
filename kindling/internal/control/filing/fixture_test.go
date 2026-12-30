@@ -99,7 +99,6 @@ func (f *fixture) construct(log *slog.Logger) {
 			}
 			return issue.StripMarkers(text), true
 		},
-		Lineage: func(context.Context, int, map[int]issue.Ancestor) ([]issue.Ancestor, error) { return nil, nil },
 		Recorded: func(ctx context.Context, n int) (github.Issue, error) {
 			i, err := f.gh.Issue(ctx, n)
 			if github.IsNotFound(err) {
