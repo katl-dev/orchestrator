@@ -3,31 +3,37 @@ package scout
 import (
 	"context"
 	"fmt"
-	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-func (j ordered) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, haveChanges bool) (string, error) {
+// brief briefs a scout of the PR head. A nil changes means there is no earlier
+// report the head descends from.
+func (j ordered) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, diff string, changes *string) (string, map[string]string, error) {
 	text, err := j.text.IssueText(ctx, o)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	var b strings.Builder
-	b.WriteString(text)
-	fmt.Fprintf(&b, "\n# Task\n\nScout pull request #%d for existing code that does what its change adds. /work is the read-only head. /launch/diff.patch shows what the change adds against the merge base.\n", o.PR.Number)
-	if haveChanges {
-		b.WriteString("The changes since the last scout report are in /launch/changes.patch.\n")
-	}
+	b := brief.New(text)
+	b.Task("Scout pull request #%d for existing code that does what its change adds. /work is the read-only head.", o.PR.Number)
 	if j.Line != "" {
-		fmt.Fprintf(&b, "\nSearch for what this finding identified as missing from the report.\n\n%s\n", j.Line)
+		b.Task("Search for what this finding identified as missing from the report.")
+		b.Task("%s", j.Line)
+	}
+	b.File("diff.patch", diff, "shows what the change adds against the merge base.")
+	if changes != nil {
+		b.File("changes.patch", *changes, "holds the changes since the last scout report.")
 	}
 	if len(marks) > 0 {
-		b.WriteString("\n## Recorded duplications\n\n")
-		for _, m := range marks {
-			fmt.Fprintf(&b, "%s:%d: %s\n", m.Path, m.Line, m.Text)
+		recorded := make([]string, len(marks))
+		for i, m := range marks {
+			recorded[i] = fmt.Sprintf("%s:%d: %s", m.Path, m.Line, m.Text)
 		}
+		b.Section("Recorded duplications")
+		b.List(recorded)
 	}
-	return b.String(), nil
+	text, files := b.Turn()
+	return text, files, nil
 }

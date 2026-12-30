@@ -78,7 +78,7 @@ type reviewing struct {
 	o    issue.Snapshot
 	work jobs.Work
 
-	files          map[string]string
+	diff, changes  string                  // changes is set when haveChanges
 	added          map[string]map[int]bool // lines added since the earlier review
 	haveChanges    bool
 	fileFollowUps  bool
@@ -108,7 +108,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	}
 	started := time.Now()
 
-	brief, err := r.prepare(ctx)
+	brief, files, err := r.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		Role: role, Profile: profile, Head: head, EnvID: r.work.EnvID(), Started: started,
 		PlanStarted: o.PlanScope(),
 	}
-	result, err := r.find(ctx, brief)
+	result, err := r.find(ctx, brief, files)
 	if err != nil {
 		return jobs.FailedRepair(ctx, r.rec, err)
 	}
@@ -131,34 +131,34 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 
 // prepare checks out the head and returns the finder's brief with what goes
 // beside it.
-func (r *reviewing) prepare(ctx context.Context) (string, error) {
+func (r *reviewing) prepare(ctx context.Context) (string, map[string]string, error) {
 	n, head := r.o.Issue.Number, r.o.PR.Head.SHA
 	work, err := r.c.Open(ctx, head)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	r.work = work
 	diff, err := r.git.Diff(ctx, work.Dir(), r.base())
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	r.o.PlanHistory = r.text.PlanHistory(ctx, n, r.o.Plan, head)
-	r.files = map[string]string{"diff.patch": diff}
+	r.diff = diff
 	if r.fileFollowUps {
 		r.archDrafts, err = r.filing.PreviewArchitectureDrafts(ctx, &r.o)
 		if err != nil {
-			return "", fmt.Errorf("preview architectural follow-ups: %w", err)
+			return "", nil, fmt.Errorf("preview architectural follow-ups: %w", err)
 		}
 	}
 	if r.o.Review != nil {
 		changes, err := r.git.ChangesSince(ctx, work.Dir(), r.o.Review.Head)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", err
+				return "", nil, err
 			}
 			r.log.Warn("read the changes since the earlier review without capping findings", "issue", n, "from", r.o.Review.Head, "err", err)
 		} else {
-			r.files["changes.patch"] = changes
+			r.changes = changes
 			r.haveChanges = true
 			r.added = gitws.AddedLines(changes)
 		}
@@ -166,9 +166,9 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 	return r.brief(ctx, r.o, r.haveChanges)
 }
 
-func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, error) {
+func (r *reviewing) find(ctx context.Context, brief string, files map[string]string) (reviewerResult, error) {
 	o, head, rec := r.o, r.o.PR.Head.SHA, &r.rec
-	turn := jobs.Turn{Text: brief, Files: r.files}
+	turn := jobs.Turn{Text: brief, Files: files}
 	if o.Returnable() {
 		extended, err := withLowRisk(r.cfg().Templates[rec.Role].Schema())
 		if err != nil {
@@ -228,7 +228,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		PlanStarted: o.PlanScope(),
 	}
 	var review issue.Review
-	checkBrief, err := r.checkerBrief(ctx, o, result.Findings, r.haveChanges)
+	checkBrief, checkFiles, err := r.checkerBrief(ctx, o, result.Findings, r.haveChanges)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +257,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		return problems, nil
 	}
 	err = r.c.WithSlot(ctx, func(slot jobs.Slot) error {
-		return jobs.AskChecked(ctx, slot, r.work, &r.checker, jobs.Turn{Text: checkBrief, Files: r.files}, readChecks)
+		return jobs.AskChecked(ctx, slot, r.work, &r.checker, jobs.Turn{Text: checkBrief, Files: checkFiles}, readChecks)
 	})
 	if err != nil || r.checker.Outcome != "" {
 		if jobs.Stopping(ctx, err) {
