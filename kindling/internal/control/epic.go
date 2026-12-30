@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -15,7 +16,7 @@ import (
 const (
 	problemEpicPR     = "an epic has an open pull request from kindling"
 	problemClosedEpic = "an epic is closed while a sub-issue is open"
-	problemNoDoneWhen = "an open epic has no " + doneWhenHeading
+	problemNoDoneWhen = "an open epic has no " + issue.DoneWhenHeading
 )
 
 // Report is one case of epics gone wrong that kindling names and leaves alone.

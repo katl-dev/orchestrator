@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
@@ -730,26 +729,6 @@ func TestLaterRoundCarriesEarlierFollowUp(t *testing.T) {
 	}
 }
 
-// Losing the diff must not cap a verified block.
-func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 0))
-	earlier := &issue.Review{}
-	result, problems := decodeReviewer(reviewerTemplate, []byte(raw), reviewContext(earlier))
-	if len(problems) > 0 {
-		t.Fatal(problems)
-	}
-	c := reviewContext(earlier)
-	c.Elsewhere = append(c.Elsewhere, nil)
-	checks, problems := decodeChecker(checkerTemplate, []byte(confirmReview(raw)), c)
-	if len(problems) > 0 {
-		t.Fatal(problems)
-	}
-	got := judgeReview(result, checks, earlier, nil, true, nil)
-	if got.Verdict != issue.OutcomeChanges || got.Findings[0].Capped {
-		t.Errorf("judged %+v, want the block kept", got)
-	}
-}
-
 // The added lines are the new side of each hunk: an omitted count is one line,
 // a count of 0 is none, and a renamed file is read under its new name. It
 // rejects off-by-one ranges and reading the old side.
@@ -1147,18 +1126,20 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	}
 }
 
-func trialReviewFinding() (finderFinding, findingCheck) {
-	f := finderFinding{
-		templateFinding: templateFinding{
-			At: issue.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
-			Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
-			DoneWhen: "The runner polls again after an expired lease.",
-		},
-		Facts: reviewpolicy.Facts{Question: reviewpolicy.Defect},
+// Deliberate duplication: trialFinding in jobs/review builds the same finding.
+// Join them if the job's result types are shared.
+func trialReviewFinding() (templateFinding, templateCheck) {
+	f := templateFinding{
+		At: issue.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
+		Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
+		DoneWhen: "The runner polls again after an expired lease.", OnMain: "The prior behaviour holds.",
+		Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding,
+		Consequence: reviewpolicy.WrongResult, Elsewhere: []issue.Location{},
 	}
-	c := findingCheck{
-		Holds: true,
-		Check: reviewpolicy.Check{Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult},
+	c := templateCheck{
+		Finding: "1", Holds: "yes", Reason: "The code shows the behaviour.",
+		Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
+		Confirmed: []issue.Location{},
 	}
 	return f, c
 }
@@ -1166,10 +1147,7 @@ func trialReviewFinding() (finderFinding, findingCheck) {
 // Drafting every verified finding as a task is insufficient evidence that it
 // was an ordinary, single-site follow-up with all the finding text intact.
 func TestStoredReviewFollowUpProvenance(t *testing.T) {
-	site, err := field.NewLocation("lease_test.go", 3, func(string) (int, bool) { return 10, true })
-	if err != nil {
-		t.Fatal(err)
-	}
+	site := issue.Location{Path: "lease_test.go", Line: 3}
 	for _, tc := range []struct {
 		name, exclusion string
 		additionalSites int
@@ -1192,26 +1170,19 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 			var earlier *issue.Review
 			switch tc.name {
 			case "architectural with an additional site":
-				check.Confirmed = []field.Location{site}
+				finding.Elsewhere, check.Confirmed = []issue.Location{site}, []issue.Location{site}
 			case "capped blocker":
 				check.Trigger = reviewpolicy.Ordinary
 				earlier = &issue.Review{}
-			case "truncated evidence":
-				finding.Evidence = strings.Repeat("e", maxDraftBody)
-			case "missing effect":
-				finding.Effect = " "
-			case "missing evidence":
-				finding.Evidence = ""
-			case "missing criteria":
-				finding.DoneWhen = ""
 			}
-			findings, checks := []finderFinding{finding}, []findingCheck{check}
+			findings, checks := []templateFinding{finding}, []templateCheck{check}
 			if tc.name == "grouped" {
 				finding.At.Line++
-				checks[0].Group, check.Group = "lease expiry", "lease expiry"
+				group := "lease expiry"
+				checks[0].Group, check.Group, check.Finding = &group, &group, "2"
 				findings, checks = append(findings, finding), append(checks, check)
 			}
-			r := judgeReview(reviewerResult{Findings: findings}, checks, earlier, map[string]map[int]bool{}, true, nil)
+			r := storedReview(t, findings, checks, earlier)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			switch tc.name {
 			case "risky review":
@@ -1222,6 +1193,10 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 				r.ReviewerRole = ""
 			case "legacy draft":
 				r.Findings[0].DraftEvidence = nil
+			// jobs/review marks these as it judges. What filing does with
+			// the mark is what is tested here.
+			case "truncated evidence", "missing effect", "missing evidence", "missing criteria":
+				r.Findings[0].DraftEvidence.Exclusion = tc.exclusion
 			}
 
 			f := newMergedReviewFiling(t, r)
@@ -1251,10 +1226,7 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 // A representative draft can have one rendered finding and still cover other
 // verified findings. Counting only the rendered findings admits that draft.
 func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
-	confirmed, err := field.NewLocation("lease_test.go", 3, func(string) (int, bool) { return 10, true })
-	if err != nil {
-		t.Fatal(err)
-	}
+	confirmed := issue.Location{Path: "lease_test.go", Line: 3}
 	for _, mode := range []string{"ordinary", "capped", "architectural", "transitive", "same site"} {
 		t.Run(mode, func(t *testing.T) {
 			finding, check := trialReviewFinding()
@@ -1262,7 +1234,8 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 			if mode != "same site" {
 				duplicate.At.Line++
 			}
-			duplicateCheck.Duplicate = "1"
+			first, second := "1", "2"
+			duplicateCheck.Finding, duplicateCheck.Duplicate = "2", &first
 			wantSites := []issue.Location{duplicate.At}
 			var earlier *issue.Review
 			switch mode {
@@ -1270,17 +1243,17 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 				duplicateCheck.Trigger = reviewpolicy.Ordinary
 				earlier = &issue.Review{}
 			case "architectural":
-				duplicateCheck.Confirmed = []field.Location{confirmed}
-				wantSites = append(wantSites, issue.Location{Path: confirmed.Path(), Line: confirmed.Line()})
+				duplicate.Elsewhere, duplicateCheck.Confirmed = []issue.Location{confirmed}, []issue.Location{confirmed}
+				wantSites = append(wantSites, confirmed)
 			}
-			findings, checks := []finderFinding{finding, duplicate}, []findingCheck{check, duplicateCheck}
+			findings, checks := []templateFinding{finding, duplicate}, []templateCheck{check, duplicateCheck}
 			if mode == "transitive" {
 				duplicate.At.Line++
-				duplicateCheck.Duplicate = "2"
+				duplicateCheck.Finding, duplicateCheck.Duplicate = "3", &second
 				findings, checks = append(findings, duplicate), append(checks, duplicateCheck)
 				wantSites = append(wantSites, duplicate.At)
 			}
-			r := judgeReview(reviewerResult{Findings: findings}, checks, earlier, map[string]map[int]bool{}, true, nil)
+			r := storedReview(t, findings, checks, earlier)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			f.reopenStore()
@@ -1305,21 +1278,19 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 // Oversized evidence must leave space for all group members' criteria and
 // sites. An existing issue standing for the draft must also get those sites.
 func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
-	var members []draftFinding
+	findings, checks := []templateFinding{}, []templateCheck{}
+	group := "lease failure"
 	for i := 1; i <= 9; i++ {
-		members = append(members, draftFinding{
-			number: i,
-			finding: templateFinding{
-				At:       issue.Location{Path: "primary.go", Line: i},
-				Title:    "Repair lease failure",
-				DoneWhen: fmt.Sprintf("Lease case %d succeeds.", i),
-				Effect:   strings.Repeat("e", 4000),
-				Evidence: strings.Repeat("v", 4000),
-			},
-			elsewhere: []issue.Location{{Path: "confirmed.go", Line: i}},
-		})
+		finding, check := trialReviewFinding()
+		finding.At = issue.Location{Path: "primary.go", Line: i}
+		finding.Title = "Repair lease failure"
+		finding.DoneWhen = fmt.Sprintf("Lease case %d succeeds.", i)
+		finding.Effect, finding.Evidence = strings.Repeat("e", 4000), strings.Repeat("v", 4000)
+		finding.Elsewhere = []issue.Location{{Path: "confirmed.go", Line: i}}
+		check.Finding, check.Group, check.Confirmed = strconv.Itoa(i), &group, finding.Elsewhere
+		findings, checks = append(findings, finding), append(checks, check)
 	}
-	d, _ := findingDraft(members...)
+	d := *storedReview(t, findings, checks, nil).Findings[0].Draft
 	for _, match := range []bool{false, true} {
 		t.Run(fmt.Sprintf("match=%t", match), func(t *testing.T) {
 			f := newFiling(t)
@@ -1335,8 +1306,8 @@ func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
 				}
 				body = comments[0]
 			}
-			if stood.Matched != match || len(body) > issue.MaxCommentBody || strings.Count(body, doneWhenHeading) != 1 {
-				t.Fatalf("match=%t, body size=%d, Done-when headings=%d", stood.Matched, len(body), strings.Count(body, doneWhenHeading))
+			if stood.Matched != match || len(body) > issue.MaxCommentBody || strings.Count(body, issue.DoneWhenHeading) != 1 {
+				t.Fatalf("match=%t, body size=%d, Done-when headings=%d", stood.Matched, len(body), strings.Count(body, issue.DoneWhenHeading))
 			}
 			for i := 1; i <= 9; i++ {
 				for _, want := range []string{fmt.Sprintf("primary.go:%d", i), fmt.Sprintf("confirmed.go:%d", i), fmt.Sprintf("Lease case %d succeeds.", i)} {
@@ -1417,7 +1388,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 				t.Errorf("grouped draft is missing %q:\n%s", want, ghIssue.Body)
 			}
 		}
-		if strings.Contains(ghIssue.Body, "unconfirmed.go") || strings.Count(ghIssue.Body, doneWhenHeading) != 1 {
+		if strings.Contains(ghIssue.Body, "unconfirmed.go") || strings.Count(ghIssue.Body, issue.DoneWhenHeading) != 1 {
 			t.Errorf("grouped draft has the wrong sites or Done-when: %+v", ghIssue)
 		}
 		assertFiledPriority(t, ghIssue, "p1")

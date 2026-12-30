@@ -90,7 +90,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 			if _, pending := candidates[m]; pending && m > n {
 				continue
 			}
-			if s.comparableTo(other, issue.Draft{Kind: draftTask}, n, n, parent, now) {
+			if s.comparableTo(other, issue.Draft{Kind: issue.DraftTask}, n, n, parent, now) {
 				corpus[m] = other
 			}
 		}

@@ -158,7 +158,7 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	f.tracker = new(tracker.Server)
 	if serveTracker {
 		var s *Kindling
-		render := func(login, text string) (string, bool) { return s.render(login, text) }
+		render := func(login, text string) (string, bool) { return s.Render(login, text) }
 		if f.tracker, err = tracker.Start(gh, render, f.log); err != nil {
 			t.Fatal(err)
 		}

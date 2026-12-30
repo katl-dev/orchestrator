@@ -5,6 +5,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
+	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 )
@@ -24,7 +25,7 @@ type jobSet struct {
 	scout       *scout.Job
 	archReview  *architecture.Job
 	risk        *risk.Job
-	review      *reviewJob
+	review      *reviewjob.Job
 	recheck     *recheck.Job
 	triage      *triageJob
 	diagnose    *diagnoseJob

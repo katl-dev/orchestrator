@@ -262,7 +262,7 @@ func reviewDraftSection(label string, members []reviewDraftMember) (string, int)
 	return section.String(), len(members)
 }
 
-// Deliberate duplication: findingDraft in kindling/internal/control/review.go
+// Deliberate duplication: findingDraft in kindling/internal/control/jobs/review/judge.go
 // also renders grouped findings, and its judgeReview and duplicateCoverage
 // mirror planReviewFollowups. Here we split to fit the body cap and set priority
 // and defect. Kindling refuses an oversized draft, avoids author keys and sets

@@ -136,8 +136,8 @@ func validateFollowups(spawned bool, dependants []int, f []issue.Followup) []str
 			problems = append(problems, fmt.Sprintf("follow-up %d (%q): %s", i+1, entry.Key, detail))
 		}
 		switch entry.Kind {
-		case draftTask, draftDesign:
-		case draftSpike:
+		case issue.DraftTask, issue.DraftDesign:
+		case issue.DraftSpike:
 			if spawned {
 				problem("a filed spike cannot ask for another spike")
 			}
@@ -148,7 +148,7 @@ func validateFollowups(spawned bool, dependants []int, f []issue.Followup) []str
 			problem("title must be one non-empty line of at most 120 characters")
 		}
 		if utf8.RuneCountInString(entry.Body) > 4000 || !hasDoneWhen(entry.Body) {
-			problem("body must be at most 4,000 characters and contain a " + doneWhenHeading + " line")
+			problem("body must be at most 4,000 characters and contain a " + issue.DoneWhenHeading + " line")
 		}
 		for _, n := range entry.Blocks {
 			if !slices.Contains(dependants, n) {

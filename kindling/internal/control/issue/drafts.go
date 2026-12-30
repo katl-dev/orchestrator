@@ -189,3 +189,14 @@ func JoinDrafts(sets ...[]Draft) []Draft {
 	}
 	return out
 }
+
+// WriteDrafts tells an attempt which drafts are in force and how its own
+// relate to them: note says whether they replace these or join them. It writes
+// nothing when none are in force.
+func WriteDrafts(b *strings.Builder, drafts []Draft, note string) {
+	if len(drafts) == 0 {
+		return
+	}
+	text, _ := json.MarshalIndent(drafts, "", "  ")
+	fmt.Fprintf(b, "\n## Drafts in force\n\n```json\n%s\n```\n\n%s\n", text, note)
+}

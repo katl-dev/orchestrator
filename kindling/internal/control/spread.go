@@ -292,7 +292,7 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...stri
 	}
 	evidence = field.Neutralise(evidence)
 	details = field.Neutralise(details) + "\n\n"
-	acceptance := doneWhenHeading + " " + field.Neutralise(c.Acceptance)
+	acceptance := issue.DoneWhenHeading + " " + field.Neutralise(c.Acceptance)
 	room := field.ProseCap - utf8.RuneCountInString(evidence+details+acceptance)
 	prefix := evidence + spreadDraftPathLine(paths, room) + details
 	body := prefix + acceptance
@@ -300,7 +300,7 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...stri
 	title := field.Neutralise(c.Title)
 	_, titleErr := field.NewLine(title, field.LineCap)
 	_, bodyErr := field.NewProse(body, field.ProseCap)
-	if len(body) > maxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
+	if len(body) > issue.MaxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
 		return issue.Draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
 	}
 	kindlingChange := answers.MentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {

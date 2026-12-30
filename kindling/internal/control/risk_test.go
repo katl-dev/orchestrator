@@ -115,7 +115,7 @@ func lowRiskResult(t *testing.T, reason any, review string) string {
 	if err := json.Unmarshal([]byte(review), &result); err != nil {
 		t.Fatal(err)
 	}
-	result[lowRiskField] = reason
+	result["low_risk"] = reason
 	return mustJSON(result)
 }
 
@@ -249,23 +249,5 @@ func TestStoredPlanMarksAreIgnored(t *testing.T) {
 	}
 	if p := doc.LatestPlan(); p == nil || p.Text != "Do it." {
 		t.Fatalf("plan = %+v, want the stored text", p)
-	}
-}
-
-func TestWithLowRiskRequiresTheField(t *testing.T) {
-	raw, err := withLowRisk(reviewerTemplate.Schema())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var schema struct {
-		Required   []string
-		Properties map[string]json.RawMessage
-	}
-	if err := json.Unmarshal(raw, &schema); err != nil {
-		t.Fatal(err)
-	}
-	// Strict output needs every property to be required.
-	if len(schema.Required) != len(schema.Properties) || schema.Properties[lowRiskField] == nil || schema.Properties["findings"] == nil {
-		t.Errorf("required %q for %d properties", schema.Required, len(schema.Properties))
 	}
 }

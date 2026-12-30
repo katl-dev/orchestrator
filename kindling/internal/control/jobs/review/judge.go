@@ -1,4 +1,4 @@
-package control
+package review
 
 import (
 	"fmt"
@@ -153,7 +153,7 @@ type draftFinding struct {
 // or a third role produces drafts.
 func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEvidence) {
 	var criteria strings.Builder
-	criteria.WriteString(doneWhenHeading)
+	criteria.WriteString(issue.DoneWhenHeading)
 	kindlingChange := false
 	for _, member := range members {
 		// Filing copies only the Done-when when a draft matches an open issue.
@@ -165,7 +165,7 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 	var body strings.Builder
 	// Share the remaining space across effects and evidence from every member.
 	// The caller checks the result in case the sites and criteria alone overflow.
-	budget := (maxDraftBody-len(required))/(2*len(members)) - len("> \n\n…")
+	budget := (issue.MaxDraftBody-len(required))/(2*len(members)) - len("> \n\n…")
 	truncated := budget <= 0
 	missing := false
 	for _, member := range members {
@@ -181,7 +181,7 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 	}
 	body.WriteString(required)
 	first := members[0]
-	d := issue.Draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
+	d := issue.Draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: issue.DraftTask}
 	d.KindlingChange = kindlingChange || answers.MentionsKindling(d.Title, required)
 	evidence := issue.ReviewDraftEvidence{Members: len(members)}
 	switch {
@@ -195,6 +195,9 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 
 // followUpDrafts returns the stored drafts in finding order. A grouped draft
 // is stored once, with the first finding it covers.
+//
+// Deliberate duplication: followUpDrafts in control's reviewjob_test.go selects
+// the same drafts. Join them if anything outside the job needs the selection.
 func followUpDrafts(findings []issue.Finding) []issue.Draft {
 	var drafts []issue.Draft
 	for _, f := range findings {

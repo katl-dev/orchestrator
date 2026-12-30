@@ -21,7 +21,7 @@ func grooming(o observed) action {
 	return action{kind: actGroom, reason: fmt.Sprintf("spike report merged in #%d: filing %d follow-ups", o.PR.Number, len(inv.Followups))}
 }
 
-func (s *Kindling) openDependants(ctx context.Context, n int) ([]github.Issue, error) {
+func (s *Kindling) OpenDependants(ctx context.Context, n int) ([]github.Issue, error) {
 	all, err := s.gh.Blocking(ctx, n)
 	if err != nil {
 		return nil, err
@@ -33,7 +33,7 @@ func (s *Kindling) openDependants(ctx context.Context, n int) ([]github.Issue, e
 
 func (s *Kindling) groom(ctx context.Context, o observed, hold func(issue.Statement) error) error {
 	inv, n := o.investigation, o.Issue.Number
-	dependants, err := s.openDependants(ctx, n)
+	dependants, err := s.OpenDependants(ctx, n)
 	if err != nil {
 		return err
 	}

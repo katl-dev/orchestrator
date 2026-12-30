@@ -166,17 +166,17 @@ func architectureDraft(key, head string, in issue.Instance) issue.Draft {
 	// The match comment keeps only the Done-when. Put the locations there so
 	// the issue that stands for this draft gets the full list of sites.
 	criterion := fmt.Sprintf("%s One implementation serves the sites at %s and %s (as of %s).",
-		doneWhenHeading, issue.Located(in.Added), issue.Locations(in.Existing), issue.ShortSHA(head))
+		issue.DoneWhenHeading, issue.Located(in.Added), issue.Locations(in.Existing), issue.ShortSHA(head))
 	// Leave room for filing's note, origin marker and fixed body text. Give
 	// each evidence field space so a long divergence cannot crowd out cost.
-	evidenceBytes := max(0, (maxDraftBody-len(issue.Neutralise(criterion)))/4-len("…"))
+	evidenceBytes := max(0, (issue.MaxDraftBody-len(issue.Neutralise(criterion)))/4-len("…"))
 	evidence := func(text string) string {
 		return issue.TruncateBytes(issue.Neutralise(strings.Join(strings.Fields(clean(text)), " ")), evidenceBytes)
 	}
 	body := fmt.Sprintf("The architectural review identified %s (%s, %s risk).\n\nDivergence: %s\n\nCost: %s\n\nReason: %s\n\n%s",
 		evidence(what), in.Relation, in.Risk, evidence(in.Divergence), evidence(in.Cost), evidence(in.Reason), criterion)
 	return issue.Draft{
-		Key: fmt.Sprintf("architecture-%x", sum[:6]), Title: title, Body: body, Kind: draftTask,
+		Key: fmt.Sprintf("architecture-%x", sum[:6]), Title: title, Body: body, Kind: issue.DraftTask,
 		KindlingChange: answers.MentionsKindling(title, body),
 		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
 	}
@@ -237,9 +237,9 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o issue.Sna
 	})
 }
 
-// previewArchitectureDrafts is what merging the head would file from its
+// PreviewArchitectureDrafts is what merging the head would file from its
 // architectural judgments, for a review to count.
-func (s *Kindling) previewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error) {
+func (s *Kindling) PreviewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error) {
 	return s.architectureDraftsForHead(ctx, o, new(spreadFiling))
 }
 

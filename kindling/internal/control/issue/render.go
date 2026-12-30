@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -102,5 +103,28 @@ func WriteTriageGuidance(b *strings.Builder, o Snapshot, role string) {
 func WritePlan(b *strings.Builder, p *Plan) {
 	if p != nil {
 		fmt.Fprintf(b, "\n## Plan\n\n%s\n", strings.TrimSpace(p.Text))
+	}
+}
+
+// WritePlanHistory lists the merges since the plan that touch files it names.
+func WritePlanHistory(b *strings.Builder, history PlanHistory, author bool) {
+	if len(history.Commits) == 0 {
+		return
+	}
+	b.WriteString("\n## Merges since the plan\n\n")
+	if author {
+		b.WriteString("These commits landed after the plan was written. Check the parts of the plan that touch these files against the checkout. The plan's scope, design decisions and Done-when still bind. If repository evidence disproves a planned detail, correct it within those constraints and test the required behaviour. Stop with a `design` need if the correction requires a new design decision.\n\n")
+	} else {
+		b.WriteString("The plan predates these commits, which changed files it names.\n\n")
+	}
+	for _, commit := range history.Commits {
+		fmt.Fprintf(b, "- `%s` %s", ShortSHA(commit.Hash), Neutralise(OneLine(commit.Subject, 200)))
+		for _, path := range commit.Paths {
+			fmt.Fprintf(b, " %s", field.CodeSpan(Neutralise(path)))
+		}
+		b.WriteByte('\n')
+	}
+	if omitted := history.Total - len(history.Commits); omitted > 0 {
+		fmt.Fprintf(b, "\nOmitted %d of %d matching commits.\n", omitted, history.Total)
 	}
 }

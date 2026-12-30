@@ -1,4 +1,8 @@
-package control
+// Package review has a finder report on a pull request head and a checker verify
+// what it reports, and decides the verdict and the follow-up drafts from what
+// was verified. Whether a head is reviewed, what follows a verdict and how
+// drafts are filed are not its decisions.
+package review
 
 import (
 	"context"
@@ -9,45 +13,66 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
-// reviewJob has a finder report on the pull request head and, when it finds
-// anything, a checker verify it, and returns the verdict with both attempts.
-type reviewJob struct {
+// Job is the review.
+type Job struct {
 	cfg    func() *config.Config
 	base   func() string
 	log    *slog.Logger
 	judges judges.Chooser
-	git    interface {
-		answers.BlobReader
-		Diff(ctx context.Context, dir, base string) (string, error)
-		ChangesSince(ctx context.Context, dir, prev string) (string, error)
-	}
-	text interface {
-		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
-		reviewBrief(ctx context.Context, o issue.Snapshot, haveChanges bool) (string, error)
-		checkerBrief(ctx context.Context, o issue.Snapshot, findings []finderFinding, haveChanges bool) (string, error)
-	}
-	// filing previews whether what the review would file can be filed.
-	filing interface {
-		previewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error)
-		checkDrafts(ctx context.Context, source int, drafts []issue.Draft) (map[int]github.Issue, error)
-		checkDraftCount(count int) error
-	}
+	git    tree
+	text   issueText
+	filing filing
+}
+
+// tree is the Git that the review reads.
+type tree interface {
+	answers.BlobReader
+	Diff(ctx context.Context, dir, base string) (string, error)
+	ChangesSince(ctx context.Context, dir, prev string) (string, error)
+}
+
+// issueText is what the briefs take from the loop's view of the issue and the
+// tracker.
+//
+// Deliberate duplication: reviewText in control's reviewjob_test.go names the
+// same methods. Join them if the job has to export the interface.
+type issueText interface {
+	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
+	PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
+	OpenDependants(ctx context.Context, n int) ([]github.Issue, error)
+	// Render is what a model may read of text by login, if admitted.
+	Render(login, text string) (string, bool)
+	WriteOpenBlockerChains(b *strings.Builder, drafts []issue.Draft)
+}
+
+// filing previews whether what the review would file can be filed.
+type filing interface {
+	PreviewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error)
+	// CheckDraft returns why d can never be filed for the issue source, or "".
+	CheckDraft(ctx context.Context, source int, d issue.Draft) (refusal string, err error)
+	CheckDraftCount(count int) error
+}
+
+// New returns the review. base names the ref a change is compared against.
+func New(
+	cfg func() *config.Config, base func() string, log *slog.Logger, judges judges.Chooser, git tree, text issueText, filing filing,
+) *Job {
+	return &Job{cfg: cfg, base: base, log: log, judges: judges, git: git, text: text, filing: filing}
 }
 
 // reviewing is one run of a reviewJob.
 type reviewing struct {
-	*reviewJob
+	*Job
 	c    jobs.Context
 	o    issue.Snapshot
 	work jobs.Work
@@ -61,7 +86,8 @@ type reviewing struct {
 	rec, checker   issue.Attempt
 }
 
-func (j *reviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
+// Run reviews the head of o's pull request.
+func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
 	role := o.ReviewRole()
 	previous := ""
@@ -74,7 +100,7 @@ func (j *reviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (
 	}
 	// Both are chosen before either runs, so that no finding is paid for
 	// without a profile to check it.
-	r := &reviewing{reviewJob: j, c: c, o: o, fileFollowUps: !o.Spike() && !o.Design()}
+	r := &reviewing{Job: j, c: c, o: o, fileFollowUps: !o.Spike() && !o.Design()}
 	r.checkerProfile, err = j.judges.Profile(o, config.RoleChecker, o.Ledger.LastProfile(config.RoleChecker))
 	if err != nil {
 		return nil, err
@@ -115,10 +141,10 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r.o.PlanHistory = r.text.planHistory(ctx, n, r.o.Plan, head)
+	r.o.PlanHistory = r.text.PlanHistory(ctx, n, r.o.Plan, head)
 	r.files = map[string]string{"diff.patch": diff}
 	if r.fileFollowUps {
-		r.archDrafts, err = r.filing.previewArchitectureDrafts(ctx, &r.o)
+		r.archDrafts, err = r.filing.PreviewArchitectureDrafts(ctx, &r.o)
 		if err != nil {
 			return "", fmt.Errorf("preview architectural follow-ups: %w", err)
 		}
@@ -136,7 +162,7 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 			r.added = gitws.AddedLines(changes)
 		}
 	}
-	return r.text.reviewBrief(ctx, r.o, r.haveChanges)
+	return r.brief(ctx, r.o, r.haveChanges)
 }
 
 func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, error) {
@@ -201,7 +227,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		PlanStarted: o.PlanScope(),
 	}
 	var review issue.Review
-	checkBrief, err := r.text.checkerBrief(ctx, o, result.Findings, r.haveChanges)
+	checkBrief, err := r.checkerBrief(ctx, o, result.Findings, r.haveChanges)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +249,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		}
 		review = judgeReview(result, checks, o.Review, r.added, r.fileFollowUps, o.HeadFollowUps)
 		for _, d := range followUpDrafts(review.Findings) {
-			if len(d.Body) > maxDraftBody {
+			if len(d.Body) > issue.MaxDraftBody {
 				problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))
 			}
 		}
@@ -266,7 +292,7 @@ func (r *reviewing) verdict(review issue.Review) issue.Update {
 		// Surface the combined filing limit before merge. It does not decide
 		// the verdict, and filing checks it again against the merged batch.
 		count := len(o.HeadFollowUps) + len(followUpDrafts(review.Findings)) + len(r.archDrafts)
-		if err := r.filing.checkDraftCount(count); err != nil {
+		if err := r.filing.CheckDraftCount(count); err != nil {
 			review.FilingWarning = err.Error()
 		}
 	}
@@ -281,6 +307,9 @@ func (r *reviewing) verdict(review issue.Review) issue.Update {
 
 // recordedReview stores a verdict with the attempts that reached it. Publication can
 // retry the comment by its marker without running either again.
+//
+// Deliberate duplication: publishedReview in control's delivery_test.go stores the
+// same. Join them if that test can run the review.
 type recordedReview struct {
 	pr     int
 	review issue.Review
@@ -301,24 +330,23 @@ func (r recordedReview) Apply(n int, d *issue.Document) error {
 
 // refusals checks every finding's draft before the checker runs, since
 // any of the findings could become a follow-up.
-func (j *reviewJob) refusals(ctx context.Context, o issue.Snapshot, findings []finderFinding) ([]string, error) {
+func (j *Job) refusals(ctx context.Context, o issue.Snapshot, findings []finderFinding) ([]string, error) {
 	var problems []string
 	for i, f := range findings {
 		path := fmt.Sprintf("findings[%d]", i)
 		d, _ := findingDraft(draftFinding{number: i + 1, finding: f.templateFinding, elsewhere: f.Elsewhere})
-		drafts := []issue.Draft{d}
 		if strings.TrimSpace(f.DoneWhen) == "" {
 			problems = append(problems, path+".done_when: state the observable behaviour the follow-up requires")
 		}
-		if len(d.Body) > maxDraftBody {
+		if len(d.Body) > issue.MaxDraftBody {
 			problems = append(problems, path+": the sites and Done-when exceed the filing size limit")
 		}
-		if _, err := j.filing.checkDrafts(ctx, o.Issue.Number, drafts); err != nil {
-			var r refusal
-			if !errors.As(err, &r) {
-				return nil, err
-			}
-			problems = append(problems, path+": draft cannot be filed: "+r.Error())
+		refusal, err := j.filing.CheckDraft(ctx, o.Issue.Number, d)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			problems = append(problems, path+": draft cannot be filed: "+refusal)
 		}
 	}
 	return problems, nil

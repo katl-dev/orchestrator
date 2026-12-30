@@ -395,7 +395,7 @@ func (s *Kindling) closureDestinations(ctx context.Context, moves []issue.Closur
 			return nil, refusal(problem)
 		}
 		i.Parent = s.gh.ParentOf(i)
-		visible, admitted := s.render(i.User.Login, i.Body)
+		visible, admitted := s.Render(i.User.Login, i.Body)
 		if !admitted {
 			return nil, refusal(fmt.Sprintf("The body of #%d is withheld, so its requirements cannot be preserved.", i.Number))
 		}

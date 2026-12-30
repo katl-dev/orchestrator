@@ -126,21 +126,21 @@ func formBody(what, done string) string {
 // The three drafts below share no words, so none matches another.
 func leaseDraft() issue.Draft {
 	return issue.Draft{
-		Key: "lease-parser", Title: "Parse the lease file", Kind: draftTask,
+		Key: "lease-parser", Title: "Parse the lease file", Kind: issue.DraftTask,
 		Body: formBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
 	}
 }
 
 func tableDraft() issue.Draft {
 	return issue.Draft{
-		Key: "status-table", Title: "Render the status table", Kind: draftTask,
+		Key: "status-table", Title: "Render the status table", Kind: issue.DraftTask,
 		Body: formBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
 	}
 }
 
 func budgetDraft() issue.Draft {
 	return issue.Draft{
-		Key: "retry-budget", Title: "Bound the retry budget", Kind: draftTask,
+		Key: "retry-budget", Title: "Bound the retry budget", Kind: issue.DraftTask,
 		Body: formBody("Stop retrying a failed upload once the budget is spent.", "an exhausted budget ends the retries."),
 	}
 }
@@ -155,7 +155,7 @@ func TestFiledUnderNamedParent(t *testing.T) {
 	f.addEpic(20)
 	f.addEpic(30)
 	f.edit(func(st *ghState) { st.Parent = 30 })
-	epic := issue.Draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
+	epic := issue.Draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: issue.DraftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 	second, third := leaseDraft(), tableDraft()
 	second.ParentDraft, third.Parent = 1, 20
 
@@ -179,7 +179,7 @@ func TestFileEpicDraftAndItsTasks(t *testing.T) {
 			f := newFiling(t, "kind/design")
 			f.addEpic(20)
 			epic := issue.Draft{
-				Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: parent,
+				Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: issue.DraftEpic, Parent: parent,
 				Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for."),
 			}
 			first, second := leaseDraft(), tableDraft()
@@ -233,8 +233,8 @@ func TestFiledUnderSourceParent(t *testing.T) {
 func TestDraftLabels(t *testing.T) {
 	f := newFiling(t)
 	design, spike := tableDraft(), budgetDraft()
-	design.Kind, design.Areas = draftDesign, []string{"area/x"}
-	spike.Kind = draftSpike
+	design.Kind, design.Areas = issue.DraftDesign, []string{"area/x"}
+	spike.Kind = issue.DraftSpike
 	task := leaseDraft()
 	task.Areas = []string{"area/y", "area/x"}
 
@@ -500,7 +500,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 	for _, mode := range []string{"lost create", "unverified placement", "edited title", "edited body", "edited match", "pre-existing origin"} {
 		t.Run(mode, func(t *testing.T) {
 			finding, check := trialReviewFinding()
-			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -587,7 +587,7 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			finding, check := trialReviewFinding()
-			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -644,7 +644,7 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 	for _, mode := range []string{"lost create", "saved standing only", "another match", "deleted match"} {
 		t.Run(mode, func(t *testing.T) {
 			finding, check := trialReviewFinding()
-			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r := storedReview(t, []templateFinding{finding}, []templateCheck{check}, nil)
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
@@ -894,7 +894,7 @@ func TestSameParentComparedFirst(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
 	stale := issue.Draft{
-		Key: "stale", Title: "Reject a stale head after a rebase", Kind: draftTask,
+		Key: "stale", Title: "Reject a stale head after a rebase", Kind: issue.DraftTask,
 		Body: formBody("the checker reads the ledger and rejects a stale head after a rebase of internal/control/phase.go", "a stale head is rejected."),
 	}
 	f.add(github.Issue{Number: 51, Title: stale.Title, Body: stale.Body})
@@ -1758,7 +1758,7 @@ func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 
 // schedulerEpic is an epic draft under epic 20.
 func schedulerEpic() issue.Draft {
-	return issue.Draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: 20, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
+	return issue.Draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: issue.DraftEpic, Parent: 20, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 }
 
 // underEpic places d under the first draft, an epic.
@@ -1907,7 +1907,7 @@ func TestOpenMatchBeatsStrongerClosedMatch(t *testing.T) {
 func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	f := newFiling(t)
 	marked, ordinary, duplicate := leaseDraft(), tableDraft(), budgetDraft()
-	marked.Kind, marked.KindlingChange = draftDesign, true
+	marked.Kind, marked.KindlingChange = issue.DraftDesign, true
 	duplicate.KindlingChange = true
 	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: "priority/p2"}}, FieldValues: fakePriorityValue("p3")})
 

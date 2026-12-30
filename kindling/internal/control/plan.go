@@ -9,14 +9,13 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 const maxPlanCommits = 20
 
-func (s *Kindling) planHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory {
+func (s *Kindling) PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory {
 	if plan == nil || plan.Base == "" {
 		return issue.PlanHistory{}
 	}
@@ -117,28 +116,6 @@ func matchingPlanCommits(log string, paths map[string]bool) (issue.PlanHistory, 
 		log = rest
 	}
 	return history, nil
-}
-
-func writePlanHistory(b *strings.Builder, history issue.PlanHistory, author bool) {
-	if len(history.Commits) == 0 {
-		return
-	}
-	b.WriteString("\n## Merges since the plan\n\n")
-	if author {
-		b.WriteString("These commits landed after the plan was written. Check the parts of the plan that touch these files against the checkout. The plan's scope, design decisions and Done-when still bind. If repository evidence disproves a planned detail, correct it within those constraints and test the required behaviour. Stop with a `design` need if the correction requires a new design decision.\n\n")
-	} else {
-		b.WriteString("The plan predates these commits, which changed files it names.\n\n")
-	}
-	for _, commit := range history.Commits {
-		fmt.Fprintf(b, "- `%s` %s", issue.ShortSHA(commit.Hash), issue.Neutralise(issue.OneLine(commit.Subject, 200)))
-		for _, path := range commit.Paths {
-			fmt.Fprintf(b, " %s", field.CodeSpan(issue.Neutralise(path)))
-		}
-		b.WriteByte('\n')
-	}
-	if omitted := history.Total - len(history.Commits); omitted > 0 {
-		fmt.Fprintf(b, "\nOmitted %d of %d matching commits.\n", omitted, history.Total)
-	}
 }
 
 // planStop records the one plan an unplanned issue gets in place of triage. The

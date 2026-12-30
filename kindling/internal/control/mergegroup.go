@@ -207,8 +207,8 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 	if group != "" {
 		fmt.Fprintf(&body, "\nGroup commit: `%s`.\n", group)
 	}
-	suffix := "\nFind the cause of the interruption and address it.\n\n" + doneWhenHeading + " The affected job completes in a merge group with the fix, or this issue documents why the interruption needs no repository change."
-	limit := maxDraftBody - len(issue.Neutralise(body.String())) - len(issue.Neutralise(suffix))
+	suffix := "\nFind the cause of the interruption and address it.\n\n" + issue.DoneWhenHeading + " The affected job completes in a merge group with the fix, or this issue documents why the interruption needs no repository change."
+	limit := issue.MaxDraftBody - len(issue.Neutralise(body.String())) - len(issue.Neutralise(suffix))
 	s.writeInterruptedJobs(ctx, &body, jobs, limit)
 	body.WriteString(suffix)
 	// The origin key makes a repeat after a lost create response find the
@@ -217,7 +217,7 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 		Key:    key,
 		Title:  fmt.Sprintf("Investigate %s interruption in the merge queue", jobs[0].Name),
 		Body:   body.String(),
-		Kind:   draftTask,
+		Kind:   issue.DraftTask,
 		Defect: defectMerged,
 	})
 	return ghIssue.Number, err

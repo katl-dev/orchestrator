@@ -55,3 +55,21 @@ func (doc *Document) SetDuplicateDisplay(destination int, marker, body string) {
 	}
 	doc.Duplicates = append(doc.Duplicates, Display{Destination: destination, Marker: marker, Body: body, Pending: true})
 }
+
+// The kinds of a Draft.
+const (
+	DraftTask   = "task"
+	DraftDesign = "design"
+	DraftSpike  = "spike"
+	DraftEpic   = "epic"
+)
+
+const (
+	// DoneWhenName names the section of an issue body that states when it is done.
+	DoneWhenName    = "Done when"
+	DoneWhenHeading = "**" + DoneWhenName + ":**"
+
+	// MaxDraftBody leaves space for filing's note and origin marker on a
+	// generated draft.
+	MaxDraftBody = MaxCommentBody - 1024
+)

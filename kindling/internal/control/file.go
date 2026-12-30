@@ -48,11 +48,6 @@ func (o origin) key() string {
 }
 
 const (
-	draftTask   = "task"
-	draftDesign = "design"
-	draftSpike  = "spike"
-	draftEpic   = "epic"
-
 	labelTask = "kind/task"
 	labelEpic = "kind/epic"
 
@@ -62,11 +57,7 @@ const (
 	labelDuplicate = "duplicate"
 	labelBug       = "bug"
 
-	doneWhenName    = "Done when"
-	doneWhenHeading = "**" + doneWhenName + ":**"
-
-	// Leave space for filing's note and origin marker on generated drafts.
-	maxDraftBody = issue.MaxCommentBody - 1024
+	doneWhenName = issue.DoneWhenName
 
 	// recentlyClosed is how long a closed issue still counts as a duplicate of
 	// a draft: an older fix would otherwise stop its own regression from being
@@ -355,7 +346,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 			stood[k] = standing{Issue: i, Matched: placement.Matched}
 			if !placement.Matched {
-				endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == draftEpic})
+				endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == issue.DraftEpic})
 			}
 			if resolved[k] != nil {
 				endpoints = append(endpoints, store.Endpoint{Number: placement.Parent, Epic: isEpic(*resolved[k])})
@@ -411,7 +402,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if filed && matchedNumber == 0 {
 			stood[k] = standing{Issue: i, Matched: home == 0 && !s.ownedByBatch(i, source, batch)}
 			if !stood[k].Matched {
-				endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == draftEpic})
+				endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == issue.DraftEpic})
 			} else if isEpic(i) && i.State == "open" {
 				destinations[i.Number] = true
 				endpoints = append(endpoints, store.Endpoint{Number: i.Number, Epic: true})
@@ -449,7 +440,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 		notes[k] = draftNote
 		stood[k].Issue.Number = -k - 1
-		endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Epic: d.Kind == draftEpic})
+		endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Epic: d.Kind == issue.DraftEpic})
 	}
 
 	if saved != nil {
@@ -545,7 +536,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if err != nil {
 			return nil, err
 		}
-		if err := s.store.RegisterFiling(registration, []store.Endpoint{{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == draftEpic}}); err != nil {
+		if err := s.store.RegisterFiling(registration, []store.Endpoint{{Key: d.FilingKey(), Number: i.Number, Epic: d.Kind == issue.DraftEpic}}); err != nil {
 			return nil, err
 		}
 		stood[k] = standing{Issue: i}
@@ -600,7 +591,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	return stood, nil
 }
 
-func (s *Kindling) checkDraftCount(count int) error {
+func (s *Kindling) CheckDraftCount(count int) error {
 	if limit := s.config().Limits.FiledDrafts; count > limit {
 		return refusal(fmt.Sprintf("%d drafts; the limit is %d", count, limit))
 	}
@@ -610,7 +601,7 @@ func (s *Kindling) checkDraftCount(count int) error {
 // checkDrafts refuses a batch that cannot be filed, before any write. It returns
 // the external issues the drafts name, including completed prerequisites.
 func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []issue.Draft) (map[int]github.Issue, error) {
-	if err := s.checkDraftCount(len(drafts)); err != nil {
+	if err := s.CheckDraftCount(len(drafts)); err != nil {
 		return nil, err
 	}
 	external := map[int]github.Issue{}
@@ -658,16 +649,16 @@ func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []issue.D
 			return nil, bad("title", "must be one line and not empty")
 		case strings.TrimSpace(d.Body) == "":
 			return nil, bad("body", "must not be empty")
-		case !slices.Contains([]string{draftTask, draftDesign, draftSpike, draftEpic}, d.Kind):
+		case !slices.Contains([]string{issue.DraftTask, issue.DraftDesign, issue.DraftSpike, issue.DraftEpic}, d.Kind):
 			return nil, bad("kind", "%q is not task, design, spike or epic", d.Kind)
 		case d.Parent != 0 && d.ParentDraft != 0:
 			return nil, bad("parent", "names both an issue and a draft")
 		case d.ParentDraft < 0 || d.ParentDraft > k:
 			return nil, bad("parent_draft", "%d is not an earlier draft", d.ParentDraft)
-		case d.ParentDraft != 0 && drafts[d.ParentDraft-1].Kind != draftEpic:
+		case d.ParentDraft != 0 && drafts[d.ParentDraft-1].Kind != issue.DraftEpic:
 			return nil, bad("parent_draft", "draft %d is not an epic", d.ParentDraft)
-		case d.Kind == draftEpic && !hasDoneWhen(d.Body):
-			return nil, bad("body", "an epic states a %s", doneWhenHeading)
+		case d.Kind == issue.DraftEpic && !hasDoneWhen(d.Body):
+			return nil, bad("body", "an epic states a %s", issue.DoneWhenHeading)
 		}
 		keys[d.Key] = true
 		for _, a := range d.Areas {
@@ -752,7 +743,7 @@ func (s *Kindling) comparableTo(i github.Issue, d issue.Draft, source, home, par
 	case i.State != "open" && (i.ClosedAt == nil || now.Sub(*i.ClosedAt) > recentlyClosed):
 		return false
 	}
-	return isEpic(i) == (d.Kind == draftEpic)
+	return isEpic(i) == (d.Kind == issue.DraftEpic)
 }
 
 // ownedByBatch reports whether i was filed for a draft of this batch. Leaving
@@ -792,7 +783,7 @@ func (s *Kindling) commentDraft(ctx context.Context, home, source int, d issue.D
 // acceptance criteria.
 func doneWhen(body string) string {
 	if text, ok := issues.Section(body, doneWhenName); ok {
-		return doneWhenHeading + text
+		return issue.DoneWhenHeading + text
 	}
 	return strings.TrimSpace(body)
 }
@@ -835,16 +826,16 @@ func (s *Kindling) submitDraft(ctx context.Context, d issue.Draft, title, text s
 	var labels []string
 	typ := ""
 	switch d.Kind {
-	case draftTask:
+	case issue.DraftTask:
 		labels = append([]string{labelTask}, s.config().Issues.Labels...)
 		if d.NoPlan {
 			labels = append(labels, labelNoPlan)
 		}
-	case draftDesign:
+	case issue.DraftDesign:
 		labels = []string{s.config().Issues.DesignLabel}
-	case draftSpike:
+	case issue.DraftSpike:
 		labels = []string{s.config().Issues.SpikeLabel}
-	case draftEpic:
+	case issue.DraftEpic:
 		labels, typ = []string{labelEpic}, typeEpic
 	}
 	// Labels and priority ride on the create, whose repeat the origin marker

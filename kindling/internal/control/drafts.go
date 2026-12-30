@@ -177,23 +177,12 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 	return s.closeCompletedIssue(ctx, n)
 }
 
-// writeDrafts tells an attempt which drafts are in force and how its own
-// relate to them: note says whether they replace these or join them. It writes
-// nothing when none are in force.
-func writeDrafts(b *strings.Builder, drafts []issue.Draft, note string) {
-	if len(drafts) == 0 {
-		return
-	}
-	text, _ := json.MarshalIndent(drafts, "", "  ")
-	fmt.Fprintf(b, "\n## Drafts in force\n\n```json\n%s\n```\n\n%s\n", text, note)
-}
-
 // writeAuthorDrafts is writeDrafts for the drafts in force of o's author. The
 // implementer's result names follow-ups by key, so it is shown them so.
 func writeAuthorDrafts(b *strings.Builder, o issue.Snapshot, note string) {
 	drafts := o.AuthorDrafts()
 	if o.AuthorRole() != config.RoleImplementer {
-		writeDrafts(b, drafts, note)
+		issue.WriteDrafts(b, drafts, note)
 		return
 	}
 	writeFollowUps(b, "Follow-ups in force", drafts, note)
@@ -212,8 +201,7 @@ const (
 	// The implementer's result field is follow_ups.
 	replaceFollowUpsNote = "Your result's follow_ups replace these whole. Return each one that still applies, with its key unchanged."
 
-	addDraftsNote    = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
-	reviewDraftsNote = "These are the author's follow-ups. Kindling files them when the pull request merges. Use them to recognise work already in force."
+	addDraftsNote = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
 )
 
 // reusedKey returns the key of the first draft that has the key of a draft in
@@ -342,4 +330,14 @@ func (s *Kindling) recordReviewFollowUp(number int, record issue.FiledReviewFoll
 		return true
 	})
 	return err
+}
+
+// CheckDraft returns why d can never be filed for the issue source, or "".
+func (s *Kindling) CheckDraft(ctx context.Context, source int, d issue.Draft) (string, error) {
+	_, err := s.checkDrafts(ctx, source, []issue.Draft{d})
+	var r refusal
+	if errors.As(err, &r) {
+		return r.Error(), nil
+	}
+	return "", err
 }

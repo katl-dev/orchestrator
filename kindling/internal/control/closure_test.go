@@ -33,7 +33,7 @@ func moveQueueRequirements() issue.ClosureResult {
 			{Quote: "Reports retries.", Disposition: "draft", Draft: "report-retries"},
 		},
 		Replacements: []issue.ClosureReplacement{{Issue: 30, Revision: tracker.BodyRevision(closureDestination), Body: closureIntegrated}},
-		Drafts:       []issue.Draft{{Key: "report-retries", Kind: draftTask, Title: "Report retries", Body: formBody("Add a retry count.", "Reports retries.")}},
+		Drafts:       []issue.Draft{{Key: "report-retries", Kind: issue.DraftTask, Title: "Report retries", Body: formBody("Add a retry count.", "Reports retries.")}},
 	}
 }
 

@@ -345,11 +345,11 @@ func TestRenderStripsMarkersAfterAdmission(t *testing.T) {
 	}
 	s := &Kindling{authors: []string{"maintainer"}}
 
-	got, ok := s.render("maintainer", "Done when it works.\n\n"+marker+"\n"+issue.KeyMarker(issue.KindPlan, "an-attempt")+"\n")
+	got, ok := s.Render("maintainer", "Done when it works.\n\n"+marker+"\n"+issue.KeyMarker(issue.KindPlan, "an-attempt")+"\n")
 	if !ok || got != "Done when it works." {
 		t.Errorf("render(maintainer) = %q, %t", got, ok)
 	}
-	if got, ok := s.render("outsider", "text "+marker); ok {
+	if got, ok := s.Render("outsider", "text "+marker); ok {
 		t.Errorf("render(outsider) = %q, admitted", got)
 	}
 }

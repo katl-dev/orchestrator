@@ -817,7 +817,7 @@ func TestWideSpreadCorrectionFilesWithBoundedPathList(t *testing.T) {
 		}
 	}
 	if !strings.Contains(body, "Affected paths: "+wide.Paths[0]) || !strings.Contains(body, "more paths omitted)") ||
-		!strings.Contains(body, doneWhenHeading+" "+answer.Correction.Acceptance) {
+		!strings.Contains(body, issue.DoneWhenHeading+" "+answer.Correction.Acceptance) {
 		t.Fatal("filed correction lost the path summary or acceptance criterion")
 	}
 }

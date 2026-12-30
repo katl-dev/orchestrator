@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -287,7 +288,8 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	f.clearReviews()
 	started, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	f.s.review.text = blockedBrief{Kindling: f.s, started: started, release: release}
+	f.s.review = reviewjob.New(f.s.config, f.s.defaultRef, f.s.log, f.s.judges, f.s.ws,
+		blockedBrief{Kindling: f.s, started: started, release: release}, f.s)
 	requireNext(t, f, actReview)
 	f.must()
 	select {
@@ -343,7 +345,7 @@ func TestIssueStatusFilingDiagnosis(t *testing.T) {
 	})
 	a := designDone("h1")
 	mergedDesign(f, a)
-	f.postDrafts(a.Started, issue.Draft{Key: "invalid key", Kind: draftTask, Title: "Repair the queue", Body: formBody("Fix the queue.", "the queue works.")})
+	f.postDrafts(a.Started, issue.Draft{Key: "invalid key", Kind: issue.DraftTask, Title: "Repair the queue", Body: formBody("Fix the queue.", "the queue works.")})
 	f.replanStep(actFileDrafts)
 	f.board("In Progress")
 	if len(h.specs) != 1 {
@@ -357,7 +359,7 @@ type blockedBrief struct {
 	started, release chan struct{}
 }
 
-func (b blockedBrief) reviewBrief(context.Context, issue.Snapshot, bool) (string, error) {
+func (b blockedBrief) IssueText(context.Context, issue.Snapshot) (string, error) {
 	close(b.started)
 	<-b.release
 	return "", errors.New("the review was only held open")

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -22,7 +23,7 @@ func labelsNamed(names ...string) []github.Label {
 	return ls
 }
 
-const withDoneWhen = "Group of work.\n\n" + doneWhenHeading + " the lease parser rejects a truncated entry."
+const withDoneWhen = "Group of work.\n\n" + issue.DoneWhenHeading + " the lease parser rejects a truncated entry."
 
 func (f *fixture) keepEpics(withPR map[int]bool) {
 	f.t.Helper()
