@@ -82,7 +82,7 @@ type riskJob struct {
 		Diff(ctx context.Context, dir, base string) (string, error)
 	}
 	text interface {
-		issueText(ctx context.Context, o issue.Snapshot) (string, error)
+		IssueText(ctx context.Context, o issue.Snapshot) (string, error)
 	}
 }
 
@@ -98,7 +98,7 @@ func (j *riskJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (is
 	if err != nil {
 		return nil, err
 	}
-	text, err := j.text.issueText(ctx, o)
+	text, err := j.text.IssueText(ctx, o)
 	if err != nil {
 		return nil, err
 	}

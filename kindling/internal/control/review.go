@@ -127,7 +127,7 @@ func duplicateCoverage(duplicate string, findings []finderFinding, coverage map[
 		return fmt.Sprintf("author follow-up %q", duplicate), -1
 	}
 	if group, ok := coverage[number]; ok {
-		return fmt.Sprintf("finding %d at %s in this review", number, located(findings[number-1].At)), group
+		return fmt.Sprintf("finding %d at %s in this review", number, issue.Located(findings[number-1].At)), group
 	}
 	return "", -1
 }
@@ -158,7 +158,7 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 	for _, member := range members {
 		// Filing copies only the Done-when when a draft matches an open issue.
 		sites := append([]issue.Location{member.finding.At}, member.elsewhere...)
-		fmt.Fprintf(&criteria, "\n- %s (Sites: %s)", strings.TrimSpace(member.finding.DoneWhen), locations(sites))
+		fmt.Fprintf(&criteria, "\n- %s (Sites: %s)", strings.TrimSpace(member.finding.DoneWhen), issue.Locations(sites))
 		kindlingChange = kindlingChange || answers.MentionsKindling(member.finding.Effect, member.finding.Evidence)
 	}
 	required := issue.Neutralise(criteria.String())

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -1079,7 +1080,7 @@ func (c cascade) architectureStep(o observed, head string) action {
 		return action{}
 	}
 	scout := func(trigger, line string) action {
-		return action{kind: actScout, reason: "scout " + issue.ShortSHA(head) + " for similar code", job: c.jobs.scout.with(scoutOrder{trigger: trigger, line: line})}
+		return action{kind: actScout, reason: "scout " + issue.ShortSHA(head) + " for similar code", job: c.jobs.scout.With(scout.Order{Trigger: trigger, Line: line})}
 	}
 	archOnHead := o.arch != nil && o.Ledger.KeptChange(head, o.arch.Head)
 	spreadSettledOnHead := archOnHead && len(o.arch.SpreadCandidates) > 0 && o.arch.Outcome != issue.OutcomeMore

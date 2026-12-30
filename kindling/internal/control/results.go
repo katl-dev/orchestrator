@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
@@ -55,57 +56,6 @@ const needSchema = `{
 
 const metProperty = `"met": {"type": "object", "additionalProperties": false, "required": ["account", "refs"], "properties": {"account": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}}}`
 
-const locationSchema = `{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["path", "line"],
-  "properties": {"path": {"type": "string"}, "line": {"type": "integer"}}
-}`
-
-const rangeSchema = `{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["path", "line", "lines"],
-  "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "lines": {"type": "integer"}}
-}`
-
-var scoutSchema = json.RawMessage(strings.NewReplacer("RANGE_ITEM", rangeSchema, "LOCATION_ITEM", locationSchema).Replace(`{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["searched", "candidates"],
-  "properties": {
-    "searched": {"type": "array", "items": {"type": "string"}},
-    "candidates": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["added", "does", "sites", "designs"],
-        "properties": {
-          "added": RANGE_ITEM,
-          "does": {"type": "string"},
-          "sites": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["at", "does", "used", "callers", "differs"],
-              "properties": {
-                "at": RANGE_ITEM,
-                "does": {"type": "string"},
-                "used": {"type": "string"},
-                "callers": {"type": "array", "items": LOCATION_ITEM},
-                "differs": {"type": "string"}
-              }
-            }
-          },
-          "designs": {"type": "array", "items": LOCATION_ITEM}
-        }
-      }
-    }
-  }
-}`))
-
 var architectureSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
@@ -136,7 +86,7 @@ var architectureSchema = json.RawMessage(strings.ReplaceAll(`{
       }
     }
   }
-}`, "LOCATION_ITEM", locationSchema))
+}`, "LOCATION_ITEM", answers.LocationSchema))
 
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.

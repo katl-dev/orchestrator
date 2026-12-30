@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -26,7 +27,7 @@ type reviewJob struct {
 	log    *slog.Logger
 	judges judges
 	git    interface {
-		blobReader
+		answers.BlobReader
 		Diff(ctx context.Context, dir, base string) (string, error)
 		ChangesSince(ctx context.Context, dir, prev string) (string, error)
 	}
@@ -147,9 +148,9 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 		}
 		turn.Schema = extended
 	}
-	counts := headLines{ws: r.git, ctx: ctx, rev: head, counts: map[string]int{}, contents: map[string][]string{}}
+	counts := answers.HeadLines{Git: r.git, Ctx: ctx, Rev: head, Counts: map[string]int{}, Contents: map[string][]string{}}
 	validation := reviewContext(o.Review)
-	validation.HeadLine = counts.headLine
+	validation.HeadLine = counts.Line
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run jobs.Reply) ([]string, error) {
@@ -168,8 +169,8 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 		}
 		var problems []string
 		result, problems = decodeReviewer(r.cfg().Templates[rec.Role], raw, validation)
-		if counts.err != nil {
-			return nil, counts.err
+		if counts.Err != nil {
+			return nil, counts.Err
 		}
 		if len(problems) > 0 {
 			return problems, nil

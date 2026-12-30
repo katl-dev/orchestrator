@@ -129,7 +129,7 @@ func (j triageWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (
 }
 
 func (s *Kindling) triageBrief(ctx context.Context, o issue.Snapshot, order triageOrder) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}

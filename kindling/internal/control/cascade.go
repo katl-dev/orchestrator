@@ -1,6 +1,9 @@
 package control
 
-import "github.com/katl-dev/orchestrator/kindling/internal/config"
+import (
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
+)
 
 // cascade is derive with the job values its steps are built from. A branch
 // that chooses a model job builds it, with its order, onto the action. The
@@ -14,7 +17,7 @@ type jobSet struct {
 	nits        *nitsJob
 	restoreNits *restoreNitsJob
 	plan        *planJob
-	scout       *scoutJob
+	scout       *scout.Job
 	archReview  *archReviewJob
 	risk        *riskJob
 	review      *reviewJob

@@ -258,7 +258,7 @@ func (s *Kindling) stopStreams(n int) (map[string]string, error) {
 }
 
 func (s *Kindling) diagnosisBrief(ctx context.Context, o issue.Snapshot, st issue.Statement, files map[string]string) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
