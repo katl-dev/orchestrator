@@ -1,4 +1,4 @@
-package control
+package consolidation
 
 import (
 	"context"
@@ -12,14 +12,16 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-// A report can be reused on a later head while the cited code survives.
+// CarryScout moves a scout report to head, or returns nil if the cited code
+// did not survive. A report can be reused on a later head while the cited code survives.
 // Callers and design citations are supplementary, so omit any that moved
 // beyond what the patch can trace.
-func (s *Kindling) carryScoutReport(ctx context.Context, report *issue.ScoutReport, head string) (*issue.ScoutReport, error) {
+func (s *Heads) CarryScout(ctx context.Context, report *issue.ScoutReport, head string) (*issue.ScoutReport, error) {
 	paths := map[string]bool{}
 	for _, c := range report.Candidates {
 		paths[c.Added.Path] = true
@@ -33,10 +35,10 @@ func (s *Kindling) carryScoutReport(ctx context.Context, report *issue.ScoutRepo
 			paths[at.Path] = true
 		}
 	}
-	if len(paths) > 0 && !s.ws.HasCommit(ctx, report.Head) {
+	if len(paths) > 0 && !s.git.HasCommit(ctx, report.Head) {
 		return nil, nil
 	}
-	shifts, err := s.ws.LineChanges(ctx, report.Head, head, slices.Sorted(maps.Keys(paths)))
+	shifts, err := s.git.LineChanges(ctx, report.Head, head, slices.Sorted(maps.Keys(paths)))
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +151,6 @@ func architectureFollowUps(attempts []ledger.Attempt, head string, scope time.Ti
 }
 
 func architectureDraft(key, head string, in ledger.Instance) issue.Draft {
-	sum := sha256.Sum256([]byte(key + "\x00" + in.What))
 	clean := func(text string) string {
 		return strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
@@ -177,51 +178,26 @@ func architectureDraft(key, head string, in ledger.Instance) issue.Draft {
 	body := fmt.Sprintf("The architectural review identified %s (%s, %s risk).\n\nDivergence: %s\n\nCost: %s\n\nReason: %s\n\n%s",
 		evidence(what), in.Relation, in.Risk, evidence(in.Divergence), evidence(in.Cost), evidence(in.Reason), criterion)
 	return issue.Draft{
-		Key: fmt.Sprintf("architecture-%x", sum[:6]), Title: title, Body: body, Kind: issue.DraftTask,
+		Key: Key(key, in.What), Title: title, Body: body, Kind: issue.DraftTask,
 		KindlingChange: answers.MentionsKindling(title, body),
 		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
 	}
 }
 
-// architectureRevision syncs branches once and fetches the PR ref if needed
-// while the PR head is missing. The head brings its ancestors with it, and a
-// rewritten head missing from the mirror is on neither ref we fetch.
-func (s *Kindling) architectureRevision(ctx context.Context, o issue.Snapshot, rev string, synced *bool) (bool, error) {
-	found := s.ws.HasCommit(ctx, rev)
-	head := o.PR.Head.SHA
-	if !found && !*synced && !s.ws.HasCommit(ctx, head) {
-		if err := s.ws.Sync(ctx); err != nil {
-			return false, err
-		}
-		*synced = true
-		if !s.ws.HasCommit(ctx, head) {
-			// Fetching the PR ref is safe to repeat. Check the pinned
-			// revision below in case the observed head has changed.
-			ref := fmt.Sprintf("refs/pull/%d/head", o.PR.Number)
-			if _, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
-				return false, err
-			}
-		}
-		found = s.ws.HasCommit(ctx, rev)
-	}
-	if !found && rev == head {
-		return false, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.PR.Number)
-	}
-	if !found {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-	}
-	return found, nil
+// Key identifies the consolidation that what describes for the added line at
+// site, its path and trimmed text separated by a NUL.
+func Key(site, what string) string {
+	sum := sha256.Sum256([]byte(site + "\x00" + what))
+	return fmt.Sprintf("architecture-%x", sum[:6])
 }
 
-func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o issue.Snapshot) ([]architectureFollowUp, error) {
+func (s *Heads) architectureFollowUpsForHead(ctx context.Context, o issue.Snapshot) ([]architectureFollowUp, error) {
 	head := o.PR.Head.SHA
 	synced := false
 	available := map[string]bool{}
 	return architectureFollowUps(o.Ledger.Attempts, head, o.PlanScope(), func(rev, path string) ([]string, error) {
 		if _, checked := available[rev]; !checked {
-			found, err := s.architectureRevision(ctx, o, rev, &synced)
+			found, err := s.revision(ctx, o, rev, &synced)
 			if err != nil {
 				return nil, err
 			}
@@ -233,21 +209,21 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o issue.Sna
 		if !available[rev] {
 			return nil, nil
 		}
-		lines, _, err := s.ws.BlobLines(ctx, rev, path)
+		lines, _, err := s.git.BlobLines(ctx, rev, path)
 		return lines, err
 	})
 }
 
 // PreviewArchitectureDrafts is what merging the head would file from its
 // architectural judgments, for a review to count.
-func (s *Kindling) PreviewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error) {
-	return s.architectureDraftsForHead(ctx, o, new(spreadFiling))
+func (s *Heads) PreviewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error) {
+	return s.Drafts(ctx, o, new(Filing))
 }
 
-// architectureDraftsForHead previews the drafts while reviewing and selects
+// Drafts previews the drafts while reviewing and selects
 // the same surviving judgments at merge. It records in filing what filing the
 // spread drafts needs.
-func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snapshot, found *spreadFiling) ([]issue.Draft, error) {
+func (s *Heads) Drafts(ctx context.Context, o *issue.Snapshot, found *Filing) ([]issue.Draft, error) {
 	followUps, err := s.architectureFollowUpsForHead(ctx, *o)
 	if err != nil {
 		return nil, err
@@ -266,10 +242,41 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snaps
 		remaining := max(0, s.config().Limits.FiledDrafts-len(o.FollowUps)-len(o.ReviewFollowUps())-len(duplicates))
 		if remaining < len(spreadDrafts) {
 			for _, d := range spreadDrafts[remaining:] {
-				found.spreadUnfiled = append(found.spreadUnfiled, d.Key+": filing limit")
+				found.Unfiled = append(found.Unfiled, d.Key+": filing limit")
 			}
 			spreadDrafts = spreadDrafts[:remaining]
 		}
 	}
 	return append(duplicates, spreadDrafts...), nil
+}
+
+// WriteOptional offers a fix round the consolidations the head still leaves.
+func (s *Heads) WriteOptional(ctx context.Context, b *brief.Brief, o issue.Snapshot) error {
+	followUps, err := s.architectureFollowUpsForHead(ctx, o)
+	if err != nil {
+		return err
+	}
+	consolidations := slices.DeleteFunc(followUps, func(f architectureFollowUp) bool {
+		return f.instance.Decision != ledger.DecisionConsolidate
+	})
+	if len(consolidations) == 0 {
+		return nil
+	}
+	paths, err := s.git.BranchChanges(ctx, s.base(), o.PR.Head.SHA, nil)
+	if err != nil {
+		return err
+	}
+	b.Section("Optional consolidations")
+	b.Text("These do not block the pull request and are the only exception to \"Fix what is reported below and nothing else.\" Make each consolidation whose existing code fits and whose edit stays within the files this pull request already changes. Leave the others for filing at merge.")
+	b.Text("Files changed by this pull request:")
+	var changed []string
+	for _, path := range paths {
+		changed = append(changed, fmt.Sprintf("%q", path))
+	}
+	b.List(changed)
+	for _, f := range consolidations {
+		b.Subsection("%s (judged at %s)", f.draft.Key, issue.ShortSHA(f.head))
+		b.Instances([]ledger.Instance{f.instance})
+	}
+	return nil
 }

@@ -1,10 +1,11 @@
 // Package architecture judges the scout's candidates and the repeated edits on
-// a pull request's head. Whether a head is judged, how repeated edits are read,
+// a pull request's head. Whether a head is judged, how repeated edits are measured,
 // and what is filed from a judgment are not its decisions.
 package architecture
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -12,23 +13,28 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Job is the architectural review.
 type Job struct {
-	cfg    func() *config.Config
-	base   func() string
-	judges judges.Chooser
-	git    tree
-	text   issueText
-	spread repeats
+	cfg     func() *config.Config
+	base    func() string
+	judges  judges.Chooser
+	git     tree
+	text    issueText
+	tracker tracker
+	trusts  func(login string) bool
+	rows    UnitRows
+	log     *slog.Logger
 }
 
 // tree is the Git that the review reads.
@@ -45,18 +51,22 @@ type issueText interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
 }
 
-// repeats reads the repeated edits and what the repository's windows recorded.
-type repeats interface {
-	SpreadBrief(ctx context.Context, o issue.Snapshot) (string, []spread.Evidence, error)
-	UnitContext(o issue.Snapshot, rendered int) string
-	// CheckSpreadAnswer says why an answer cannot be filed.
-	CheckSpreadAnswer(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) error
+type tracker interface {
+	Items(ctx context.Context, since time.Time) ([]github.Issue, error)
 }
 
+// UnitRows returns the rows the latest default-branch window recorded for units,
+// the window's end and the issue recorded for each row. found is false when the
+// window has no comparable rows.
+type UnitRows func() (end string, units []spread.Signal, issueOf func(spread.Key) int, found bool, err error)
+
 // New returns the architectural review. base names the ref a change is compared
-// against.
-func New(cfg func() *config.Config, base func() string, chooser judges.Chooser, git tree, text issueText, spread repeats) *Job {
-	return &Job{cfg: cfg, base: base, judges: chooser, git: git, text: text, spread: spread}
+// against. trusts reports whether text by login may reach a model.
+func New(
+	cfg func() *config.Config, base func() string, log *slog.Logger, chooser judges.Chooser, git tree, text issueText,
+	items tracker, trusts func(login string) bool, rows UnitRows,
+) *Job {
+	return &Job{cfg: cfg, base: base, log: log, judges: chooser, git: git, text: text, tracker: items, trusts: trusts, rows: rows}
 }
 
 // Run judges the head of o's pull request.
@@ -87,7 +97,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	rec.Candidates = len(o.ScoutReport.Candidates)
 	rec.SpreadCandidates = o.SpreadHead.Candidates
 	rec.SpreadDiscarded = o.SpreadHead.Discarded
-	spreadText, evidence, err := j.spread.SpreadBrief(ctx, o)
+	spreadText, evidence, err := j.SpreadBrief(ctx, o)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +148,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	b.Text("%s", spreadText+j.spread.UnitContext(o, len(spreadText)))
+	b.Text("%s", spreadText+j.unitContext(o, len(spreadText)))
 	brief, files := b.Turn()
 
 	var answer result
@@ -165,7 +175,8 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 			}
 		} else {
 			problems = append(problems, spread.ValidateAnswers(evidence, answer.SpreadAnswers, func(a roles.SpreadAnswer) error {
-				return j.spread.CheckSpreadAnswer(a, rec.SpreadCandidates, o.PR.Number)
+				_, err := consolidation.SpreadDraft(a, rec.SpreadCandidates, o.PR.Number)
+				return err
 			})...)
 		}
 		if answer.Status == "judged" && len(problems) == 0 && len(rec.SpreadCandidates) > 0 {

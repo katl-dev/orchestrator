@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -285,7 +287,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			}
 			var instances []ledger.Instance
 			if name == "covered" {
-				_, matches, err := f.s.SpreadBrief(ctx, o.Snapshot)
+				_, matches, err := f.s.archReview.SpreadBrief(ctx, o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered match: %v, %v", matches, err)
 				}
@@ -293,7 +295,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				a.CoveredBy, a.Correction = &number, nil
 			}
 			if name == "intake" {
-				d, err := spreadDraft(a, o.SpreadHead.Candidates, 70)
+				d, err := consolidation.SpreadDraft(a, o.SpreadHead.Candidates, 70)
 				if err != nil {
 					t.Fatal(err)
 				}

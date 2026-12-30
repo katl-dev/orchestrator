@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/katl-dev/orchestrator/review/spread"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -63,4 +65,14 @@ func (s *Kindling) lendWindow() (jobs.Context, func(string) func(), func()) {
 		defer s.mu.Unlock()
 		s.window = nil
 	}
+}
+
+// unitRows reads the latest window's rows for the architectural review.
+func (s *Kindling) unitRows() (string, []spread.Signal, func(spread.Key) int, bool, error) {
+	doc, err := s.spreadRow().Load()
+	if err != nil {
+		return "", nil, nil, false, err
+	}
+	units, issueOf, found := doc.UnitRows(s.config().Architecture)
+	return doc.Cursor, units, issueOf, found, nil
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
@@ -56,21 +57,22 @@ import (
 )
 
 type Kindling struct {
-	judges      judges.Chooser
-	review      *reviewjob.Job
-	recheck     *recheck.Job
-	archReview  *architecture.Job
-	plan        *plan.Job
-	met         *author.MetChecker
-	triage      *triage.Job
-	requirement *requirement.Job
-	grouping    *epicsplit.Job
-	closure     *closure.Job
-	scout       *scout.Job
-	risk        *risk.Job
-	mechanic    *author.Mechanic
-	fix         *fix.Job
-	nits        *nits.Job
+	judges        judges.Chooser
+	review        *reviewjob.Job
+	recheck       *recheck.Job
+	archReview    *architecture.Job
+	consolidation *consolidation.Heads
+	plan          *plan.Job
+	met           *author.MetChecker
+	triage        *triage.Job
+	requirement   *requirement.Job
+	grouping      *epicsplit.Job
+	closure       *closure.Job
+	scout         *scout.Job
+	risk          *risk.Job
+	mechanic      *author.Mechanic
+	fix           *fix.Job
+	nits          *nits.Job
 	// restoreNits asks no agent and runs without a slot.
 	restoreNits *nits.RestoreJob
 	author      *author.Author
@@ -244,10 +246,11 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Record: s.recordDisplay, Publish: s.publishPending,
 	})
 	s.display = stage.New(s.config, s.log, s.gh)
+	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
-	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s, s.filer, s.gh)
+	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s.consolidation, s.filer, s.gh)
 	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
-	s.archReview = architecture.New(s.config, s.defaultRef, s.judges, s.ws, s, s)
+	s.archReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s.gh, s.trusts, s.unitRows)
 	s.triage = triage.New(s.config, s.defaultRef, s, s.store)
 	s.requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, s)
 	s.grouping = epicsplit.New(s.config, s.defaultRef)
