@@ -27,7 +27,7 @@ func priorityFixture(t *testing.T, labels ...string) *fixture {
 }
 
 func setupPriorityFixture(f *fixture) *fixture {
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
 	f.edit(func(st *ghState) {
 		st.ListGraph = true
@@ -41,10 +41,10 @@ func setupPriorityFixture(f *fixture) *fixture {
 // same issue again would wait on its own unfinished pass.
 func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 	t.Helper()
-	s.queue.mu.Lock()
-	clear(s.queue.current)
-	s.queue.mu.Unlock()
-	n, ok := s.queue.get(ctx)
+	for _, current := range s.sched.Snapshot().Current {
+		s.sched.Done(current)
+	}
+	n, ok := s.sched.Next(ctx)
 	if !ok {
 		t.Fatal("queue did not return an issue")
 	}
@@ -56,7 +56,7 @@ func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 // numbers. An unreadable lineage must also leave the rest of the queue usable.
 func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	f := priorityFixture(t, labelTask)
-	f.s.config().Slots = 0
+	f.s.setSlots(0)
 	f.record(failedRow(config.RoleImplementer, "", withStarted(time.Now())))
 	f.must() // reconcile observes issue 7's ledger
 	f.add(prioritised(labelled(11, labelTask), "p2"))
@@ -80,10 +80,10 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 		t.Helper()
 		f.s.resync(ctx)
 		var got []int
-		for f.s.queue.len() > 0 {
+		for f.s.queueLen() > 0 {
 			n := nextPriorityIssue(t, ctx, f.s)
 			got = append(got, n)
-			f.s.queue.done(n)
+			f.s.sched.Done(n)
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("queue order %v, want %v", got, want)
@@ -358,7 +358,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	if strings.Contains(blockedReason, "#11") || !strings.Contains(blockedReason, "#13") {
 		t.Errorf("blocked status %q should name only the unselected sub-issue", blockedReason)
 	}
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)
 		if err := f.reconcileQueued(ctx, n); err != nil {
 			t.Fatal(err)

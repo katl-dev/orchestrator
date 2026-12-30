@@ -309,7 +309,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		if err := s.clearSplitMarker(ctx, n); err != nil {
 			return err
 		}
-		s.queue.add(n)
+		s.sched.Add(n)
 		return nil
 	}
 

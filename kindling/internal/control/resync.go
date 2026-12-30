@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -407,7 +408,6 @@ func (s *Kindling) resync(ctx context.Context) {
 		p, ok := lineages[n]
 		return ok && p.issue.State == "open" && isParent(p.issue)
 	})
-	// Ranked before anything is queued, so the queue never orders by stale keys.
 	keys := rankKeys(issues, selected, started, edges)
 	var graph *waitGraph
 	if len(unreadableLineage) == 0 {
@@ -423,7 +423,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
-	s.setRanksLocked(keys)
+	s.ranks = s.ranks.next(keys)
 	s.selected = selected
 	s.listedPRs = openPR
 	s.epicOf = epicOf
@@ -433,7 +433,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	// Publish the graph before reporting first sync, and record what to
 	// await before queuing any of it.
-	s.awaitFirstSyncLocked(readyIssues)
+	first := s.awaitFirstSyncLocked(readyIssues)
 	maps.DeleteFunc(s.lane, func(n int, entry laneEntry) bool {
 		if entry.pr == 0 && s.running[n] != nil {
 			return false
@@ -456,26 +456,26 @@ func (s *Kindling) resync(ctx context.Context) {
 	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
 	maps.DeleteFunc(s.readyImplementations, func(n int, _ bool) bool { return !ready[n] || !selected[n] })
 	maps.DeleteFunc(s.heldPlans, func(n int, _ priority) bool { return !ready[n] || !selected[n] })
-	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
-		i := lineages[n].issue
-		return !ready[n] || held(i, openPR[n]) ||
-			((i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0)
-	})
 	sweep := time.Since(s.swept) >= sweepInterval
 	if sweep {
 		s.swept = time.Now()
 	}
 	s.listed = map[int]string{}
+	mayWait := map[int]bool{}
+	var queue []int
 	for n := range ready {
 		i := lineages[n].issue
 		pr := openPR[n]
+		// A design or a spike starts no job while it has an open blocker.
+		blockedEarly := (i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0
+		mayWait[n] = !held(i, pr) && !blockedEarly
 		_, hasPlace := s.lane[n]
 		_, planHeld := s.heldPlans[n]
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
 		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
 			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || planHeld || s.seen[n] != s.listed[n] {
-			s.queue.add(n)
+			queue = append(queue, n)
 		}
 	}
 	// An admitted issue's open PR can join its recorded hold or mirror
@@ -483,33 +483,33 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n, pr := range openPR {
 		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) &&
 			(!i.HasLabel(labelActionNeeded) || pr.HasLabel(labelActionNeeded)) && !s.unverifiedDraft(i, membership) {
-			s.queue.add(n)
+			queue = append(queue, n)
 		}
 	}
 	for _, n := range recovery {
 		selected[n] = true
-		s.queue.add(n)
+		queue = append(queue, n)
 	}
 	// A refused filing can outlive selection of its home and the open PR
 	// pass above. Queue a release-only pass if the issue label is gone.
 	for n := range membership.refusedHomes {
 		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.selects(i) &&
 			!i.HasLabel(labelActionNeeded) && !s.unverifiedDraft(i, membership) {
-			s.queue.add(n)
+			queue = append(queue, n)
 		}
 	}
 	// An open epic can lose admission while a close claim is outstanding.
 	// Reconcile the claim even if selection now excludes it.
 	for n, claimed := range membership.joined {
 		if claimed {
-			s.queue.add(n)
+			queue = append(queue, n)
 		}
 	}
-	s.grantLocked()
+	s.sched.Publish(sched.Listing{Order: s.ranks, Selected: selected, MayWait: mayWait, Queue: queue, First: first})
 	s.mu.Unlock()
 
 	s.finishUnselected(selected)
-	if len(ready) == 0 && s.queue.idle() {
+	if len(ready) == 0 && s.sched.Snapshot().Idle() {
 		s.logIfIdle()
 	}
 }
@@ -572,18 +572,18 @@ func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 }
 
 // awaitFirstSyncLocked records the issues the first resync is about to queue,
-// so status can say when kindling has looked at each of them once.
-// The caller holds mu.
-func (s *Kindling) awaitFirstSyncLocked(ready []github.Issue) {
+// so status can say when kindling has looked at each of them once. It returns
+// them, and nothing on a later resync. The caller holds mu.
+func (s *Kindling) awaitFirstSyncLocked(ready []github.Issue) map[int]bool {
 	if s.awaiting != nil {
-		return
+		return nil
 	}
 	s.awaiting = map[int]bool{}
 	for _, i := range ready {
 		s.awaiting[i.Number] = true
 	}
 	s.synced = len(s.awaiting) == 0
-	s.queue.seeOnce(s.awaiting)
+	return s.awaiting
 }
 
 // reconciled notes that issue n has been reconciled once since start.

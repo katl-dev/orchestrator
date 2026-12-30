@@ -45,7 +45,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 
 	t.Run("change outside paths fails the round", func(t *testing.T) {
 		f, h := newDesign(t, designResult(t))
-		f.s.config().Slots = 1
+		f.s.setSlots(1)
 		// The designer always writes docs/design.md.
 		f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"AGENTS.md"}}
 		// The designer writes another file in its second round, so that the
@@ -167,7 +167,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 	h := roleHarness{name: "two", result: designResult(t), specs: specs, leavesBroken: !repairs}
 	f.useHarnesses(map[string]agent.Harness{"two": h, "one": roleHarness{name: "one", result: h.result, specs: specs}})
 	cfg := f.s.config()
-	cfg.Slots = 1
+	f.s.setSlots(1)
 	cfg.Instructions = map[string]string{
 		config.RoleDesigner: designerText, config.RoleFixer: fixerText, config.RoleDesignReviewer: reviewerText,
 	}

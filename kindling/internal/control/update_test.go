@@ -142,7 +142,7 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	f, _, built := updateFixture(t, nil)
 	s := f.s
 	s.running[8] = &job{Kind: "implement"}
-	s.holdLocked(8) // the fixture has one slot
+	takeSlot(t, s, 8) // the fixture has one slot
 	var logs bytes.Buffer
 	f.logs.capture(&logs, slog.LevelInfo)
 

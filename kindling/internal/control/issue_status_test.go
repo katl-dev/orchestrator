@@ -17,6 +17,7 @@ import (
 func (f *fixture) issueStatus() {
 	f.t.Helper()
 	f.s.config().IssueStatus = config.IssueStatus{Waiting: "Todo", InProgress: "In Progress", InReview: "In Review"}
+	f.s.resetScheduler()
 }
 
 func (f *fixture) board(want string) {
@@ -58,9 +59,7 @@ func TestIssueStatusLifecycle(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(outcomeApprove)}, "", "printf change > change.txt")
 	f.issueStatus()
 
-	f.s.mu.Lock()
-	f.s.holdLocked(8)
-	f.s.mu.Unlock()
+	takeSlot(t, f.s, 8)
 	f.must()
 	f.board("Todo")
 	if got := statusMutations(f.state().Writes); !slices.Equal(got, []string{"status update"}) {
@@ -77,9 +76,7 @@ func TestIssueStatusLifecycle(t *testing.T) {
 	requireNext(t, f, actPlan)
 
 	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
-	f.s.mu.Lock()
-	f.s.releaseLocked(8)
-	f.s.mu.Unlock()
+	f.s.sched.End(8, false)
 	f.replanStep(actPlan)
 	f.board("In Progress")
 	f.replanStep(actImplement)
@@ -174,7 +171,7 @@ func TestIssueStatusBlocked(t *testing.T) {
 	})
 	f.s.resync(context.Background())
 	f.board("Todo")
-	if f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if f.s.queued(7) {
 		t.Fatal("blocked issue was queued")
 	}
 	before := len(f.state().Writes)
@@ -318,9 +315,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 	f.repo.Commit("main", map[string]string{"change.txt": "conflicting change\n"}, "move base")
 	f.add(github.Issue{Number: 30})
 	f.edit(func(st *ghState) { st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty" })
-	f.s.mu.Lock()
-	f.s.holdLocked(8)
-	f.s.mu.Unlock()
+	takeSlot(t, f.s, 8)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	requireNext(t, f, actRebase)
@@ -328,14 +323,12 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "resolver slot claim", func() bool { return f.s.claimCount() == 1 })
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if !f.s.queued(7) {
 		t.Fatal("claim did not schedule a display pass")
 	}
 	f.must()
 	f.board("Todo")
-	f.s.mu.Lock()
-	f.s.releaseLocked(8)
-	f.s.mu.Unlock()
+	f.s.sched.End(8, false)
 	f.s.jobs.Wait()
 }
 

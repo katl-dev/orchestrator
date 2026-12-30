@@ -26,7 +26,7 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 	for _, i := range selected {
 		picked[i.Number] = true
 	}
-	s.setRanksLocked(rankKeys(selected, picked, started, blockedBy))
+	s.rankBy(rankKeys(selected, picked, started, blockedBy))
 
 	const holder = 1000 // never a contender; it ranks last
 	gate := make(chan struct{})
@@ -65,7 +65,7 @@ func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, bloc
 		if finished {
 			break
 		}
-		n, ok := s.queue.get(ctx)
+		n, ok := s.sched.Next(ctx)
 		if !ok {
 			t.Fatalf("timed out; started %v of %v", order, arrival)
 		}

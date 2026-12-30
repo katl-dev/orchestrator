@@ -169,7 +169,7 @@ func (h sessionlessHarness) Decode(stream io.Reader, emit func(agent.Event) erro
 // again, which starts the next turn without what the agent knows.
 func TestReplyKeepsTheResumedSession(t *testing.T) {
 	f := newFiling(t, "kind/design")
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c"}}
 	f.fakeDelivery(sessionlessHarness{&scriptedReviewer{results: []string{`{"status":"done"}`}}})
 	f.initStore()

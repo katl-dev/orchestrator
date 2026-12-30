@@ -138,7 +138,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			f.restartReplan()
 			f.edit(func(st *ghState) { st.ListIssues = true })
 			f.s.resync(context.Background())
-			scheduled := f.s.queue.any(func(n int) bool { return n == 7 }, false)
+			scheduled := f.s.queued(7)
 			if !scheduled {
 				t.Fatal("resync dropped the pending closure")
 			}

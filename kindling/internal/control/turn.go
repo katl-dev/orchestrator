@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
@@ -140,7 +141,7 @@ func (s *Kindling) recordOf(j *job) launchRecord {
 
 // runAgent continues a launch interrupted for a slot or a switch in the same
 // logical round, keeping recorded spend and starting a fresh session. During
-// a switch, beginTurn suspends the round until the next process adopts it.
+// a switch, BeginTurn suspends the round until the next process adopts it.
 // A killed stream may report usage, but its session is unsafe to resume. An
 // interrupted launch keeps its round progress across a suspension and
 // relaunches using the stored fresh-session brief.
@@ -175,15 +176,15 @@ func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandb
 			turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
 			turn.resume, baseline = "", nil
 		}
-		if err := s.beginTurn(ctx, n, nil, false); err != nil {
+		if err := s.sched.BeginTurn(ctx, n, nil, false); err != nil {
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, j, rec, env, work, turn, baseline, files, readOnlySchema...)
-		if turn.once && interruptedCause(err) {
+		if turn.once && sched.Interrupted(err) {
 			// A turn asked once spends its grant even when interrupted.
 			return run, err
 		}
-		if !interruptedCause(err) {
+		if !sched.Interrupted(err) {
 			if err == nil {
 				if restored != nil {
 					run.progress = restored
@@ -371,7 +372,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	// have finished before the slot can be taken from this launch.
 	child, interrupt := context.WithCancelCause(ctx)
 	defer interrupt(nil)
-	if err := s.beginTurn(ctx, n, interrupt, writable && !rec.SwitchInterrupted); err != nil {
+	if err := s.sched.BeginTurn(ctx, n, interrupt, writable && !rec.SwitchInterrupted); err != nil {
 		return agentRun{}, err
 	}
 	timeout := turn.timeout
@@ -382,8 +383,8 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	defer cancel()
 	cmd, closeFiles, err := box.Command(runCtx, l.Argv)
 	if err != nil {
-		s.endTurn(n)
-		if cause := context.Cause(child); interruptedCause(cause) {
+		s.sched.EndTurn(n)
+		if cause := context.Cause(child); sched.Interrupted(cause) {
 			return agentRun{}, cause
 		}
 		return agentRun{}, err
@@ -395,7 +396,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	cmd.Stdout = stream
 	cmd.Stderr = &stderr
 	if err := ctx.Err(); err != nil {
-		s.endTurn(n)
+		s.sched.EndTurn(n)
 		return agentRun{}, err
 	}
 	rec.EnvID = env.ID
@@ -409,7 +410,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
 	checkpoint.CostIncomplete = true
 	if err := record.grant(checkpoint, s.config().Limits, j.risky); err != nil {
-		s.endTurn(n)
+		s.sched.EndTurn(n)
 		j.noteAttempt(nil)
 		// A write that reports an error may still have reached the disk. A
 		// launch that cannot be ruled out counts as recorded.
@@ -462,7 +463,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	if events != nil {
 		_ = events.Close()
 	}
-	s.endTurn(n)
+	s.sched.EndTurn(n)
 	cause := context.Cause(runCtx)
 	cancel()
 	j.noteAttempt(nil)
@@ -484,7 +485,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	run, completed, message, decodeErr := decoded.run, decoded.completed, decoded.message, decoded.err
 	run.turns = turns
 	rec.addRun(run)
-	if errors.Is(cause, errSwitchInterrupted) && !completed {
+	if errors.Is(cause, sched.ErrSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
 	var result json.RawMessage
@@ -499,7 +500,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	switch {
 	case ctx.Err() != nil:
 		return run, ctx.Err()
-	case interruptedCause(cause):
+	case sched.Interrupted(cause):
 		if !completed {
 			return run, cause
 		}

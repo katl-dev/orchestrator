@@ -58,7 +58,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 			pushes := 1
 			if !tc.land {
 				pushes++
-				if f.writes("POST pulls") != 0 || !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+				if f.writes("POST pulls") != 0 || !f.s.queued(7) {
 					t.Fatal("a successful repeat must queue a fresh pass before opening the pull request")
 				}
 				f.must()

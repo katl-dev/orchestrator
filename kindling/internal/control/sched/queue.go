@@ -1,4 +1,4 @@
-package control
+package sched
 
 import (
 	"context"
@@ -74,26 +74,27 @@ func (q *queue) seeOnce(issues map[int]bool) {
 	maps.Copy(q.first, issues)
 }
 
-func (q *queue) len() int {
+// list returns the queued issues and those whose passes have not finished.
+func (q *queue) list() (queued, current []int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.items)
+	return slices.Clone(q.items), slices.Collect(maps.Keys(q.current))
 }
 
-func (q *queue) idle() bool {
+// reorder replaces how issues rank, those already queued included.
+func (q *queue) reorder(before func(a, b int) bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.items) == 0 && len(q.current) == 0
+	q.before = before
 }
 
-func (q *queue) any(match func(int) bool, includeCurrent bool) bool {
+// any reports whether match holds for an issue that is queued or in a pass.
+func (q *queue) any(match func(int) bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if includeCurrent {
-		for n := range q.current {
-			if match(n) {
-				return true
-			}
+	for n := range q.current {
+		if match(n) {
+			return true
 		}
 	}
 	return slices.ContainsFunc(q.items, match)

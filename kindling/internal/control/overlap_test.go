@@ -128,9 +128,9 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					}
 					// Dequeue the resync work so only the move's pass can
 					// put the peer back in the queue.
-					for f.s.queue.len() > 0 {
-						n, _ := f.s.queue.get(ctx)
-						f.s.queue.done(n)
+					for f.s.queueLen() > 0 {
+						n, _ := f.s.sched.Next(ctx)
+						f.s.sched.Done(n)
 					}
 				} else {
 					o, err := f.s.observe(ctx, 6)
@@ -183,7 +183,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					f.edit(func(st *ghState) { st.OtherQueued = map[int]bool{peer.Number: true} })
 				}
 				if tc.top {
-					f.s.ranks = map[int]rankKey{7: {number: 7, priority: p0}}
+					f.s.rankBy(map[int]rankKey{7: {number: 7, priority: p0}})
 				}
 				f.must()
 				st := f.state()
@@ -191,7 +191,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					if merged(st) || st.Enqueued != 0 || !strings.Contains(f.s.status[7].Reason, "older ready overlapping PR #60") {
 						t.Fatalf("move did not yield: %+v, writes %v", f.s.status[7], st.Writes)
 					}
-					if !f.s.queue.any(func(n int) bool { return n == 6 }, false) {
+					if !f.s.queued(6) {
 						t.Fatal("older overlap was not requeued")
 					}
 					if tc.name == "source test" || tc.name == "listed source test" {

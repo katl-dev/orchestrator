@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -20,7 +21,7 @@ func TestSettleReconcileEpicSplitWait(t *testing.T) {
 	const n = 7
 	s := &Kindling{
 		log:      slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		queue:    newQueue(func(a, b int) bool { return a < b }),
+		sched:    sched.New(sched.Options{Order: &ranking{}}),
 		failures: map[int]int{n: 1},
 	}
 	for range 3 {
@@ -207,7 +208,7 @@ func TestLogsOnlyChanges(t *testing.T) {
 // reconciled again, so the idle log must not keep reporting its last step.
 func TestFinishesUnselectedIssues(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
 	merge := action{kind: actMerge, reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
 		s.setStatus(observed{issue: github.Issue{Number: n, State: "open"}}, merge)
@@ -287,7 +288,7 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 // Started work stays visible between jobs: a pull request or a recorded attempt
 // marks it, an untouched issue is not, and finishing an issue clears the mark.
 func TestStatusMarksStartedWork(t *testing.T) {
-	s := &Kindling{cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
 	wait := action{kind: actWait, reason: "CI running on abc"}
 	fresh := openIssue()
 	withPR := github.Issue{Number: 8, State: "open"}
@@ -316,7 +317,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 // Reject exposing every observed blocker during a CI wait, and keeping
 // blocker numbers after an issue has left the selection.
 func TestStatusReportsCurrentBlockers(t *testing.T) {
-	s := &Kindling{cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}}
 	blocker := github.Issue{Number: 42, Title: "Blocker"}
 	blocked := observed{issue: openIssue(), blockedBy: []int{blocker.Number}}
 	s.setStatus(blocked, derive(blocked, config.Limits{}))
@@ -352,7 +353,7 @@ func TestStatusReportsCurrentBlockers(t *testing.T) {
 // issue that resync queued has been reconciled; a status read before then must
 // not pass for the whole picture.
 func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
-	s := &Kindling{queue: newQueue(nil), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
 	one, two := github.Issue{Number: 1}, github.Issue{Number: 2}
 
 	s.reconciled(1)
@@ -372,7 +373,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Fatal("not synced with every queued issue reconciled")
 	}
 
-	s = &Kindling{queue: newQueue(nil), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
+	s = &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
 	s.mu.Lock()
 	s.awaitFirstSyncLocked(nil)
 	s.mu.Unlock()
@@ -384,7 +385,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 // A merged issue stays in the session measures after it leaves the work list.
 // Repeated observations of the same merged issue must count only once.
 func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
-	s := &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), cfg: holding(&config.Config{}), status: map[int]IssueState{}}
 	o := observed{
 		issue: openIssue(), pr: &github.PR{Number: 70, Merged: true},
 		ledger: Ledger{Attempts: []Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *Attempt) { a.Rounds = 1 })}},

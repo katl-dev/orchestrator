@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
@@ -20,7 +21,7 @@ type adapter struct{ agent.Harness }
 
 // Reject a reload that keeps the role instructions read at start, applies a
 // file that changes what was fixed at start, or leaves part of a refused file
-// in force.
+// in force. Reject also one that leaves the scheduler at the old slot limit.
 func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	example, err := os.ReadFile("../config/kindling.example.toml")
 	if err != nil {
@@ -56,7 +57,10 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	}
 	r := gitwstest.NewRepo(t)
 	logHandler := newSwapHandler(slog.NewTextHandler(io.Discard, nil))
-	s := &Kindling{cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler)}
+	s := &Kindling{
+		cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler),
+		sched: sched.New(sched.Options{Slots: cfg.Slots, Order: &ranking{}}),
+	}
 
 	write("kindling.toml", withSlots("5"))
 	write("roles/planner.md", "Plan it anew.\n")
@@ -65,6 +69,13 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	}
 	if got := s.config().Slots; got != 5 {
 		t.Errorf("slots = %d after reload, want 5", got)
+	}
+	started := 0
+	for started < 10 && s.sched.Start(started+1, true) {
+		started++
+	}
+	if started != 5 {
+		t.Errorf("%d jobs took a slot after reload, want 5", started)
 	}
 	if got := s.config().Limits.OpenPRs; got != 3 {
 		t.Errorf("open_prs = %d after reload, want 3", got)

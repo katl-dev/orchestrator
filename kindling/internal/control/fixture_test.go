@@ -268,7 +268,7 @@ func (f *fixture) reopenIssue() {
 // reconcileQueued runs a pass for an issue a test dequeued, releasing it for
 // another pass even if reconciliation fails.
 func (f *fixture) reconcileQueued(ctx context.Context, n int) error {
-	defer f.s.queue.done(n)
+	defer f.s.sched.Done(n)
 	return f.s.reconcile(ctx, n)
 }
 

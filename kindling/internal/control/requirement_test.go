@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -699,37 +700,25 @@ func TestRequirementCompactionStopsTheTurn(t *testing.T) {
 	}
 }
 
-// The judge is asked once. Reject relaunching a judgment that lost its slot or
-// was interrupted for a switch, which would spend past the one grant.
+// The judge is asked once. Reject relaunching a judgment that lost its slot,
+// which would spend past the one grant. No switch interrupts a judge, and
+// TestTurnAskedOnceIsNotRelaunched covers that cause.
 func TestRequirementInterruptedTurnIsNotRelaunched(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		cause error
-	}{
-		{name: "slot", cause: errSlotInterrupted},
-		{name: "switch", cause: errSwitchInterrupted},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			answer := requirementResult(t, requirementDecide)
-			f, h := requirementFixture(t, []string{answer, answer}, holdChild)
-			recordRequirementStop(f, requirementLocal)
-			requireNext(t, f, actJudgeRequirement)
-			if err := f.s.reconcile(t.Context(), 7); err != nil {
-				t.Fatal(err)
-			}
-			waitSwitchMarker(t, filepath.Join(f.s.ws.IssueDir(7), "base"), "ready")
-			f.s.mu.Lock()
-			interrupt := f.s.holders[7].cancel
-			f.s.mu.Unlock()
-			interrupt(tc.cause)
-			f.s.jobs.Wait()
+	answer := requirementResult(t, requirementDecide)
+	f, h := requirementFixture(t, []string{answer, answer}, holdChild)
+	recordRequirementStop(f, requirementLocal)
+	requireNext(t, f, actJudgeRequirement)
+	if err := f.s.reconcile(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, filepath.Join(f.s.ws.IssueDir(7), "base"), "ready")
+	interruptForP0(t, f.s, 8)
+	f.s.jobs.Wait()
 
-			last := f.document().Ledger.last()
-			if len(h.specs) != 1 || last.Role != config.RoleRequirementJudge || last.Outcome != outcomeFailed ||
-				last.Detail != tc.cause.Error() {
-				t.Fatalf("launches = %d, judgment = %+v", len(h.specs), last)
-			}
-		})
+	last := f.document().Ledger.last()
+	if len(h.specs) != 1 || last.Role != config.RoleRequirementJudge || last.Outcome != outcomeFailed ||
+		last.Detail != sched.ErrSlotInterrupted.Error() {
+		t.Fatalf("launches = %d, judgment = %+v", len(h.specs), last)
 	}
 }
 

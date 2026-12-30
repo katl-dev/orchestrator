@@ -23,7 +23,7 @@ const makeNit = "sed -i '1s/^line/Line/' a.go"
 func nitFixture(t *testing.T, h *scriptedReviewer) (*fixture, string) {
 	t.Helper()
 	f, head := reviewFixture(t, h, false, "")
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}

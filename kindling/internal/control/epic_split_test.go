@@ -107,7 +107,7 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 				} else if _, ok := joined.joined[101]; !ok {
 					t.Fatal("group with closed children not registered for closure")
 				}
-				if !f.s.queue.any(func(n int) bool { return n == 101 }, false) {
+				if !f.s.queued(101) {
 					t.Fatal("group with closed members was not requeued")
 				}
 			})
@@ -413,7 +413,7 @@ func (f *fixture) waitForSplitReservation() draft {
 
 func (f *fixture) assertSplitWaiterQueued() {
 	f.t.Helper()
-	if !f.s.queue.any(func(n int) bool { return n == 8 }, false) {
+	if !f.s.queued(8) {
 		f.t.Fatal("second filing was not requeued when the reservation ended")
 	}
 }
@@ -550,7 +550,7 @@ func TestFullEpicSplitHomeReopensDuringResync(t *testing.T) {
 			if pending, err := f.s.store.pendingFiling(30); err != nil || !pending {
 				t.Fatalf("reopened home reservation = %t, %v", pending, err)
 			}
-			if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+			if !f.s.queued(7) {
 				t.Fatal("resync did not queue the reopened home")
 			}
 		})

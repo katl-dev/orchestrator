@@ -2,6 +2,7 @@ package control
 
 import (
 	"slices"
+	"sync"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -100,43 +101,57 @@ func dependants(issues []github.Issue, selected map[int]bool, blockedBy map[int]
 	}
 }
 
-func (s *Kindling) rank(n int) rankKey {
-	s.rankMu.Lock()
-	defer s.rankMu.Unlock()
-	return s.rankLocked(n)
+// ranking is the order issues take slots in. The scheduler reads it while
+// Kindling.mu may be held, so it has a lock of its own, under which it calls
+// nothing. The zero value and nil rank by number alone.
+type ranking struct {
+	mu   sync.Mutex
+	keys map[int]rankKey
 }
 
-func (s *Kindling) rankLocked(n int) rankKey {
-	if k, ok := s.ranks[n]; ok {
-		return k
+func (r *ranking) of(n int) rankKey {
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if k, ok := r.keys[n]; ok {
+			return k
+		}
 	}
 	return rankKey{number: n}
 }
 
-// before reports whether issue a ranks ahead of issue b.
-func (s *Kindling) before(a, b int) bool { return s.rank(a).before(s.rank(b)) }
+// Before reports whether issue a ranks ahead of issue b.
+func (r *ranking) Before(a, b int) bool { return r.of(a).before(r.of(b)) }
 
-// setRanksLocked replaces the ranking with a resync's. An issue seen started
-// stays started, since the ledger that showed it is absent from the resync.
-func (s *Kindling) setRanksLocked(keys map[int]rankKey) {
-	s.rankMu.Lock()
-	defer s.rankMu.Unlock()
+// Urgent reports whether issue n is effectively p0.
+func (r *ranking) Urgent(n int) bool { return r.of(n).priority == p0 }
+
+// next returns the ranking of a new resync. An issue seen started stays
+// started, since the ledger that showed it is absent from the resync.
+func (r *ranking) next(keys map[int]rankKey) *ranking {
 	for n, k := range keys {
-		if s.ranks[n].started {
+		if r.of(n).started {
 			k.started = true
 			keys[n] = k
 		}
 	}
-	s.ranks = keys
+	return &ranking{keys: keys}
 }
 
-func (s *Kindling) markStarted(n int) {
-	s.rankMu.Lock()
-	defer s.rankMu.Unlock()
-	if s.ranks == nil {
-		s.ranks = map[int]rankKey{}
-	}
-	k := s.rankLocked(n)
+func (r *ranking) markStarted(n int) {
+	k := r.of(n)
 	k.started = true
-	s.ranks[n] = k
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.keys == nil {
+		r.keys = map[int]rankKey{}
+	}
+	r.keys[n] = k
+}
+
+// markStarted holds mu so that a resync that replaces the ranking keeps the mark.
+func (s *Kindling) markStarted(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ranks.markStarted(n)
 }

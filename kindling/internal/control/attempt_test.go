@@ -76,7 +76,7 @@ func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 	t.Helper()
 	f := newFiling(t, "kind/design")
 	f.s.config().Limits = withTriage
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}
 	f.fakeDelivery(h)
 	f.initStore()

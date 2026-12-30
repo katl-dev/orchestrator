@@ -515,7 +515,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 				"c": "printf 'resolved\n' > a.txt",
 				"d": tc.fix,
 			}})
-			f.s.config().Slots = 1
+			f.s.setSlots(1)
 			f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 			f.approvedPR(write(t, "a.txt"))
 			f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
@@ -734,7 +734,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 		"c": "printf 'resolved\n' > a.txt",
 		"d": "printf 'repair\n' > repair.txt",
 	}})
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))
 	f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
@@ -804,7 +804,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		"c": "printf 'resolved\n' > a.txt",
 		"d": "printf 'repair\n' > repair.txt",
 	}, new(int)})
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))
 	f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")

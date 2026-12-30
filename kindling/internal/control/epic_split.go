@@ -235,7 +235,7 @@ func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, draf
 	if err := s.store.edit(batch.home, func(d *issueDocument) { d.EpicSplit = p }); err != nil {
 		return err
 	}
-	s.queue.add(batch.home)
+	s.sched.Add(batch.home)
 	return errEpicSplitPending
 }
 

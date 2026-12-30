@@ -683,7 +683,7 @@ func mergeGroupFixFixture(t *testing.T, role string) (*fixture, *designerHarness
 	} else {
 		f, h = newImplementer(t, doneResult(t))
 	}
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Merge.Queue = true
 	f.approvedPR(write(t, "change.md"))
 	return f, h

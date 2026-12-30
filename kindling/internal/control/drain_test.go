@@ -74,7 +74,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 				}
 			})
 			for n := 7; n < 7+backlog; n++ {
-				s.queue.add(n)
+				s.sched.Add(n)
 			}
 			s.selected = map[int]bool{}
 			s.listed = map[int]string{7: "first pass"}
@@ -94,7 +94,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 				t.Fatalf("read issues %v after draining before the first pass", reads)
 			}
 			for n := 7; n < 7+backlog; n++ {
-				queued := s.queue.any(func(q int) bool { return q == n }, false)
+				queued := s.queued(n)
 				if queued == slices.Contains(reads, strconv.Itoa(n)) {
 					t.Errorf("issue #%d queued = %t after reading %v", n, queued, reads)
 				}
@@ -114,8 +114,8 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 	s.selected = map[int]bool{}
 	s.listed = map[int]string{7: "first pass"}
 	synctest.Test(t, func(t *testing.T) {
-		s.queue = newQueue(s.before)
-		s.queue.add(7)
+		s.resetScheduler()
+		s.sched.Add(7)
 		reads := make(chan string, 2)
 		hold, release := context.WithCancel(t.Context())
 		defer release()
@@ -139,7 +139,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		if got := len(reads); got != 1 {
 			t.Fatalf("%d blocked issue reads, want 1", got)
 		}
-		s.queue.add(7)
+		s.sched.Add(7)
 		s.Drain()
 		release()
 		synctest.Wait()
@@ -157,7 +157,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		} else if n := <-reads; n != "7" {
 			t.Errorf("read issue #%s, want #7", n)
 		}
-		if !s.queue.any(func(n int) bool { return n == 7 }, false) {
+		if !s.queued(7) {
 			t.Error("requeued issue #7 did not stay pending")
 		}
 		if s.seen[7] != s.listed[7] {
@@ -186,9 +186,9 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		s.listed[n] = strconv.Itoa(n)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		s.queue = newQueue(s.before)
+		s.resetScheduler()
 		for n := range s.listed {
-			s.queue.add(n)
+			s.sched.Add(n)
 		}
 		reads := make(chan string, count)
 		release := make(chan struct{})
@@ -216,8 +216,8 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		synctest.Wait()
 		cancel()
 		<-done
-		if len(reads) != count || !s.queue.idle() {
-			t.Errorf("%d issue reads, idle = %t after release, want %d and idle", len(reads), s.queue.idle(), count)
+		if len(reads) != count || !s.sched.Snapshot().Idle() {
+			t.Errorf("%d issue reads, idle = %t after release, want %d and idle", len(reads), s.sched.Snapshot().Idle(), count)
 		}
 		for n, fp := range s.listed {
 			if s.seen[n] != fp {
@@ -291,7 +291,7 @@ func TestDrainLetsRunningJobFinishAndStartsNoMore(t *testing.T) {
 	if secondRan {
 		t.Error("a job started after the drain")
 	}
-	if n := s.queue.len(); n != 0 {
+	if n := s.queueLen(); n != 0 {
 		t.Errorf("%d issues queued after the drain; a finished job must not be requeued", n)
 	}
 }

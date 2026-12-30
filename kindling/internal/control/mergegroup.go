@@ -232,7 +232,7 @@ func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) erro
 	// Check again under stepMu before writing the cause or the record.
 	for _, r := range doc.PullRequests[pr].Interruptions {
 		if r.matches(head, added) {
-			s.queue.add(n)
+			s.sched.Add(n)
 			return nil
 		}
 	}
@@ -247,6 +247,6 @@ func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) erro
 	}); err != nil {
 		return err
 	}
-	s.queue.add(n)
+	s.sched.Add(n)
 	return nil
 }

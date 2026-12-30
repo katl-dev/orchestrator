@@ -164,7 +164,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
 			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 			f.fakeDelivery(deliveryHarness{"d": tc.fix})
-			f.s.config().Slots = 1
+			f.s.setSlots(1)
 			f.approvedPR(breakShell(t))
 			f.repo.Commit("main", map[string]string{"other.txt": "main\n"}, "move base")
 

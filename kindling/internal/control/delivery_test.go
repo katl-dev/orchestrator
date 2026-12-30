@@ -19,7 +19,7 @@ func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
 	f := newFixture(t)
 	f.fakeDelivery(&scriptedReviewer{})
 	s, n := f.s, 7
-	s.config().Slots = 1
+	s.setSlots(1)
 	s.config().Commands.Check = []string{"bash", "-ec", holdChild}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -141,7 +141,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			s, ctx := f.s, t.Context()
-			s.config().Slots = 1
+			s.setSlots(1)
 			o := observed{issue: openIssue()}
 			n := o.issue.Number
 			if !tc.createPR {
@@ -164,7 +164,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			activity := func() string {
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				return s.jobActivityLocked(n, s.statusJobLocked(n).activity(), s.holders[n])
+				return describeActivity(s.statusJobLocked(n).activity(), s.sched.Snapshot().Slots[n])
 			}
 			writes := make(map[string]string)
 			transport := publicationGitHub{

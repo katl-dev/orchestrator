@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -122,7 +123,7 @@ func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
 // request waits for as long as better-ranked ones keep arriving.
 func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
 	older := func(o *observed) { o.pr.Number = 60 }
-	s := &Kindling{ranks: map[int]rankKey{3: {number: 3, priority: p1}, 5: {number: 5}}}
+	s := &Kindling{ranks: &ranking{keys: map[int]rankKey{3: {number: 3, priority: p1}, 5: {number: 5}}}}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5, older)); act.kind != actRebase {
 		t.Errorf("the older PR of the lower-ranked issue: %v (%s), want rebase", act.kind, act.reason)
@@ -134,7 +135,7 @@ func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
 
 // Reject making a p0 wait its turn behind older pull requests.
 func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
-	s := &Kindling{ranks: map[int]rankKey{5: {number: 5, priority: p0}}}
+	s := &Kindling{ranks: &ranking{keys: map[int]rankKey{5: {number: 5, priority: p0}}}}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5)); act.kind != actRebase {
 		t.Errorf("the p0's PR: %v (%s), want rebase", act.kind, act.reason)
@@ -189,7 +190,7 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 // Reject rebasing whichever pull request reconciles first after a start, before
 // kindling has seen the better-ranked ones.
 func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
-	s := &Kindling{queue: newQueue(nil)}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}})}
 	s.mu.Lock()
 	s.awaitFirstSyncLocked([]github.Issue{{Number: 3}, {Number: 5}})
 	s.mu.Unlock()
@@ -403,7 +404,7 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 	s := &Kindling{
 		lane:                 map[int]laneEntry{10: {owned: true}},
 		readyImplementations: map[int]bool{11: true, 12: true},
-		ranks:                rankKeys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}}),
+		ranks:                &ranking{keys: rankKeys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}})},
 	}
 	for _, tt := range []struct {
 		name  string
@@ -474,7 +475,8 @@ func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixt
 	t.Helper()
 	f := priorityFixture(t, labelTask, labelNoPlan)
 	cfg := f.s.config()
-	cfg.Slots, cfg.Limits.OpenPRs = 4, cap
+	f.s.setSlots(4)
+	cfg.Limits.OpenPRs = cap
 	cfg.Models, cfg.Roles = independenceConfig()
 	cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.fakeDelivery(h)
@@ -501,16 +503,16 @@ func (f *fixture) requireCapWait(n, count int) {
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
 	st := f.s.status[n]
-	if f.s.running[n] != nil || !f.s.capped[n] || f.s.waiting[n] || st.Action != actWait.String() ||
+	if f.s.running[n] != nil || !f.s.capped[n] || f.s.waitsForSlot(n) || st.Action != actWait.String() ||
 		!strings.Contains(st.Reason, fmt.Sprintf("%d open", count)) || !strings.Contains(st.Reason, "limits.open_prs is") {
 		f.t.Fatalf("issue #%d: running %t, capped %t, waiting for slot %t, status %+v. Want a cap wait with count %d",
-			n, f.s.running[n] != nil, f.s.capped[n], f.s.waiting[n], st, count)
+			n, f.s.running[n] != nil, f.s.capped[n], f.s.waitsForSlot(n), st, count)
 	}
 }
 
 func (f *fixture) stepCapQueue(ctx context.Context) int {
 	f.t.Helper()
-	n, ok := f.s.queue.get(ctx)
+	n, ok := f.s.sched.Next(ctx)
 	if !ok {
 		f.t.Fatal("expected a queued issue")
 	}
@@ -538,8 +540,8 @@ func (f *fixture) requirePlanWait(n, count int) {
 func (f *fixture) syncPlanningQueue(ctx context.Context) {
 	f.t.Helper()
 	f.s.resync(ctx)
-	for f.s.queue.len() > 0 {
-		n, ok := f.s.queue.get(ctx)
+	for f.s.queueLen() > 0 {
+		n, ok := f.s.sched.Next(ctx)
 		if !ok {
 			f.t.Fatal("expected an issue queued by resync")
 		}
@@ -547,7 +549,7 @@ func (f *fixture) syncPlanningQueue(ctx context.Context) {
 			f.t.Fatalf("reconcile #%d: %v", n, err)
 		}
 		f.s.reconciled(n)
-		f.s.queue.done(n)
+		f.s.sched.Done(n)
 	}
 }
 
@@ -555,7 +557,8 @@ func (f *fixture) syncPlanningQueue(ctx context.Context) {
 // wait for slots instead, leaving one of them without a place.
 func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 	f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
-	f.s.config().Slots, f.s.config().Limits.PlannedAhead = 0, 1
+	f.s.setSlots(0)
+	f.s.config().Limits.PlannedAhead = 1
 	f.listCapPR(11)
 	f.add(labelled(8, labelTask, labelNoPlan))
 	f.add(labelled(9, labelTask))
@@ -564,11 +567,11 @@ func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 
 	f.edit(func(st *ghState) { st.OtherPRs[0].State = "closed" })
 	f.s.requeueAfterMerge(11)
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
 	}
 	for _, n := range []int{7, 8} {
-		if f.s.capped[n] || !f.s.waiting[n] {
+		if f.s.capped[n] || !f.s.waitsForSlot(n) {
 			t.Fatalf("issue #%d should now be waiting for a slot", n)
 		}
 	}
@@ -583,7 +586,8 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	h := &scriptedReviewer{results: []string{planResult(t)}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	cfg := f.s.config()
-	cfg.Slots, cfg.Limits.PlannedAhead = 0, 1
+	f.s.setSlots(0)
+	cfg.Limits.PlannedAhead = 1
 	cfg.Self = config.Self{}
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.approvedPR(write(t, "docs/merge.md"))
@@ -600,15 +604,15 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	if !merged(f.state()) {
 		t.Fatalf("pull request did not merge: %+v", f.s.status[7])
 	}
-	if !f.s.queue.any(func(n int) bool { return n == 8 }, false) {
+	if !f.s.queued(8) {
 		t.Fatal("the merge did not queue the held plan")
 	}
 	// The merged issue's filing pass is independent of the planner wakeup.
-	if n, ok := f.s.queue.get(ctx); !ok || n != 7 {
+	if n, ok := f.s.sched.Next(ctx); !ok || n != 7 {
 		t.Fatalf("first queued issue after merge = #%d, want #7", n)
 	}
-	f.s.queue.done(7)
-	cfg.Slots = 1
+	f.s.sched.Done(7)
+	f.s.setSlots(1)
 	if n := f.stepCapQueue(ctx); n != 8 {
 		t.Fatalf("next queued issue after merge = #%d, want #8", n)
 	}
@@ -628,7 +632,8 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 	for _, change := range []string{"hold", "closure", "blocker"} {
 		t.Run(change, func(t *testing.T) {
 			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
-			f.s.config().Slots, f.s.config().Limits.PlannedAhead = 0, 1
+			f.s.setSlots(0)
+			f.s.config().Limits.PlannedAhead = 1
 			f.listCapPR(11)
 			f.add(labelled(8, labelTask))
 			f.add(labelled(10))
@@ -645,13 +650,13 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 				f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {10}} })
 				f.s.resync(ctx)
 			}
-			if !f.s.queue.any(func(n int) bool { return n == 8 }, false) {
+			if !f.s.queued(8) {
 				t.Fatal("the held plan was not queued")
 			}
-			for f.s.queue.len() > 0 {
+			for f.s.queueLen() > 0 {
 				f.stepCapQueue(ctx)
 			}
-			if st := f.s.status[8]; st.Action != actPlan.String() || !f.s.waiting[8] {
+			if st := f.s.status[8]; st.Action != actPlan.String() || !f.s.waitsForSlot(8) {
 				t.Fatalf("issue #8 status %+v, want a plan waiting for a slot", st)
 			}
 		})
@@ -664,7 +669,8 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 	h := &scriptedReviewer{results: []string{planResult(t)}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	cfg := f.s.config()
-	cfg.Slots, cfg.Limits.PlannedAhead = 1, 1
+	f.s.setSlots(1)
+	cfg.Limits.PlannedAhead = 1
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelTask) })
 	f.add(labelled(8, labelTask, labelActionNeeded))
@@ -682,7 +688,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 		t.Fatalf("second pass = #%d, want #8", n)
 	}
 	f.s.reconciled(8)
-	if f.s.queue.len() != 1 {
+	if f.s.queueLen() != 1 {
 		t.Fatal("the pending plan was not queued on first sync")
 	}
 	if n := f.stepCapQueue(ctx); n != 7 {
@@ -742,7 +748,7 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 	f.add(labelled(8, labelTask, labelNoPlan))
 	f.add(labelled(9, labelTask, labelNoPlan))
 	f.s.resync(ctx)
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
 	}
 	f.requireCapWait(8, 1)
@@ -771,13 +777,13 @@ func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	f.add(labelled(8, labelTask, labelNoPlan))
 	f.edit(func(st *ghState) { st.FailOn = "POST pulls" })
 	f.s.resync(ctx)
-	if n, ok := f.s.queue.get(ctx); !ok || n != 7 {
+	if n, ok := f.s.sched.Next(ctx); !ok || n != 7 {
 		t.Fatalf("first issue = #%d, want #7", n)
 	}
 	if err := f.s.reconcileListed(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	f.s.queue.done(7)
+	f.s.sched.Done(7)
 	f.s.jobs.Wait()
 	if st, last := f.state(), f.document().Ledger.lastAuthor(config.RoleImplementer); st.FailOn != "" || st.PR != nil || last == nil || last.Outcome != outcomeDone || last.Head == "" {
 		t.Fatalf("want a delivered branch and failed PR creation. PR = %v, fail = %q, author = %+v", st.PR, st.FailOn, last)
@@ -787,7 +793,7 @@ func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	}
 	f.requireCapWait(8, 1)
 	f.s.resync(ctx)
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if !f.s.queued(7) {
 		t.Fatal("resync did not queue the branch awaiting its PR")
 	}
 	f.must()
@@ -866,7 +872,7 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 	f.listCapPR(11)
 	f.add(labelled(12))
 	f.s.resync(ctx)
-	for f.s.queue.len() > 0 {
+	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
 	}
 	f.requireCapWait(7, 1)
@@ -877,7 +883,7 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 	if err := f.s.reconcile(ctx, 11); err != nil {
 		t.Fatal(err)
 	}
-	if !f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+	if !f.s.queued(7) {
 		t.Fatal("the capped issue was not requeued after the close")
 	}
 	if err := f.s.reconcile(ctx, 7); err != nil {
@@ -892,7 +898,8 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	f, _ := setupReplanFixture(priorityFixture(t), []string{
 		triageResult(t, triageChange, prClose), planResult(t), capMetResult(),
 	}, "", holdChild, holdChild)
-	f.s.config().Slots, f.s.config().Limits.OpenPRs = 4, 1
+	f.s.setSlots(4)
+	f.s.config().Limits.OpenPRs = 1
 	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelTask}) })
 	f.seedReplan(outcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
@@ -1045,7 +1052,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		t.Helper()
 		f := priorityFixture(t, labelTask, labelNoPlan)
 		f.s.config().Limits.OpenPRs = 1
-		f.s.config().Slots = 0
+		f.s.setSlots(0)
 		f.add(labelled(12, labelTask, labelNoPlan))
 		head := f.repo.Commit(branchName(12), map[string]string{path: "change\n"}, "change")
 		pr := openPR(head, true)
@@ -1074,9 +1081,9 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	}
 	checkTask := func(t *testing.T, f *fixture, capped bool) {
 		t.Helper()
-		if f.s.capped[7] != capped || f.s.waiting[7] == capped {
+		if f.s.capped[7] != capped || f.s.waitsForSlot(7) == capped {
 			t.Fatalf("issue #7 capped = %t, waiting for a slot = %t, want %t and %t",
-				f.s.capped[7], f.s.waiting[7], capped, !capped)
+				f.s.capped[7], f.s.waitsForSlot(7), capped, !capped)
 		}
 	}
 
@@ -1124,7 +1131,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f.s.resync(ctx)
 		// Both observations start, then the task completes first.
 		for _, want := range []int{12, 7} {
-			if got, ok := f.s.queue.get(ctx); !ok || got != want {
+			if got, ok := f.s.sched.Next(ctx); !ok || got != want {
 				t.Fatalf("dequeued issue #%d, want #%d", got, want)
 			}
 		}
@@ -1132,14 +1139,14 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkTask(t, f, true)
-		if f.s.queue.len() != 0 {
+		if f.s.queueLen() != 0 {
 			t.Fatal("the capped issue was already requeued")
 		}
 		f.edit(holdPR)
 		if err := f.reconcileQueued(ctx, 12); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := f.s.queue.get(ctx); !ok || got != 7 {
+		if got, ok := f.s.sched.Next(ctx); !ok || got != 7 {
 			t.Fatalf("after the hold dequeued issue #%d, want #7", got)
 		}
 		if err := f.reconcileQueued(ctx, 7); err != nil {
@@ -1174,7 +1181,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		defer cancel()
 		reconcileNext := func(want int) {
 			t.Helper()
-			got, ok := f.s.queue.get(ctx)
+			got, ok := f.s.sched.Next(ctx)
 			if !ok || got != want {
 				t.Fatalf("dequeued issue #%d, want #%d", got, want)
 			}
@@ -1232,17 +1239,16 @@ func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 		"closes":                  func(o *observed) { o.pr.State = "closed" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &Kindling{capped: map[int]bool{7: true, 8: false}}
-			s.queue = newQueue(s.before)
+			s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), capped: map[int]bool{7: true, 8: false}}
 			o := lanePR(11)
 			s.noteLane(&o)
 			edit(&o)
 			s.noteLane(&o)
 			s.noteLane(&o)
-			if got := s.queue.len(); got != 1 {
+			if got := s.queueLen(); got != 1 {
 				t.Fatalf("queued %d issues, want 1", got)
 			}
-			if n, _ := s.queue.get(context.Background()); n != 7 {
+			if n, _ := s.sched.Next(context.Background()); n != 7 {
 				t.Errorf("queued issue #%d, want #7", n)
 			}
 		})
@@ -1268,9 +1274,9 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 		t.Fatalf("writes = %q", f.state().Writes)
 	}
 	var queued []int
-	for f.s.queue.len() > 0 {
-		n, _ := f.s.queue.get(context.Background())
-		f.s.queue.done(n)
+	for f.s.queueLen() > 0 {
+		n, _ := f.s.sched.Next(context.Background())
+		f.s.sched.Done(n)
 		queued = append(queued, n)
 	}
 	slices.Sort(queued)

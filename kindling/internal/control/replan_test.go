@@ -28,7 +28,7 @@ func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture,
 }
 
 func setupReplanFixture(f *fixture, results []string, scripts ...string) (*fixture, *scriptedReviewer) {
-	f.s.config().Slots = 1
+	f.s.setSlots(1)
 	f.s.config().Limits.Triages = 2
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	for _, role := range []string{config.RolePlanner, config.RoleImplementer, config.RoleTriager, config.RoleDesigner} {
@@ -117,9 +117,9 @@ func (f *fixture) restartReplan() {
 func (f *fixture) resyncReplanScheduled() bool {
 	f.edit(func(st *ghState) { st.ListIssues = true })
 	f.s.resync(context.Background())
-	scheduled := f.s.queue.any(func(n int) bool { return n == 7 }, false)
+	scheduled := f.s.queued(7)
 	f.edit(func(st *ghState) { st.ListIssues = false })
-	f.s.queue = newQueue(f.s.before)
+	f.s.resetScheduler()
 	return scheduled
 }
 

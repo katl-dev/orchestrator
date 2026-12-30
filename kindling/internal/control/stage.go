@@ -186,13 +186,6 @@ func (s *Kindling) updateIssueStatus(ctx context.Context, n int, st status) erro
 	return s.gh.SetIssueStatus(ctx, n, want)
 }
 
-// hasSlotClaimLocked reports a running job waiting to acquire a slot.
-func (s *Kindling) hasSlotClaimLocked(n int) bool {
-	return slices.ContainsFunc(s.claims, func(c *claim) bool {
-		return c.n == n && c.ctx.Err() == nil
-	})
-}
-
 func (s *Kindling) showIssueStage(ctx context.Context, n int, stage string, waiting bool) {
 	if waiting {
 		stage = "Blocked"
@@ -224,8 +217,5 @@ func (s *Kindling) showRunningIssueStage(ctx context.Context, n int, stage strin
 	if held(issue, pr) {
 		return
 	}
-	s.mu.Lock()
-	waiting := s.hasSlotClaimLocked(n)
-	s.mu.Unlock()
-	s.showIssueStage(ctx, n, stage, waiting)
+	s.showIssueStage(ctx, n, stage, s.sched.Snapshot().Slots[n].Claims)
 }

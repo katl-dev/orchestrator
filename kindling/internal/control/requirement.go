@@ -398,7 +398,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 		}
 	})
 	if err == nil {
-		s.queue.add(n)
+		s.sched.Add(n)
 	}
 	return err
 }

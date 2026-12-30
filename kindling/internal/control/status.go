@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -247,11 +248,11 @@ func roleActivity(role, profile string) string {
 	return role + " (" + profile + ")"
 }
 
-func (s *Kindling) jobActivityLocked(n int, a jobActivity, h *slotHolder) string {
+func describeActivity(a jobActivity, st sched.Slot) string {
 	switch {
-	case s.hasSlotClaimLocked(n):
-		if h != nil && !h.held && h.yieldReason != "" {
-			return "waiting for a slot after " + h.yieldReason
+	case st.Claims:
+		if !st.Held && st.Yields != "" {
+			return "waiting for a slot after " + st.Yields
 		}
 		return "waiting for a slot"
 	case a.role != "":
@@ -263,12 +264,12 @@ func (s *Kindling) jobActivityLocked(n int, a jobActivity, h *slotHolder) string
 	}
 }
 
-func (s *Kindling) jobStateLocked(n int, j *job, h *slotHolder) JobState {
+func (s *Kindling) jobStateLocked(n int, j *job, st sched.Slot) JobState {
 	var a jobActivity
 	if j != nil {
 		a = j.activity()
 	}
-	row := JobState{Activity: s.jobActivityLocked(n, a, h)}
+	row := JobState{Activity: describeActivity(a, st)}
 	if n != windowJob {
 		is := s.status[n]
 		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
@@ -467,21 +468,25 @@ func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := Status{Repo: cfg.Repo, Behind: s.behind, Warnings: cfg.Warnings, Slots: cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced, Spread: spread}
+	st := Status{Repo: cfg.Repo, Behind: s.behind, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.draining, Synced: s.synced, Spread: spread}
 	if len(cfg.Self.Sources) != 0 {
 		st.Build = s.buildWarning
 	}
-	st.SlotRows = make([]SlotState, 0, max(cfg.Slots, s.held))
-	for _, n := range slices.SortedFunc(maps.Keys(s.holders), jobOrder) {
-		h := s.holders[n]
-		if !h.held {
+	// A job starts and ends in running and in the scheduler under one hold of
+	// mu, so every held slot below has its job.
+	slots := s.sched.Snapshot().Slots
+	st.SlotRows = make([]SlotState, 0, cfg.Slots)
+	for _, n := range slices.SortedFunc(maps.Keys(slots), jobOrder) {
+		slot := slots[n]
+		if !slot.Held {
 			continue
 		}
+		st.SlotsUsed++
 		state := "held"
-		if h.yielding {
-			state = h.yieldReason
+		if slot.Yields != "" {
+			state = slot.Yields
 		}
-		j := s.jobStateLocked(n, s.statusJobLocked(n), h)
+		j := s.jobStateLocked(n, s.statusJobLocked(n), slot)
 		st.SlotRows = append(st.SlotRows, SlotState{State: state, Job: &j})
 	}
 	for len(st.SlotRows) < cfg.Slots {
@@ -489,9 +494,9 @@ func (s *Kindling) snapshot() Status {
 	}
 	st.SlotlessJobs = []JobState{}
 	for _, n := range append(slices.Sorted(maps.Keys(s.running)), windowJob) {
-		j, h := s.statusJobLocked(n), s.holders[n]
-		if j != nil && (h == nil || !h.held) {
-			st.SlotlessJobs = append(st.SlotlessJobs, s.jobStateLocked(n, j, h))
+		j, slot := s.statusJobLocked(n), slots[n]
+		if j != nil && !slot.Held {
+			st.SlotlessJobs = append(st.SlotlessJobs, s.jobStateLocked(n, j, slot))
 		}
 	}
 	st.Measures = measure(s.merged)
@@ -521,7 +526,7 @@ func (s *Kindling) snapshot() Status {
 		if a.idle() || b.idle() {
 			return !a.idle() || (b.idle() && a.Number < b.Number)
 		}
-		return s.before(a.Number, b.Number)
+		return s.ranks.Before(a.Number, b.Number)
 	})
 	return st
 }

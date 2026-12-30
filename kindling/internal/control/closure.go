@@ -326,7 +326,7 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 			if err := s.appendAttempt(ctx, nil, o.issue.Number, refusedDecision(rejected.Error())); err != nil {
 				return err
 			}
-			s.queue.add(o.issue.Number)
+			s.sched.Add(o.issue.Number)
 			return nil
 		}
 		if assessment.Purpose == purposeCeilingClosure || decision.Purpose == purposeCeilingTriage {

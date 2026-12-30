@@ -168,11 +168,9 @@ func (s *Kindling) removeReadyImplementationLocked(n int) {
 }
 
 func (s *Kindling) countReadyImplementationsLocked(n int, subject priority) int {
-	s.rankMu.Lock()
-	defer s.rankMu.Unlock()
 	count := 0
 	for m := range s.readyImplementations {
-		if p := s.rankLocked(m).priority; m != n && p != p0 && p >= subject {
+		if p := s.ranks.of(m).priority; m != n && p != p0 && p >= subject {
 			count++
 		}
 	}
@@ -184,7 +182,7 @@ func (s *Kindling) noteCapacityLocked(n int, explicit priority, o *observed) {
 	// pull request or a ready implementation may be missing.
 	o.laneUnsettled = s.awaiting != nil && !s.synced
 	o.openPRs = s.countLaneLocked(n)
-	p := max(explicit, s.rank(n).priority)
+	p := max(explicit, s.ranks.of(n).priority)
 	o.p0 = p == p0
 	o.readyImplementations = s.countReadyImplementationsLocked(n, p)
 }
@@ -196,7 +194,7 @@ func (s *Kindling) requeuePlanIfReadyLocked(n int, explicit priority, limits con
 	var o observed
 	s.noteCapacityLocked(n, explicit, &o)
 	if _, held := atPlannedAhead(o, limits); !held {
-		s.queue.add(n)
+		s.sched.Add(n)
 	}
 }
 
@@ -261,7 +259,7 @@ func (s *Kindling) laneBefore(a int, ea laneEntry, b int, eb laneEntry) bool {
 	if ea.behind != eb.behind {
 		return !ea.behind
 	}
-	if pa, pb := s.rank(a).priority == p0, s.rank(b).priority == p0; pa != pb {
+	if pa, pb := s.ranks.Urgent(a), s.ranks.Urgent(b); pa != pb {
 		return pa
 	}
 	return ea.pr < eb.pr
@@ -278,14 +276,13 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 	defer s.mu.Unlock()
 	delete(s.lane, merged)
 	delete(s.listedPRs, merged)
-	s.queue.add(merged)
+	s.sched.Add(merged)
 	for n, entry := range s.lane {
 		if entry.pr != 0 {
-			s.queue.add(n)
+			s.sched.Add(n)
 		}
 	}
 	s.requeueCappedLocked()
-	s.grantLocked()
 }
 
 // requeueCappedLocked reconsiders issues when capacity opens up. Repeated
@@ -293,7 +290,7 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 func (s *Kindling) requeueCappedLocked() {
 	for n, capped := range s.capped {
 		if capped {
-			s.queue.add(n)
+			s.sched.Add(n)
 		}
 	}
 	s.requeuePlansLocked()
@@ -353,7 +350,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 		issuesByPR[fresh.PR] = n
 	}
 	if ahead := spread.OlderReadyOverlap(subject, peers, !o.queueConfigured); ahead != 0 {
-		s.queue.add(issuesByPR[ahead])
+		s.sched.Add(issuesByPR[ahead])
 		return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
 	}
 	return act
