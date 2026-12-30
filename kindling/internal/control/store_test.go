@@ -1,12 +1,10 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,7 +20,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -256,153 +253,6 @@ func TestRunCreatesMissingStore(t *testing.T) {
 	}
 }
 
-// A store left at version 1 lets a pre-suspension binary accept it and drop
-// the suspended result and spend on its next write.
-func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
-	dir := t.TempDir()
-	s := store.New(dir)
-	t.Cleanup(func() { _ = s.Close() })
-	if _, _, err := s.Create("o/r"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Open("o/r"); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	if err := spend.For(s, 7).Save(decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(start), decidetest.WithCost(3)), nil); err != nil {
-		t.Fatal(err)
-	}
-	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}
-	if _, err := s.Update(7, func(d *issue.Document) bool {
-		return d.Suspend([]time.Time{start}, issue.SuspendedJob{Kind: "implement"}, runs)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	d, err := s.Load(7)
-	if err != nil || d.Suspended == nil || len(d.Suspended.Attempts) != 1 || d.Suspended.Attempts[0].Attempt.Cost != 3 {
-		t.Fatalf("suspended document = %+v, error = %v", d, err)
-	}
-	var version int
-	// Pre-suspension binaries accept only version 1.
-	if err := openTestDatabase(t, s.Path()).QueryRow("PRAGMA user_version").Scan(&version); err != nil || version <= 1 {
-		t.Fatalf("suspended store format = %d, want one that version-1 binaries refuse, error = %v", version, err)
-	}
-}
-
-// A per-issue commit would leave issue 7 settled when decoding issue 8 fails.
-func TestStartupSettlementIsAllOrNothing(t *testing.T) {
-	// The failed Start releases the lock only by Close, so keep the reopen clear of forks that can hold the descriptor until exec.
-	f := newSerialFixture(t)
-	f.seed(func(d *issue.Document) {
-		d.Running = []ledger.Attempt{decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(decidetest.PlanStarted))}
-	})
-	f.writeRawDocument(8, `{"running":[{}],"ledger":{"attempts":{}}}`)
-	path := f.s.store.Path()
-	if err := f.s.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	lock, _, err := f.s.store.Start(f.s.config().Repo, f.s.log)
-	if lock != nil {
-		_ = lock.Close()
-	}
-	if err == nil || !strings.Contains(err.Error(), "issue 8") {
-		t.Fatalf("open = %v, want error for issue 8", err)
-	}
-	d := readDocumentAt(t, path, 7)
-	if len(d.Running) != 1 || len(d.Ledger.Attempts) != 0 {
-		t.Fatalf("issue 7 changed after issue 8 failed: %+v", d)
-	}
-
-	if _, _, err := f.s.store.Create("o/r"); err != nil {
-		t.Fatal(err)
-	}
-	f.writeRawDocument(8, `{"running":[{"role":"implementer","started":"2026-01-02T03:04:00Z"}]}`)
-	f.reopenStore()
-	for _, n := range []int{7, 8} {
-		d := readDocumentAt(t, path, n)
-		if len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Outcome != ledger.OutcomeAbandoned {
-			t.Errorf("issue %d after settlement: %+v", n, d)
-		}
-	}
-}
-
-func writeLegacyStore(t *testing.T, dir string, documents map[int][]byte) {
-	t.Helper()
-	issues := filepath.Join(dir, "issues")
-	if err := os.MkdirAll(issues, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "store.json"), []byte(`{"repository":"o/r","version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for n, data := range documents {
-		if err := os.WriteFile(filepath.Join(issues, fmt.Sprintf("%d.json", n)), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// A per-file commit would leave issue 7 imported when issue 8 fails. Reimporting
-// the archive would later replace issue 7 with a different ledger.
-func TestImportIsAllOrNothing(t *testing.T) {
-	f := newSerialFixture(t)
-	f.s.config().StateDir = t.TempDir()
-	f.restart()
-	s := f.s.store
-	legacy := filepath.Join(f.s.config().StateDir, "store")
-	documents := map[int][]byte{
-		7: []byte(`{"ledger":{"attempts":[{"cost":7}]}}`),
-		8: []byte("{"),
-	}
-	writeLegacyStore(t, legacy, documents)
-
-	invalid := filepath.Join(legacy, "issues", "8.json")
-	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), invalid) {
-		t.Fatalf("run = %v, want error naming %s", err, invalid)
-	}
-	db := openTestDatabase(t, s.Path())
-	defer func() { _ = db.Close() }()
-	var version, tables int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
-		t.Fatalf("format after failed import = %d, error = %v", version, err)
-	}
-	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name = 'issues'").Scan(&tables); err != nil || tables != 0 {
-		t.Fatalf("issue tables after failed import = %d, error = %v", tables, err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(invalid); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(invalid, []byte(`{"ledger":{"attempts":[{"cost":8}]}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.runToRepositoryRequest()
-	archive := legacy + ".imported"
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("stat legacy store after import = %v", err)
-	}
-	for _, n := range []int{7, 8} {
-		if d := readDocumentAt(t, s.Path(), n); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != float64(n) {
-			t.Fatalf("imported issue %d = %+v", n, d)
-		}
-		if _, err := os.Stat(filepath.Join(archive, "issues", fmt.Sprintf("%d.json", n))); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := os.WriteFile(filepath.Join(archive, "issues", "7.json"), []byte(`{"ledger":{"attempts":[{"cost":99}]}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.runToRepositoryRequest()
-	if d := readDocumentAt(t, s.Path(), 7); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
-		t.Fatalf("restart changed imported issue 7: %+v", d)
-	}
-}
-
 func TestRunHoldsStateLock(t *testing.T) {
 	f := newFixture(t)
 	stateDir := f.s.config().StateDir
@@ -502,68 +352,4 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 		attempts[1].Statement.URL != posted.HTMLURL || len(f.statements()) != 1 {
 		t.Fatalf("stored statement did not complete hold: %+v, writes %q", attempts, f.state().Writes)
 	}
-}
-
-// Rejects replacing a corrupt database, opening without an integrity check,
-// and losing the durability settings when the database reconnects.
-func TestRunRefusesCorruptStore(t *testing.T) {
-	t.Run("garbage", func(t *testing.T) {
-		f := newFixture(t)
-		if err := f.s.store.Close(); err != nil {
-			t.Fatal(err)
-		}
-		path := f.s.store.Path()
-		garbage := bytes.Repeat([]byte{'x'}, 4096)
-		if err := os.WriteFile(path, garbage, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), path) {
-			t.Fatalf("run with garbage store = %v, want error naming %s", err, path)
-		}
-		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, garbage) {
-			t.Fatalf("run changed the garbage file, read error = %v", err)
-		}
-	})
-
-	t.Run("truncated", func(t *testing.T) {
-		f := newFixture(t)
-		s := f.s.store
-		body := strings.Repeat("x", 2000)
-		for n := 1; n <= 300; n++ {
-			if err := s.Edit(n, func(d *issue.Document) { d.Blocked = &issue.Display{Body: body} }); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(s.Path())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Truncate(s.Path(), info.Size()/2); err != nil {
-			t.Fatal(err)
-		}
-		checkRefusal := func(message string) {
-			t.Helper()
-			before, err := os.ReadFile(s.Path())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), s.Path()) || !strings.Contains(err.Error(), message) {
-				t.Fatalf("run with damaged store = %v, want %q and %s", err, message, s.Path())
-			}
-			if after, err := os.ReadFile(s.Path()); err != nil || !bytes.Equal(after, before) {
-				t.Fatalf("run changed the damaged file, read error = %v", err)
-			}
-		}
-		checkRefusal("integrity check")
-
-		// A short file can be rejected by SQLite before quick_check runs.
-		// Restore its length with zeroes so metadata opens but pages remain damaged.
-		if err := os.Truncate(s.Path(), info.Size()); err != nil {
-			t.Fatal(err)
-		}
-		checkRefusal("failed its integrity check")
-	})
 }

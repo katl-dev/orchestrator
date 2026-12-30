@@ -56,13 +56,6 @@ func deriveUnder(s *Kindling, o observe.Observation, limits config.Limits) decid
 	return c.Derive(o.Facts)
 }
 
-// deriveQueued is derive with merge.queue on.
-func deriveQueued(o observe.Observation, limits config.Limits) decide.Action {
-	c := ruled(limits)
-	c.Rules.QueueConfigured = true
-	return c.Derive(o.Facts)
-}
-
 // implementing is an implement step a test runs without deciding it.
 func implementing(fix *issue.Fix) decide.Action {
 	return decide.Action{Kind: decide.ActImplement, Job: testCascade().Jobs.Implement.With(implement.Order{Fix: fix})}
