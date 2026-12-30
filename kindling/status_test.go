@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 )
 
 // Reject reordering the path, printing full titles, or printing a table for a
@@ -17,12 +17,12 @@ import (
 func TestPrintCriticalPath(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		path control.CriticalPath
+		path status.CriticalPath
 		want string
 	}{
 		{
 			name: "path",
-			path: control.CriticalPath{Path: []control.IssueState{
+			path: status.CriticalPath{Path: []status.IssueState{
 				{Number: 25, Title: "1234567890123456789012345678901234567890extra", Action: "none", Reason: "not worked"},
 				{Number: 12, Title: "Target", Action: "wait", Reason: "blocked by #25"},
 			}},
@@ -32,7 +32,7 @@ func TestPrintCriticalPath(t *testing.T) {
 		},
 		{
 			name: "cycle",
-			path: control.CriticalPath{Cycles: []backlog.Cycle{
+			path: status.CriticalPath{Cycles: []backlog.Cycle{
 				{Text: "#3 waits for #5; #5 waits for #3"},
 				{Text: "#7 waits for #7"},
 			}},
@@ -56,7 +56,7 @@ func TestPrintCriticalPath(t *testing.T) {
 // window review, or substituting role and profile for the API's activity.
 func TestPrintStatus(t *testing.T) {
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
-	var st control.Status
+	var st status.Status
 	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":4,"slots_used":3,"slot_rows":[
 		{"state":"held","job":{"number":7,"kind":"implement","activity":"implementer (one/a/low)",
 			"started":"2026-12-27T09:55:00Z","spend":1.5,"last":"reviewer changes: missing a test","last_at":"2026-12-27T09:58:30Z"}},
@@ -115,7 +115,7 @@ func TestPrintStatusFromOlderService(t *testing.T) {
 		{"number":7,"spend":1.5,"last":"planner done","last_at":"2026-12-27T09:54:00Z",
 			"job":{"kind":"implement","role":"implementer","profile":"one/a/low","started":"2026-12-27T09:55:00Z"}},
 		{"number":12,"action":"wait","reason":"CI running","started":true,"pr":14}]}`
-	st, err := control.DecodeStatus(strings.NewReader(legacy))
+	st, err := status.Decode(strings.NewReader(legacy))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ ISSUE PR ACTION SPEND REASON
 func TestPrintStatusStartsWithBuildWarning(t *testing.T) {
 	const build = "build carries no identity; the rebuild rule is off"
 	const behind = "default branch holds changes this build lacks\n    rebuild kindling"
-	for _, st := range []control.Status{
+	for _, st := range []status.Status{
 		{Repo: "o/r", Slots: 3, Build: build},
 		{Repo: "o/r", Slots: 3, Behind: behind},
 	} {
@@ -178,7 +178,7 @@ func TestPrintStatusSummarizesSharedBlockers(t *testing.T) {
 		{"number":12,"action":"implement","reason":"resume work","started":true},
 		{"number":4,"action":"wait","reason":"blocked by #42","blocked_by":[42]},
 		{"number":5,"action":"wait","reason":"blocked by #42","started":true,"blocked_by":[42,42]}]}`
-	st, err := control.DecodeStatus(strings.NewReader(input))
+	st, err := status.Decode(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestPrintStatusOmitsTableWhenAllStartedIssuesAreSummarized(t *testing.T) {
 	const input = `{"repo":"o/r","slot_rows":[],"issues":[
 		{"number":8,"action":"wait","reason":"blocked by #50, #42","started":true,"blocked_by":[50,42]},
 		{"number":5,"action":"wait","reason":"blocked by #42, #50","started":true,"blocked_by":[42,50]}]}`
-	st, err := control.DecodeStatus(strings.NewReader(input))
+	st, err := status.Decode(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ merged since start: none
 // Reject omitting work waiting on CI, including unstarted work, or sorting by
 // issue number alone. Wait rows go last, including after an unblock action.
 func TestPrintStatusListsStartedWork(t *testing.T) {
-	var st control.Status
+	var st status.Status
 	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":1,"slot_rows":[{"state":"free"}],"slotless_jobs":[],"issues":[
 		{"number":1,"action":"wait","reason":"CI running on abc","started":true,"pr":31,"spend":2},
 		{"number":2,"action":"unblock","reason":"apply decision","started":true},
@@ -288,7 +288,7 @@ ISSUE PR ACTION SPEND REASON
 // Reject hiding the report without -v, printing only cycle membership, or
 // claiming no job is running or hiding the stall during a window review.
 func TestPrintStatusReportsStalls(t *testing.T) {
-	stalled := control.Status{
+	stalled := status.Status{
 		Repo:    "o/r",
 		Slots:   1,
 		Stalled: true,
@@ -301,31 +301,31 @@ func TestPrintStatusReportsStalls(t *testing.T) {
 		}},
 	}
 
-	review := control.JobState{Number: 0, Kind: "window-review", Activity: "running review"}
+	review := status.JobState{Number: 0, Kind: "window-review", Activity: "running review"}
 	for _, tc := range []struct {
 		name      string
 		slotsUsed int
-		slot      control.SlotState
-		slotless  []control.JobState
+		slot      status.SlotState
+		slotless  []status.JobState
 		wantRow   string
 	}{
 		{
 			name:      "held slot",
 			slotsUsed: 1,
-			slot:      control.SlotState{State: "held", Job: &review},
+			slot:      status.SlotState{State: "held", Job: &review},
 			wantRow:   "held window review window-review running review - - - -",
 		},
 		{
 			name:     "without a slot",
-			slot:     control.SlotState{State: "free"},
-			slotless: []control.JobState{review},
+			slot:     status.SlotState{State: "free"},
+			slotless: []status.JobState{review},
 			wantRow:  "window review window-review running review - - - -",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := stalled
 			st.SlotsUsed = tc.slotsUsed
-			st.SlotRows = []control.SlotState{tc.slot}
+			st.SlotRows = []status.SlotState{tc.slot}
 			st.SlotlessJobs = tc.slotless
 
 			var out bytes.Buffer
@@ -356,9 +356,9 @@ func TestPrintStatusReportsStalls(t *testing.T) {
 // once, and returns the first status that is synced.
 func TestAwaitSyncedWaitsAndSaysSo(t *testing.T) {
 	calls := 0
-	fetch := func() (control.Status, error) {
+	fetch := func() (status.Status, error) {
 		calls++
-		return control.Status{Repo: "o/r", Synced: calls == 3}, nil
+		return status.Status{Repo: "o/r", Synced: calls == 3}, nil
 	}
 
 	var out bytes.Buffer
@@ -372,14 +372,14 @@ func TestAwaitSyncedWaitsAndSaysSo(t *testing.T) {
 	}
 
 	out.Reset()
-	if _, err := awaitSynced(func() (control.Status, error) { return control.Status{Synced: true}, nil }, &out, time.Millisecond); err != nil || out.Len() != 0 {
+	if _, err := awaitSynced(func() (status.Status, error) { return status.Status{Synced: true}, nil }, &out, time.Millisecond); err != nil || out.Len() != 0 {
 		t.Errorf("a synced kindling printed %q, err %v", out.String(), err)
 	}
 }
 
 // Both status modes end with the same measures, expressed per merged PR.
 func TestPrintMergedMeasures(t *testing.T) {
-	st := control.Status{Measures: control.Measures{
+	st := status.Status{Measures: status.Measures{
 		Merged: 2, Cost: 7, ReachedCheck: 3, PassedFirst: 2, Rounds: 7, FreshStarts: 3,
 	}}
 	const want = "merged since start: 2 PRs; $3.50 per PR; first check passed in 2 of 3 implementer attempts that reached one; 3.50 rounds per PR; 1.50 fresh starts per PR\n"
@@ -395,7 +395,7 @@ func TestPrintMergedMeasures(t *testing.T) {
 }
 
 func TestPrintStatusSpreadEvidence(t *testing.T) {
-	var st control.Status
+	var st status.Status
 	err := json.Unmarshal([]byte(`{"repo":"o/r","spread":{
 		"End":"window-end","Changes":4,"Review":"no findings","Reviews":2,"ReviewSpend":1.5,"InexactReviews":1,
 		"Files":{"total":[2,4]},"Coverage":{"Dollars":{"Total":4}},

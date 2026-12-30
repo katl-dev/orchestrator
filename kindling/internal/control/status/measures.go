@@ -1,4 +1,4 @@
-package control
+package status
 
 import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -14,7 +14,8 @@ type Measures struct {
 	FreshStarts               int
 }
 
-func measure(ledgers map[int]ledger.Ledger) Measures {
+// Measure totals the ledgers of merged issues, keyed by issue number.
+func Measure(ledgers map[int]ledger.Ledger) Measures {
 	m := Measures{Merged: len(ledgers)}
 	for _, l := range ledgers {
 		m.Cost += l.TotalSpend()

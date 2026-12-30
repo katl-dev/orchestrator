@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -23,20 +24,20 @@ func askCriticalPath(s *Kindling, number string) *httptest.ResponseRecorder {
 	return w
 }
 
-func readCriticalPath(t *testing.T, s *Kindling, number int) CriticalPath {
+func readCriticalPath(t *testing.T, s *Kindling, number int) status.CriticalPath {
 	t.Helper()
 	w := askCriticalPath(s, strconv.Itoa(number))
 	if w.Code != http.StatusOK {
 		t.Fatalf("critical path for #%d: %d %s", number, w.Code, w.Body)
 	}
-	var result CriticalPath
+	var result status.CriticalPath
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
 	return result
 }
 
-func requireCriticalPath(t *testing.T, s *Kindling, number int, want ...int) []IssueState {
+func requireCriticalPath(t *testing.T, s *Kindling, number int, want ...int) []status.IssueState {
 	t.Helper()
 	result := readCriticalPath(t, s, number)
 	var got []int

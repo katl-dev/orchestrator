@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -219,13 +220,13 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	}, action{kind: actImplement})
 
 	st := s.snapshot()
-	wantSlots := []SlotState{
-		{State: "held", Job: &JobState{Number: 7, Kind: "implement", Activity: "implementer (one/a/low)", Role: config.RoleImplementer, Profile: "one/a/low", Started: start, Spend: 1.5, Last: "planner done", LastAt: last}},
-		{State: "held", Job: &JobState{Number: 9, Kind: "implement", Activity: "running checks", Started: start}},
-		{State: "held", Job: &JobState{Kind: "window-review", Activity: config.RoleArchitecture + " (two/c/low)", Role: config.RoleArchitecture, Profile: "two/c/low", Started: start}},
+	wantSlots := []status.SlotState{
+		{State: "held", Job: &status.JobState{Number: 7, Kind: "implement", Activity: "implementer (one/a/low)", Role: config.RoleImplementer, Profile: "one/a/low", Started: start, Spend: 1.5, Last: "planner done", LastAt: last}},
+		{State: "held", Job: &status.JobState{Number: 9, Kind: "implement", Activity: "running checks", Started: start}},
+		{State: "held", Job: &status.JobState{Kind: "window-review", Activity: config.RoleArchitecture + " (two/c/low)", Role: config.RoleArchitecture, Profile: "two/c/low", Started: start}},
 		{State: "free"},
 	}
-	wantSlotless := []JobState{{Number: 12, Kind: "rebase", Activity: "waiting for a slot", Started: start}}
+	wantSlotless := []status.JobState{{Number: 12, Kind: "rebase", Activity: "waiting for a slot", Started: start}}
 	if st.Slots != 4 || st.SlotsUsed != 3 || !reflect.DeepEqual(st.SlotRows, wantSlots) || !reflect.DeepEqual(st.SlotlessJobs, wantSlotless) {
 		t.Fatalf("status of %d/%d slots: rows %+v, jobs without a slot %+v", st.SlotsUsed, st.Slots, st.SlotRows, st.SlotlessJobs)
 	}
@@ -289,7 +290,7 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 			}()
 			eventually(t, "the paused job to claim a slot", func() bool { return s.claimCount() == 1 })
 			st = s.snapshot()
-			want := []JobState{{Number: 2, Kind: "implement", Activity: "waiting for a slot after " + tc.reason}}
+			want := []status.JobState{{Number: 2, Kind: "implement", Activity: "waiting for a slot after " + tc.reason}}
 			if len(st.SlotRows) != st.Slots || !reflect.DeepEqual(st.SlotlessJobs, want) {
 				t.Fatalf("after the yield, got slot rows %+v and jobs without a slot %+v", st.SlotRows, st.SlotlessJobs)
 			}

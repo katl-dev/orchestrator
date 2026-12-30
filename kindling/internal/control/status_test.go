@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 )
 
 // Reject a status response that drops issue jobs from the installed client's
@@ -23,9 +24,9 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	s.running[7] = &attempt.Job{Kind: "implement", Role: "implementer", Profile: "one/a/low", Started: start}
 	s.running[9] = &attempt.Job{Kind: "rebase", Started: start}
 	s.window = &attempt.Job{Kind: "window-review", Started: start}
-	s.status[7] = IssueState{Number: 7, Spend: 1.50}
-	s.status[9] = IssueState{Number: 9}
-	s.status[12] = IssueState{Number: 12}
+	s.status[7] = status.IssueState{Number: 7, Spend: 1.50}
+	s.status[9] = status.IssueState{Number: 9}
+	s.status[12] = status.IssueState{Number: 12}
 	takeSlot(t, s, 7)
 	takeSlot(t, s, windowJob)
 
@@ -72,7 +73,7 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 			t.Errorf("installed client got unexpected issue %d", item.Number)
 		}
 	}
-	current, err := DecodeStatus(w.Body)
+	current, err := status.Decode(w.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +118,8 @@ func TestSnapshotReadsRunningJobConsistently(t *testing.T) {
 		row := rows[0].Job
 		switch {
 		case row.Role == "" && row.Profile == "" && !strings.Contains(row.Activity, "("): // a mechanical step
-		case row.Role == attempts[0].Role && row.Profile == attempts[0].Profile && row.Activity == roleActivity(row.Role, row.Profile):
-		case row.Role == attempts[1].Role && row.Profile == attempts[1].Profile && row.Activity == roleActivity(row.Role, row.Profile):
+		case row.Role == attempts[0].Role && row.Profile == attempts[0].Profile && row.Activity == status.RoleActivity(row.Role, row.Profile):
+		case row.Role == attempts[1].Role && row.Profile == attempts[1].Profile && row.Activity == status.RoleActivity(row.Role, row.Profile):
 		default:
 			t.Fatalf("status mixes two states of the job: %+v", row)
 		}

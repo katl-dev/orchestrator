@@ -40,6 +40,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
@@ -77,7 +78,7 @@ func main() {
 		case "pin":
 			err = pin(configPath)
 		case "status":
-			err = status(configPath, *verbose)
+			err = showStatus(configPath, *verbose)
 		case "critical-path":
 			err = criticalPath(configPath, issue)
 		case "resync":
@@ -308,7 +309,7 @@ func client(configPath string) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	sock := control.SocketPath(cfg.StateDir)
+	sock := status.SocketPath(cfg.StateDir)
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -317,19 +318,19 @@ func client(configPath string) (*http.Client, error) {
 	}, nil
 }
 
-func awaitStatus(c *http.Client) (control.Status, error) {
-	fetch := func() (control.Status, error) {
+func awaitStatus(c *http.Client) (status.Status, error) {
+	fetch := func() (status.Status, error) {
 		resp, err := c.Get("http://kindling/status")
 		if err != nil {
-			return control.Status{}, err
+			return status.Status{}, err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		return control.DecodeStatus(resp.Body)
+		return status.Decode(resp.Body)
 	}
 	return awaitSynced(fetch, os.Stderr, time.Second)
 }
 
-func status(configPath string, verbose bool) error {
+func showStatus(configPath string, verbose bool) error {
 	c, err := client(configPath)
 	if err != nil {
 		return err
@@ -354,7 +355,7 @@ func criticalPath(configPath string, issue int) error {
 		return err
 	}
 	defer func() { _ = body.Close() }()
-	var path control.CriticalPath
+	var path status.CriticalPath
 	if err := json.NewDecoder(body).Decode(&path); err != nil {
 		return err
 	}
