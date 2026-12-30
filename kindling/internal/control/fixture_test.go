@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -492,4 +493,10 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 // jobOf is a job for o's issue that no scheduler launched.
 func jobOf(o observe.Observation) *attempt.Job {
 	return &attempt.Job{Issue: o.Issue.Number, Slotted: true}
+}
+
+// shown is what s reports of issue n.
+func shown(s *Kindling, n int) status.IssueState {
+	st, _ := s.statuses.Of(n)
+	return st
 }

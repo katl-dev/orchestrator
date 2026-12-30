@@ -1,11 +1,8 @@
 package control
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -128,8 +125,8 @@ func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 	f.s.resync(context.Background())
 	ends := f.s.snapshot().DeadEnds
 	if len(ends) != 1 || ends[0].Number != 13 || ends[0].Reason != "is Action needed" ||
-		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.statuses.stalls.Stalled(0) {
-		t.Errorf("resync reported %+v, want a stall on #13 holding #7", f.s.statuses.stalls)
+		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.snapshot().Stalled {
+		t.Errorf("resync reported %+v, want a stall on #13 holding #7", ends)
 	}
 }
 
@@ -150,53 +147,6 @@ func TestStallsReportsExternalBlockerWithLocalNumber(t *testing.T) {
 		got.Action != "remove the blocked-by link to #25 from #25" || !slices.Equal(got.Holds, []int{25}) {
 		t.Errorf("external dead end = %+v", got)
 	}
-}
-
-// Reject warning on every pass or suppressing a warning after its report
-// changes or a new stall begins.
-func TestRecordStallsLogsChanges(t *testing.T) {
-	var log bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewJSONHandler(&log, nil))}
-	r := backlog.Stalls{
-		Selected: 5,
-		DeadEnds: []backlog.DeadEnd{{Number: 13, Holds: []int{25}, ID: 13000}},
-		Cycles: []backlog.Cycle{{
-			Members: []int{3, 5, 7}, Text: "#3 is blocked by #5; #5 is blocked by #7; #7 is blocked by #3",
-			Key: "cycle:[3000 5000 7000]",
-		}},
-	}
-	count := func(message string, want int) {
-		t.Helper()
-		got := 0
-		for line := range strings.Lines(log.String()) {
-			if strings.Contains(line, `"level":"WARN"`) && strings.Contains(line, `"msg":"`+message+`"`) {
-				got++
-			}
-		}
-		if got != want {
-			t.Errorf("%q warned %d times, want %d:\n%s", message, got, want, log.String())
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for range 3 {
-		s.statuses.recordStalls(s.log, r, len(s.running))
-	}
-	count("dead end", 1)
-	count("dependency cycle", 1)
-	count("selection stalled", 1)
-
-	r.DeadEnds = slices.Clone(r.DeadEnds)
-	r.DeadEnds[0].Holds = []int{25, 30}
-	s.statuses.recordStalls(s.log, r, len(s.running))
-	r.Ready = true
-	s.statuses.recordStalls(s.log, r, len(s.running))
-	r.Ready = false
-	s.statuses.recordStalls(s.log, r, len(s.running))
-	count("dead end", 2)
-	count("dependency cycle", 1)
-	count("selection stalled", 2)
 }
 
 // Reject stopping selection at a design or marking its spike a dead end.

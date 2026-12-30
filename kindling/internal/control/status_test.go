@@ -10,9 +10,14 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/api"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // Reject a status response that drops issue jobs from the installed client's
@@ -24,14 +29,17 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	s.running[7] = &attempt.Job{Kind: "implement", Role: "implementer", Profile: "one/a/low", Started: start}
 	s.running[9] = &attempt.Job{Kind: "rebase", Started: start}
 	s.window = &attempt.Job{Kind: "window-review", Started: start}
-	s.statuses.issues[7] = status.IssueState{Number: 7, Spend: 1.50}
-	s.statuses.issues[9] = status.IssueState{Number: 9}
-	s.statuses.issues[12] = status.IssueState{Number: 12}
+	s.setStatus(observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{
+		Issue:  github.Issue{Number: 7},
+		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{Role: config.RoleImplementer, Cost: 1.50}}},
+	}}}, decide.Action{})
+	s.setStatus(observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 9}}}}, decide.Action{})
+	s.setStatus(observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 12}}}}, decide.Action{})
 	takeSlot(t, s, 7)
 	takeSlot(t, s, windowJob)
 
 	w := httptest.NewRecorder()
-	s.serveStatus(w, httptest.NewRequest(http.MethodGet, "/status", nil))
+	api.Handler(api.Backend{Snapshot: s.snapshot}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/status", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status response = %d, want 200", w.Code)
 	}

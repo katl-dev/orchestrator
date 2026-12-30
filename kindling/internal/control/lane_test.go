@@ -410,7 +410,7 @@ func (f *fixture) requireCapWait(n, count int) {
 	f.t.Helper()
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
-	st := f.s.statuses.issues[n]
+	st := shown(f.s, n)
 	if f.s.running[n] != nil || !f.s.board.Capped(n) || f.s.waitsForSlot(n) || st.Action != decide.ActWait.String() ||
 		!strings.Contains(st.Reason, fmt.Sprintf("%d open", count)) || !strings.Contains(st.Reason, "limits.open_prs is") {
 		f.t.Fatalf("issue #%d: running %t, capped %t, waiting for slot %t, status %+v. Want a cap wait with count %d",
@@ -438,7 +438,7 @@ func capMetResult() string {
 
 func (f *fixture) requirePlanWait(n, count int) {
 	f.t.Helper()
-	st := f.s.statuses.issues[n]
+	st := shown(f.s, n)
 	if st.Action != decide.ActWait.String() || !strings.Contains(st.Reason, "limits.planned_ahead is 1") ||
 		!strings.Contains(st.Reason, fmt.Sprintf("%d first implementations", count)) {
 		f.t.Fatalf("issue #%d status %+v, want a planning wait with count %d and limit 1", n, st, count)
@@ -510,7 +510,7 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.CIStatus = "completed" })
 	f.must()
 	if !githubtest.MergeRequested(f.state()) {
-		t.Fatalf("pull request did not merge: %+v", f.s.statuses.issues[7])
+		t.Fatalf("pull request did not merge: %+v", shown(f.s, 7))
 	}
 	if !f.s.queued(8) {
 		t.Fatal("the merge did not queue the held plan")
@@ -566,7 +566,7 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 			for f.s.queueLen() > 0 {
 				f.stepCapQueue(ctx)
 			}
-			if st := f.s.statuses.issues[8]; st.Action != decide.ActPlan.String() || !f.s.waitsForSlot(8) {
+			if st := shown(f.s, 8); st.Action != decide.ActPlan.String() || !f.s.waitsForSlot(8) {
 				t.Fatalf("issue #8 status %+v, want a plan waiting for a slot", st)
 			}
 		})
@@ -591,7 +591,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 	}
 	f.s.reconciled(7)
 	f.requirePlanWait(7, 0)
-	if st := f.s.statuses.issues[7]; !strings.Contains(st.Reason, "first pass over ready issues") {
+	if st := shown(f.s, 7); !strings.Contains(st.Reason, "first pass over ready issues") {
 		t.Fatalf("issue #7 status %+v, want a startup wait", st)
 	}
 	if n := f.stepCapQueue(ctx); n != 8 {
@@ -838,7 +838,7 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.s.mu.Lock()
-	fresh, status := f.s.running[8], f.s.statuses.issues[8]
+	fresh, status := f.s.running[8], shown(f.s, 8)
 	f.s.mu.Unlock()
 	if fresh == nil || fresh.Kind != decide.ActImplement.String() {
 		t.Fatalf("fresh issue did not start while the planner was running: %s (%s)", status.Action, status.Reason)

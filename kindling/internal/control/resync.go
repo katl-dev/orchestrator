@@ -410,7 +410,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.ranks = s.ranks.Next(keys)
 	s.poll.publish(selected, epicOf, graph)
 	if graph != nil {
-		s.statuses.recordStalls(s.log, report, len(s.running))
+		s.statuses.RecordStalls(s.log, report, len(s.running))
 	}
 	// Publish the graph before reporting first sync, and record what to
 	// await before queuing any of it.
@@ -614,7 +614,7 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 func (s *Kindling) finishUnselected(selected map[int]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.statuses.finish(func(n int) bool { return selected[n] || s.running[n] != nil })
+	s.statuses.Finish(func(n int) bool { return selected[n] || s.running[n] != nil })
 }
 
 func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) bool {
@@ -628,7 +628,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	for j, blocker := range blockers {
 		blockedBy[j] = blocker.Number
 	}
-	s.statuses.block(s.log, i, blockedBy, reason)
+	s.statuses.Block(s.log, i, blockedBy, reason)
 	return true
 }
 

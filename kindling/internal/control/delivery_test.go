@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/statusboard"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
@@ -180,7 +181,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			activity := func() string {
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				return describeActivity(s.statusJobLocked(n).Activity(), s.sched.Snapshot().Slots[n])
+				return statusboard.DescribeActivity(s.statusJobLocked(n).Activity(), s.sched.Snapshot().Slots[n])
 			}
 			writes := make(map[string]string)
 			transport := publicationGitHub{

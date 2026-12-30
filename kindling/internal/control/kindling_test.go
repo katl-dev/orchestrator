@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/statusboard"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -181,44 +182,11 @@ func TestBranchIssue(t *testing.T) {
 	}
 }
 
-func TestLogsOnlyChanges(t *testing.T) {
-	var out bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), statuses: newStatusBoard(), running: map[int]*attempt.Job{}}
-	ci := decide.Action{Kind: decide.ActWait, Reason: "CI running on abc"}
-	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
-
-	if !s.setStatus(o, ci) || s.setStatus(o, ci) {
-		t.Error("setStatus must report the first decision as a change and a repeat as none")
-	}
-	if !s.setStatus(o, decide.Action{Kind: decide.ActReview, Reason: "head abc not reviewed"}) {
-		t.Error("a new step is not reported as a change")
-	}
-
-	s.setStatus(o, ci)
-	s.logIfIdle()
-	s.logIfIdle()
-	if got := strings.Count(out.String(), "idle"); got != 1 {
-		t.Fatalf("idle logged %d times for one unchanged state:\n%s", got, &out)
-	}
-	if !strings.Contains(out.String(), "#7 wait: CI running on abc") {
-		t.Errorf("idle log does not say what the issue waits on:\n%s", &out)
-	}
-
-	// Work in between means the next idle state is news, even if it matches.
-	s.running[7] = &attempt.Job{}
-	s.logIfIdle()
-	delete(s.running, 7)
-	s.logIfIdle()
-	if got := strings.Count(out.String(), "idle"); got != 2 {
-		t.Errorf("idle logged %d times; want once more after a job ran:\n%s", got, &out)
-	}
-}
-
 // An issue that left the selection, such as one closed by its merge, is never
 // reconciled again, so the idle log must not keep reporting its last step.
 func TestFinishesUnselectedIssues(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), statuses: newStatusBoard(), running: map[int]*attempt.Job{}}
+	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), statuses: statusboard.New(), running: map[int]*attempt.Job{}}
 	merge := decide.Action{Kind: decide.ActMerge, Reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
 		s.setStatus(observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n, State: "open"}}}}, merge)
@@ -244,7 +212,7 @@ func TestFinishesUnselectedIssues(t *testing.T) {
 // like any other idle state.
 func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), statuses: newStatusBoard(), running: map[int]*attempt.Job{}}
+	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), statuses: statusboard.New(), running: map[int]*attempt.Job{}}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "no open issue is selected") {
 		t.Errorf("with no issues:\n%s", &out)
@@ -298,7 +266,7 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 // Started work stays visible between jobs: a pull request or a recorded attempt
 // marks it, an untouched issue is not, and finishing an issue clears the mark.
 func TestStatusMarksStartedWork(t *testing.T) {
-	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), statuses: newStatusBoard(), running: map[int]*attempt.Job{}}
+	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), statuses: statusboard.New(), running: map[int]*attempt.Job{}}
 	wait := decide.Action{Kind: decide.ActWait, Reason: "CI running on abc"}
 	fresh := decidetest.OpenIssue()
 	withPR := github.Issue{Number: 8, State: "open"}
@@ -327,7 +295,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 // Reject exposing every observed blocker during a CI wait, and keeping
 // blocker numbers after an issue has left the selection.
 func TestStatusReportsCurrentBlockers(t *testing.T) {
-	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), statuses: newStatusBoard()}
+	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), statuses: statusboard.New()}
 	blocker := github.Issue{Number: 42, Title: "Blocker"}
 	blocked := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}, BlockedBy: []int{blocker.Number}}}
 	s.setStatus(blocked, derive(blocked, config.Limits{}))
@@ -363,7 +331,7 @@ func TestStatusReportsCurrentBlockers(t *testing.T) {
 // issue that resync queued has been reconciled; a status read before then must
 // not pass for the whole picture.
 func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
-	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), statuses: newStatusBoard(), running: map[int]*attempt.Job{}}
+	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), statuses: statusboard.New(), running: map[int]*attempt.Job{}}
 	one, two := github.Issue{Number: 1}, github.Issue{Number: 2}
 
 	s.reconciled(1)
@@ -383,35 +351,11 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Fatal("not synced with every queued issue reconciled")
 	}
 
-	s = &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), statuses: newStatusBoard(), running: map[int]*attempt.Job{}}
+	s = &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), statuses: statusboard.New(), running: map[int]*attempt.Job{}}
 	s.mu.Lock()
 	s.awaitFirstSyncLocked(nil)
 	s.mu.Unlock()
 	if !s.snapshot().Synced {
 		t.Error("a resync that queued nothing leaves kindling unsynced for ever")
-	}
-}
-
-// A merged issue stays in the session measures after it leaves the work list.
-// Repeated observations of the same merged issue must count only once.
-func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
-	s := &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), statuses: newStatusBoard()}
-	o := observe.Observation{
-		Facts: decide.Facts{
-			Snapshot: issue.Snapshot{
-				Issue:  decidetest.OpenIssue(),
-				PR:     &github.PR{Number: 70, Merged: true},
-				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.DoneRow(config.RoleImplementer, decidetest.WithCost(4), func(a *ledger.Attempt) { a.Rounds = 1 })}},
-			},
-		},
-	}
-	for range 2 {
-		s.setStatus(o, decide.Action{Kind: decide.ActNone})
-	}
-	o.Ledger.Attempts[0].Cost = 100
-	delete(s.statuses.issues, o.Issue.Number)
-	want := status.Measures{Merged: 1, Cost: 4, ReachedCheck: 1, PassedFirst: 1, Rounds: 1, FreshStarts: 1}
-	if got := s.snapshot().Measures; got != want {
-		t.Errorf("measures = %+v, want %+v", got, want)
 	}
 }

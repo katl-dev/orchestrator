@@ -1,8 +1,8 @@
 // Package control runs kindling's loop and wires its parts together. It owns
 // when an issue is looked at and when its step may run: the resync poll, the
 // queue's passes, admission of jobs, their suspension and settlement, delivery
-// in merge order, the drain and switch to a newer build, and the status API
-// over what the loop holds. Its state is what only the running loop knows.
+// in merge order, the drain and switch to a newer build, and what the status
+// API reports of the loop. Its state is what only the running loop knows.
 //
 // It does not own what a step is, how an issue is read or what a step does. A
 // new fact about an issue belongs in observe, a new rule for the next step in
@@ -30,6 +30,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/api"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
@@ -69,6 +70,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/statusboard"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/triagepr"
@@ -120,7 +122,7 @@ type Kindling struct {
 	life     lifecycle
 	running  map[int]*attempt.Job // runtime state: jobs in flight, lost on restart
 	window   *attempt.Job         // the window review, which is not an issue job
-	statuses statusBoard
+	statuses statusboard.Board
 	poll     pollResults
 
 	updates *selfupdate.Updater // takes its own locks after mu
@@ -206,7 +208,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		log:       log,
 		life:      newLifecycle(),
 		running:   map[int]*attempt.Job{},
-		statuses:  newStatusBoard(),
+		statuses:  statusboard.New(),
 		seen:      map[int]string{},
 		ranks:     &backlog.Ranking{},
 	}
@@ -466,7 +468,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	}
 	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.id.self, "account_id", account.ID, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
 
-	srv, err := s.serve()
+	srv, err := api.Serve(s.config().StateDir, s.apiBackend())
 	if err != nil {
 		return err
 	}
