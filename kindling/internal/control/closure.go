@@ -64,7 +64,7 @@ type closureJob struct {
 	cfg  func() *config.Config
 	base func() string
 	text interface {
-		issueText(ctx context.Context, o issue.Snapshot) (string, error)
+		IssueText(ctx context.Context, o issue.Snapshot) (string, error)
 		writeLinkedWork(ctx context.Context, b *strings.Builder, n int) error
 	}
 }
@@ -84,7 +84,7 @@ func (j *closureJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) 
 	if err != nil {
 		return nil, err
 	}
-	text, err := j.text.issueText(ctx, o)
+	text, err := j.text.IssueText(ctx, o)
 	if err != nil {
 		return nil, err
 	}

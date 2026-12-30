@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
 
@@ -79,7 +80,7 @@ func (l issueLaunches) Save(a issue.Attempt, _ json.RawMessage) error {
 
 // resultSchemas holds the schemas for roles that do not run on a template.
 var resultSchemas = map[string]json.RawMessage{
-	"scout":        scoutSchema,
+	"scout":        scout.Schema,
 	"architecture": architectureSchema,
 	"planner":      plannerSchema,
 	"resolver":     resolverSchema,

@@ -2,12 +2,12 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -24,7 +24,7 @@ type archReviewJob struct {
 	base   func() string
 	judges judges
 	git    interface {
-		blobReader
+		answers.BlobReader
 		Diff(ctx context.Context, dir, base string) (string, error)
 		Marked(ctx context.Context, rev, marker string) ([]gitws.Mark, error)
 		ChangeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error)
@@ -127,19 +127,19 @@ func (j *archReviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapsho
 	var judgedLines []string
 	read := func(run jobs.Reply) ([]string, error) {
 		result = archResult{}
-		if !readArchitectureResult(&rec, run, &result) {
+		if !answers.Decode(&rec, run, &result) {
 			return nil, nil
 		}
-		counts := headLines{ws: j.git, ctx: ctx, rev: head, counts: map[string]int{}, contents: map[string][]string{}}
+		counts := answers.HeadLines{Git: j.git, Ctx: ctx, Rev: head, Counts: map[string]int{}, Contents: map[string][]string{}}
 		if result.Status == "judged" {
 			for _, in := range result.Instances {
-				counts.read(in.Added.Path)
+				counts.Read(in.Added.Path)
 				for _, at := range in.Existing {
-					counts.read(at.Path)
+					counts.Read(at.Path)
 				}
 			}
 		}
-		check.lines = counts.counts
+		check.lines = counts.Counts
 		problems := validateInstances(check, result)
 		if result.Status == issue.OutcomeMore {
 			if len(result.SpreadAnswers) != 0 {
@@ -159,13 +159,13 @@ func (j *archReviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapsho
 				problems = append(problems, "the combined architectural judgment exceeds the comment bound; shorten the answers")
 			}
 		}
-		if result.Status == "judged" && len(problems) == 0 && counts.err == nil {
+		if result.Status == "judged" && len(problems) == 0 && counts.Err == nil {
 			judgedLines = make([]string, len(result.Instances))
 			for i, in := range result.Instances {
-				judgedLines[i] = strings.TrimSpace(counts.contents[in.Added.Path][in.Added.Line-1])
+				judgedLines[i] = strings.TrimSpace(counts.Contents[in.Added.Path][in.Added.Line-1])
 			}
 		}
-		return problems, counts.err
+		return problems, counts.Err
 	}
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files}, read)
@@ -202,51 +202,4 @@ func (r recordedJudgment) Apply(n int, d *issue.Document) error {
 		addArchitectures(d, r.pr, r.rec)
 	}
 	return nil
-}
-
-func readArchitectureResult(rec *issue.Attempt, run jobs.Reply, result any) bool {
-	rec.Outcome, rec.Detail = run.Outcome, run.Detail
-	if rec.Outcome != "" {
-		return false
-	}
-	if err := json.Unmarshal(run.Result, result); err != nil {
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
-		return false
-	}
-	return true
-}
-
-type blobReader interface {
-	BlobLines(ctx context.Context, rev, path string) ([]string, bool, error)
-}
-
-// headLines memoizes reads during validation and retains the first git error.
-type headLines struct {
-	ws       blobReader
-	ctx      context.Context
-	rev      string
-	counts   map[string]int
-	contents map[string][]string // retained for decisions that validate or record line text
-	err      error
-}
-
-func (h *headLines) read(path string) {
-	if _, ok := h.counts[path]; ok || h.err != nil {
-		return
-	}
-	lines, _, err := h.ws.BlobLines(h.ctx, h.rev, path)
-	h.err = err
-	h.counts[path] = len(lines)
-	if h.contents != nil {
-		h.contents[path] = lines
-	}
-}
-
-func (h *headLines) headLine(path string, line int) (string, bool) {
-	h.read(path)
-	lines := h.contents[path]
-	if line < 1 || line > len(lines) {
-		return "", false
-	}
-	return strings.TrimSuffix(lines[line-1], "\n"), true
 }

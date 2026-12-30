@@ -23,7 +23,7 @@ import (
 // and kindling's own findings. Shared instructions come from the role file, so
 // the brief is the only part that differs between attempts of a role.
 
-func (s *Kindling) issueText(ctx context.Context, o issue.Snapshot) (string, error) {
+func (s *Kindling) IssueText(ctx context.Context, o issue.Snapshot) (string, error) {
 	comments, err := s.gh.Comments(ctx, o.Issue.Number)
 	if err != nil {
 		return "", err
@@ -144,7 +144,7 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 const mergeGroupEvidence = "These jobs ran in the merge queue with this head merged onto the default branch and any pull requests queued ahead of it, so a failure may come from how the change combines with that work."
 
 func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fixInput) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -387,7 +387,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 }
 
 func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", nil, err
 	}
@@ -525,7 +525,7 @@ func writeTriageGuidance(b *strings.Builder, o issue.Snapshot, role string) {
 }
 
 func (s *Kindling) conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -581,7 +581,7 @@ func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 // earlier review. When haveChanges is true, /launch/changes.patch holds the
 // zero-context diff Kindling uses to cap findings on unchanged lines.
 func (s *Kindling) reviewBrief(ctx context.Context, o issue.Snapshot, haveChanges bool) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -632,7 +632,7 @@ the default branch is in /launch/diff.patch.
 }
 
 func (s *Kindling) checkerBrief(ctx context.Context, o issue.Snapshot, findings []finderFinding, haveChanges bool) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -766,7 +766,7 @@ func (s *Kindling) writeOpenBlockerChains(b *strings.Builder, drafts []issue.Dra
 }
 
 func (s *Kindling) archBrief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -830,7 +830,7 @@ func (s *Kindling) archBrief(ctx context.Context, o issue.Snapshot, marks []gitw
 				return "", err
 			}
 			if len(site.Callers) > 0 {
-				fmt.Fprintf(&b, "Callers: %s\n", locations(site.Callers))
+				fmt.Fprintf(&b, "Callers: %s\n", issue.Locations(site.Callers))
 			}
 			for _, m := range marks {
 				if m.Path == site.At.Path && m.Line >= site.At.Line-3 && m.Line-site.At.Line < site.At.Lines+3 {
@@ -839,7 +839,7 @@ func (s *Kindling) archBrief(ctx context.Context, o issue.Snapshot, marks []gitw
 			}
 		}
 		if len(c.Designs) > 0 {
-			fmt.Fprintf(&b, "Designs: %s\n", locations(c.Designs))
+			fmt.Fprintf(&b, "Designs: %s\n", issue.Locations(c.Designs))
 		}
 	}
 	return b.String(), nil
@@ -910,7 +910,7 @@ func writePlan(b *strings.Builder, p *issue.Plan) {
 
 // planBrief asks the planner to plan the issue.
 func (s *Kindling) planBrief(ctx context.Context, o issue.Snapshot) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -955,7 +955,7 @@ func (s *Kindling) planBrief(ctx context.Context, o issue.Snapshot) (string, err
 
 // rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.
 func (s *Kindling) rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -984,7 +984,7 @@ the default branch changed and what the pull request does.
 }
 
 func (s *Kindling) recheckBrief(ctx context.Context, o issue.Snapshot) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -1012,7 +1012,7 @@ build on the way. Decide whether the review still holds for the new head.
 // CheckFixBrief asks the fixer to make a change that fails the checks pass
 // them, without changing what it says.
 func (s *Kindling) CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error) {
-	text, err := s.issueText(ctx, o)
+	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
 	}

@@ -8,8 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-// Reject charging or resetting the architecture refusal limit, or escalating
-// the scout profile, for rows that reuse the architecture role outside judging.
+// Reject charging or resetting the architecture refusal limit for rows that reuse the architecture role outside judging.
 func TestArchitectureCountClass(t *testing.T) {
 	refused := failedRow(config.RoleArchitecture, "", withHead("h1"))
 	refused.PlanStarted = planStarted
@@ -21,21 +20,15 @@ func TestArchitectureCountClass(t *testing.T) {
 	stopped := refused
 	stopped.Outcome = issue.OutcomeStopped
 	stopped.Need = nil
-	scout := doneRow(config.RoleScout, withHead("h1"))
-	scout.PlanStarted = planStarted
-	s := &Kindling{cfg: holding(&config.Config{Roles: map[string]config.RoleSpec{
-		config.RoleScout: {Profiles: []string{"one/a/low", "two/b/low"}},
-	}})}
 	for _, tc := range []struct {
 		name    string
 		attempt issue.Attempt
 		judge   bool
-		profile string
 	}{
-		{"judge", refused, true, "two/b/low"},
-		{"nit", nit, false, "one/a/low"},
-		{"closure", closure, false, "one/a/low"},
-		{"operator stop", stopped, false, "one/a/low"},
+		{"judge", refused, true},
+		{"nit", nit, false},
+		{"closure", closure, false},
+		{"operator stop", stopped, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := issue.Ledger{Attempts: slices.Repeat([]issue.Attempt{tc.attempt}, issue.MaxHarnessFailures)}
@@ -52,11 +45,6 @@ func TestArchitectureCountClass(t *testing.T) {
 			wantIncomplete := !tc.judge
 			if got := l.IncompleteArchitecture("h1", planStarted) != nil; got != wantIncomplete {
 				t.Errorf("architecture limit after reset candidate = %t, want %t", got, wantIncomplete)
-			}
-
-			o := observed{Snapshot: issue.Snapshot{Plan: inForce, Replan: &issue.Attempt{}, Ledger: issue.Ledger{Attempts: []issue.Attempt{scout, more}}}}
-			if got := (&scoutJob{cfg: s.config}).profile(o.Snapshot); got != tc.profile {
-				t.Errorf("scout profile = %q, want %q", got, tc.profile)
 			}
 		})
 	}

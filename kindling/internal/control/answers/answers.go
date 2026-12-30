@@ -1,8 +1,8 @@
 // Package answers reads the parts of a model's answer that several jobs share:
-// a need, the follow-ups and the problems that refuse an answer.
+// a need, the follow-ups, cited code and the problems that refuse an answer.
 //
-// It imports no job, nothing of the loop and never control: only packages that
-// import no part of the loop.
+// It imports no job, nothing of the loop and never control: only control/jobs and
+// packages that import no part of the loop.
 package answers
 
 import (

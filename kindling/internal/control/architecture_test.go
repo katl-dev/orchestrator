@@ -20,6 +20,27 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
+// scoutResult is what a scout answers with.
+type scoutResult struct {
+	Searched   []string          `json:"searched"`
+	Candidates []issue.Candidate `json:"candidates"`
+}
+
+// scouted stores a report as the scout's update does.
+type scouted struct {
+	pr     int
+	report issue.ScoutReport
+	rec    issue.Attempt
+}
+
+func (r scouted) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
+		issue.AddRecord(&p.Scouts, r.report, r.pr, issue.KeyMarker(issue.KindScout, issue.TimeKey(r.report.Started)), "scout report")
+	})
+	return nil
+}
+
 func duplicateCandidate() issue.Candidate {
 	return issue.Candidate{
 		Added: issue.Range{Path: "b.go", Line: 3, Lines: 1},
@@ -38,100 +59,6 @@ func duplicateInstance() issue.Instance {
 		Relation: "duplicate", Risk: "present",
 		Divergence: "A renamed repository would be displayed under its old name by one caller.",
 		Cost:       "Call the existing function.", Decision: decisionConsolidate, Reason: "Both callers need the current name.",
-	}
-}
-
-// Checking that a file exists is insufficient: the cited ranges must match
-// the side of the diff they claim to describe and the design must be in docs.
-func TestValidateCandidates(t *testing.T) {
-	lines := map[string]int{"a.go": 5, "b.go": 5, "docs/design.md": 2}
-	added := map[string]map[int]bool{"b.go": {3: true}, "a.go": {5: true}}
-	docs := map[string]bool{"docs/design.md": true}
-	for _, tt := range []struct {
-		name string
-		edit func(*issue.Candidate)
-		want []string
-	}{
-		{"valid", func(c *issue.Candidate) { c.Designs = []issue.Location{{Path: "docs/design.md", Line: 2}} }, nil},
-		{"range beyond file", func(c *issue.Candidate) { c.Sites[0].At.Lines = 4 }, []string{"candidates[0].sites[0].at: use a range of 1 to 40 lines inside the file"}},
-		{"site edited in part", func(c *issue.Candidate) { c.Sites[0].At.Lines = 3 }, nil},
-		{"site wholly added", func(c *issue.Candidate) { c.Sites[0].At.Line = 5 }, []string{
-			"candidates[0].sites[0].at: the site must include a line the change did not add",
-			"added lines in `a.go`: 5",
-		}},
-		{"added range edited in part", func(c *issue.Candidate) { c.Added = issue.Range{Path: "b.go", Line: 2, Lines: 3} }, nil},
-		{"added range outside change", func(c *issue.Candidate) { c.Added.Line = 4 }, []string{"candidates[0].added: the range must include an added line"}},
-		{"site is the added range", func(c *issue.Candidate) {
-			c.Added = issue.Range{Path: "a.go", Line: 4, Lines: 2}
-			c.Sites[0].At = c.Added
-		}, []string{
-			"candidates[0].sites[0].at: the site must not overlap the candidate's added range",
-			"added lines in `a.go`: 5",
-		}},
-		{"site beside the added range", func(c *issue.Candidate) {
-			c.Added = issue.Range{Path: "a.go", Line: 5, Lines: 1}
-			c.Sites[0].At = issue.Range{Path: "a.go", Line: 3, Lines: 2}
-		}, nil},
-		{"design outside docs", func(c *issue.Candidate) { c.Designs = []issue.Location{{Path: "a.go", Line: 1}} }, []string{"candidates[0].designs[0]: cite an existing line in configured documentation"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			c := duplicateCandidate()
-			tt.edit(&c)
-			kept, problems := validateCandidates(lines, added, docs, []issue.Candidate{c})
-			if len(tt.want) == 0 {
-				if len(problems) != 0 || !reflect.DeepEqual(kept, []issue.Candidate{c}) {
-					t.Fatalf("kept = %+v, problems = %v, want the candidate and no problems", kept, problems)
-				}
-				return
-			}
-			if len(kept) != 0 {
-				t.Errorf("kept = %+v, want no candidates", kept)
-			}
-			for _, want := range tt.want {
-				if !slices.Contains(problems, want) {
-					t.Errorf("problems = %v, missing %q", problems, want)
-				}
-			}
-		})
-	}
-	t.Run("keep only the valid site", func(t *testing.T) {
-		valid := duplicateCandidate()
-		mixed := duplicateCandidate()
-		invalid := mixed.Sites[0]
-		invalid.At.Line = 5
-		mixed.Sites = []issue.Site{invalid, mixed.Sites[0]}
-		reported := []issue.Candidate{mixed}
-		kept, problems := validateCandidates(lines, added, docs, reported)
-		if len(problems) != 0 || !reflect.DeepEqual(kept, []issue.Candidate{valid}) {
-			t.Fatalf("kept = %+v, problems = %v, want only the valid site and no problems", kept, problems)
-		}
-		if len(reported[0].Sites) != 2 || reported[0].Sites[0].At != invalid.At {
-			t.Errorf("validation changed the reported sites: %+v", reported[0].Sites)
-		}
-	})
-	t.Run("drop a candidate with no valid site", func(t *testing.T) {
-		valid, invalid := duplicateCandidate(), duplicateCandidate()
-		invalid.Added = issue.Range{Path: "a.go", Line: 4, Lines: 2}
-		invalid.Sites[0].At = invalid.Added
-		kept, problems := validateCandidates(lines, added, docs, []issue.Candidate{valid, invalid})
-		if len(problems) != 0 || !reflect.DeepEqual(kept, []issue.Candidate{valid}) {
-			t.Fatalf("kept = %+v, problems = %v, want only the valid candidate and no problems", kept, problems)
-		}
-	})
-	t.Run("shape problems refuse a report with droppable sites", func(t *testing.T) {
-		mixed, malformed := duplicateCandidate(), duplicateCandidate()
-		invalid := mixed.Sites[0]
-		invalid.At.Line = 5
-		mixed.Sites = append(mixed.Sites, invalid)
-		malformed.Does = ""
-		kept, problems := validateCandidates(lines, added, docs, []issue.Candidate{mixed, malformed})
-		if len(kept) != 0 || !slices.Contains(problems, "candidates[1].does: describe the responsibility in one line") {
-			t.Fatalf("kept = %+v, problems = %v, want refusal naming the malformed candidate", kept, problems)
-		}
-	})
-	candidates := slices.Repeat([]issue.Candidate{duplicateCandidate()}, 16)
-	if kept, problems := validateCandidates(lines, added, docs, candidates); len(kept) != 0 || len(problems) == 0 {
-		t.Fatal("accepted sixteen candidates")
 	}
 }
 
@@ -245,7 +172,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %v, want scout", act)
 			}
-			if err := f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o = observe()
@@ -415,7 +342,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 			if act.kind != actScout {
 				t.Fatalf("first action = %+v, want scout", act)
 			}
-			if err := f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			if tc.repair {
@@ -521,8 +448,8 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 			if act.kind != tt.want || o.addedSince != 0 {
 				t.Fatalf("next action = %s, added = %d, want %s after no code additions", act.kind, o.addedSince, tt.want)
 			}
-			if tt.want == actScout && scoutOf(act).trigger != issue.ScoutUnrecorded {
-				t.Fatalf("scout trigger = %s, want report replacement", scoutOf(act).trigger)
+			if tt.want == actScout && scoutOf(act).Trigger != issue.ScoutUnrecorded {
+				t.Fatalf("scout trigger = %s, want report replacement", scoutOf(act).Trigger)
 			}
 			if tt.want != actArchReview {
 				return
@@ -979,7 +906,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 					t.Fatalf("action = %+v, want %v", act, want)
 				}
 				if act.kind == actScout {
-					err = f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o))
+					err = f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o))
 				} else {
 					err = runArchReview(f.s, ctx, jobOf(o), o, "two/c/low")
 				}
@@ -1136,7 +1063,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 				t.Fatalf("addedSince = %d, want %d", o.addedSince, tt.added)
 			}
 			act := derive(o, testLimits)
-			if act.kind != tt.want || tt.want == actScout && scoutOf(act).trigger != issue.ScoutAdded {
+			if act.kind != tt.want || tt.want == actScout && scoutOf(act).Trigger != issue.ScoutAdded {
 				t.Errorf("next action = %+v, want %s", act, tt.want)
 			}
 		})
@@ -1250,10 +1177,10 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				t.Fatal(err)
 			}
 			act := derive(o, f.s.config().Limits)
-			if act.kind != actScout || scoutOf(act).trigger != issue.ScoutMore {
+			if act.kind != actScout || scoutOf(act).Trigger != issue.ScoutMore {
 				t.Fatalf("next action = %+v, want scout triggered by %s", act, issue.ScoutMore)
 			}
-			if err := f.s.perform(f.s.scout.with(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
+			if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
 			o, err = f.s.observe(ctx, 7)

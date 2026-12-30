@@ -1629,21 +1629,10 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 			if act.kind != tt.want {
 				t.Fatalf("next action = %s, want %s (%s)", act.kind, tt.want, act.reason)
 			}
-			if tt.trigger != "" && (scoutOf(act) == nil || scoutOf(act).trigger != tt.trigger) {
+			if tt.trigger != "" && (scoutOf(act) == nil || scoutOf(act).Trigger != tt.trigger) {
 				t.Errorf("scout input = %+v, want %s", scoutOf(act), tt.trigger)
 			}
 		})
-	}
-
-	s := &Kindling{cfg: holding(&config.Config{Roles: map[string]config.RoleSpec{
-		config.RoleScout: {Profiles: []string{"one/a/low", "two/b/low"}},
-	}})}
-	if got := (&scoutJob{cfg: s.config}).profile(issue.Snapshot{Ledger: issue.Ledger{Attempts: []issue.Attempt{scout, more}}}); got != "two/b/low" {
-		t.Errorf("profile after more = %q, want second profile", got)
-	}
-	// Counting stored structure findings as misses would select the second profile.
-	if got := (&scoutJob{cfg: s.config}).profile(issue.Snapshot{Ledger: issue.Ledger{Attempts: []issue.Attempt{scout}}, Reviews: []issue.Review{storedReview}}); got != "one/a/low" {
-		t.Errorf("profile with a stored structure finding = %q, want first profile", got)
 	}
 }
 

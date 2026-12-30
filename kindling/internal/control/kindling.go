@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
@@ -44,7 +45,7 @@ type Kindling struct {
 	requirement *requirementJob
 	grouping    *epicSplitJob
 	closure     *closureJob
-	scout       *scoutJob
+	scout       *scout.Job
 	risk        *riskJob
 	mechanic    *author.Mechanic
 	fix         *fixJob
@@ -230,7 +231,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.grouping = &epicSplitJob{cfg: s.config, base: s.defaultRef}
 	s.closure = &closureJob{cfg: s.config, base: s.defaultRef, text: s}
 	s.plan = &planJob{cfg: s.config, base: s.defaultRef, met: s.met, git: s.ws, text: s}
-	s.scout = &scoutJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
+	s.scout = scout.New(s.config, s.defaultRef, s.ws, s)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
 		Launches:     func(n int) attempt.Ledger { return issueLaunches{store: s.store, n: n} },
