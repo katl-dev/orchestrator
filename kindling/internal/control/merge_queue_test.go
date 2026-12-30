@@ -54,7 +54,7 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); got != head {
 				t.Errorf("branch head = %s, want the approved head %s", got, head)
 			}
-			if item := f.s.statuses.issues[7]; item.Action != "wait" || !strings.Contains(item.Reason, "PR #70 is in the merge queue") {
+			if item := shown(f.s, 7); item.Action != "wait" || !strings.Contains(item.Reason, "PR #70 is in the merge queue") {
 				t.Errorf("status = %+v, want a wait in the merge queue", item)
 			}
 		})
@@ -102,7 +102,7 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 			if st := f.state(); st.Enqueued != 0 || githubtest.MergeRequested(st) {
 				t.Errorf("writes = %q, want no merge or enqueue", st.Writes)
 			}
-			if got := f.s.statuses.issues[7]; got.Action != tt.want.String() {
+			if got := shown(f.s, 7); got.Action != tt.want.String() {
 				t.Errorf("status = %+v, want %s", got, tt.want)
 			}
 		})
@@ -133,7 +133,7 @@ func TestReconcileRequiresMatchingMergeQueueConfiguration(t *testing.T) {
 			if st := f.state(); githubtest.MergeRequested(st) != (tt.want == decide.ActMerge) || st.Enqueued != 0 {
 				t.Errorf("writes = %q, want %s", st.Writes, tt.want)
 			}
-			if got := f.s.statuses.issues[7]; got.Action != tt.want.String() || !strings.Contains(got.Reason, tt.reason) {
+			if got := shown(f.s, 7); got.Action != tt.want.String() || !strings.Contains(got.Reason, tt.reason) {
 				t.Errorf("status = %+v, want %s with %q", got, tt.want, tt.reason)
 			}
 		})
@@ -228,7 +228,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{group: 1} })
 	f.reopenStore()
 	f.must()
-	if got := f.s.statuses.issues[7]; got.Action != "wait" || !strings.Contains(got.Reason, fmt.Sprintf("#%d", cause)) {
+	if got := shown(f.s, 7); got.Action != "wait" || !strings.Contains(got.Reason, fmt.Sprintf("#%d", cause)) {
 		t.Errorf("status = %+v, want wait on cause #%d", got, cause)
 	}
 	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {

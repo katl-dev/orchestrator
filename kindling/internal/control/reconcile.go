@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/delivery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
@@ -61,20 +61,20 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
-	if s.unverifiedDraft(v.Issue, membership) {
+	if s.works.UnverifiedDraft(v.Issue, membership) {
 		return nil
 	}
 	// Retire joined epics once closure is observed, including a manual
 	// close or a close response lost before the claim was released.
 	claimed, joined := membership.Joined[n]
 	if joined && v.Issue.State == "closed" {
-		return s.finishEpicClose(v.Issue)
+		return s.parents.Closed(v.Issue)
 	}
 	if claimed {
-		if s.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && issue.IsParent(v.Issue) {
+		if s.works.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && issue.IsParent(v.Issue) {
 			// Resume before publishing pending displays: the closing account
 			// may describe membership that changed since an interrupted write.
-			return s.closeParent(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue}}})
+			return s.parents.Close(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue}}})
 		}
 		if err := s.store.ReleaseEpic(n, false); err != nil {
 			return err
@@ -91,7 +91,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !issue.Held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
-			err := s.pushPending(pushCtx, nil, n)
+			err := s.delivery.Push(pushCtx, n, nil)
 			cancel()
 			if err != nil {
 				return err
@@ -101,7 +101,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			need = sched.Undecided
 			return nil
 		}
-		if err := s.settlePush(ctx, n, landed); err != nil {
+		if err := s.delivery.Settle(ctx, n, landed); err != nil {
 			return err
 		}
 		doc, err = s.store.Load(n)
@@ -137,7 +137,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.stepMu.Lock()
 	unlockStep := sync.OnceFunc(s.stepMu.Unlock)
 	defer unlockStep()
-	if selected != nil && !s.Selects(o.Issue) {
+	if selected != nil && !s.works.Selects(o.Issue) {
 		return nil
 	}
 	if err := s.publisher.Architectures(ctx, o.Snapshot, doc); err != nil {
@@ -283,6 +283,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		shown = prStage(o, diagnose)
 		return s.start(ctx, o, diagnose, jobName(o, diagnose.Kind), s.perform(diagnose.Job, o))
 	}
+	// holdFor takes the hold a completion returns.
+	holdFor := func(st *ledger.Statement, err error) error {
+		if err != nil || st == nil {
+			return err
+		}
+		return hold(*st)
+	}
 	if act.Job != nil {
 		run := s.perform(act.Job, o)
 		if act.Free {
@@ -315,18 +322,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// The step lock serializes merges. Each merge needs an observation
 		// begun after the previous merge call, which may have landed even if
 		// its response was lost. A fresh pass sees that the PR already merged.
-		if o.PR.Draft {
-			if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
-				return err
-			}
+		requested, err := s.delivery.Merge(ctx, n, o.PR)
+		if requested {
+			s.merges.Add(1)
 		}
-		msg, err := s.gh.CommitMessage(ctx, o.PR.Head.SHA)
-		if err != nil {
-			return err
-		}
-		title, body := author.SquashMessage(msg, n, o.PR.Number)
-		err = s.gh.Merge(ctx, o.PR.Number, o.PR.Head.SHA, title, body)
-		s.merges.Add(1)
 		if err != nil {
 			return err
 		}
@@ -334,15 +333,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.requeueAfterMerge(n)
 		return nil
 	case decide.ActQueue:
-		if o.PR.Draft {
-			if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
-				return err
-			}
-		}
 		// Enqueue inline like a merge so GitHub receives PRs in reconcile order.
-		// This pass read isInMergeQueue as false. After a lost response the
-		// next pass reads it as true, and GitHub refuses a duplicate entry.
-		if err := s.gh.Enqueue(ctx, o.PR.Number, o.PR.Head.SHA); err != nil {
+		if err := s.delivery.Enqueue(ctx, o.PR); err != nil {
 			return err
 		}
 		s.log.Info("queued", "issue", n, "pr", o.PR.Number, "head", issue.ShortSHA(o.PR.Head.SHA))
@@ -350,35 +342,15 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case decide.ActRecordInterruption:
 		return s.recordMergeInterruption(ctx, o)
 	case decide.ActCloseParent:
-		return s.closeParent(ctx, o)
+		return s.parents.Close(ctx, o)
 	case decide.ActCloseMet:
-		return s.closeMet(ctx, o)
+		return s.completer.Met(ctx, o)
 	case decide.ActOpenPR:
-		head := o.BranchHead
-		var title, summary string
-		var kept issue.KeptPR
-		a := o.PendingKeptUpdate()
-		if a != nil {
-			head, kept = a.Head, issue.KeptPR{Number: o.PR.Number, Head: a.Head}
-		} else {
-			a = o.Ledger.LastAuthor(o.AuthorRole()) // the delivery that holds the branch
-		}
-		if a != nil && a.KeptPRSummary != nil {
-			title, summary = a.KeptPRTitle, *a.KeptPRSummary
-		}
-		// Older records hold no text, so the commit supplies the title.
-		if title == "" {
-			msg, err := s.gh.CommitMessage(ctx, head)
-			if err != nil {
-				return err
-			}
-			title = author.PRTitle(msg)
-		}
-		return s.ensurePR(ctx, nil, n, title, summary, kept)
+		return s.delivery.Open(ctx, n, o.Facts)
 	case decide.ActGroom:
-		return s.groom(ctx, o, hold)
+		return holdFor(s.completer.Report(ctx, o))
 	case decide.ActFileDrafts:
-		return s.fileMerged(ctx, o, hold)
+		return holdFor(s.completer.Merged(ctx, o))
 	case decide.ActPlanStop:
 		return s.planStop(ctx, o, act)
 	}
@@ -440,7 +412,7 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
-	delete(s.seen, n)
+	s.revisit.Forget(n)
 	s.mu.Unlock()
 	s.setStatus(o, act)
 
@@ -498,77 +470,6 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	return nil
 }
 
-// closeParent claims the issue before refreshing membership. The claim
-// survives an interrupted close, and every retry observes the state before
-// publishing the keyed comment or closing the issue.
-func (s *Kindling) closeParent(ctx context.Context, o observe.Observation) error {
-	n := o.Issue.Number
-	mark, err := issue.OriginOf(o.Issue, s.id.trusts)
-	if err != nil {
-		return err
-	}
-	var source int
-	var key string
-	if mark != nil {
-		source, key = mark.For, mark.DraftKey()
-	}
-	claimed, err := s.store.ClaimEpic(n, source, key)
-	if err != nil || !claimed {
-		return err
-	}
-	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
-	if err != nil {
-		return err
-	}
-	if v.Issue.State == "closed" {
-		return s.finishEpicClose(v.Issue)
-	}
-	o.Issue, o.PR = v.Issue, v.PR
-	if !issue.IsParent(o.Issue) || !s.Selects(o.Issue) || o.Held() {
-		return s.store.ReleaseEpic(n, false)
-	}
-	if err := s.reader.ReadSubIssues(ctx, &o); err != nil {
-		return err
-	}
-	if decide.Parent(o.Facts).Kind != decide.ActCloseParent {
-		return s.store.ReleaseEpic(n, false)
-	}
-	var b strings.Builder
-	b.WriteString("Every direct sub-issue is closed, so kindling closes this issue:\n\n")
-	for _, sub := range o.SubIssues {
-		repo := s.gh.RepositoryOf(sub)
-		if strings.EqualFold(repo, s.gh.Repo) {
-			repo = ""
-		}
-		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, issue.Neutralise(ledger.OneLine(sub.Title, 200)))
-	}
-	if err := s.publisher.Closing(ctx, n, b.String(), nil, nil); err != nil {
-		return err
-	}
-	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.SubIssues))
-	if err := s.gh.CloseIssue(ctx, n); err != nil {
-		return err
-	}
-	current, err := s.gh.Issue(ctx, n)
-	if err != nil {
-		return err
-	}
-	if current.State != "closed" {
-		return fmt.Errorf("epic #%d is not yet closed", n)
-	}
-	return s.finishEpicClose(current)
-}
-
-func (s *Kindling) finishEpicClose(i github.Issue) error {
-	if err := s.store.ReleaseEpic(i.Number, true); err != nil {
-		return err
-	}
-	if n := s.gh.ParentOf(i); n != 0 {
-		s.sched.Add(n)
-	}
-	return nil
-}
-
 // showMaintainerMerge makes the PR's label agree with its changed paths. Both
 // writes are already-set safe. A held issue is left alone.
 func (s *Kindling) showMaintainerMerge(ctx context.Context, o observe.Observation) error {
@@ -588,7 +489,7 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observe.Observatio
 // An admitted issue can outlive selection. Maintain an existing hold and the
 // PR label projection, and release retained refused filings when the hold ends.
 func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation, doc issue.Document, refusedHome bool) error {
-	if !s.Selects(v.Issue) || doc.Ledger.Raised() {
+	if !s.works.Selects(v.Issue) || doc.Ledger.Raised() {
 		return nil
 	}
 	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR, Ledger: doc.Ledger}}}
@@ -770,7 +671,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a l
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer j.ShowStep(updatingGitHub)()
+	defer j.ShowStep(delivery.UpdatingGitHub)()
 	return s.publisher.Pending(ctx, n)
 }
 

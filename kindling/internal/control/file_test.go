@@ -1092,7 +1092,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 		t.Fatal("expected lost response to create")
 	}
 	f.reopenStore()
-	if err := f.s.closeParent(ctx, o); err != nil {
+	if err := f.s.parents.Close(ctx, o); err != nil {
 		t.Fatal(err)
 	}
 	if f.state().View(20).State != "open" || f.writes("POST issues/20/comments") != 0 {
@@ -1105,7 +1105,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 		t.Fatal("new issue was selected before placement was verified")
 	}
 	f.mustFile(d)
-	if err := f.s.closeParent(ctx, o); err != nil {
+	if err := f.s.parents.Close(ctx, o); err != nil {
 		t.Fatal(err)
 	}
 	if f.state().View(20).State != "open" || f.parentOf(100) != 20 {

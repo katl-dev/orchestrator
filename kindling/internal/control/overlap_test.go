@@ -194,8 +194,8 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				f.must()
 				st := f.state()
 				if tc.wait {
-					if githubtest.MergeRequested(st) || st.Enqueued != 0 || !strings.Contains(f.s.statuses.issues[7].Reason, "older ready overlapping PR #60") {
-						t.Fatalf("move did not yield: %+v, writes %v", f.s.statuses.issues[7], st.Writes)
+					if githubtest.MergeRequested(st) || st.Enqueued != 0 || !strings.Contains(shown(f.s, 7).Reason, "older ready overlapping PR #60") {
+						t.Fatalf("move did not yield: %+v, writes %v", shown(f.s, 7), st.Writes)
 					}
 					if !f.s.queued(6) {
 						t.Fatal("older overlap was not requeued")
@@ -213,7 +213,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						f.must()
 						st = f.state()
 						if queued && st.Enqueued != 1 || !queued && !githubtest.MergeRequested(st) {
-							t.Fatalf("move kept waiting after peer delivered: %+v", f.s.statuses.issues[7])
+							t.Fatalf("move kept waiting after peer delivered: %+v", shown(f.s, 7))
 						}
 						if tc.listed && !queued {
 							if err := f.s.reconcile(ctx, 6); err != nil {
@@ -225,7 +225,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						}
 					}
 				} else if queued && st.Enqueued != 1 || !queued && !githubtest.MergeRequested(st) {
-					t.Fatalf("move did not deliver: %+v, writes %v", f.s.statuses.issues[7], st.Writes)
+					t.Fatalf("move did not deliver: %+v, writes %v", shown(f.s, 7), st.Writes)
 				}
 				if tc.twoMoves {
 					o, err := f.s.reader.Read(ctx, 6)

@@ -3,58 +3,35 @@ package control
 import (
 	"cmp"
 	"context"
-	"errors"
 	"maps"
-	"net"
-	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
-	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/api"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/statusboard"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// idle reports whether the issue's last pass found no step to take.
-func idle(is status.IssueState) bool {
-	return is.Action == decide.ActNone.String() || is.Waiting()
-}
 
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
 func (s *Kindling) setStatus(o observe.Observation, act decide.Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.statuses.record(o, act)
+	return s.statuses.Record(o, act)
 }
 
 // logIfIdle logs, once per change, what an idle kindling waits on.
 func (s *Kindling) logIfIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.statuses.logIdle(s.log, len(s.running))
-}
-
-func describeActivity(a attempt.Activity, st sched.Slot) string {
-	switch {
-	case st.Claims:
-		if !st.Held && st.Yields != "" {
-			return "waiting for a slot after " + st.Yields
-		}
-		return "waiting for a slot"
-	case a.Role != "":
-		return status.RoleActivity(a.Role, a.Profile)
-	case a.Step != "":
-		return a.Step
-	default:
-		return "preparing the job"
-	}
+	s.statuses.LogIdle(s.log, len(s.running))
 }
 
 func (s *Kindling) jobStateLocked(n int, j *attempt.Job, st sched.Slot) status.JobState {
@@ -62,9 +39,9 @@ func (s *Kindling) jobStateLocked(n int, j *attempt.Job, st sched.Slot) status.J
 	if j != nil {
 		a = j.Activity()
 	}
-	row := status.JobState{Activity: describeActivity(a, st)}
+	row := status.JobState{Activity: statusboard.DescribeActivity(a, st)}
 	if n != windowJob {
-		is, _ := s.statuses.of(n)
+		is, _ := s.statuses.Of(n)
 		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
 	}
 	if j != nil {
@@ -96,7 +73,7 @@ func (s *Kindling) snapshot() status.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.life.draining, Synced: s.synced, Spread: spread}
+	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.life.draining, Synced: s.revisit.Synced(), Spread: spread}
 	identity, behind := s.updates.Status()
 	st.Behind = behind
 	if len(cfg.Self.Sources) != 0 {
@@ -130,63 +107,60 @@ func (s *Kindling) snapshot() status.Status {
 		}
 	}
 	st.Epics, st.Reports = slices.Clone(s.poll.epics), slices.Clone(s.poll.reports)
-	s.statuses.report(&st, s.poll.epicOf, len(s.running), s.ranks.Before)
+	s.statuses.Report(&st, s.poll.epicOf, len(s.running), s.ranks.Before)
 	return st
 }
 
-func (s *Kindling) serveStatus(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = status.Encode(w, s.snapshot())
+// criticalPath answers for issue n. ready is false before a resync has
+// published a wait graph, and listed is false when that graph lacks n.
+func (s *Kindling) criticalPath(n int) (result status.CriticalPath, listed, ready bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.poll.waitGraph
+	if g == nil {
+		return result, false, false
+	}
+	id, listed := g.ID(n)
+	if listed {
+		result = s.statuses.CriticalPath(g, id, s.unworkedLocked)
+	}
+	return result, listed, true
 }
 
-// serve answers the API on a Unix socket that only kindling's user can reach.
-func (s *Kindling) serve() (*http.Server, error) {
-	path := status.SocketPath(s.config().StateDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	// The flock in Run proves no other kindling owns this socket.
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, err
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status", s.serveStatus)
-	mux.HandleFunc("GET /critical-path/{issue}", s.serveCriticalPath)
-	mux.HandleFunc("POST /resync", func(w http.ResponseWriter, r *http.Request) {
-		// Asked for by the maintainer, so every ready issue is looked at.
-		s.mu.Lock()
-		s.swept = time.Time{}
-		s.mu.Unlock()
-		go s.resync(context.WithoutCancel(r.Context()))
-		w.WriteHeader(http.StatusAccepted)
-	})
-	mux.HandleFunc("POST /reload", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.Reload(); err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-			return
-		}
-		go s.resync(context.WithoutCancel(r.Context()))
-		w.WriteHeader(http.StatusNoContent)
-	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.log.Error("api", "err", err)
-		}
-	}()
-	return srv, nil
+// unworkedLocked classifies an issue on a critical path. The caller holds mu.
+func (s *Kindling) unworkedLocked(i github.Issue, listed bool) (backlog.Unworked, bool) {
+	onHold := listed && issue.Held(i, s.board.Listed(i.Number))
+	return s.works.Classify(i, listed, listed && s.poll.selected[i.Number], false, onHold)
 }
 
-func prNumber(pr *github.PR) int {
-	if pr == nil {
-		return 0
+// requestResync starts a resync that the maintainer asked for, without waiting
+// for it.
+func (s *Kindling) requestResync(ctx context.Context) {
+	// Asked for by the maintainer, so every ready issue is looked at.
+	s.mu.Lock()
+	s.revisit.SweepNext()
+	s.mu.Unlock()
+	go s.resync(context.WithoutCancel(ctx))
+}
+
+// requestReload reloads the configuration and, once it is in force, starts a
+// resync under it.
+func (s *Kindling) requestReload(ctx context.Context) error {
+	if err := s.Reload(); err != nil {
+		return err
 	}
-	return pr.Number
+	go s.resync(context.WithoutCancel(ctx))
+	return nil
+}
+
+func (s *Kindling) apiBackend() api.Backend {
+	return api.Backend{
+		Repo:         s.gh.Repo,
+		Snapshot:     s.snapshot,
+		CriticalPath: s.criticalPath,
+		Issue:        s.gh.Issue,
+		Resync:       s.requestResync,
+		Reload:       s.requestReload,
+		Log:          s.log,
+	}
 }

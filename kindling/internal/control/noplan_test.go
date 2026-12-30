@@ -82,7 +82,7 @@ func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 	}
 }
 
-// Rejects labelling whatever fileMerged files: an implementer's follow-up, a
+// Rejects labelling whatever a merged pull request files: an implementer's follow-up, a
 // reviewer's and a triage task all go through the planner.
 func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 	t.Run("follow-up of a merged task", func(t *testing.T) {

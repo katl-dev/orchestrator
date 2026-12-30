@@ -78,7 +78,7 @@ func (s *Kindling) showRunningIssueStage(ctx context.Context, n int, shown strin
 		s.log.Warn("observe running issue for status", "issue", n, "err", err)
 		return
 	}
-	if ghIssue.State != "open" || ghIssue.HasLabel(issue.LabelActionNeeded) || !s.Selects(ghIssue) {
+	if ghIssue.State != "open" || ghIssue.HasLabel(issue.LabelActionNeeded) || !s.works.Selects(ghIssue) {
 		return
 	}
 	pr, err := s.gh.PRForBranch(ctx, issue.BranchName(n))

@@ -476,7 +476,11 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	d.Parent, d.Distinct = 30, true
 	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}}
 	ctx := context.Background()
-	if err := f.s.fileMerged(ctx, o, func(st ledger.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
+	held, err := f.s.completer.Merged(ctx, o)
+	if err == nil && held != nil {
+		err = f.s.handOver(ctx, o, *held)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	st := f.state()

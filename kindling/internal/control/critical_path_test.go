@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/api"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -18,9 +19,8 @@ import (
 
 func askCriticalPath(s *Kindling, number string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, "/critical-path/"+number, nil)
-	r.SetPathValue("issue", number)
 	w := httptest.NewRecorder()
-	s.serveCriticalPath(w, r)
+	api.Handler(s.apiBackend()).ServeHTTP(w, r)
 	return w
 }
 
@@ -125,7 +125,7 @@ func TestCriticalPathReportsIssueStatus(t *testing.T) {
 	if got := rows[1]; got.Action != "none" || got.Reason != "not worked: is Action needed" {
 		t.Errorf("held row = %+v", got)
 	}
-	want := f.s.statuses.issues[7]
+	want := shown(f.s, 7)
 	if got := rows[2]; want.Action != "wait" || got.Action != want.Action || got.Title != want.Title ||
 		got.Reason != want.Reason || !got.Updated.Equal(want.Updated) {
 		t.Errorf("listed row = %+v, want status %+v", got, want)

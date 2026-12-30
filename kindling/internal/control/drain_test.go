@@ -83,7 +83,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 				s.sched.Add(n)
 			}
 			s.poll.selected = map[int]bool{}
-			s.listed = map[int]string{7: "first pass"}
+			s.revisit.List(7, github.Issue{}, nil, nil)
 			if !tc.drainOnRead {
 				s.Drain()
 			}
@@ -105,7 +105,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 					t.Errorf("issue #%d queued = %t after reading %v", n, queued, reads)
 				}
 			}
-			if tc.drainOnRead && s.seen[7] != s.listed[7] {
+			if tc.drainOnRead && !s.revisit.Seen(7) {
 				t.Error("the first pass did not finish")
 			}
 		})
@@ -118,7 +118,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 	f := newFixture(t)
 	s := f.s
 	s.poll.selected = map[int]bool{}
-	s.listed = map[int]string{7: "first pass"}
+	s.revisit.List(7, github.Issue{}, nil, nil)
 	synctest.Test(t, func(t *testing.T) {
 		s.resetScheduler()
 		s.sched.Add(7)
@@ -166,7 +166,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		if !s.queued(7) {
 			t.Error("requeued issue #7 did not stay pending")
 		}
-		if s.seen[7] != s.listed[7] {
+		if !s.revisit.Seen(7) {
 			t.Error("the first pass did not finish")
 		}
 	})
@@ -187,13 +187,12 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		}
 	})
 	s.poll.selected = map[int]bool{}
-	s.listed = map[int]string{}
 	for n := 7; n < 7+count; n++ {
-		s.listed[n] = strconv.Itoa(n)
+		s.revisit.List(n, github.Issue{}, nil, nil)
 	}
 	synctest.Test(t, func(t *testing.T) {
 		s.resetScheduler()
-		for n := range s.listed {
+		for n := 7; n < 7+count; n++ {
 			s.sched.Add(n)
 		}
 		reads := make(chan string, count)
@@ -225,8 +224,8 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		if len(reads) != count || !s.sched.Snapshot().Idle() {
 			t.Errorf("%d issue reads, idle = %t after release, want %d and idle", len(reads), s.sched.Snapshot().Idle(), count)
 		}
-		for n, fp := range s.listed {
-			if s.seen[n] != fp {
+		for n := 7; n < 7+count; n++ {
+			if !s.revisit.Seen(n) {
 				t.Errorf("issue #%d did not finish", n)
 			}
 		}

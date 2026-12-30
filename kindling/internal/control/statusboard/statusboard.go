@@ -1,4 +1,9 @@
-package control
+// Package statusboard owns what kindling reports of each issue and of the
+// selection as a whole: the rows the status API shows, their order, and the log
+// lines that say what an idle or stalled kindling waits on. It does not own the
+// wire form, which is package status, and no decision reads it. Gathering what
+// the running loop holds, and guarding the board, are its caller's.
+package statusboard
 
 import (
 	"fmt"
@@ -9,18 +14,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// statusBoard is what the loop last concluded about each issue and about the
-// selection as a whole, for the API and the log. No decision reads it. It has
-// no lock: Kindling.mu guards it.
-type statusBoard struct {
+// Board is what the loop last concluded about each issue and about the
+// selection as a whole. It has no lock: its caller guards it.
+type Board struct {
 	issues map[int]status.IssueState // the last decision per issue
 	merged map[int]ledger.Ledger     // issues observed merged during this process
 	idle   string                    // the idle summary last logged, or "" while there is work
@@ -30,18 +36,20 @@ type statusBoard struct {
 	stalledLogged bool
 }
 
-func newStatusBoard() statusBoard {
-	return statusBoard{issues: map[int]status.IssueState{}, loggedStalls: map[string]string{}}
+// New returns an empty board.
+func New() Board {
+	return Board{issues: map[int]status.IssueState{}, loggedStalls: map[string]string{}}
 }
 
-func (b *statusBoard) of(n int) (status.IssueState, bool) {
+// Of returns what is recorded of issue n.
+func (b *Board) Of(n int) (status.IssueState, bool) {
 	is, ok := b.issues[n]
 	return is, ok
 }
 
-// record records an issue's next step and reports whether it differs from the
+// Record records an issue's next step and reports whether it differs from the
 // last one recorded.
-func (b *statusBoard) record(o observe.Observation, act decide.Action) bool {
+func (b *Board) Record(o observe.Observation, act decide.Action) bool {
 	if o.PR != nil && o.PR.Merged {
 		if b.merged == nil {
 			b.merged = make(map[int]ledger.Ledger)
@@ -73,9 +81,9 @@ func (b *statusBoard) record(o observe.Observation, act decide.Action) bool {
 	return changed
 }
 
-// block records that an issue waits on its blockers, keeping what earlier
+// Block records that an issue waits on its blockers, keeping what earlier
 // steps showed of its work.
-func (b *statusBoard) block(log *slog.Logger, i github.Issue, blockers []int, reason string) {
+func (b *Board) Block(log *slog.Logger, i github.Issue, blockers []int, reason string) {
 	prev := b.issues[i.Number]
 	if prev.Reason != reason {
 		log.Debug("blocked", "issue", i.Number, "reason", reason)
@@ -88,9 +96,9 @@ func (b *statusBoard) block(log *slog.Logger, i github.Issue, blockers []int, re
 	}
 }
 
-// finish marks every issue that working reports false for as no longer worked.
+// Finish marks every issue that working reports false for as no longer worked.
 // Its status stays, so its spend still counts.
-func (b *statusBoard) finish(working func(n int) bool) {
+func (b *Board) Finish(working func(n int) bool) {
 	for n, st := range b.issues {
 		if !working(n) && (st.Action != decide.ActNone.String() || st.Reason == decide.ReasonActionNeeded) {
 			st.Action, st.Reason, st.Updated = decide.ActNone.String(), "no longer open and selected", time.Now()
@@ -100,9 +108,9 @@ func (b *statusBoard) finish(working func(n int) bool) {
 	}
 }
 
-// logIdle logs, once per change, that no job runs and every issue waits on
+// LogIdle logs, once per change, that no job runs and every issue waits on
 // something outside kindling, and what each waits on.
-func (b *statusBoard) logIdle(log *slog.Logger, running int) {
+func (b *Board) LogIdle(log *slog.Logger, running int) {
 	if running > 0 {
 		b.idle = ""
 		return
@@ -137,9 +145,9 @@ func (b *statusBoard) logIdle(log *slog.Logger, running int) {
 	}
 }
 
-// recordStalls publishes a complete report and warns when a rendered entry
+// RecordStalls publishes a complete report and warns when a rendered entry
 // appears or changes.
-func (b *statusBoard) recordStalls(log *slog.Logger, r backlog.Stalls, running int) {
+func (b *Board) RecordStalls(log *slog.Logger, r backlog.Stalls, running int) {
 	b.stalls = r
 	lines := make(map[string]string, len(r.DeadEnds)+len(r.Cycles))
 	for _, d := range r.DeadEnds {
@@ -163,10 +171,10 @@ func (b *statusBoard) recordStalls(log *slog.Logger, r backlog.Stalls, running i
 	b.stalledLogged = stalled
 }
 
-// report adds to st what the board holds. epicOf names each issue's epic,
+// Report adds to st what the board holds. epicOf names each issue's epic,
 // running is the number of jobs in flight, and before is the order issues take
 // slots in. st shares no memory with the board.
-func (b *statusBoard) report(st *status.Status, epicOf map[int]int, running int, before func(a, b int) bool) {
+func (b *Board) Report(st *status.Status, epicOf map[int]int, running int, before func(a, b int) bool) {
 	st.Measures = status.Measure(b.merged)
 	st.Stalled = b.stalls.Stalled(running)
 	st.DeadEnds = slices.Clone(b.stalls.DeadEnds)
@@ -195,4 +203,56 @@ func (b *statusBoard) report(st *status.Status, epicOf map[int]int, running int,
 		}
 		return before(a.Number, b.Number)
 	})
+}
+
+// CriticalPath resolves a target listed in g against the recorded rows. An issue
+// with no row is given one, and unworked says why it is not worked, if it is not.
+func (b *Board) CriticalPath(g *backlog.Graph, target int64, unworked func(i github.Issue, listed bool) (backlog.Unworked, bool)) status.CriticalPath {
+	chain, cycles := g.Chain(target)
+	result := status.CriticalPath{Cycles: cycles}
+	for _, node := range chain {
+		i, listed := node.Issue, node.Listed
+		row := status.IssueState{Number: i.Number, Action: decide.ActNone.String(), Reason: "not looked at yet"}
+		if listed {
+			if observed, ok := b.Of(i.Number); ok {
+				result.Path = append(result.Path, observed)
+				continue
+			}
+			row.Title = i.Title
+		}
+		if why, out := unworked(i, listed); out {
+			row.Reason = "not worked: " + why.Reason()
+		}
+		result.Path = append(result.Path, row)
+	}
+	return result
+}
+
+// DescribeActivity says what a job with activity a and scheduler slot st is doing.
+func DescribeActivity(a attempt.Activity, st sched.Slot) string {
+	switch {
+	case st.Claims:
+		if !st.Held && st.Yields != "" {
+			return "waiting for a slot after " + st.Yields
+		}
+		return "waiting for a slot"
+	case a.Role != "":
+		return status.RoleActivity(a.Role, a.Profile)
+	case a.Step != "":
+		return a.Step
+	default:
+		return "preparing the job"
+	}
+}
+
+// idle reports whether the issue's last pass found no step to take.
+func idle(is status.IssueState) bool {
+	return is.Action == decide.ActNone.String() || is.Waiting()
+}
+
+func prNumber(pr *github.PR) int {
+	if pr == nil {
+		return 0
+	}
+	return pr.Number
 }

@@ -8,7 +8,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -82,9 +81,9 @@ func TestStatusGroupsByEpic(t *testing.T) {
 	f.other(github.Issue{Number: 58, State: "closed", User: github.User{Login: "me"}, SubIssues: github.SubIssuesSummary{Total: 1}}, 50)
 	f.other(github.Issue{Number: 59, State: "open", User: github.User{Login: "me"}}, 58)
 	f.add(github.Issue{Number: 60, Title: "empty", Body: "Group of work.", Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic)})
-	f.s.statuses.issues[56] = status.IssueState{Number: 56}
-	f.s.statuses.issues[57] = status.IssueState{Number: 57}
-	f.s.statuses.issues[59] = status.IssueState{Number: 59}
+	f.s.statuses.Block(f.s.log, github.Issue{Number: 56}, nil, "")
+	f.s.statuses.Block(f.s.log, github.Issue{Number: 57}, nil, "")
+	f.s.statuses.Block(f.s.log, github.Issue{Number: 59}, nil, "")
 
 	f.s.resync(context.Background())
 

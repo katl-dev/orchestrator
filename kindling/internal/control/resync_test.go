@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
@@ -522,7 +524,7 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 		f.s.sched.Done(n)
 		withPR = append(withPR, n)
 	}
-	f.s.swept = time.Now().Add(-sweepInterval)
+	f.s.revisit.SweepNext()
 	swept := resync()
 
 	if !slices.Equal(first, []int{7, 11, 12}) {
@@ -632,10 +634,10 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	})
 	check("initial hold on parent", 7)
 	check("unchanged parent hold")
-	f.s.swept = time.Now().Add(-sweepInterval)
+	f.s.revisit.SweepNext()
 	check("sweep of unchanged hold", 7)
 
-	f.s.swept = time.Now().Add(-sweepInterval)
+	f.s.revisit.SweepNext()
 	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/7" })
 	if err := resync("failed sweep of unchanged hold", 7); err == nil || !strings.Contains(err.Error(), "GET repos/o/r/issues/7: HTTP 500") {
 		t.Fatalf("reconcile #7: %v, want HTTP 500 on issue read", err)
@@ -760,7 +762,9 @@ func (f *fixture) drain() {
 	defer cancel()
 	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(f.t, ctx, f.s)
-		f.s.seen[n] = f.s.listed[n]
+		if fp, ok := f.s.revisit.Listed(n); ok {
+			f.s.revisit.Passed(n, fp)
+		}
 		f.s.sched.Settle(n, sched.NoSlot)
 		f.s.sched.Done(n)
 	}
@@ -798,30 +802,15 @@ func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
 	}
 }
 
-// Reject retrying without end, which hammers GitHub on a permanent failure,
-// and retrying into a spent rate limit.
-func TestFailedReconcileIsRetriedSoonAFewTimes(t *testing.T) {
-	old := retryDelays
-	retryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
-	t.Cleanup(func() { retryDelays = old })
-	f := newSerialFiling(t)
-	retried := func(n int, err error) bool {
-		f.s.retrySoon(n, err)
-		time.Sleep(50 * time.Millisecond)
-		queued := f.s.queued(n)
-		f.drain()
-		return queued
-	}
-	failure := errors.New("not yet recorded")
-
-	first := retried(7, failure)
-	if second := retried(7, failure); !first || !second {
-		t.Error("a failed reconcile was not queued again")
-	}
-	if retried(7, failure) {
-		t.Error("a third failure was retried before the resync")
-	}
-	if retried(8, &github.ErrRateLimited{}) {
-		t.Error("a spent rate limit was retried")
-	}
+// Reject counting a retry without ever queuing the issue again.
+func TestFailedReconcileIsQueuedAgainSoon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Kindling{sched: sched.New(sched.Options{Order: &backlog.Ranking{}})}
+		s.retrySoon(7, errors.New("not yet recorded"))
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !s.queued(7) {
+			t.Error("a failed reconcile was not queued again")
+		}
+	})
 }

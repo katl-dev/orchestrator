@@ -1,4 +1,4 @@
-package control
+package finish
 
 import (
 	"context"
@@ -16,11 +16,14 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 )
 
-func (s *Kindling) groom(ctx context.Context, o observe.Observation, hold func(ledger.Statement) error) error {
+// Report files the follow-ups of a merged investigation report, records them,
+// then closes the spike. A statement returned is a hold the caller takes; the
+// spike then stays open.
+func (c *Completer) Report(ctx context.Context, o observe.Observation) (*ledger.Statement, error) {
 	inv, n := o.Investigation, o.Issue.Number
-	dependants, err := s.gh.OpenDependants(ctx, n)
+	dependants, err := c.GitHub.OpenDependants(ctx, n)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	areas := issue.AreaLabels(o.Issue)
@@ -44,17 +47,18 @@ func (s *Kindling) groom(ctx context.Context, o observe.Observation, hold func(l
 	}
 	// Filing finds earlier issues by origin key, checks for existing links
 	// before writing and reads each link back before returning.
-	stood, err := s.filer.File(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
+	stood, err := c.Filer.File(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
 	var r filing.Refusal
 	if errors.As(err, &r) {
-		return hold(decide.FixedStatement(ledger.CauseSpike, r.Error()))
+		st := decide.FixedStatement(ledger.CauseSpike, r.Error())
+		return &st, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var body strings.Builder
-	body.WriteString(publish.GroomClosingHeader(inv, o.PR.Number, s.config().Repo, s.id.defaultBranch))
+	body.WriteString(publish.GroomClosingHeader(inv, o.PR.Number, c.Repo(), c.DefaultBranch()))
 	var filed []int
 	if len(stood) > 0 {
 		body.WriteString("\nFollow-ups\n\n")
@@ -88,16 +92,16 @@ func (s *Kindling) groom(ctx context.Context, o observe.Observation, hold func(l
 
 	// The last ledger entry survives a retry after recording the verified filing.
 	if last := o.Ledger.Last(); last == nil || last.Outcome != ledger.OutcomeGroomed {
-		err := s.appendAttempt(ctx, nil, n, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeGroomed, Filed: filed, Started: time.Now(), Detail: strings.Join(details, "; ")})
+		err := c.Append(ctx, n, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeGroomed, Filed: filed, Started: time.Now(), Detail: strings.Join(details, "; ")})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// The closing marker identifies the comment to update on a repeat.
-	if err := s.publisher.Closing(ctx, n, body.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
-		return err
+	if err := c.Publisher.Closing(ctx, n, body.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
+		return nil, err
 	}
 	// Closing a closed issue changes nothing. Until this write the spike
 	// still blocks its dependants, including those with new links.
-	return s.publisher.CloseCompleted(ctx, n)
+	return nil, c.Publisher.CloseCompleted(ctx, n)
 }

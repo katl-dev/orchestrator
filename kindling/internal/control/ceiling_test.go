@@ -2438,7 +2438,7 @@ func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
 
 			f.must()
 			f.s.inflight.Wait()
-			if status := f.s.statuses.issues[7]; status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
+			if status := shown(f.s, 7); status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
 				t.Errorf("status = %+v, want a wait in the merge queue", status)
 			}
 			if len(h.specs) != 0 || len(f.ledger()) != attempts {

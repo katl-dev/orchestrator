@@ -33,7 +33,7 @@ func (f *fixture) ingest() {
 
 func (f *fixture) selectedForIngest(n int) bool {
 	i := f.state().View(n)
-	return i.State == "open" && f.s.Selects(i) && f.s.selectsIndependently(i)
+	return i.State == "open" && f.s.works.Selects(i) && f.s.works.SelectsIndependently(i)
 }
 
 // Reject an implementation that never ingests or labels work after selection.
