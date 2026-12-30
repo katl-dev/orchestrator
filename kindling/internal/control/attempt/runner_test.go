@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Pricing must subtract only the matching baseline, honor a model's own
@@ -33,7 +34,7 @@ func TestPriceRecordsModelDeltasAndAppliedRates(t *testing.T) {
 	}
 
 	usage, cost, other := price(reported, baseline, "primary", cfg.Price, slog.Default())
-	want := []issue.ModelUsage{
+	want := []ledger.ModelUsage{
 		{Tokens: agent.Usage{Model: "free", Input: 9}},
 		{Tokens: agent.Usage{Model: "primary", Input: 4, CacheRead: 6, CacheWrite: 8, Output: 10}, Price: primary},
 		{Tokens: agent.Usage{Model: "secondary", Input: 1, CacheRead: 2, CacheWrite: 3, Output: 4}, Price: secondary},
@@ -42,7 +43,7 @@ func TestPriceRecordsModelDeltasAndAppliedRates(t *testing.T) {
 	if !slices.Equal(usage, want) || cost != 190 || !slices.Equal(other, []string{"free", "secondary", "unknown"}) {
 		t.Fatalf("usage = %+v, cost = %v, other models = %v, want usage %+v, cost 190 and three other models", usage, cost, other, want)
 	}
-	body := issue.RenderLedger(issue.Ledger{Attempts: []issue.Attempt{{Usage: usage, Cost: cost}}})
+	body := issue.RenderLedger(ledger.Ledger{Attempts: []ledger.Attempt{{Usage: usage, Cost: cost}}})
 	if !strings.Contains(body, "| Tokens (input / cached input / cache write / output) | Cost |") ||
 		!strings.Contains(body, "| 16 / 11 / 15 / 19 | $190.00 |") {
 		t.Errorf("ledger missing totals in token-kind order:\n%s", body)

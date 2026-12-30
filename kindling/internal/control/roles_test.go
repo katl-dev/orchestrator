@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject roles without a result schema and schema entries left without a role.
@@ -35,9 +35,9 @@ func TestRolePredicates(t *testing.T) {
 		matches func(string) bool
 		want    []string
 	}{
-		{"writes", issue.Writes, []string{config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator, config.RoleResolver, config.RoleFixer}},
-		{"mechanical", issue.MechanicalRole, []string{config.RoleResolver, config.RoleFixer}},
-		{"reviews", issue.Reviews, []string{config.RoleReviewer, config.RoleDesignReviewer, config.RoleRiskyReviewer}},
+		{"writes", ledger.Writes, []string{config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator, config.RoleResolver, config.RoleFixer}},
+		{"mechanical", ledger.MechanicalRole, []string{config.RoleResolver, config.RoleFixer}},
+		{"reviews", ledger.Reviews, []string{config.RoleReviewer, config.RoleDesignReviewer, config.RoleRiskyReviewer}},
 		{"judges", func(role string) bool { return config.Declared(role).Judges }, []string{
 			config.RoleReviewer, config.RoleDesignReviewer, config.RoleRiskyReviewer, config.RoleChecker, config.RoleRechecker,
 			config.RoleTriager, config.RoleScout, config.RoleArchitecture, config.RoleDiagnoser, config.RoleRiskJudge, config.RoleRequirementJudge,
@@ -58,8 +58,8 @@ func TestRolePredicates(t *testing.T) {
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("roles = %q, want %q", got, tt.want)
 			}
-			if tt.matches(issue.RoleKindling) {
-				t.Errorf("undeclared role %s matches predicate", issue.RoleKindling)
+			if tt.matches(ledger.RoleKindling) {
+				t.Errorf("undeclared role %s matches predicate", ledger.RoleKindling)
 			}
 		})
 	}

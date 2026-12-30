@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -65,7 +66,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), PR: o.PR.Number}
+	rec := ledger.Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), PR: o.PR.Number}
 	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -115,7 +116,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 
 			paths := map[string]bool{}
 			for _, in := range check.earlier {
-				if in.Decision == issue.DecisionConsolidate {
+				if in.Decision == ledger.DecisionConsolidate {
 					for _, at := range in.Existing {
 						paths[at.Path] = true
 					}
@@ -127,7 +128,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 			}
 			for i := range check.earlier {
 				in := &check.earlier[i]
-				if in.Decision == issue.DecisionConsolidate {
+				if in.Decision == ledger.DecisionConsolidate {
 					in.Existing = answers.CurrentLocations(shifts, in.Existing)
 				}
 			}
@@ -159,7 +160,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		}
 		check.lines = counts.Counts
 		problems := validateInstances(check, answer)
-		if answer.Status == issue.OutcomeMore {
+		if answer.Status == ledger.OutcomeMore {
 			if len(answer.SpreadAnswers) != 0 {
 				problems = append(problems, "more requires empty spread_answers")
 			}
@@ -170,7 +171,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		}
 		if answer.Status == "judged" && len(problems) == 0 && len(rec.SpreadCandidates) > 0 {
 			display := rec
-			display.Outcome, display.Detail, display.Instances = issue.OutcomeStructured, answer.Summary, answer.Instances
+			display.Outcome, display.Detail, display.Instances = ledger.OutcomeStructured, answer.Summary, answer.Instances
 			display.SpreadAnswers = answer.SpreadAnswers
 			if len(issue.RenderArchitecture(display)) > issue.MaxCommentBody-1024 {
 				problems = append(problems, "the combined architectural judgment exceeds the comment bound; shorten the answers")
@@ -195,10 +196,10 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return judged{pr: o.PR.Number, rec: rec, show: len(rec.SpreadCandidates) > 0}, nil
 	}
 
-	if answer.Status == issue.OutcomeMore {
-		rec.Outcome, rec.Detail = issue.OutcomeMore, answer.More
+	if answer.Status == ledger.OutcomeMore {
+		rec.Outcome, rec.Detail = ledger.OutcomeMore, answer.More
 	} else {
-		rec.Outcome, rec.Detail, rec.Instances = issue.OutcomeStructured, answer.Summary, answer.Instances
+		rec.Outcome, rec.Detail, rec.Instances = ledger.OutcomeStructured, answer.Summary, answer.Instances
 		rec.JudgedLines = judgedLines
 		rec.SpreadAnswers = answer.SpreadAnswers
 	}
@@ -212,7 +213,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 // same. Join them if that test can run the job.
 type judged struct {
 	pr   int
-	rec  issue.Attempt
+	rec  ledger.Attempt
 	show bool
 }
 

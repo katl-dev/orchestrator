@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -219,7 +220,7 @@ func (f *fixture) push(edit func(dir string)) string {
 
 // attemptAt is an attempt that wrote head from from, started minutes after the
 // reviews' clock.
-func attemptAt(role, from, head string, minutes int) issue.Attempt {
+func attemptAt(role, from, head string, minutes int) ledger.Attempt {
 	return doneRow(role, withProfile("claude/sonnet/medium"), withFrom(from), withHead(head), withStarted(reviewClock.Add(time.Duration(minutes)*time.Minute)))
 }
 

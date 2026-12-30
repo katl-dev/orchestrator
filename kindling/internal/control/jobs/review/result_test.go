@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -14,9 +15,9 @@ import (
 func ruleResult(t *testing.T) string {
 	t.Helper()
 	raw, err := json.Marshal(templateReview{Summary: "s", Findings: []templateFinding{{
-		At: issue.Location{Path: "a.go", Line: 9}, Question: reviewpolicy.Rule, Origin: reviewpolicy.Change,
+		At: ledger.Location{Path: "a.go", Line: 9}, Question: reviewpolicy.Rule, Origin: reviewpolicy.Change,
 		Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Effect: "It breaks a rule.",
-		OnMain: "The prior behaviour holds.", Elsewhere: []issue.Location{}, Evidence: "The cited line shows it.",
+		OnMain: "The prior behaviour holds.", Elsewhere: []ledger.Location{}, Evidence: "The cited line shows it.",
 		Title: "Address the finding", DoneWhen: "The cited case works.",
 	}}})
 	if err != nil {
@@ -42,7 +43,7 @@ func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
 
 	got := judgeReview(result, checks, earlier, nil, true, nil)
 
-	if got.Verdict != issue.OutcomeChanges || got.Findings[0].Capped {
+	if got.Verdict != ledger.OutcomeChanges || got.Findings[0].Capped {
 		t.Errorf("judged %+v, want the block kept", got)
 	}
 }

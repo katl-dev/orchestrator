@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -298,7 +299,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 
 	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: fresh}}, wait)
 	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withPR, PR: &github.PR{Number: 31}}}, wait)
-	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withAttempt, Ledger: issue.Ledger{Attempts: []issue.Attempt{attemptRow("implementer")}}}}, wait)
+	s.setStatus(observed{Snapshot: issue.Snapshot{Issue: withAttempt, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{attemptRow("implementer")}}}}, wait)
 
 	got := map[int]IssueState{}
 	for _, is := range s.snapshot().Issues {
@@ -392,7 +393,7 @@ func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
 		Snapshot: issue.Snapshot{
 			Issue:  openIssue(),
 			PR:     &github.PR{Number: 70, Merged: true},
-			Ledger: issue.Ledger{Attempts: []issue.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *issue.Attempt) { a.Rounds = 1 })}},
+			Ledger: ledger.Ledger{Attempts: []ledger.Attempt{doneRow(config.RoleImplementer, withCost(4), func(a *ledger.Attempt) { a.Rounds = 1 })}},
 		},
 	}
 	for range 2 {

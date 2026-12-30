@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
@@ -303,7 +304,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 		return err
 	}
 	consolidations := slices.DeleteFunc(followUps, func(f architectureFollowUp) bool {
-		return f.instance.Decision != issue.DecisionConsolidate
+		return f.instance.Decision != ledger.DecisionConsolidate
 	})
 	if len(consolidations) == 0 {
 		return nil
@@ -319,7 +320,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	}
 	for _, f := range consolidations {
 		fmt.Fprintf(b, "\n### %s (judged at %s)\n", f.draft.Key, issue.ShortSHA(f.head))
-		issue.WriteInstances(b, []issue.Instance{f.instance})
+		issue.WriteInstances(b, []ledger.Instance{f.instance})
 	}
 	return nil
 }
@@ -504,8 +505,8 @@ broken link or a malformed table. Keep what the change decides and says.
 // spent diagnosis and any triage decisions and refusals. It also writes handovers,
 // the last check report and review, the plan, the history and the open pull request.
 func (s *Kindling) WriteStop(b *strings.Builder, o issue.Snapshot) {
-	var need *issue.Need
-	if last := o.Ledger.WithoutSpentDiagnosis().BeforeTriage().Last(); last != nil && last.Outcome == issue.OutcomeStopped && last.Need != nil {
+	var need *ledger.Need
+	if last := o.Ledger.WithoutSpentDiagnosis().BeforeTriage().Last(); last != nil && last.Outcome == ledger.OutcomeStopped && last.Need != nil {
 		need = last.Need
 	} else if last != nil && last.Requirement != nil {
 		need = last.Need
@@ -519,7 +520,7 @@ func (s *Kindling) WriteStop(b *strings.Builder, o issue.Snapshot) {
 	}
 	if need != nil {
 		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", issue.Neutralise(need.Kind), issue.Neutralise(need.What), issue.Neutralise(need.Why))
-		if need.Kind == issue.NeedSplit {
+		if need.Kind == ledger.NeedSplit {
 			fmt.Fprintf(b, "\n**Remains.** %s\n", issue.Neutralise(need.State))
 		}
 	}
@@ -541,7 +542,7 @@ func (s *Kindling) WriteStopEvidence(b *strings.Builder, o issue.Snapshot) {
 	b.WriteString("\n## History\n\n")
 	for _, a := range o.Ledger.SinceRelease() {
 		fmt.Fprintf(b, "- %s %s `%s` %s: %s\n", a.Started.UTC().Format("2006-01-02 15:04 UTC"),
-			a.Role, a.Profile, a.Outcome, issue.OneLine(issue.Neutralise(a.Detail), 160))
+			a.Role, a.Profile, a.Outcome, ledger.OneLine(issue.Neutralise(a.Detail), 160))
 	}
 	if o.PR != nil && o.PR.State == "open" {
 		fmt.Fprintf(b, "\nOpen pull request #%d at %s.\n", o.PR.Number, o.PR.Head.SHA)

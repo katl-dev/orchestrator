@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 const maxPlanCommits = 20
@@ -129,16 +130,16 @@ func matchingPlanCommits(log string, paths map[string]bool) (issue.PlanHistory, 
 // completes, and planFirst finds no second entry eligible once one exists.
 func (s *Kindling) planStop(ctx context.Context, o observed, act action) error {
 	started := time.Now()
-	t := issue.Triage{Action: issue.TriageRedo, Reason: act.reason}
-	target := &issue.TriageTarget{Stop: act.reason}
+	t := ledger.Triage{Action: ledger.TriageRedo, Reason: act.reason}
+	target := &ledger.TriageTarget{Stop: act.reason}
 	if o.PR != nil && o.PR.State == "open" {
-		t.PRDisposition = issue.PrKeep
+		t.PRDisposition = ledger.PrKeep
 		target.PR, target.Head = o.PR.Number, o.PR.Head.SHA
 	}
 	s.log.Info("planning before triage", "issue", o.Issue.Number, "reason", act.reason)
-	err := s.appendAttempt(ctx, nil, o.Issue.Number, issue.Attempt{
-		Role: issue.RoleKindling, Outcome: issue.OutcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
-		Triage: &t, TriageTarget: target, Replan: &issue.ReplanCompletion{TriageStarted: started},
+	err := s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+		Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
+		Triage: &t, TriageTarget: target, Replan: &ledger.ReplanCompletion{TriageStarted: started},
 	})
 	if err != nil {
 		return err

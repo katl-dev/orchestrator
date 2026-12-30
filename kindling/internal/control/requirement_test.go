@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -29,9 +30,9 @@ const (
 	replacementClause = "The replacement criterion selected by this test judge."
 )
 
-func splitRequirement(scope string) issue.Need {
-	return issue.Need{
-		Kind: issue.NeedMaintainer, Category: issue.CategoryRequirement, Scope: scope,
+func splitRequirement(scope string) ledger.Need {
+	return ledger.Need{
+		Kind: ledger.NeedMaintainer, Category: ledger.CategoryRequirement, Scope: scope,
 		Summary: "Decide how admission survives controller-authored issue rewrites",
 		What:    splitConflict, Why: "An App-applied readiness label cannot vouch for a rewritten body.", Do: splitOptions,
 	}
@@ -44,11 +45,11 @@ func requirementResult(t *testing.T, action string) string {
 		"original": nil, "replacement": nil, "rejected": nil, "question": nil, "missing": nil, "steps": nil,
 	}
 	switch action {
-	case issue.RequirementDecide:
+	case ledger.RequirementDecide:
 		out["original"], out["replacement"], out["rejected"] = "The admission clause in the delivery design.", replacementClause, "The other option makes the remainder wait for a new label."
-	case issue.RequirementDesign:
+	case ledger.RequirementDesign:
 		out["question"] = "How can admission be bound to a recorded rewrite?"
-	case issue.RequirementRefuse:
+	case ledger.RequirementRefuse:
 		out["missing"], out["steps"] = "The choice requires reserved authority.", "Decide which constraint to keep before releasing both labels."
 	}
 	return marshal(t, out)
@@ -75,18 +76,18 @@ func recordRequirementStop(f *fixture, scope string) {
 // The retained merged PR must neither consume the judge grant as stale nor
 // prevent application of the answer for the reopened issue.
 func TestRequirementJudgmentAfterReopening(t *testing.T) {
-	f, h := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
+	f, h := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 	mergedDesign(f)
 	f.replanStep(actFileDrafts)
 	f.reopenIssue()
-	stop := stoppedRow(config.RoleImplementer, splitRequirement(issue.RequirementLocal),
+	stop := stoppedRow(config.RoleImplementer, splitRequirement(ledger.RequirementLocal),
 		withProfile("two/c/low"), withStarted(time.Now()))
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, stop) })
 	f.replanStep(actJudgeRequirement)
 	f.replanStep(actApplyRequirement)
 
 	last := f.document().Ledger.Last()
-	if len(h.specs) != 1 || last.Requirement.Inputs.PR != 0 || last.Requirement.Disposition != issue.RequirementDecide ||
+	if len(h.specs) != 1 || last.Requirement.Inputs.PR != 0 || last.Requirement.Disposition != ledger.RequirementDecide ||
 		len(f.commentsOn(7, issue.MarkerPrefix(issue.KindRequirement))) != 1 {
 		t.Fatalf("judgment on the reopened issue did not settle: %+v, writes %v", last, f.state().Writes)
 	}
@@ -97,13 +98,13 @@ func TestRequirementJudgmentAfterReopening(t *testing.T) {
 // losing the old options on release, or merging under the old review.
 func TestRequirementReplay(t *testing.T) {
 	f, h := requirementFixture(t, []string{
-		mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: splitRequirement(issue.RequirementLocal)}),
-		requirementResult(t, issue.RequirementDecide),
+		mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: splitRequirement(ledger.RequirementLocal)}),
+		requirementResult(t, ledger.RequirementDecide),
 		replanDelivery,
-		reviewResultJSON(issue.OutcomeApprove),
+		reviewResultJSON(ledger.OutcomeApprove),
 	}, "", "", "printf '%s\n' revised > split.txt")
 	head := f.approvedPR(write(t, "original-split.txt"))
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges, Summary: "Finding 4: App edit withdraws admission.", Profile: "two/d/low"})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Summary: "Finding 4: App edit withdraws admission.", Profile: "two/d/low"})
 	recordRequirementStop(f, "")
 	f.replanStep(actEscalate)
 	f.replanStep(actNone)
@@ -165,12 +166,12 @@ func TestRequirementReplay(t *testing.T) {
 	// A deferral or reopen can reset the attempt window while leaving the
 	// recorded decision and its delivery in force.
 	f.seed(func(d *issue.Document) {
-		d.CompleteAttempt(7, kindlingRow(issue.OutcomeDeferred, withStarted(time.Now())))
+		d.CompleteAttempt(7, kindlingRow(ledger.OutcomeDeferred, withStarted(time.Now())))
 	})
 	requireNext(t, f, actMerge)
 	f.seed(func(d *issue.Document) {
-		met := kindlingRow(issue.OutcomeMet, withStarted(time.Now()))
-		met.Met = &issue.MetEvidence{Closed: true}
+		met := kindlingRow(ledger.OutcomeMet, withStarted(time.Now()))
+		met.Met = &ledger.MetEvidence{Closed: true}
 		d.CompleteAttempt(7, met)
 	})
 	requireNext(t, f, actMerge)
@@ -183,20 +184,20 @@ func TestRequirementBoundsAndRoutes(t *testing.T) {
 		mutate                    func(*fixture)
 	}{
 		{name: "legacy scope", want: "maintainer"},
-		{name: "reserved", scope: issue.RequirementReserved, want: "maintainer"},
-		{name: "ceiling", scope: issue.RequirementLocal, spend: issues.AtCeiling, want: "ceiling"},
-		{name: "cap", scope: issue.RequirementLocal, spend: issues.AtCap, want: "ceiling"},
-		{name: "ordinary attempts", scope: issue.RequirementLocal, mutate: func(f *fixture) { f.s.config().Limits.Attempts = 1 }, want: "ordinary attempt"},
-		{name: "design", scope: issue.RequirementLocal, answer: issue.RequirementDesign, want: "How can admission"},
-		{name: "refuse", scope: issue.RequirementLocal, answer: issue.RequirementRefuse, want: "Decide which constraint"},
-		{name: "failure", scope: issue.RequirementLocal, answer: "invalid", want: "did not produce a usable answer"},
+		{name: "reserved", scope: ledger.RequirementReserved, want: "maintainer"},
+		{name: "ceiling", scope: ledger.RequirementLocal, spend: issues.AtCeiling, want: "ceiling"},
+		{name: "cap", scope: ledger.RequirementLocal, spend: issues.AtCap, want: "ceiling"},
+		{name: "ordinary attempts", scope: ledger.RequirementLocal, mutate: func(f *fixture) { f.s.config().Limits.Attempts = 1 }, want: "ordinary attempt"},
+		{name: "design", scope: ledger.RequirementLocal, answer: ledger.RequirementDesign, want: "How can admission"},
+		{name: "refuse", scope: ledger.RequirementLocal, answer: ledger.RequirementRefuse, want: "Decide which constraint"},
+		{name: "failure", scope: ledger.RequirementLocal, answer: "invalid", want: "did not produce a usable answer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var results []string
 			switch tc.answer {
 			case "invalid":
 				results = []string{"not JSON"}
-			case issue.RequirementDesign, issue.RequirementRefuse:
+			case ledger.RequirementDesign, ledger.RequirementRefuse:
 				results = []string{requirementResult(t, tc.answer)}
 			}
 			f, h := requirementFixture(t, results)
@@ -207,7 +208,7 @@ func TestRequirementBoundsAndRoutes(t *testing.T) {
 			if tc.spend == issues.AtCap || tc.spend == issues.AtCeiling {
 				f.seed(func(d *issue.Document) {
 					d.Ledger.Attempts[0].Cost = 10
-					d.Ledger.Ceiling = &issue.Ceiling{Dollars: 5}
+					d.Ledger.Ceiling = &ledger.Ceiling{Dollars: 5}
 				})
 				if tc.spend == issues.AtCap {
 					f.s.config().Limits.SpendCap.Ordinary = 8
@@ -221,10 +222,10 @@ func TestRequirementBoundsAndRoutes(t *testing.T) {
 				}
 			}
 			act := f.next()
-			if tc.answer == issue.RequirementDesign {
+			if tc.answer == ledger.RequirementDesign {
 				l := f.document().Ledger
 				if act.kind != actTriage || !strings.Contains(act.reason, tc.want) || l.Triages() != 0 ||
-					l.Last().Need == nil || l.Last().Need.Kind != issue.NeedDesign {
+					l.Last().Need == nil || l.Last().Need.Kind != ledger.NeedDesign {
 					t.Fatalf("wrong design route: %+v", act)
 				}
 				return
@@ -251,9 +252,9 @@ func TestRequirementStaleApplication(t *testing.T) {
 		{"manual hold", "", func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, h := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
+			f, h := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 			f.approvedPR(write(t, "split.txt"))
-			recordRequirementStop(f, issue.RequirementLocal)
+			recordRequirementStop(f, ledger.RequirementLocal)
 			f.replanStep(actJudgeRequirement)
 			f.edit(tc.edit)
 			f.must()
@@ -277,7 +278,7 @@ func TestRequirementStaleApplication(t *testing.T) {
 func TestReleasedRequirementRetries(t *testing.T) {
 	f, _ := requirementFixture(t, nil)
 	head := f.approvedPR(write(t, "split.txt"))
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/d/low"})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/d/low"})
 	requireNext(t, f, actMerge)
 	recordRequirementStop(f, "")
 	f.replanStep(actEscalate)
@@ -288,18 +289,18 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	started := released[len(released)-1].Started
 	next := withStarted(started.Add(time.Second))
 	failed := failedRow(config.RoleImplementer, "harness failed", next)
-	timeout := endedRow(config.RoleImplementer, issue.OutcomeTimeout, next)
-	need := splitRequirement(issue.RequirementLocal)
+	timeout := endedRow(config.RoleImplementer, ledger.OutcomeTimeout, next)
+	need := splitRequirement(ledger.RequirementLocal)
 	timeout.Need = &need
 
 	for _, tc := range []struct {
 		name string
-		rows []issue.Attempt
+		rows []ledger.Attempt
 	}{
-		{"failed", []issue.Attempt{failed}},
-		{"timeout with need", []issue.Attempt{timeout}},
-		{"checks failed", []issue.Attempt{endedRow(config.RoleImplementer, issue.OutcomeChecksFailed, next)}},
-		{"operator stop then failure", []issue.Attempt{
+		{"failed", []ledger.Attempt{failed}},
+		{"timeout with need", []ledger.Attempt{timeout}},
+		{"checks failed", []ledger.Attempt{endedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, next)}},
+		{"operator stop then failure", []ledger.Attempt{
 			operatorStoppedRow(config.RoleImplementer, next),
 			failedRow(config.RoleImplementer, "harness failed", withStarted(started.Add(2*time.Second))),
 		}},
@@ -324,20 +325,20 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	}
 
 	t.Run("done without changes proceeds to merge", func(t *testing.T) {
-		f.record(append(released, endedRow(config.RoleImplementer, issue.OutcomeNoChanges, next))...)
+		f.record(append(released, endedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next))...)
 		requireNext(t, f, actMerge)
 	})
 }
 
-func harnessReleaseRows(after time.Time) []issue.Attempt {
+func harnessReleaseRows(after time.Time) []ledger.Attempt {
 	failed := after.Add(2 * time.Second)
-	return []issue.Attempt{
+	return []ledger.Attempt{
 		failedRow(config.RoleImplementer, "harness failed", withStarted(after.Add(time.Second))),
 		failedRow(config.RoleImplementer, "harness failed", withStarted(failed)),
-		kindlingRow(issue.OutcomeEscalated, withStarted(after.Add(3*time.Second)), func(a *issue.Attempt) {
-			a.Statement = &issue.Statement{Cause: issue.CauseHarness, Raised: failed}
+		kindlingRow(ledger.OutcomeEscalated, withStarted(after.Add(3*time.Second)), func(a *ledger.Attempt) {
+			a.Statement = &ledger.Statement{Cause: ledger.CauseHarness, Raised: failed}
 		}),
-		kindlingRow(issue.OutcomeReleased, withStarted(after.Add(4*time.Second))),
+		kindlingRow(ledger.OutcomeReleased, withStarted(after.Add(4*time.Second))),
 	}
 }
 
@@ -345,45 +346,45 @@ func harnessReleaseRows(after time.Time) []issue.Attempt {
 // consume the implementer's saved stop.
 func TestReleasedRequirementSettles(t *testing.T) {
 	started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	released := []issue.Attempt{
+	released := []ledger.Attempt{
 		stoppedRow(config.RoleImplementer, splitRequirement(""), withStarted(started)),
-		kindlingRow(issue.OutcomeEscalated, withStarted(started.Add(time.Second)), func(a *issue.Attempt) {
-			a.Statement = &issue.Statement{Cause: issue.CauseNeed, Raised: started}
+		kindlingRow(ledger.OutcomeEscalated, withStarted(started.Add(time.Second)), func(a *ledger.Attempt) {
+			a.Statement = &ledger.Statement{Cause: ledger.CauseNeed, Raised: started}
 		}),
-		kindlingRow(issue.OutcomeReleased, withStarted(started.Add(2*time.Second))),
+		kindlingRow(ledger.OutcomeReleased, withStarted(started.Add(2*time.Second))),
 	}
 	restated := started.Add(3 * time.Second)
 	next := withStarted(restated)
 	applied := started.Add(4 * time.Second)
-	judged := []issue.Attempt{
-		stoppedRow(config.RoleImplementer, splitRequirement(issue.RequirementLocal), next),
-		doneRow(config.RoleRequirementJudge, withStarted(applied), func(a *issue.Attempt) {
-			a.Requirement = &issue.RequirementJudgment{Stop: restated, Disposition: issue.RequirementDecide, Applied: applied}
+	judged := []ledger.Attempt{
+		stoppedRow(config.RoleImplementer, splitRequirement(ledger.RequirementLocal), next),
+		doneRow(config.RoleRequirementJudge, withStarted(applied), func(a *ledger.Attempt) {
+			a.Requirement = &ledger.RequirementJudgment{Stop: restated, Disposition: ledger.RequirementDecide, Applied: applied}
 		}),
 	}
 
 	for _, tc := range []struct {
 		name     string
 		stopRole string
-		rows     []issue.Attempt
+		rows     []ledger.Attempt
 		live     bool
 	}{
-		{"implementer delivers", config.RoleImplementer, []issue.Attempt{doneRow(config.RoleImplementer, next)}, false},
-		{"implementer stops", config.RoleImplementer, []issue.Attempt{stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedDesign}, next)}, false},
-		{"planner stops", config.RoleImplementer, []issue.Attempt{stoppedRow(config.RolePlanner, splitRequirement(issue.RequirementLocal), next)}, false},
-		{"planner finds work met", config.RoleImplementer, []issue.Attempt{endedRow(config.RolePlanner, issue.OutcomeMet, next)}, false},
-		{"implementer reports unchecked met", config.RoleImplementer, []issue.Attempt{endedRow(config.RoleImplementer, issue.OutcomeMetUnchecked, next)}, false},
-		{"implementer finishes without changes", config.RoleImplementer, []issue.Attempt{endedRow(config.RoleImplementer, issue.OutcomeNoChanges, next)}, false},
-		{"implementer fails then finishes without changes", config.RoleImplementer, []issue.Attempt{
+		{"implementer delivers", config.RoleImplementer, []ledger.Attempt{doneRow(config.RoleImplementer, next)}, false},
+		{"implementer stops", config.RoleImplementer, []ledger.Attempt{stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedDesign}, next)}, false},
+		{"planner stops", config.RoleImplementer, []ledger.Attempt{stoppedRow(config.RolePlanner, splitRequirement(ledger.RequirementLocal), next)}, false},
+		{"planner finds work met", config.RoleImplementer, []ledger.Attempt{endedRow(config.RolePlanner, ledger.OutcomeMet, next)}, false},
+		{"implementer reports unchecked met", config.RoleImplementer, []ledger.Attempt{endedRow(config.RoleImplementer, ledger.OutcomeMetUnchecked, next)}, false},
+		{"implementer finishes without changes", config.RoleImplementer, []ledger.Attempt{endedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next)}, false},
+		{"implementer fails then finishes without changes", config.RoleImplementer, []ledger.Attempt{
 			failedRow(config.RoleImplementer, "harness failed", next),
-			endedRow(config.RoleImplementer, issue.OutcomeNoChanges, withStarted(applied)),
+			endedRow(config.RoleImplementer, ledger.OutcomeNoChanges, withStarted(applied)),
 		}, false},
-		{"planner finishes its own job", config.RolePlanner, []issue.Attempt{doneRow(config.RolePlanner, next)}, false},
-		{"planner finishes a replacement plan", config.RoleImplementer, []issue.Attempt{doneRow(config.RolePlanner, next)}, true},
+		{"planner finishes its own job", config.RolePlanner, []ledger.Attempt{doneRow(config.RolePlanner, next)}, false},
+		{"planner finishes a replacement plan", config.RoleImplementer, []ledger.Attempt{doneRow(config.RolePlanner, next)}, true},
 		{"accepted judgment then harness release", config.RoleImplementer, append(judged, harnessReleaseRows(applied)...), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := issue.Ledger{Attempts: append(released, tc.rows...)}
+			l := ledger.Ledger{Attempts: append(released, tc.rows...)}
 			l.Attempts[0].Role = tc.stopRole
 			stop := l.ReleasedRequirement()
 			if tc.live {
@@ -399,12 +400,12 @@ func TestReleasedRequirementSettles(t *testing.T) {
 
 func TestRequirementInterruptedGrantSurvivesRestart(t *testing.T) {
 	f, h := requirementFixture(t, nil)
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	stop := f.ledger()[0]
 	f.seed(func(d *issue.Document) {
-		d.Checkpoint(issue.Attempt{
+		d.Checkpoint(ledger.Attempt{
 			Role: config.RoleRequirementJudge, Started: time.Now(), Cost: 1,
-			Requirement: &issue.RequirementJudgment{Stop: stop.Started},
+			Requirement: &ledger.RequirementJudgment{Stop: stop.Started},
 		})
 	})
 	f.restartReplan()
@@ -428,7 +429,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := requirementFixture(t, nil)
-			recordRequirementStop(f, issue.RequirementLocal)
+			recordRequirementStop(f, ledger.RequirementLocal)
 			o, err := f.s.observe(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
@@ -466,7 +467,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := requirementFixture(t, []string{`{"action":"approve"}`}, holdChild)
-			recordRequirementStop(f, issue.RequirementLocal)
+			recordRequirementStop(f, ledger.RequirementLocal)
 			requireNext(t, f, actJudgeRequirement)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -485,7 +486,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 			doc := f.document()
 			last := doc.Ledger.Last()
 			if len(h.specs) != 1 || len(doc.Running) != 0 || len(doc.Ledger.Attempts) != 2 ||
-				last.Role != config.RoleRequirementJudge || last.Outcome != issue.OutcomeFailed || last.Detail != tc.detail ||
+				last.Role != config.RoleRequirementJudge || last.Outcome != ledger.OutcomeFailed || last.Detail != tc.detail ||
 				!doc.Ledger.RequirementGrantSpent() {
 				t.Fatalf("launched judge did not spend one grant: running %+v, attempts %+v, launches %d", doc.Running, doc.Ledger.Attempts, len(h.specs))
 			}
@@ -496,10 +497,10 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 
 func TestRequirementNewConflictUsesNoSecondGrant(t *testing.T) {
 	f, h := requirementFixture(t, []string{
-		requirementResult(t, issue.RequirementDecide),
-		mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: splitRequirement(issue.RequirementLocal)}),
+		requirementResult(t, ledger.RequirementDecide),
+		mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: splitRequirement(ledger.RequirementLocal)}),
 	})
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	f.replanStep(actJudgeRequirement)
 	f.replanStep(actApplyRequirement)
 	f.restartReplan()
@@ -513,16 +514,16 @@ func TestRequirementNewConflictUsesNoSecondGrant(t *testing.T) {
 func TestRequirementReversalForcesDelivery(t *testing.T) {
 	for _, who := range []string{"a", "outsider", "none"} {
 		t.Run(who, func(t *testing.T) {
-			f, _ := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
+			f, _ := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 			head := f.approvedPR(write(t, "split.txt"))
-			recordRequirementStop(f, issue.RequirementLocal)
+			recordRequirementStop(f, ledger.RequirementLocal)
 			f.replanStep(actJudgeRequirement)
 			f.replanStep(actApplyRequirement)
 			f.seed(func(d *issue.Document) {
 				d.CompleteAttempt(7, doneRow(config.RoleImplementer, withStarted(time.Now()), withHead(head)))
 			})
 			_, revision := f.document().Ledger.RequirementDirection()
-			f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, RequirementRevision: revision})
+			f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, RequirementRevision: revision})
 			f.edit(func(st *ghState) {
 				st.PR.Labels = labelsNamed(issue.LabelActionNeeded)
 				if who != "none" {
@@ -586,9 +587,9 @@ func TestRequirementReversalReadsClosedPullRequestHold(t *testing.T) {
 		{"replacement", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, _ := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
+			f, _ := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 			f.approvedPR(write(t, "split.txt"))
-			recordRequirementStop(f, issue.RequirementLocal)
+			recordRequirementStop(f, ledger.RequirementLocal)
 			f.replanStep(actJudgeRequirement)
 			f.replanStep(actApplyRequirement)
 			f.edit(func(st *ghState) {
@@ -621,11 +622,11 @@ func TestRequirementReversalReadsClosedPullRequestHold(t *testing.T) {
 }
 
 func TestRequirementFormatRepairAndSpend(t *testing.T) {
-	f, h := requirementFixture(t, []string{`{"action":"approve"}`, requirementResult(t, issue.RequirementDecide)})
+	f, h := requirementFixture(t, []string{`{"action":"approve"}`, requirementResult(t, ledger.RequirementDecide)})
 	cfg := f.s.config()
 	cfg.Models["two/d"] = config.Model{ID: "judge", Family: "y", Price: agent.Price{Input: 1e6}}
 	cfg.Limits.RescopeAt.Ordinary, cfg.Limits.SpendCap.Ordinary = 2, 5
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	f.replanStep(actJudgeRequirement)
 	if len(h.specs) != 2 || h.specs[1].Resume != "" {
 		t.Fatalf("format repair was omitted or reused a session: %+v", h.specs)
@@ -636,7 +637,7 @@ func TestRequirementFormatRepairAndSpend(t *testing.T) {
 	}
 	f.replanStep(actApplyRequirement)
 	act := f.next()
-	if act.kind != actEscalate || act.statement.Cause != issue.CauseSpend {
+	if act.kind != actEscalate || act.statement.Cause != ledger.CauseSpend {
 		t.Fatalf("a decision gave the author a new grant above the cap: %+v", act)
 	}
 }
@@ -668,13 +669,13 @@ func (h *compactingJudge) Decode(r io.Reader, emit func(agent.Event) error) erro
 
 // Reject checking the compaction count only after the harness has finished.
 func TestRequirementCompactionStopsTheTurn(t *testing.T) {
-	f, script := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
+	f, script := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 	h := &compactingJudge{scriptedReviewer: script}
 	f.harnesses[h.Name()] = h
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	f.replanStep(actJudgeRequirement)
 	a := f.document().Ledger.Last()
-	if h.finished.Load() || a.Outcome != issue.OutcomeFailed || a.Requirement.Compactions != 3 ||
+	if h.finished.Load() || a.Outcome != ledger.OutcomeFailed || a.Requirement.Compactions != 3 ||
 		!strings.Contains(a.Detail, "exceeded the compaction limit") {
 		t.Fatalf("the running judgment did not stop at the compaction limit: %+v", a)
 	}
@@ -684,9 +685,9 @@ func TestRequirementCompactionStopsTheTurn(t *testing.T) {
 // which would spend past the one grant. No switch interrupts a judge, and
 // TestTurnAskedOnceIsNotRelaunched covers that cause.
 func TestRequirementInterruptedTurnIsNotRelaunched(t *testing.T) {
-	answer := requirementResult(t, issue.RequirementDecide)
+	answer := requirementResult(t, ledger.RequirementDecide)
 	f, h := requirementFixture(t, []string{answer, answer}, holdChild)
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	requireNext(t, f, actJudgeRequirement)
 	if err := f.s.reconcile(t.Context(), 7); err != nil {
 		t.Fatal(err)
@@ -696,7 +697,7 @@ func TestRequirementInterruptedTurnIsNotRelaunched(t *testing.T) {
 	f.s.jobs.Wait()
 
 	last := f.document().Ledger.Last()
-	if len(h.specs) != 1 || last.Role != config.RoleRequirementJudge || last.Outcome != issue.OutcomeFailed ||
+	if len(h.specs) != 1 || last.Role != config.RoleRequirementJudge || last.Outcome != ledger.OutcomeFailed ||
 		last.Detail != sched.ErrSlotInterrupted.Error() {
 		t.Fatalf("launches = %d, judgment = %+v", len(h.specs), last)
 	}
@@ -735,14 +736,14 @@ func (h *recompactingJudge) Decode(r io.Reader, emit func(agent.Event) error) er
 
 // Reject giving the format repair a compaction allowance of its own.
 func TestRequirementCompactionLimitCoversTheRepair(t *testing.T) {
-	f, script := requirementFixture(t, []string{`{"action":"approve"}`, requirementResult(t, issue.RequirementDecide)})
+	f, script := requirementFixture(t, []string{`{"action":"approve"}`, requirementResult(t, ledger.RequirementDecide)})
 	h := &recompactingJudge{script}
 	f.harnesses[h.Name()] = h
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	f.replanStep(actJudgeRequirement)
 	a := f.document().Ledger.Last()
 	// The third compaction stops the second turn, which may end before its fourth.
-	if len(script.specs) != 2 || a.Outcome != issue.OutcomeFailed ||
+	if len(script.specs) != 2 || a.Outcome != ledger.OutcomeFailed ||
 		a.Requirement.Compactions < 3 || a.Requirement.Compactions > 4 ||
 		!strings.Contains(a.Detail, "exceeded the compaction limit") {
 		t.Fatalf("launches = %d, compactions = %d, judgment = %+v", len(script.specs), a.Requirement.Compactions, a)
@@ -752,9 +753,9 @@ func TestRequirementCompactionLimitCoversTheRepair(t *testing.T) {
 // Reject running the judge on the attempt's timeout rather than the shorter one
 // its template sets.
 func TestRequirementTurnKeepsItsTemplateTimeout(t *testing.T) {
-	f, _ := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)}, "sleep 30")
+	f, _ := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)}, "sleep 30")
 	f.s.config().Templates[config.RoleRequirementJudge].Limits.TurnRuntime = 200 * time.Millisecond
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	f.replanStep(actJudgeRequirement)
 	a := f.document().Ledger.Last()
 	if a.Detail != "runtime limit 200ms" {
@@ -764,8 +765,8 @@ func TestRequirementTurnKeepsItsTemplateTimeout(t *testing.T) {
 
 // Reject judging what the pass observed when the issue has changed since.
 func TestRequirementObservesTheIssueAgainBeforeAsking(t *testing.T) {
-	f, h := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
-	recordRequirementStop(f, issue.RequirementLocal)
+	f, h := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
+	recordRequirementStop(f, ledger.RequirementLocal)
 	o, err := f.s.observe(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
@@ -775,7 +776,7 @@ func TestRequirementObservesTheIssueAgainBeforeAsking(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := f.document().Ledger.Last()
-	if len(h.specs) != 0 || a.Outcome != issue.OutcomeFailed || !strings.Contains(a.Detail, "changed before judgment") {
+	if len(h.specs) != 0 || a.Outcome != ledger.OutcomeFailed || !strings.Contains(a.Detail, "changed before judgment") {
 		t.Fatalf("launches = %d, judgment = %+v", len(h.specs), a)
 	}
 }
@@ -783,7 +784,7 @@ func TestRequirementObservesTheIssueAgainBeforeAsking(t *testing.T) {
 // Rejects starting a judge that has no profile to run on.
 func TestRequirementStopWithoutAJudgeProfileHolds(t *testing.T) {
 	f, h := requirementFixture(t, nil)
-	recordRequirementStop(f, issue.RequirementLocal)
+	recordRequirementStop(f, ledger.RequirementLocal)
 	requireNext(t, f, actJudgeRequirement)
 	f.s.config().Roles[config.RoleRequirementJudge] = config.RoleSpec{}
 

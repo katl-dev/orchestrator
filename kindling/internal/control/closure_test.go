@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -20,7 +21,7 @@ const (
 
 func closeFinding(t *testing.T) string {
 	t.Helper()
-	return marshal(t, issue.Triage{Action: issue.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses the shared queue.", Defect: issue.DefectNone})
+	return marshal(t, ledger.Triage{Action: ledger.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses the shared queue.", Defect: issue.DefectNone})
 }
 
 func moveQueueRequirements() issue.ClosureResult {
@@ -44,9 +45,9 @@ func closureFixture(t *testing.T, result issue.ClosureResult, withPR bool, conti
 		"test \"$KINDLING_TEST_WORK_MOUNT\" = --ro-bind")
 	priorVerdict := ""
 	if withPR {
-		priorVerdict = issue.OutcomeDesign
+		priorVerdict = ledger.OutcomeDesign
 	}
-	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
+	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	return f, h
@@ -90,7 +91,7 @@ func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
 // or sends the original stop straight to an author after disagreement.
 func TestDesignerDisagreementReturnsToTriage(t *testing.T) {
 	f, h := closureFixture(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The shared queue is only used for reads."}, true,
-		marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "Resolve which queue owns writes."}))
+		marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "Resolve which queue owns writes."}))
 	f.replanStep(actTriage)
 	f.replanStep(actAssessClosure)
 	f.replanStep(actTriage)
@@ -295,9 +296,9 @@ func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	if len(h.specs) != 2 || f.state().Issue.State != "closed" || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure))) != 1 {
 		t.Fatalf("the saved result did not settle the interrupted publication: %s", f.outcomes())
 	}
-	l := issue.Ledger{Attempts: f.ledger()}
+	l := ledger.Ledger{Attempts: f.ledger()}
 	// The ledger also recognizes implementer entries as legacy design authors.
-	if a := issue.LastAuthorIn(l.SinceRelease(), config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != issue.OutcomeStopped || a.Need == nil || a.Need.Kind != issue.NeedPrerequisite {
+	if a := ledger.LastAuthorIn(l.SinceRelease(), config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != ledger.OutcomeStopped || a.Need == nil || a.Need.Kind != ledger.NeedPrerequisite {
 		t.Errorf("last design author = %+v, want the original blocked author", a)
 	}
 }

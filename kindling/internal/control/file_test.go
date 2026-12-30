@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -982,8 +983,8 @@ func TestKeyAlreadyFiled(t *testing.T) {
 	})
 }
 
-func (f *fixture) triaged(started time.Time, action, title, body string) issue.Attempt {
-	return triageRow(issue.Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, withStarted(started))
+func (f *fixture) triaged(started time.Time, action, title, body string) ledger.Attempt {
+	return triageRow(ledger.Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, withStarted(started))
 }
 
 var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
@@ -1002,7 +1003,7 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	}
 	d := leaseDraft()
 	f.add(github.Issue{Number: 60, Title: d.Title, Body: d.Body + "\n\n" + old, State: "closed"})
-	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
 
 	f.must()
 
@@ -1044,11 +1045,11 @@ func TestReportedOnlyAfterReadBack(t *testing.T) {
 		f := newFiling(t)
 		f.edit(func(st *ghState) { st.HideEdges = 7 })
 		d := leaseDraft()
-		f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
+		f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
 		if err := f.reconcile(); err == nil {
 			t.Fatal("reconcile reported the filing")
 		}
-		if slices.Contains(strings.Fields(f.outcomes()), issue.OutcomeDeferred) || len(f.state().Edges[7]) != 0 {
+		if slices.Contains(strings.Fields(f.outcomes()), ledger.OutcomeDeferred) || len(f.state().Edges[7]) != 0 {
 			t.Errorf("ledger %q, edges %v", f.outcomes(), f.state().Edges)
 		}
 	})
@@ -1076,7 +1077,7 @@ func TestTriageRefusesCycle(t *testing.T) {
 	f.add(github.Issue{Number: 40, Title: d.Title, Body: d.Body})
 	f.add(github.Issue{Number: 41, Title: "Forty-one", Body: "Between"})
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{40: {41}, 41: {7}} })
-	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
 
 	f.must()
 
@@ -1158,7 +1159,7 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	f.addEpic(30)
 	f.edit(func(st *ghState) { st.Parent = 30 })
 	d := leaseDraft()
-	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
 
 	f.must()
 
@@ -1176,7 +1177,7 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	}
 
 	// A second triage that asks for the same work is a duplicate of the issue.
-	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), issue.TriageTask, d.Title, d.Body))...)
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), ledger.TriageTask, d.Title, d.Body))...)
 	f.must()
 
 	if len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{made[0].Number}) {
@@ -1196,7 +1197,7 @@ func TestTriageFilingResumesThroughResync(t *testing.T) {
 		st.ListGraph = true
 	})
 	d := leaseDraft()
-	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
 	if err := f.reconcile(); err == nil || !slices.Equal(f.state().Edges[7], []int{100}) {
 		t.Fatalf("expected a lost dependency write: %v, edges %v", err, f.state().Edges)
 	}
@@ -1232,7 +1233,7 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 		st.ListGraph = true
 	})
 	d := leaseDraft()
-	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body))
 	if err := f.reconcile(); err == nil || isRefusal(err) || len(f.created()) != 1 || f.parentOf(100) != 30 {
 		t.Fatalf("expected interrupted filing after placement: %v, writes %v", err, f.state().Writes)
 	}
@@ -1404,11 +1405,11 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 		st.ListGraph = true
 	})
 	d := leaseDraft()
-	first := f.triaged(triageStart, issue.TriageTask, d.Title, d.Body)
+	first := f.triaged(triageStart, ledger.TriageTask, d.Title, d.Body)
 	first.Triage.BlockedBy = []int{40}
 	f.record(first)
 	f.must()
-	if f.document().Ledger.Last().Outcome != issue.OutcomeRefused || len(f.created()) != 1 || f.parentOf(100) != 20 {
+	if f.document().Ledger.Last().Outcome != ledger.OutcomeRefused || len(f.created()) != 1 || f.parentOf(100) != 20 {
 		t.Fatalf("expected refusal after creating a draft: %s, %v", f.outcomes(), f.state().Writes)
 	}
 	assertNotHeld(t, f)
@@ -1420,7 +1421,7 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 		t.Fatal("refused triage draft remained unscheduled")
 	}
 	f.edit(func(st *ghState) { delete(st.Edges, 40) })
-	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), issue.TriageTask, d.Title, d.Body))...)
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), ledger.TriageTask, d.Title, d.Body))...)
 	f.must()
 	f.s.resync(ctx)
 	selected = f.selection()
@@ -1505,7 +1506,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	}
 	f.removePRLabel(issue.LabelActionNeeded)
 	f.must()
-	if f.document().Ledger.Last().Outcome != issue.OutcomeReleased {
+	if f.document().Ledger.Last().Outcome != ledger.OutcomeReleased {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
 	}
 	f.s.resync(ctx)
@@ -1562,7 +1563,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 		t.Fatal("resync did not queue the closed home for release")
 	}
 	f.must()
-	if f.document().Ledger.Last().Outcome != issue.OutcomeReleased {
+	if f.document().Ledger.Last().Outcome != ledger.OutcomeReleased {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
 	}
 	f.s.resync(ctx)
@@ -1595,7 +1596,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
 	}
 	ctx := context.Background()
-	if err := f.s.handOver(ctx, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue}}, fixedStatement(issue.CauseTriage, err.Error())); err != nil {
+	if err := f.s.handOver(ctx, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue}}, fixedStatement(ledger.CauseTriage, err.Error())); err != nil {
 		t.Fatal(err)
 	}
 	assertHeld(t, f)
@@ -1620,7 +1621,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 	if claimed, err := f.s.store.ClaimEpic(100, 0, ""); err != nil || !claimed {
 		t.Fatalf("refused epic claim after home closed = %t, %v", claimed, err)
 	}
-	if !f.document().Ledger.Escalated() || slices.ContainsFunc(f.ledger(), func(a issue.Attempt) bool { return a.Outcome == issue.OutcomeReleased }) {
+	if !f.document().Ledger.Escalated() || slices.ContainsFunc(f.ledger(), func(a ledger.Attempt) bool { return a.Outcome == ledger.OutcomeReleased }) {
 		t.Fatalf("closing the home changed its hold ledger: %s", f.outcomes())
 	}
 }
@@ -1648,12 +1649,12 @@ func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
 		st.Parent = 30
 		st.Issue.Body = strings.Repeat("x", issue.MaxCommentBody)
 	})
-	f.record(triageRow(replanDecision(issue.TriageSplit, ""), func(a *issue.Attempt) {
-		a.TriageTarget = &issue.TriageTarget{}
+	f.record(triageRow(replanDecision(ledger.TriageSplit, ""), func(a *ledger.Attempt) {
+		a.TriageTarget = &ledger.TriageTarget{}
 	}))
 	f.must()
 	last := f.document().Ledger.Last()
-	if last.Outcome != issue.OutcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
+	if last.Outcome != ledger.OutcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
 		t.Fatalf("expected marker size refusal, got %+v", last)
 	}
 	f.reopenStore()
@@ -1667,7 +1668,7 @@ func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
 
 // triagedDefect is a triage entry for the action that says what kind of defect
 // the issue it files fixes.
-func (f *fixture) triagedDefect(action, defect string) issue.Attempt {
+func (f *fixture) triagedDefect(action, defect string) ledger.Attempt {
 	d := leaseDraft()
 	a := f.triaged(triageStart, action, d.Title, d.Body)
 	a.Triage.Defect = defect
@@ -1708,11 +1709,11 @@ func TestTriageLabelsADefect(t *testing.T) {
 		action, defect, option string
 		want                   []string
 	}{
-		"none":                  {issue.TriageTask, issue.DefectNone, "", []string{"kind/task", "kindling"}},
-		"a ledger entry before": {issue.TriageTask, "", "", []string{"kind/task", "kindling"}},
-		"merged":                {issue.TriageTask, issue.DefectMerged, "", []string{"bug", "kind/task", "kindling"}},
-		"fails a check":         {issue.TriageTask, issue.DefectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
-		"a design that fails":   {issue.TriageDesign, issue.DefectFailsCheck, "p0", []string{"bug", "kind/design"}},
+		"none":                  {ledger.TriageTask, issue.DefectNone, "", []string{"kind/task", "kindling"}},
+		"a ledger entry before": {ledger.TriageTask, "", "", []string{"kind/task", "kindling"}},
+		"merged":                {ledger.TriageTask, issue.DefectMerged, "", []string{"bug", "kind/task", "kindling"}},
+		"fails a check":         {ledger.TriageTask, issue.DefectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
+		"a design that fails":   {ledger.TriageDesign, issue.DefectFailsCheck, "p0", []string{"bug", "kind/design"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
@@ -1734,7 +1735,7 @@ func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 	f := newFiling(t)
 	d := leaseDraft()
 	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}, FieldValues: fakePriorityValue("p3")})
-	f.record(f.triagedDefect(issue.TriageTask, issue.DefectFailsCheck))
+	f.record(f.triagedDefect(ledger.TriageTask, issue.DefectFailsCheck))
 
 	f.must()
 
@@ -2025,7 +2026,7 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 
 func TestKindlingTriagePriorityOnCreation(t *testing.T) {
 	f := newFiling(t)
-	a := f.triagedDefect(issue.TriageTask, issue.DefectMerged)
+	a := f.triagedDefect(ledger.TriageTask, issue.DefectMerged)
 	a.Triage.KindlingChange = true
 	f.record(a)
 
@@ -2446,7 +2447,7 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 				want = 2 // initial refusal and explicit release's single retry
 			}
 			last := f.document().Ledger.Last()
-			if last.Outcome != issue.OutcomeFilingRefused || len(f.statements()) != 1 || f.writes(write) != want ||
+			if last.Outcome != ledger.OutcomeFilingRefused || len(f.statements()) != 1 || f.writes(write) != want ||
 				f.state().Issue.State != "open" || f.writes("POST issues") != 1 {
 				t.Fatalf("unsettled refusal: %+v, writes %v", last, f.state().Writes)
 			}

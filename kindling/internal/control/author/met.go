@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Commit abbreviations may come from SHA-1 or SHA-256 repositories.
@@ -26,10 +26,10 @@ type MetChecker struct {
 	}
 }
 
-func (c *MetChecker) Check(ctx context.Context, work string, claim MetClaim, rec *issue.Attempt) error {
-	rec.Met = &issue.MetEvidence{Account: claim.Account, Refs: claim.Refs}
-	rec.Detail = issue.OneLine(claim.Account, 300)
-	rec.Outcome = issue.OutcomeMetUnchecked
+func (c *MetChecker) Check(ctx context.Context, work string, claim MetClaim, rec *ledger.Attempt) error {
+	rec.Met = &ledger.MetEvidence{Account: claim.Account, Refs: claim.Refs}
+	rec.Detail = ledger.OneLine(claim.Account, 300)
+	rec.Outcome = ledger.OutcomeMetUnchecked
 
 	switch {
 	case strings.TrimSpace(claim.Account) == "" || utf8.RuneCountInString(claim.Account) > 4000:
@@ -62,7 +62,7 @@ func (c *MetChecker) Check(ctx context.Context, work string, claim MetClaim, rec
 		}
 	}
 	if rec.Met.Unchecked == "" {
-		rec.Outcome = issue.OutcomeMet
+		rec.Outcome = ledger.OutcomeMet
 	}
 	return ctx.Err()
 }

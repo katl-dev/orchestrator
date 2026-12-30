@@ -1,7 +1,6 @@
 package issue
 
 import (
-	"strings"
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/field"
@@ -9,14 +8,6 @@ import (
 
 func Neutralise(s string) string {
 	return field.Neutralise(s)
-}
-
-func OneLine(s string, n int) string {
-	line := []rune(strings.Join(strings.Fields(s), " "))
-	if len(line) > n {
-		return string(line[:n-1]) + "…"
-	}
-	return string(line)
 }
 
 // TruncateBytes caps the prefix at n bytes before adding an ellipsis.

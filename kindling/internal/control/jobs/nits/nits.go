@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -45,7 +46,7 @@ func New(cfg func() *config.Config, base func() string, mechanic *author.Mechani
 
 // drop gives up the nits, recording the attempts made at them. A stopped
 // kindling writes nothing, so that the loop settles the launches.
-func (j *Job) drop(ctx context.Context, o issue.Snapshot, reason string, attempts ...issue.Attempt) (issue.Update, error) {
+func (j *Job) drop(ctx context.Context, o issue.Snapshot, reason string, attempts ...ledger.Attempt) (issue.Update, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -55,8 +56,8 @@ func (j *Job) drop(ctx context.Context, o issue.Snapshot, reason string, attempt
 // Run edits the nits of o's approved head, or drops them.
 func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	from := o.PR.Head.SHA
-	if slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
-		return a.Nit && a.From == from && a.Outcome == issue.OutcomeAbandoned
+	if slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
+		return a.Nit && a.From == from && a.Outcome == ledger.OutcomeAbandoned
 	}) {
 		return j.drop(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
 	}
@@ -98,7 +99,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return nil, err
 	}
 	if !resuming && report != "" {
-		return j.drop(ctx, o, "The development shell did not load: "+issue.OneLine(report, 400))
+		return j.drop(ctx, o, "The development shell did not load: "+ledger.OneLine(report, 400))
 	}
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "# Nit job\n\n/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.\n\nYou may change only these files:\n", from)
@@ -107,7 +108,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	}
 	brief.WriteString("\n" + nitList(editable))
 
-	var edit issue.Attempt
+	var edit ledger.Attempt
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
 		edit, _, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
@@ -119,7 +120,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if edit.Started.IsZero() || errors.Is(err, jobs.ErrSuspended) {
 		return nil, err
 	}
-	if err != nil || edit.Outcome != issue.OutcomeDone {
+	if err != nil || edit.Outcome != ledger.OutcomeDone {
 		return j.drop(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
 	edit.Head, err = j.git.Amend(ctx, work.Dir())
@@ -153,7 +154,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		note = "The implementer made the nits in the files it may change, the checks passed, and no further review ran."
 	}
 	carry := &issue.PushReview{PR: o.PR.Number, Source: source, Note: note}
-	return issue.Delivery{Batch: []issue.Attempt{edit}, Expected: from, Carry: carry}, nil
+	return issue.Delivery{Batch: []ledger.Attempt{edit}, Expected: from, Carry: carry}, nil
 }
 
 // droppedNits settles the original review and its attempts together.
@@ -162,7 +163,7 @@ type droppedNits struct {
 	pr       int
 	source   issue.Review
 	reason   string
-	attempts []issue.Attempt
+	attempts []ledger.Attempt
 }
 
 func (r droppedNits) Apply(n int, d *issue.Document) error {
@@ -173,7 +174,7 @@ func (r droppedNits) Apply(n int, d *issue.Document) error {
 		}
 		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
 	}
-	d.DropNits(r.pr, r.source, issue.OneLine(r.reason, 1000))
+	d.DropNits(r.pr, r.source, ledger.OneLine(r.reason, 1000))
 	if len(r.attempts) > 0 {
 		d.ShowLedger(n)
 	}

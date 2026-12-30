@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -18,23 +19,23 @@ import (
 // The ledger and statement key identify a hold already recorded.
 // An update can succeed after observation, ending the reason for a new
 // failed-update installation hold.
-func (s *Kindling) handOver(ctx context.Context, o observed, st issue.Statement) error {
+func (s *Kindling) handOver(ctx context.Context, o observed, st ledger.Statement) error {
 	n := o.Issue.Number
 	var updateRecovered bool
 	if err := s.store.Edit(n, func(d *issue.Document) {
 		if d.Ledger.Escalated() || d.Ledger.Raised() {
 			return
 		}
-		if st.Category == issue.CategoryInstallation && errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) && s.updateFailureRunEnded() {
+		if st.Category == ledger.CategoryInstallation && errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) && s.updateFailureRunEnded() {
 			updateRecovered = true
 			return
 		}
-		var raisedBy issue.Attempt
+		var raisedBy ledger.Attempt
 		if last := d.Ledger.Last(); last != nil {
 			raisedBy = *last
 		}
 		st.Raised = raisedBy.Started
-		hold := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeRaised, Started: time.Now()}
+		hold := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRaised, Started: time.Now()}
 		if o.PR != nil && o.PR.State == "open" && !o.PR.Merged {
 			hold.PR = o.PR.Number
 		}
@@ -42,7 +43,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st issue.Statement)
 			// A statement from an interrupted handoff already owns this key.
 			st = *saved
 		} else {
-			issue.AddRecord(&d.Statements, st, n, issue.KeyMarker(issue.KindStatement, issue.TimeKey(st.Raised)),
+			issue.AddRecord(&d.Statements, st, n, issue.KeyMarker(issue.KindStatement, ledger.TimeKey(st.Raised)),
 				renderStatement(st, raisedBy, o.PR, hold.PR, s.evidence(o)))
 		}
 		hold.Statement = &st
@@ -78,7 +79,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 		if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
 			st := d.Statement(hold.Statement.Raised)
 			d.EditPR(hold.PR, func(p *issue.PullRequestRecords) {
-				issue.AddRecord(&p.HoldPointers, st.Raised, hold.PR, issue.KeyMarker(issue.KindPointer, issue.TimeKey(st.Raised)), renderHoldPointer(n, *st))
+				issue.AddRecord(&p.HoldPointers, st.Raised, hold.PR, issue.KeyMarker(issue.KindPointer, ledger.TimeKey(st.Raised)), renderHoldPointer(n, *st))
 			})
 		}); err != nil {
 			return err
@@ -116,7 +117,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	// display keeps its key if publication of that transition is interrupted.
 	if err := s.store.Edit(n, func(d *issue.Document) {
 		hold := d.Ledger.Last()
-		hold.Outcome = issue.OutcomeEscalated
+		hold.Outcome = ledger.OutcomeEscalated
 		hold.Statement = d.Statement(hold.Statement.Raised)
 		d.ShowLedger(n)
 	}); err != nil {
@@ -133,7 +134,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 }
 
 // holdLabelRemoved checks each unlabelled item for a removal during the raise.
-func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issue.Document, hold *issue.Attempt) (bool, error) {
+func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issue.Document, hold *ledger.Attempt) (bool, error) {
 	raised := hold.Statement.Raised
 	statement := doc.StatementRecord(raised).Display
 	for _, n := range items {
@@ -204,15 +205,15 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 	}
 	st := doc.Statement(raised)
 	if st == nil {
-		st = &issue.Statement{Cause: issue.CauseManual, Raised: raised}
+		st = &ledger.Statement{Cause: ledger.CauseManual, Raised: raised}
 	}
-	return s.appendAttempt(ctx, nil, n, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
+	return s.appendAttempt(ctx, nil, n, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeEscalated, PR: pr, Statement: st, Started: time.Now()})
 }
 
 // recordedPRHeld checks whether any covered PR still carries the label, even
 // if it is closed or merged. Skip the reads when the issue or open PR already
 // holds the issue.
-func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l issue.Ledger) (bool, error) {
+func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l ledger.Ledger) (bool, error) {
 	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
 		return false, nil
 	}
@@ -231,7 +232,7 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l i
 
 // coveredPRs returns the pull requests recorded for the hold, starting with PR
 // and including records written before AdditionalHoldPRs was added.
-func coveredPRs(hold *issue.Attempt) []int {
+func coveredPRs(hold *ledger.Attempt) []int {
 	return issues.CoveredHoldPRs(hold.PR, hold.AdditionalHoldPRs)
 }
 
@@ -246,8 +247,8 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 	}
 	l := doc.Ledger
 	st := l.Last().Statement
-	released := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReleased, Started: time.Now()}
-	if st != nil && st.Cause == issue.CauseUnassignedDrafts {
+	released := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReleased, Started: time.Now()}
+	if st != nil && st.Cause == ledger.CauseUnassignedDrafts {
 		released.Head = l.Last().Head
 	}
 	released.Reversal, err = s.requirementReversal(ctx, o, l)
@@ -267,7 +268,7 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 func (s *Kindling) evidence(o observed) string {
 	var b strings.Builder
 	b.WriteString(s.lastCheckReport(o.Snapshot))
-	if o.Review != nil && o.Review.Verdict != issue.OutcomeApprove {
+	if o.Review != nil && o.Review.Verdict != ledger.OutcomeApprove {
 		b.WriteString("\nLatest review:\n")
 		issue.WriteReview(&b, o.Review)
 	}
@@ -281,7 +282,7 @@ func (s *Kindling) evidence(o observed) string {
 }
 
 func (s *Kindling) lastCheckReport(o issue.Snapshot) string {
-	if last := o.Ledger.LastAuthor(o.AuthorRole()); last == nil || last.Outcome == issue.OutcomeDone {
+	if last := o.Ledger.LastAuthor(o.AuthorRole()); last == nil || last.Outcome == ledger.OutcomeDone {
 		return ""
 	}
 	report, _ := os.ReadFile(filepath.Join(s.ws.IssueDir(o.Issue.Number), lastCheckName))

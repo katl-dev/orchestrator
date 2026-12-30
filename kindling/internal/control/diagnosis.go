@@ -3,7 +3,7 @@ package control
 import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // diagnosable reports whether a stop for cause is diagnosed before it becomes
@@ -17,11 +17,11 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 	if _, ok := s.config().Roles[config.RoleDiagnoser]; !ok {
 		return false
 	}
-	if d, _ := o.Ledger.LastDiagnosis(); d != nil && d.Purpose == issue.PurposeCeilingDiagnosis {
+	if d, _ := o.Ledger.LastDiagnosis(); d != nil && d.Purpose == ledger.PurposeCeilingDiagnosis {
 		return false
 	}
 	switch cause {
-	case issue.CauseHarness:
+	case ledger.CauseHarness:
 		if o.Spend.Outcome == issues.AtCeiling {
 			return false
 		}
@@ -42,7 +42,7 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 func diagnosed(o observed) action {
 	last := o.Ledger.Last()
 	t := last.Triage
-	if t.Action != issue.TriageMaintainer {
+	if t.Action != ledger.TriageMaintainer {
 		return action{kind: actUnblock, reason: "diagnosed: " + t.Reason}
 	}
 	st := maintainerStatement(*last.Statement, t)

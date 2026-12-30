@@ -2,6 +2,8 @@ package issue
 
 import (
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 type ClosureResult struct {
@@ -31,8 +33,8 @@ type ClosureReplacement struct {
 const SourceChanged = "The source issue scope changed after triage."
 
 // RefusedDecision records a decision that kindling could not carry out.
-func RefusedDecision(problem string) Attempt {
-	return Attempt{Role: RoleKindling, Outcome: OutcomeRefused, Detail: problem, Started: time.Now()}
+func RefusedDecision(problem string) ledger.Attempt {
+	return ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRefused, Detail: problem, Started: time.Now()}
 }
 
 // Closing records moved work and decodes legacy closing markers.

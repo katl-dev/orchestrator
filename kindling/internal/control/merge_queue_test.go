@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -604,7 +605,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 			if h.calls != 1 {
 				t.Fatalf("harness calls = %d, want one fix", h.calls)
 			}
-			if a := f.document().Ledger.Last(); a == nil || a.Role != role || a.Outcome != issue.OutcomeDone {
+			if a := f.document().Ledger.Last(); a == nil || a.Role != role || a.Outcome != ledger.OutcomeDone {
 				t.Errorf("last attempt = %+v, want done %s fix", a, role)
 			}
 			brief := h.readBrief(t, 1)
@@ -664,7 +665,7 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 			if h.calls != 1 || len(f.ledger()) != attempts+1 {
 				t.Fatalf("harness calls = %d, ledger = %+v, want one fix attempt", h.calls, f.ledger())
 			}
-			if a := f.document().Ledger.Last(); a == nil || a.Role != role || a.Outcome != issue.OutcomeDone {
+			if a := f.document().Ledger.Last(); a == nil || a.Role != role || a.Outcome != ledger.OutcomeDone {
 				t.Errorf("last attempt = %+v, want done %s fix", a, role)
 			}
 			if brief := h.readBrief(t, 1); !strings.Contains(brief, "Current group integration: failure") {

@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -234,13 +235,13 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 		{name: "source merge with the rule disabled", path: "kindling/x.go", disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision := issue.Triage{Action: issue.TriageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
+			decision := ledger.Triage{Action: ledger.TriageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
 			f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
 			var logs bytes.Buffer
 			f.logs.capture(&logs, slog.LevelInfo)
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
-			f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "Expiry is missing."}))
+			f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry is missing."}))
 			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
 			built := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			absent := strings.Repeat("a", len(built))

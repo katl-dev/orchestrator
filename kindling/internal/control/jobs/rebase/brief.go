@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 const addDraftsNote = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
@@ -40,7 +41,7 @@ func (r *rebasing) conflictBrief(ctx context.Context) (string, error) {
 	// for them.
 	if escalated {
 		issue.WriteCompletedPrerequisites(&b, o)
-		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != issue.OutcomeApprove {
+		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != ledger.OutcomeApprove {
 			b.WriteString("\n## Review findings\n")
 			issue.WriteReview(&b, o.Review)
 		}

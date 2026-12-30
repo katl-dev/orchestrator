@@ -43,6 +43,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
@@ -113,14 +114,14 @@ type Kindling struct {
 	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
 
 	mu        sync.Mutex
-	draining  bool                 // set by Drain
-	switching bool                 // set only by a switch drain, never by Stop
-	running   map[int]*attempt.Job // runtime state: jobs in flight, lost on restart
-	window    *attempt.Job         // the window review, which is not an issue job
-	status    map[int]IssueState   // the last decision per issue, for the API
-	merged    map[int]issue.Ledger // issues observed merged during this process
-	selected  map[int]bool         // the last successful resync
-	idle      string               // the idle summary last logged, or "" while there is work
+	draining  bool                  // set by Drain
+	switching bool                  // set only by a switch drain, never by Stop
+	running   map[int]*attempt.Job  // runtime state: jobs in flight, lost on restart
+	window    *attempt.Job          // the window review, which is not an issue job
+	status    map[int]IssueState    // the last decision per issue, for the API
+	merged    map[int]ledger.Ledger // issues observed merged during this process
+	selected  map[int]bool          // the last successful resync
+	idle      string                // the idle summary last logged, or "" while there is work
 
 	buildMu      sync.Mutex // serializes resolution without blocking status reads
 	built        string     // build commit, guarded by buildMu

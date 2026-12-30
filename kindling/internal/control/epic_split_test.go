@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
@@ -483,7 +484,7 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 	f.must()
 	f.restartReplan()
 	f.must()
-	if next := f.next(); next.kind != actNone || f.document().Ledger.Last().Outcome != issue.OutcomeFilingRefused ||
+	if next := f.next(); next.kind != actNone || f.document().Ledger.Last().Outcome != ledger.OutcomeFilingRefused ||
 		f.state().Issue.State != "open" || len(h.specs) != 1 {
 		t.Fatalf("the second refusal did not terminate filing: %+v, %s", next, f.outcomes())
 	}
@@ -708,8 +709,8 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	f.replanStep(actApplyClosure)
-	ledger := f.document().Ledger
-	if last := ledger.Last(); last == nil || last.Outcome != issue.OutcomeFilingRefused || last.Head != "" {
+	history := f.document().Ledger
+	if last := history.Last(); last == nil || last.Outcome != ledger.OutcomeFilingRefused || last.Head != "" {
 		t.Fatalf("expected a terminal closure refusal, got %+v", last)
 	}
 	assertNotHeld(t, f)
@@ -805,7 +806,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	d.Parent, d.Distinct = 30, true
 	o := observed{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}
 	ctx := context.Background()
-	if err := f.s.fileMerged(ctx, o, func(st issue.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
+	if err := f.s.fileMerged(ctx, o, func(st ledger.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
 		t.Fatal(err)
 	}
 	st := f.state()
@@ -860,8 +861,8 @@ func TestEpicGroupingAsksOnTheSplitTemplate(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleDesigner: {Profiles: []string{"two/c/low"}}}}
 	cfg.Limits.AttemptTimeout.Duration = 100 * template.Limits.TurnRuntime
 	j := epicsplit.New(func() *config.Config { return cfg }, func() string { return "main" })
-	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
-		return jobs.Reply{Outcome: issue.OutcomeFailed}, nil
+	c := &fakeContext{ask: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
+		return jobs.Reply{Outcome: ledger.OutcomeFailed}, nil
 	}}
 	if _, err := j.Run(t.Context(), c, issue.Snapshot{EpicSplit: &issue.EpicSplit{Brief: "group"}}); err != nil {
 		t.Fatal(err)

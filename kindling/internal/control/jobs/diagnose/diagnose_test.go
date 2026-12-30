@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -16,14 +17,14 @@ import (
 // slot.
 type fakeContext struct {
 	jobs.Context
-	ask func(*issue.Attempt, jobs.Turn) (jobs.Reply, error)
+	ask func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error)
 }
 
 func (c fakeContext) Open(context.Context, string) (jobs.Work, error) { return nil, nil }
 
 func (c fakeContext) WithSlot(_ context.Context, fn func(jobs.Slot) error) error { return fn(c) }
 
-func (c fakeContext) Ask(_ context.Context, _ jobs.Work, rec *issue.Attempt, t jobs.Turn) (jobs.Reply, error) {
+func (c fakeContext) Ask(_ context.Context, _ jobs.Work, rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
 	return c.ask(rec, t)
 }
 
@@ -63,8 +64,8 @@ func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 		{"spend cap", jobs.ErrSpendCap, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, tt.err }}
-			stop := issue.Statement{Cause: issue.CauseHarness}
+			c := fakeContext{ask: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, tt.err }}
+			stop := ledger.Statement{Cause: ledger.CauseHarness}
 
 			update, err := j.With(Order{Stop: stop}).Run(t.Context(), c, issue.Snapshot{Issue: github.Issue{Number: 7, State: "open"}})
 
@@ -85,7 +86,7 @@ func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 				t.Fatalf("ledger = %+v, want one attempt", d.Ledger.Attempts)
 			}
 			got := d.Ledger.Attempts[0]
-			if got.Outcome != issue.OutcomeFailed || got.Detail != "harness broke" || got.Statement == nil || got.Statement.Cause != issue.CauseHarness {
+			if got.Outcome != ledger.OutcomeFailed || got.Detail != "harness broke" || got.Statement == nil || got.Statement.Cause != ledger.CauseHarness {
 				t.Errorf("attempt = %+v, want a failure that keeps the stop", got)
 			}
 		})

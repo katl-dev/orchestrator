@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -60,22 +61,22 @@ func New(cfg func() *config.Config, base func() string, chooser judges.Chooser, 
 // Run judges the requirement stop that ends o's ledger.
 func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	stop := o.Ledger.Last()
-	rec := issue.Attempt{
+	rec := ledger.Attempt{
 		Role: config.RoleRequirementJudge, Started: time.Now(),
-		Requirement: &issue.RequirementJudgment{Stop: stop.Started},
+		Requirement: &ledger.RequirementJudgment{Stop: stop.Started},
 	}
 	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
 		// A stop before the launch was recorded leaves the grant available.
 		if (ctx.Err() != nil || errors.Is(err, jobs.ErrSuspended)) && !launched {
 			return nil, err
 		}
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()
 	}
 	return issue.Completed{rec}, nil
 }
 
 // ask takes the judgment into rec and reports whether the judge was launched.
-func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, rec *issue.Attempt) (launched bool, err error) {
+func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, rec *ledger.Attempt) (launched bool, err error) {
 	n := o.Issue.Number
 	cfg := j.cfg()
 	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.Family)
@@ -139,7 +140,7 @@ func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, r
 		answer, problems := decodeAnswer(template, run.Result)
 		if len(problems) == 0 {
 			judgment.Answer = answer
-			rec.Outcome, rec.Detail = issue.OutcomeDone, answer.Action+": "+answer.Reason
+			rec.Outcome, rec.Detail = ledger.OutcomeDone, answer.Action+": "+answer.Reason
 		}
 		return problems, nil
 	}

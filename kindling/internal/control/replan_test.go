@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -54,13 +55,13 @@ func triageResult(t *testing.T, action, disposition string) string {
 	return marshal(t, replanDecision(action, disposition))
 }
 
-func replanDecision(action, disposition string) issue.Triage {
-	decision := issue.Triage{
+func replanDecision(action, disposition string) ledger.Triage {
+	decision := ledger.Triage{
 		Action: action, Reason: replanReason, Guidance: scopeChange, PRDisposition: disposition,
 		ReplacementBody: formBody("The issue now covers the queue.", "the queue expires leases."),
 		Defect:          issue.DefectNone,
 	}
-	if action == issue.TriageSplit {
+	if action == ledger.TriageSplit {
 		decision.Title, decision.Body = "Extract the lease parser", formBody("Read lease files.", "malformed leases are rejected.")
 	}
 	return decision
@@ -71,9 +72,9 @@ func planResult(t *testing.T) string {
 	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText})
 }
 
-var replanDelivery = mustTemplated(author.ImplementerResult{Status: issue.OutcomeDone, Summary: "The replacement scope is delivered.", CommitSubject: "Extend the queue"})
+var replanDelivery = mustTemplated(author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "The replacement scope is delivered.", CommitSubject: "Extend the queue"})
 
-func (f *fixture) seedReplan(priorVerdict string, stop issue.Attempt) string {
+func (f *fixture) seedReplan(priorVerdict string, stop ledger.Attempt) string {
 	f.t.Helper()
 	var head string
 	if priorVerdict != "" {
@@ -82,7 +83,7 @@ func (f *fixture) seedReplan(priorVerdict string, stop issue.Attempt) string {
 	p := planned()
 	value := issue.Plan{Started: p.Started, Text: priorPlanText}
 	if err := f.s.recordDisplay(context.Background(), 7, func(d *issue.Document) {
-		issue.AddRecord(&d.Plans, value, 7, issue.KeyMarker(issue.KindPlan, issue.TimeKey(p.Started)), renderPlan(value))
+		issue.AddRecord(&d.Plans, value, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(p.Started)), renderPlan(value))
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -90,9 +91,9 @@ func (f *fixture) seedReplan(priorVerdict string, stop issue.Attempt) string {
 		f.clearReviews()
 		f.seedReview(issue.Review{Head: head, Verdict: priorVerdict, Profile: "two/d/low", Summary: priorReviewText})
 	}
-	attempts := []issue.Attempt{p}
+	attempts := []ledger.Attempt{p}
 	if head != "" {
-		attempts = append(attempts, doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), func(a *issue.Attempt) { a.Session = "old-session" }), reviewRow(config.RoleReviewer, priorVerdict, head))
+		attempts = append(attempts, doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), func(a *ledger.Attempt) { a.Session = "old-session" }), reviewRow(config.RoleReviewer, priorVerdict, head))
 	}
 	if stop.Role != "" {
 		attempts = append(attempts, stop)
@@ -139,9 +140,9 @@ func briefHas(t *testing.T, brief string, present, absent []string) {
 	}
 }
 
-func plannerSplitNeed() issue.Need {
-	return issue.Need{
-		Kind:    issue.NeedSplit,
+func plannerSplitNeed() ledger.Need {
+	return ledger.Need{
+		Kind:    ledger.NeedSplit,
 		Summary: "Extract the lease parser",
 		What:    formBody("Read lease files.", "malformed leases are rejected."),
 		State:   "Use the parser in the queue and expire leases.",
@@ -156,7 +157,7 @@ func TestPlannerSplitWaitsForPartAndFreshPlan(t *testing.T) {
 	need := plannerSplitNeed()
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "stopped", Need: need}),
-		triageResult(t, issue.TriageSplit, ""),
+		triageResult(t, ledger.TriageSplit, ""),
 		planResult(t),
 	})
 
@@ -188,7 +189,7 @@ func TestPlannerSplitWaitsForPartAndFreshPlan(t *testing.T) {
 		t.Fatalf("next = %s (%s), want implementation after planning the remainder", next.kind, next.reason)
 	}
 	d := f.document()
-	if plan := d.LatestPlan(); plan == nil || plan.Text != newPlanText || d.Ledger.Last().Outcome != issue.OutcomeDone {
+	if plan := d.LatestPlan(); plan == nil || plan.Text != newPlanText || d.Ledger.Last().Outcome != ledger.OutcomeDone {
 		t.Fatalf("the fresh plan was not recorded: %+v, ledger %q", plan, f.outcomes())
 	}
 }
@@ -198,7 +199,7 @@ func TestPlannerSplitRetryIncludesTriageGuidance(t *testing.T) {
 	const guidance = "Plan the parser and its caller together because they share a private format."
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "stopped", Need: plannerSplitNeed()}),
-		marshal(t, issue.Triage{Action: issue.TriageRetry, Reason: "The first part cannot land alone.", Guidance: guidance, Defect: issue.DefectNone}),
+		marshal(t, ledger.Triage{Action: ledger.TriageRetry, Reason: "The first part cannot land alone.", Guidance: guidance, Defect: issue.DefectNone}),
 		planResult(t),
 	})
 
@@ -215,15 +216,15 @@ func TestPlannerSplitRetryIncludesTriageGuidance(t *testing.T) {
 // Replanning supersedes an earlier deferral, even when no planner has run
 // since the deferral was granted to the implementer.
 func TestReplacementPlannerOmitsSupersededTriageGuidance(t *testing.T) {
-	retry := issue.Triage{Action: issue.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Extend the original lease format."}
-	need := issue.Need{
-		Kind: issue.NeedPrerequisite, Summary: "A separate lease change is needed",
+	retry := ledger.Triage{Action: ledger.TriageRetry, Reason: "Expiry is now supported.", Guidance: "Extend the original lease format."}
+	need := ledger.Need{
+		Kind: ledger.NeedPrerequisite, Summary: "A separate lease change is needed",
 		What: "The queue depends on a change to the lease format.", Why: "The format changes independently of the queue.",
 	}
 	f, h := replanFixture(t, []string{
 		marshal(t, retry),
 		mustTemplated(author.ImplementerResult{Status: "stopped", Need: need}),
-		triageResult(t, issue.TriageRedo, ""),
+		triageResult(t, ledger.TriageRedo, ""),
 		planResult(t),
 	})
 	f.seedReplan("", stoppedRow(config.RoleImplementer, need, withDetail("")))
@@ -250,7 +251,7 @@ func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
 	}
 	briefHas(t, h.specs[1].Brief, []string{"what must contain 1 to 4000 characters"}, nil)
 	last := f.document().Ledger.Last()
-	if last == nil || last.Outcome != issue.OutcomeFailed || !last.Refused || last.Need != nil {
+	if last == nil || last.Outcome != ledger.OutcomeFailed || !last.Refused || last.Need != nil {
 		t.Fatalf("invalid split recorded as %+v, want a refused result", last)
 	}
 }
@@ -262,7 +263,7 @@ func TestPlannerLengthDoesNotTriggerSplit(t *testing.T) {
 	f.replanStep(actPlan)
 	d := f.document()
 	got := d.LatestPlan()
-	if d.Ledger.Last().Outcome != issue.OutcomeDone || got == nil || got.Text != plan {
+	if d.Ledger.Last().Outcome != ledger.OutcomeDone || got == nil || got.Text != plan {
 		t.Fatalf("the long plan was not recorded, ledger %q", f.outcomes())
 	}
 	if next := f.next(); next.kind != actImplement {
@@ -282,17 +283,17 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{
 				marshal(t, plannerResult{Status: "stopped", Need: plannerSplitNeed()}),
-				marshal(t, issue.Triage{
-					Action: issue.TriageMaintainer, Reason: "The issue needs a scope decision.",
+				marshal(t, ledger.Triage{
+					Action: ledger.TriageMaintainer, Reason: "The issue needs a scope decision.",
 					Summary: "Decide what can land first", Why: "Kindling cannot apply another split.",
 					Do: "Record the decision in the issue body.", Category: "requirement",
 				}),
 			})
 			if tc.name == "allowance" {
-				var attempts []issue.Attempt
+				var attempts []ledger.Attempt
 				for range f.s.config().Limits.Triages {
 					attempts = append(attempts, doneRow(config.RoleTriager),
-						kindlingRow(issue.OutcomeDeferred))
+						kindlingRow(ledger.OutcomeDeferred))
 				}
 				f.record(attempts...)
 			} else {
@@ -322,16 +323,16 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
 	blockers := []int{32, 39, 43}
 	f, h := replanFixture(t, []string{
-		triageResult(t, issue.TriageRedo, ""),
-		marshal(t, plannerResult{Status: "stopped", Need: issue.Need{
-			Kind: issue.NeedPrerequisite, Summary: "The plan needs three changes",
+		triageResult(t, ledger.TriageRedo, ""),
+		marshal(t, plannerResult{Status: "stopped", Need: ledger.Need{
+			Kind: ledger.NeedPrerequisite, Summary: "The plan needs three changes",
 			What: "Issues #32, #39 and #43 provide the required records.",
 			Why:  "Those records are absent from the default branch.",
 		}}),
-		marshal(t, issue.Triage{Action: issue.TriageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: issue.DefectNone}),
+		marshal(t, ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: issue.DefectNone}),
 	})
-	f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{
-		Kind: issue.NeedPrerequisite, Summary: "Check the scope against the default branch",
+	f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{
+		Kind: ledger.NeedPrerequisite, Summary: "Check the scope against the default branch",
 	}, withDetail("")))
 	for _, n := range blockers {
 		f.add(github.Issue{Number: n})
@@ -346,9 +347,9 @@ func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
 	if st := f.state(); !slices.Equal(st.Hidden[7], blockers) || len(st.Edges[7]) != 0 {
 		t.Fatalf("hidden links = %v, visible links = %v, want only hidden links %v", st.Hidden[7], st.Edges[7], blockers)
 	}
-	ledger := f.document().Ledger
-	last := ledger.Last()
-	if last.Outcome != issue.OutcomeDeferred || !slices.Equal(last.Blockers, blockers) || !strings.Contains(last.Detail, "#32, #39, #43") {
+	history := f.document().Ledger
+	last := history.Last()
+	if last.Outcome != ledger.OutcomeDeferred || !slices.Equal(last.Blockers, blockers) || !strings.Contains(last.Detail, "#32, #39, #43") {
 		t.Fatalf("deferral = %+v, want all prerequisites recorded", last)
 	}
 	if len(f.commentsOn(7, "**Blocked by #32, #39, #43.**")) != 1 {
@@ -390,13 +391,13 @@ func TestTriageRefusesPartiallyValidPrerequisites(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 32})
 	f.add(github.Issue{Number: 39, State: "closed"})
-	f.record(triageRow(issue.Triage{
-		Action: issue.TriageExisting, BlockedBy: []int{32, 39},
+	f.record(triageRow(ledger.Triage{
+		Action: ledger.TriageExisting, BlockedBy: []int{32, 39},
 	}))
 	f.replanStep(actUnblock)
 
-	ledger := f.document().Ledger
-	if last := ledger.Last(); last.Outcome != issue.OutcomeRefused || !strings.Contains(last.Detail, "#39 is not an open issue") {
+	history := f.document().Ledger
+	if last := history.Last(); last.Outcome != ledger.OutcomeRefused || !strings.Contains(last.Detail, "#39 is not an open issue") {
 		t.Errorf("last attempt = %+v, want a refusal naming #39", last)
 	}
 	if got := f.writes("POST issues/7/dependencies/blocked_by"); got != 0 {
@@ -407,7 +408,7 @@ func TestTriageRefusesPartiallyValidPrerequisites(t *testing.T) {
 func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 32})
-	f.record(issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blocker: 32})
+	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: 32})
 	f.restartReplan()
 
 	for _, tc := range []struct {
@@ -437,7 +438,7 @@ func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 32})
 	f.add(github.Issue{Number: 39})
-	f.record(issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{32, 39}})
+	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32, 39}})
 	f.edit(func(st *ghState) { delete(st.Others, 32) })
 
 	o, err := f.s.observe(context.Background(), 7)
@@ -461,7 +462,7 @@ func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
 func TestRecordedBlockerReadFailure(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 32})
-	f.record(issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blocker: 32})
+	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: 32})
 	f.edit(func(st *ghState) { st.FailOn = "GET issues/32" })
 
 	_, err := f.s.observe(context.Background(), 7)
@@ -473,8 +474,8 @@ func TestRecordedBlockerReadFailure(t *testing.T) {
 func TestTriageFilesTaskWithDependency(t *testing.T) {
 	for _, state := range []string{"open", "closed"} {
 		t.Run(state, func(t *testing.T) {
-			f, _ := replanFixture(t, []string{marshal(t, issue.Triage{
-				Action: issue.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
+			f, _ := replanFixture(t, []string{marshal(t, ledger.Triage{
+				Action: ledger.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
 				Reason:    "The source needs a lease parser that accepts typed needs.",
 				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 				BlockedBy: []int{30},
@@ -516,24 +517,24 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 		name, verdict string
 		failEdit      bool
 	}{
-		{name: "unchanged head", verdict: issue.OutcomeApprove},
-		{name: "retry unchanged head edit", verdict: issue.OutcomeApprove, failEdit: true},
-		{name: "title-only edit", verdict: issue.OutcomeDesign},
-		{name: "retry title-only edit", verdict: issue.OutcomeDesign, failEdit: true},
+		{name: "unchanged head", verdict: ledger.OutcomeApprove},
+		{name: "retry unchanged head edit", verdict: ledger.OutcomeApprove, failEdit: true},
+		{name: "title-only edit", verdict: ledger.OutcomeDesign},
+		{name: "retry title-only edit", verdict: ledger.OutcomeDesign, failEdit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := tc.verdict
 			change := "test -e old-pr.txt"
-			stop := stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"})
-			if verdict == issue.OutcomeDesign {
+			stop := stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"})
+			if verdict == ledger.OutcomeDesign {
 				stop = attemptRow("")
 				change += "\nprintf replacement > replacement.txt"
 			}
 			f, h := replanFixture(t, []string{
-				triageResult(t, issue.TriageChange, issue.PrKeep), planResult(t), replanDelivery, reviewResultJSON(issue.OutcomeApprove),
+				triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", change)
 			f.s.config().Limits.Attempts = 1
-			if verdict == issue.OutcomeApprove {
+			if verdict == ledger.OutcomeApprove {
 				f.s.config().Limits.Attempts = 2
 				// Using a different profile on the same head must leave
 				// independence tied to the writer in the original ledger.
@@ -546,12 +547,12 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			f.replanStep(actPlan)
 			const priorTitle = "Previous pull request title"
 			wantTitle := f.repo.Run(f.repo.Origin, "log", "-1", "--format=%s", head)
-			if verdict == issue.OutcomeDesign {
+			if verdict == ledger.OutcomeDesign {
 				wantTitle = "Extend the queue"
 			}
 			f.edit(func(st *ghState) {
 				st.PRTitle = priorTitle
-				if verdict == issue.OutcomeDesign {
+				if verdict == ledger.OutcomeDesign {
 					st.PRBody = deliveryPRBody(7, "The replacement scope is delivered.")
 				}
 				if tc.failEdit {
@@ -585,7 +586,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			if st.PR.Number != 70 || f.writes("POST pulls") != 0 || !strings.Contains(st.PRBody, "replacement scope is delivered") {
 				t.Errorf("kept PR not updated: %+v, writes %v", st.PR, st.Writes)
 			}
-			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); (got == head) != (verdict == issue.OutcomeApprove) {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); (got == head) != (verdict == ledger.OutcomeApprove) {
 				t.Errorf("%s kept PR head %s, prior head %s", verdict, got, head)
 			}
 			if len(f.commentsOn(7, priorPlanText)) != 1 || len(f.commentsOn(7, newPlanText)) != 1 {
@@ -601,9 +602,9 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 // The current plan gets its own round limit and retains the PR's previous
 // reviewer if that profile is still independent of the replacement writer.
 func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
-		triageResult(t, issue.TriageChange, issue.PrKeep), planResult(t), replanDelivery,
+		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery,
 		raw, confirmReview(raw),
 		replanDelivery,
 	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "", "printf 'fixed\\n' > replacement.txt")
@@ -611,12 +612,12 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Models["two/e"] = config.Model{Family: "z"}
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
-	f.seedReplan(issue.OutcomeChanges, attemptRow(""))
+	f.seedReplan(ledger.OutcomeChanges, attemptRow(""))
 	head := f.repo.Commit(issue.BranchName(7), map[string]string{"old-pr.txt": "Answer the first review.\n"}, "Answer the first review")
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges, Profile: "two/d/low", Summary: priorReviewText})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/d/low", Summary: priorReviewText})
 	f.record(append(f.ledger(),
 		doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)),
-		reviewRow(config.RoleReviewer, issue.OutcomeChanges, head, withProfile("two/d/low")),
+		reviewRow(config.RoleReviewer, ledger.OutcomeChanges, head, withProfile("two/d/low")),
 	)...)
 
 	f.replanStep(actTriage)
@@ -639,17 +640,17 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 // attempt would be outside the author allowance.
 func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), []string{
-		triageResult(t, issue.TriageChange, issue.PrKeep), planResult(t), replanDelivery, reviewResultJSON(issue.OutcomeApprove),
+		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove),
 	}, "", "", "printf 'replacement\\n' > replacement.txt")
 	f.s.config().Limits.Attempts = 1
-	before := f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	before := f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
 	f.replanStep(actPlan)
 
 	f.interruptPush(true)
 	f.replanStep(actImplement)
-	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != issue.OutcomePushing {
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != ledger.OutcomePushing {
 		t.Fatalf("outcome after lost response = %s, want pushing", got)
 	}
 
@@ -754,9 +755,9 @@ exec "$KINDLING_TEST_GIT" "$@"
 // A lost close response must leave one closure, one explanation and no
 // branch. The next author must start on the default branch and open a new PR.
 func TestReplanCloseRecoversLostResponse(t *testing.T) {
-	f, h := replanFixture(t, []string{triageResult(t, issue.TriageChange, issue.PrClose), planResult(t), replanDelivery},
+	f, h := replanFixture(t, []string{triageResult(t, ledger.TriageChange, ledger.PrClose), planResult(t), replanDelivery},
 		"", "", "test ! -e old-pr.txt\nprintf replacement > replacement.txt")
-	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
 	f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "PATCH pulls/70" })
 	if err := f.reconcile(); err == nil || f.state().PR.State != "closed" || !branchPushed(f) {
@@ -786,11 +787,11 @@ func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
 		name := "missing disposition"
 		disposition := ""
 		if changed {
-			name, disposition = "changed head", issue.PrClose
+			name, disposition = "changed head", ledger.PrClose
 		}
 		t.Run(name, func(t *testing.T) {
-			f, _ := replanFixture(t, []string{triageResult(t, issue.TriageRedo, disposition)})
-			f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+			f, _ := replanFixture(t, []string{triageResult(t, ledger.TriageRedo, disposition)})
+			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 			f.replanStep(actTriage)
 			if changed {
 				f.repo.Commit(issue.BranchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
@@ -818,12 +819,12 @@ func TestReplanChecksGitHubBodyLimit(t *testing.T) {
 		{"fits despite large prior attempts", 28 << 10, 50 << 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision := replanDecision(issue.TriageRedo, issue.PrClose)
+			decision := replanDecision(ledger.TriageRedo, ledger.PrClose)
 			decision.ReplacementBody = formBody(strings.Repeat("x", tc.decision), "the queue expires leases.")
 			f, h := replanFixture(t, []string{marshal(t, decision)})
-			f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 			if tc.prior != 0 {
-				if err := f.s.appendAttempt(context.Background(), nil, 7, reviewRow(config.RoleReviewer, issue.OutcomeApprove, "", withDetail(strings.Repeat("p", tc.prior)))); err != nil {
+				if err := f.s.appendAttempt(context.Background(), nil, 7, reviewRow(config.RoleReviewer, ledger.OutcomeApprove, "", withDetail(strings.Repeat("p", tc.prior)))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -858,19 +859,19 @@ func TestReplanRejectsMissingScopeBeforeWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name, action string
 	}{
-		{"replacement is blank", issue.TriageRedo},
-		{"split first part has no Done when", issue.TriageSplit},
+		{"replacement is blank", ledger.TriageRedo},
+		{"split first part has no Done when", ledger.TriageSplit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision := replanDecision(tc.action, issue.PrClose)
+			decision := replanDecision(tc.action, ledger.PrClose)
 			const original = "Original scope"
-			if tc.action == issue.TriageRedo {
+			if tc.action == ledger.TriageRedo {
 				decision.ReplacementBody = "  "
 			} else {
 				decision.Body = "The first part reads leases."
 			}
 			f, _ := replanFixture(t, []string{marshal(t, decision)})
-			f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+			f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 			f.addEpic(20)
 			f.edit(func(st *ghState) {
 				st.Issue.Body, st.Parent = original, 20
@@ -904,12 +905,12 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 			disposition, verdict := "", ""
 			authorScript := "test ! -e old-pr.txt"
 			if tc.keep {
-				disposition, verdict = issue.PrKeep, issue.OutcomeDesign
+				disposition, verdict = ledger.PrKeep, ledger.OutcomeDesign
 				authorScript = "test -e old-pr.txt"
 			}
-			f, h := replanFixture(t, []string{triageResult(t, issue.TriageSplit, disposition), planResult(t), replanDelivery},
+			f, h := replanFixture(t, []string{triageResult(t, ledger.TriageSplit, disposition), planResult(t), replanDelivery},
 				"", "test ! -e old-pr.txt", authorScript+"\nprintf replacement > replacement.txt")
-			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "split the work", What: "split the work"}))
+			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "split the work", What: "split the work"}))
 			f.add(github.Issue{Number: 30, Title: "Extract the lease parser", Body: formBody("Read lease files.", "malformed leases are rejected.")})
 			if tc.epic {
 				f.addEpic(20)
@@ -972,15 +973,15 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 // Replanning at the limit buys a planner and author call while retaining
 // spend and the triage count. A missing plan cannot revive the old one.
 func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
-	blocked := mustTemplated(author.ImplementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "The change still needs a requirement.", What: "The change still needs a requirement.", Why: "This attempt cannot provide it."}})
+	blocked := mustTemplated(author.ImplementerResult{Status: "stopped", Need: ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "The change still needs a requirement.", What: "The change still needs a requirement.", Why: "This attempt cannot provide it."}})
 
 	f, h := replanFixture(t, []string{
-		triageResult(t, issue.TriageRedo, ""), planResult(t), blocked,
-		triageResult(t, issue.TriageRedo, ""), planResult(t), blocked,
-		marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "The requirement is still missing."}),
+		triageResult(t, ledger.TriageRedo, ""), planResult(t), blocked,
+		triageResult(t, ledger.TriageRedo, ""), planResult(t), blocked,
+		marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "The requirement is still missing."}),
 	})
 	f.s.config().Limits.Attempts = 1
-	f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "spent the base attempt", What: "spent the base attempt"}, withCost(3)))
+	f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "spent the base attempt", What: "spent the base attempt"}, withCost(3)))
 	for range 2 {
 		f.replanStep(actTriage)
 		f.replanStep(actUnblock)
@@ -994,7 +995,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	if len(h.specs) != 7 {
 		t.Fatalf("repeated triage did not reach Action needed: %s, %d model calls", f.outcomes(), len(h.specs))
 	}
-	if spend := (issue.Ledger{Attempts: f.ledger()}).TotalSpend(); spend < 3 {
+	if spend := (ledger.Ledger{Attempts: f.ledger()}).TotalSpend(); spend < 3 {
 		t.Errorf("triage lost the original attempt's spend: %v", spend)
 	}
 	f.removeLabel(issue.LabelActionNeeded)
@@ -1008,9 +1009,9 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	}
 
 	t.Run("replacement comment retries without another plan", func(t *testing.T) {
-		f, h := replanFixture(t, []string{triageResult(t, issue.TriageRedo, ""), planResult(t), replanDelivery},
+		f, h := replanFixture(t, []string{triageResult(t, ledger.TriageRedo, ""), planResult(t), replanDelivery},
 			"", "", "printf replacement > replacement.txt")
-		f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
+		f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
 		f.replanStep(actTriage)
 		f.replanStep(actUnblock)
 		f.edit(func(st *ghState) {
@@ -1047,12 +1048,12 @@ func TestReplanBodyRetainsControllerMetadata(t *testing.T) {
 
 func TestReplanCompletionCreditsOnceAcrossReplay(t *testing.T) {
 	key := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	for _, completion := range []issue.ReplanCompletion{
+	for _, completion := range []ledger.ReplanCompletion{
 		{TriageStarted: key, Blocker: 100},
 		{TriageStarted: key, Blockers: []int{100}},
 	} {
-		entry := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReplanned, Replan: &completion}
-		l := issue.Ledger{Attempts: []issue.Attempt{entry, entry}}
+		entry := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Replan: &completion}
+		l := ledger.Ledger{Attempts: []ledger.Attempt{entry, entry}}
 		if got := attemptAllowance(l, config.RoleImplementer, 1, nil); got != 3 {
 			t.Errorf("author allowance = %d, want 3 after replay of %+v", got, completion)
 		}
@@ -1071,8 +1072,8 @@ func TestExistingReleasesStaleDependants(t *testing.T) {
 		f.add(github.Issue{Number: n})
 	}
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{43: {51}, 51: {7}, 8: {7}} })
-	f.record(triageRow(issue.Triage{
-		Action: issue.TriageExisting, Reason: "The remainder needs the record.", BlockedBy: []int{43}, ReleaseDependants: []int{51},
+	f.record(triageRow(ledger.Triage{
+		Action: ledger.TriageExisting, Reason: "The remainder needs the record.", BlockedBy: []int{43}, ReleaseDependants: []int{51},
 	}))
 	f.replanStep(actUnblock)
 
@@ -1097,10 +1098,10 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 		"DELETE issues/8/dependencies/blocked_by/7000",
 	} {
 		t.Run(failure, func(t *testing.T) {
-			decision := replanDecision(issue.TriageSplit, "")
+			decision := replanDecision(ledger.TriageSplit, "")
 			decision.ReleaseDependants = []int{8, 21}
 			f, _ := replanFixture(t, []string{marshal(t, decision)})
-			f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "split the work"}, withDetail("")))
+			f.seedReplan("", stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "split the work"}, withDetail("")))
 			f.addEpic(20)
 			f.add(github.Issue{Number: 8})
 			f.add(github.Issue{Number: 9})
@@ -1110,7 +1111,7 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 				st.Edges = map[int][]int{8: {7}, 9: {7}, 21: {7}}
 			})
 			if err := f.s.store.Edit(8, func(d *issue.Document) {
-				d.Ledger.Attempts = []issue.Attempt{{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{7}}}
+				d.Ledger.Attempts = []ledger.Attempt{{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{7}}}
 			}); err != nil {
 				t.Fatal(err)
 			}

@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -74,10 +75,10 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.EnvID(), Started: started, Final: order.Final}
+	rec := ledger.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.EnvID(), Started: started, Final: order.Final}
 	if order.Restricted {
-		rec.Purpose = issue.PurposeCeilingTriage
-		rec.TriageTarget = &issue.TriageTarget{SourceScope: issue.ClosureScope(o.Issue), Stop: order.Reason, AllowFiling: order.AllowFiling}
+		rec.Purpose = ledger.PurposeCeilingTriage
+		rec.TriageTarget = &ledger.TriageTarget{SourceScope: issue.ClosureScope(o.Issue), Stop: order.Reason, AllowFiling: order.AllowFiling}
 		if o.PR != nil && o.PR.State == "open" {
 			rec.TriageTarget.PR, rec.TriageTarget.Head = o.PR.Number, o.PR.Head.SHA
 		}
@@ -88,7 +89,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if order.Final {
 		// Keep the reason the triager saw, including any refusal or closure
 		// assessment, so a failed final triage can report it after restart.
-		rec.TriageTarget = &issue.TriageTarget{Stop: order.Reason}
+		rec.TriageTarget = &ledger.TriageTarget{Stop: order.Reason}
 	}
 	turn := jobs.Turn{Text: brief}
 	if order.Restricted {
@@ -108,30 +109,30 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 		if !order.Final && !order.Restricted || jobs.Stopping(ctx, err) {
 			return nil, err
 		}
-		run.Outcome, run.Detail = issue.OutcomeFailed, err.Error()
+		run.Outcome, run.Detail = ledger.OutcomeFailed, err.Error()
 	}
 
 	rec.Outcome, rec.Detail = run.Outcome, run.Detail
 	if run.Outcome == "" {
-		var t issue.Triage
+		var t ledger.Triage
 		if err := json.Unmarshal(run.Result, &t); err != nil {
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
-			rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeDone, t.Action+": "+t.Reason, &t
+			rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeDone, t.Action+": "+t.Reason, &t
 			switch {
 			case order.Restricted:
 				if problem := answers.ValidateCeilingChoice(o, &rec); problem != "" {
-					rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeFailed, problem, nil
-				} else if t.Action == issue.TriageSplit {
+					rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeFailed, problem, nil
+				} else if t.Action == ledger.TriageSplit {
 					replacement := o.Issue
 					replacement.Body = issue.ReplacementBody(o.Issue, t.ReplacementBody)
 					rec.TriageTarget.ReplacementScope = issue.ClosureScope(replacement)
 				}
-			case !order.Final && t.Action == issue.TriageClose && order.FollowClosure:
-				rec.Outcome, rec.Detail, rec.Triage = issue.OutcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
-			case !order.Final && (t.Replans() || t.Action == issue.TriageClose):
-				rec.TriageTarget = &issue.TriageTarget{}
-				if t.Action == issue.TriageClose {
+			case !order.Final && t.Action == ledger.TriageClose && order.FollowClosure:
+				rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
+			case !order.Final && (t.Replans() || t.Action == ledger.TriageClose):
+				rec.TriageTarget = &ledger.TriageTarget{}
+				if t.Action == ledger.TriageClose {
 					rec.TriageTarget.SourceScope = issue.ClosureScope(o.Issue)
 					rec.TriageTarget.Stop = order.Reason
 				}

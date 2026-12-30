@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -13,7 +14,7 @@ func TestRenderReviewWithAllNitsMade(t *testing.T) {
 	finding := nitAt("a.go", 1)
 	finding.Disposition = reviewpolicy.Nit
 	r := Review{
-		Verdict:  OutcomeApprove,
+		Verdict:  ledger.OutcomeApprove,
 		Findings: []Finding{finding},
 		Nits:     ReviewNits{Status: NitMade},
 		Carried:  &CarriedReview{},
@@ -27,7 +28,7 @@ func TestRenderReviewWithAllNitsMade(t *testing.T) {
 // or changing a short body whose fence is already balanced.
 func TestRenderReviewClosesFenceInCutNit(t *testing.T) {
 	r := Review{
-		Verdict: OutcomeApprove,
+		Verdict: ledger.OutcomeApprove,
 		Nits:    ReviewNits{Status: NitDropped},
 		Carried: &CarriedReview{},
 	}
@@ -78,4 +79,8 @@ func TestRenderReviewClosesFenceInCutNit(t *testing.T) {
 	if !strings.Contains(rendered, longLocation+"\n"+longPrefix+"…\n") {
 		t.Error("long open fence was retained beyond the nit's share")
 	}
+}
+
+func nitAt(path string, line int) Finding {
+	return Finding{Location: ledger.Location{Path: path, Line: line}, Severity: SeverityNit, Body: "nit"}
 }

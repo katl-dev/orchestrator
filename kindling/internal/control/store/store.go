@@ -15,6 +15,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/internal/filelock"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	_ "modernc.org/sqlite"
 )
 
@@ -345,13 +346,13 @@ func (s *Store) Open(repo string) ([]int, error) {
 			if err != nil {
 				return fmt.Errorf("issue %d: %w", row.number, err)
 			}
-			if d.Settle(row.number, nil, issue.OutcomeAbandoned, "kindling exited before recording the attempt outcome") {
+			if d.Settle(row.number, nil, ledger.OutcomeAbandoned, "kindling exited before recording the attempt outcome") {
 				if err := writeRow(tx, row.number, &d); err != nil {
 					return fmt.Errorf("issue %d: %w", row.number, err)
 				}
 			}
-			if d.LedgerDisplay != nil && d.LedgerDisplay.Pending && slices.ContainsFunc(d.Ledger.Attempts, func(a issue.Attempt) bool {
-				return a.Outcome == issue.OutcomeAbandoned || a.Outcome == issue.OutcomeStopped
+			if d.LedgerDisplay != nil && d.LedgerDisplay.Pending && slices.ContainsFunc(d.Ledger.Attempts, func(a ledger.Attempt) bool {
+				return a.Outcome == ledger.OutcomeAbandoned || a.Outcome == ledger.OutcomeStopped
 			}) {
 				pending = append(pending, row.number)
 			}

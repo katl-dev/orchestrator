@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -34,13 +35,13 @@ type scoutResult struct {
 type scouted struct {
 	pr     int
 	report issue.ScoutReport
-	rec    issue.Attempt
+	rec    ledger.Attempt
 }
 
 func (r scouted) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
 	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
-		issue.AddRecord(&p.Scouts, r.report, r.pr, issue.KeyMarker(issue.KindScout, issue.TimeKey(r.report.Started)), "scout report")
+		issue.AddRecord(&p.Scouts, r.report, r.pr, issue.KeyMarker(issue.KindScout, ledger.TimeKey(r.report.Started)), "scout report")
 	})
 	return nil
 }
@@ -58,13 +59,13 @@ func duplicateCandidate() issue.Candidate {
 
 // Deliberate duplication: duplicateInstance in jobs/architecture's tests builds
 // the same instance. Join them if a package of test fixtures appears.
-func duplicateInstance() issue.Instance {
-	return issue.Instance{
-		What: "resolve the repository name", Added: issue.Location{Path: "b.go", Line: 3},
-		Existing: []issue.Location{{Path: "a.go", Line: 3}},
+func duplicateInstance() ledger.Instance {
+	return ledger.Instance{
+		What: "resolve the repository name", Added: ledger.Location{Path: "b.go", Line: 3},
+		Existing: []ledger.Location{{Path: "a.go", Line: 3}},
 		Relation: "duplicate", Risk: "present",
 		Divergence: "A renamed repository would be displayed under its old name by one caller.",
-		Cost:       "Call the existing function.", Decision: issue.DecisionConsolidate, Reason: "Both callers need the current name.",
+		Cost:       "Call the existing function.", Decision: ledger.DecisionConsolidate, Reason: "Both callers need the current name.",
 	}
 }
 
@@ -74,7 +75,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 	const added = "func projectName() string { return \"repo\" }\n"
 	const existing = "func repoName() string { return \"repo\" }\n"
 
-	for _, decision := range []string{issue.DecisionConsolidate, issue.DecisionLeave} {
+	for _, decision := range []string{ledger.DecisionConsolidate, ledger.DecisionLeave} {
 		t.Run(decision, func(t *testing.T) {
 			valid := duplicateCandidate()
 			invalid := duplicateCandidate()
@@ -84,8 +85,8 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			h := &scriptedReviewer{results: []string{
 				mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}}),
 				mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}),
-				mustJSON(archResult{Status: "judged", Summary: "The two name resolvers overlap.", Instances: []issue.Instance{in}}),
-				reviewResultJSON(issue.OutcomeApprove),
+				mustJSON(archResult{Status: "judged", Summary: "The two name resolvers overlap.", Instances: []ledger.Instance{in}}),
+				reviewResultJSON(ledger.OutcomeApprove),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -164,7 +165,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 
 			o = observe()
 			act = derive(o, f.s.config().Limits)
-			if o.arch == nil || o.arch.Outcome != issue.OutcomeStructured || act.kind != actReview {
+			if o.arch == nil || o.arch.Outcome != ledger.OutcomeStructured || act.kind != actReview {
 				t.Fatalf("architecture = %+v, next action = %+v, want recorded judgment and correctness review", o.arch, act)
 			}
 			if !slices.Equal(o.arch.JudgedLines, []string{strings.TrimSpace(added)}) {
@@ -190,14 +191,14 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 	for _, name := range []string{"one omitted", "all omitted"} {
 		t.Run(name, func(t *testing.T) {
-			instances := []issue.Instance{}
+			instances := []ledger.Instance{}
 			if name == "one omitted" {
 				instances = append(instances, duplicateInstance())
 			}
 			const summary = "The review considered both callers."
 			h := &scriptedReviewer{results: []string{
 				mustJSON(archResult{Status: "judged", Summary: summary, Instances: instances}),
-				reviewResultJSON(issue.OutcomeApprove),
+				reviewResultJSON(ledger.OutcomeApprove),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -223,7 +224,7 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := f.lastAttempt(config.RoleArchitecture)
-			if len(h.specs) != 1 || a.Outcome != issue.OutcomeStructured || a.Candidates != 2 || len(a.Instances) != len(instances) {
+			if len(h.specs) != 1 || a.Outcome != ledger.OutcomeStructured || a.Candidates != 2 || len(a.Instances) != len(instances) {
 				t.Fatalf("recorded %+v after %d launches, want one accepted judgment", a, len(h.specs))
 			}
 			if err := f.runReview(); err != nil {
@@ -308,7 +309,7 @@ func TestScoutSiteFiltering(t *testing.T) {
 						t.Errorf("repair brief lacks %q: %s", want, h.specs[1].Brief)
 					}
 				}
-				if attempt := f.lastAttempt(config.RoleScout); attempt.Outcome != issue.OutcomeDone || attempt.Refused || attempt.Candidates != 0 {
+				if attempt := f.lastAttempt(config.RoleScout); attempt.Outcome != ledger.OutcomeDone || attempt.Refused || attempt.Candidates != 0 {
 					t.Errorf("repaired scout attempt = %+v, want an accepted empty report", attempt)
 				}
 				return
@@ -360,7 +361,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 	scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted))
 	scout.Trigger = issue.ScoutAdded
 	scout.Candidates = 1
-	judged := issue.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: issue.OutcomeRestructure, Instances: []issue.Instance{duplicateInstance()}}
+	judged := ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{duplicateInstance()}}
 	answerScout := doneRow(config.RoleScout, withHead(fix), withStarted(planStarted.Add(2*time.Minute)))
 	answerScout.Trigger = issue.ScoutConsolidate
 	rebase := rebasedRow(fix, rebased)
@@ -375,16 +376,16 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 	records := []issue.DisplayRecord[issue.ScoutReport]{{Value: report}}
 	for _, tt := range []struct {
 		name, head string
-		attempts   []issue.Attempt
+		attempts   []ledger.Attempt
 		records    []issue.DisplayRecord[issue.ScoutReport]
 		siteLine   int
 		want       actionKind
 	}{
-		{"CI fix after nonempty scout", fix, []issue.Attempt{scout, implemented(fix, 0)}, records, 3, actArchReview},
-		{"rebase after empty consolidation scout", rebased, []issue.Attempt{scout, judged, answerScout, rebase}, nil, 0, actReview},
-		{"rebase after nonempty consolidation scout", rebased, []issue.Attempt{scout, judged, withCandidates, rebase}, []issue.DisplayRecord[issue.ScoutReport]{{Value: answerReport}}, 4, actArchReview},
-		{"removed range needs a replacement report", removed, []issue.Attempt{scout}, records, 0, actScout},
-		{"replacement search with no findings", removed, []issue.Attempt{scout, replacement}, records, 0, actReview},
+		{"CI fix after nonempty scout", fix, []ledger.Attempt{scout, implemented(fix, 0)}, records, 3, actArchReview},
+		{"rebase after empty consolidation scout", rebased, []ledger.Attempt{scout, judged, answerScout, rebase}, nil, 0, actReview},
+		{"rebase after nonempty consolidation scout", rebased, []ledger.Attempt{scout, judged, withCandidates, rebase}, []issue.DisplayRecord[issue.ScoutReport]{{Value: answerReport}}, 4, actArchReview},
+		{"removed range needs a replacement report", removed, []ledger.Attempt{scout}, records, 0, actScout},
+		{"replacement search with no findings", removed, []ledger.Attempt{scout, replacement}, records, 0, actReview},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{
@@ -392,7 +393,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 					Issue:  openIssue(),
 					PR:     openPR(tt.head, true),
 					CI:     issue.CISuccess,
-					Ledger: issue.Ledger{Attempts: tt.attempts},
+					Ledger: ledger.Ledger{Attempts: tt.attempts},
 				},
 			}
 			if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{Scouts: tt.records}); err != nil {
@@ -439,20 +440,20 @@ func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
 		t.Fatal("the fixture mirror already has a head")
 	}
 	legacy := duplicateInstance()
-	legacy.Decision = issue.DecisionLeave
+	legacy.Decision = ledger.DecisionLeave
 	removed := duplicateInstance()
 	removed.What, removed.Added.Line = "Join the obsolete collector", 2
 	in := duplicateInstance()
 	recovered := duplicateInstance()
-	recovered.Added = issue.Location{Path: "c.go", Line: 2}
+	recovered.Added = ledger.Location{Path: "c.go", Line: 2}
 	recovered.What = "Share queue observation"
 	f.record(
-		issue.Attempt{Role: config.RoleArchitecture, Head: old, Started: planStarted, Outcome: issue.OutcomeRestructure, Instances: []issue.Instance{legacy}},
-		issue.Attempt{
-			Role: config.RoleArchitecture, Head: old, Started: planStarted.Add(time.Minute), Outcome: issue.OutcomeStructured,
-			Instances: []issue.Instance{in, removed}, JudgedLines: []string{kept, "// Removed"},
+		ledger.Attempt{Role: config.RoleArchitecture, Head: old, Started: planStarted, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{legacy}},
+		ledger.Attempt{
+			Role: config.RoleArchitecture, Head: old, Started: planStarted.Add(time.Minute), Outcome: ledger.OutcomeStructured,
+			Instances: []ledger.Instance{in, removed}, JudgedLines: []string{kept, "// Removed"},
 		},
-		issue.Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: planStarted.Add(2 * time.Minute), Outcome: issue.OutcomeRestructure, Instances: []issue.Instance{recovered}},
+		ledger.Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: planStarted.Add(2 * time.Minute), Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{recovered}},
 		implemented(head, 1),
 	)
 	f.edit(func(st *ghState) {
@@ -485,7 +486,7 @@ func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
 			in := duplicateInstance()
 			in.What = "resolve\x1bthe repository name"
 			in.Divergence = "A renamed repository still shows its old name. " + strings.Repeat("@word ", 15000)
-			f.record(author, issue.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: issue.OutcomeStructured, Instances: []issue.Instance{in}})
+			f.record(author, ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{in}})
 			f.postDrafts(author.Started, leaseDraft())
 			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
 			if match {
@@ -538,8 +539,8 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 			head := f.approvedPR(write(t, "kindling/change.go"))
 			attempts := f.ledger()
 			in := duplicateInstance()
-			in.Decision = issue.DecisionLeave
-			judgment := issue.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: issue.OutcomeStructured, Instances: []issue.Instance{in}}
+			in.Decision = ledger.DecisionLeave
+			judgment := ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{in}}
 			want := "**leave**"
 			if refused {
 				first := failedRow(config.RoleScout, "result refused again after the repair turn", withHead(head), withStarted(planStarted))
@@ -591,24 +592,24 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	f.repo.Run(f.repo.Origin, "branch", "earlier", earlier)
 	f.repo.Run(f.repo.WS.Mirror(), "fetch", "-q", "origin", "earlier")
 
-	instance := func(line int, title, decision, other string) issue.Instance {
+	instance := func(line int, title, decision, other string) ledger.Instance {
 		in := duplicateInstance()
 		in.Added.Line, in.What, in.Decision = line, title, decision
-		in.Existing = []issue.Location{{Path: other, Line: 2}}
+		in.Existing = []ledger.Location{{Path: other, Line: 2}}
 		return in
 	}
 	f.record(
-		issue.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: issue.OutcomeRestructure, Instances: []issue.Instance{
-			instance(2, "Removed collector merge", issue.DecisionConsolidate, "owners.go"),
-			instance(3, "Settled queue refresh", issue.DecisionConsolidate, "owners.go"),
-			instance(4, "Join the lease expiry checks", issue.DecisionIssue, "owners.go"),
+		ledger.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{
+			instance(2, "Removed collector merge", ledger.DecisionConsolidate, "owners.go"),
+			instance(3, "Settled queue refresh", ledger.DecisionConsolidate, "owners.go"),
+			instance(4, "Join the lease expiry checks", ledger.DecisionIssue, "owners.go"),
 		}},
 		implemented(head, 1),
-		issue.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: issue.OutcomeStructured, Instances: []issue.Instance{
-			instance(2, "Keep queue refresh separate", issue.DecisionLeave, "owners.go"),
-			instance(4, "Reuse the existing name resolver", issue.DecisionConsolidate, "kindling/owners.go"),
-			instance(5, "Share the display formatting", issue.DecisionIssue, "owners.go"),
-			instance(6, "Keep the status output separate", issue.DecisionLeave, "owners.go"),
+		ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{
+			instance(2, "Keep queue refresh separate", ledger.DecisionLeave, "owners.go"),
+			instance(4, "Reuse the existing name resolver", ledger.DecisionConsolidate, "kindling/owners.go"),
+			instance(5, "Share the display formatting", ledger.DecisionIssue, "owners.go"),
+			instance(6, "Keep the status output separate", ledger.DecisionLeave, "owners.go"),
 		}},
 	)
 	f.edit(func(st *ghState) {
@@ -683,22 +684,22 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		st.PR.Head.Ref = branch
 		st.TrackPR = true
 	})
-	instance := func(line int, what, decision string) issue.Instance {
+	instance := func(line int, what, decision string) ledger.Instance {
 		other := duplicateInstance()
 		other.Added.Line, other.What, other.Decision = line, what, decision
 		return other
 	}
-	f.record(issue.Attempt{
-		Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: issue.OutcomeStructured, PR: 70,
-		Instances: []issue.Instance{
+	f.record(ledger.Attempt{
+		Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: ledger.OutcomeStructured, PR: 70,
+		Instances: []ledger.Instance{
 			in,
-			instance(4, "Keep display separate", issue.DecisionLeave),
-			instance(5, "Share the large duplicate", issue.DecisionIssue),
-			instance(6, "Join the removed duplicate", issue.DecisionConsolidate),
+			instance(4, "Keep display separate", ledger.DecisionLeave),
+			instance(5, "Share the large duplicate", ledger.DecisionIssue),
+			instance(6, "Join the removed duplicate", ledger.DecisionConsolidate),
 		},
 	}, implemented(head, 0))
 	f.seedReview(issue.Review{
-		Head: head, Verdict: issue.OutcomeChanges,
+		Head: head, Verdict: ledger.OutcomeChanges,
 		Findings: []issue.Finding{blockingAt("b.go", 3, issue.GroundRegression, 0)},
 	})
 	ctx := context.Background()
@@ -742,7 +743,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		t.Errorf("launch schema lacks the required array of strings: %s", spec.ResultSchema)
 	}
 	a := f.lastAttempt(config.RoleImplementer)
-	if a.Outcome != issue.OutcomeDone || a.Head == head || !slices.Equal(a.Consolidated, []string{id}) {
+	if a.Outcome != ledger.OutcomeDone || a.Head == head || !slices.Equal(a.Consolidated, []string{id}) {
 		t.Fatalf("implementer = %+v, want the checked delivery with %s recorded", a, id)
 	}
 }
@@ -774,22 +775,22 @@ func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
 			first := implemented(fixed, 0)
 			first.Consolidated = []string{architectureDraft("b.go\x00"+aLine, judged, a).Key, "architecture-unknown"}
 			if tc.failed {
-				first.Outcome = issue.OutcomeFailed
+				first.Outcome = ledger.OutcomeFailed
 			}
 			if tc.stale {
 				first.PlanStarted = planStarted
 			}
 			second := implemented(head, 0)
 			second.Consolidated = []string{}
-			attempts := []issue.Attempt{{
-				Role: config.RoleArchitecture, Head: judged, Outcome: issue.OutcomeStructured, PR: 70,
-				Instances: []issue.Instance{a, b}, JudgedLines: []string{aLine, bLine},
+			attempts := []ledger.Attempt{{
+				Role: config.RoleArchitecture, Head: judged, Outcome: ledger.OutcomeStructured, PR: 70,
+				Instances: []ledger.Instance{a, b}, JudgedLines: []string{aLine, bLine},
 			}, first, second}
 			want := []string{b.What}
 			if tc.later {
-				attempts = append(attempts, issue.Attempt{
-					Role: config.RoleArchitecture, Head: head, Outcome: issue.OutcomeStructured, PR: 70,
-					Instances: []issue.Instance{a}, JudgedLines: []string{aLine},
+				attempts = append(attempts, ledger.Attempt{
+					Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeStructured, PR: 70,
+					Instances: []ledger.Instance{a}, JudgedLines: []string{aLine},
 				})
 			}
 			if tc.failed || tc.later || tc.stale {
@@ -826,8 +827,8 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 			invalid := valid
 			invalid.Added.Line = 40
 			judgment := duplicateInstance()
-			judgment.Added = issue.Location{Path: "a.go", Line: 40}
-			judgment.Existing = []issue.Location{{Path: "b.txt", Line: 1}}
+			judgment.Added = ledger.Location{Path: "a.go", Line: 40}
+			judgment.Existing = []ledger.Location{{Path: "b.txt", Line: 1}}
 			bad := mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}})
 			h := &scriptedReviewer{}
 			var actions []actionKind
@@ -835,14 +836,14 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 			if role == config.RoleArchitecture {
 				h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}))
 				actions = append(actions, actScout)
-				bad = mustJSON(archResult{Status: "judged", Instances: []issue.Instance{judgment}})
+				bad = mustJSON(archResult{Status: "judged", Instances: []ledger.Instance{judgment}})
 				refusedAction = actArchReview
 			}
-			for range issue.MaxHarnessFailures {
+			for range ledger.MaxHarnessFailures {
 				h.results = append(h.results, bad, bad)
 				actions = append(actions, refusedAction)
 			}
-			approval := reviewResultJSON(issue.OutcomeApprove)
+			approval := reviewResultJSON(ledger.OutcomeApprove)
 			h.results = append(h.results, approval, approval)
 			f, _ := reviewFixture(t, h, false, "")
 			f.configure(func(c *config.Config) {
@@ -912,10 +913,10 @@ func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
 	})
 	f.record(
 		implemented(head, 1),
-		issue.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: issue.OutcomeRestructure, Detail: "Reuse the existing resolver.", Instances: []issue.Instance{duplicateInstance()}},
+		ledger.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeRestructure, Detail: "Reuse the existing resolver.", Instances: []ledger.Instance{duplicateInstance()}},
 	)
 	stored := f.lastAttempt(config.RoleArchitecture)
-	if record := issue.RenderArchitecture(stored); stored.Outcome != issue.OutcomeRestructure ||
+	if record := issue.RenderArchitecture(stored); stored.Outcome != ledger.OutcomeRestructure ||
 		!strings.Contains(record, "Reuse the existing resolver.") || !strings.Contains(record, "**consolidate**") {
 		t.Errorf("stored judgment rendered as %q", record)
 	}
@@ -940,17 +941,17 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 	f.repo.Fetch()
 	for _, tt := range []struct {
 		head     string
-		attempts []issue.Attempt
+		attempts []ledger.Attempt
 	}{
-		{fix, []issue.Attempt{scout, implemented(fix, 0)}},
-		{rebased, []issue.Attempt{scout, rebasedRow(head, rebased)}},
+		{fix, []ledger.Attempt{scout, implemented(fix, 0)}},
+		{rebased, []ledger.Attempt{scout, rebasedRow(head, rebased)}},
 	} {
 		o := observed{
 			Snapshot: issue.Snapshot{
 				Issue:  openIssue(),
 				PR:     openPR(tt.head, true),
 				CI:     issue.CISuccess,
-				Ledger: issue.Ledger{Attempts: tt.attempts},
+				Ledger: ledger.Ledger{Attempts: tt.attempts},
 			},
 		}
 		if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
@@ -983,7 +984,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 	f.repo.Fetch()
 
 	in := duplicateInstance()
-	in.Decision = issue.DecisionLeave
+	in.Decision = ledger.DecisionLeave
 	scout := doneRow(config.RoleScout, withHead(head))
 	scout.Trigger = issue.ScoutAdded
 	scout.Candidates = 1
@@ -992,22 +993,22 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 		floor, added         int
 		want                 actionKind
 	}{
-		{"one missing mark proceeds to correctness review", oneMark, issue.OutcomeStructured, 1, 0, actReview},
-		{"both marks present", bothMarks, issue.OutcomeStructured, 1, 0, actReview},
-		{"both marks after restructuring judgment", bothMarks, issue.OutcomeRestructure, 1, 0, actReview},
-		{"one code line", oneLine, issue.OutcomeStructured, 1, 1, actScout},
-		{"one line below the floor", oneLine, issue.OutcomeStructured, 2, 1, actReview},
-		{"two lines across heads", twoLines, issue.OutcomeStructured, 2, 2, actScout},
+		{"one missing mark proceeds to correctness review", oneMark, ledger.OutcomeStructured, 1, 0, actReview},
+		{"both marks present", bothMarks, ledger.OutcomeStructured, 1, 0, actReview},
+		{"both marks after restructuring judgment", bothMarks, ledger.OutcomeRestructure, 1, 0, actReview},
+		{"one code line", oneLine, ledger.OutcomeStructured, 1, 1, actScout},
+		{"one line below the floor", oneLine, ledger.OutcomeStructured, 2, 1, actReview},
+		{"two lines across heads", twoLines, ledger.OutcomeStructured, 2, 2, actScout},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f.configure(func(c *config.Config) { c.Architecture.MinAdded = tt.floor })
-			judged := issue.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: tt.judgment, Instances: []issue.Instance{in}}
+			judged := ledger.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: tt.judgment, Instances: []ledger.Instance{in}}
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
 					PR:     openPR(tt.head, true),
 					CI:     issue.CISuccess,
-					Ledger: issue.Ledger{Attempts: []issue.Attempt{scout, judged, implemented(tt.head, 0)}},
+					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{scout, judged, implemented(tt.head, 0)}},
 				},
 			}
 			if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
@@ -1047,12 +1048,12 @@ func TestObserveArchitectureSizeGate(t *testing.T) {
 			f.configure(func(c *config.Config) {
 				c.Architecture = config.Architecture{RerunLines: tt.rerunLines}
 			})
-			judged := issue.Attempt{Role: config.RoleArchitecture, PR: tt.judgedPR, Head: tt.judgedHead, Outcome: issue.OutcomeStructured}
+			judged := ledger.Attempt{Role: config.RoleArchitecture, PR: tt.judgedPR, Head: tt.judgedHead, Outcome: ledger.OutcomeStructured}
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
 					PR:     pr,
-					Ledger: issue.Ledger{Attempts: []issue.Attempt{judged}},
+					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{judged}},
 				},
 			}
 			err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{})
@@ -1086,7 +1087,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if tt.found {
 				search.Candidates = []issue.Candidate{second}
 			}
-			decisions := []issue.Instance{firstDecision}
+			decisions := []ledger.Instance{firstDecision}
 			if tt.found {
 				decisions = append(decisions, secondDecision)
 			}
@@ -1119,7 +1120,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			initial := doneRow(config.RoleScout, withHead(head), withStarted(planStarted))
 			initial.Trigger = issue.ScoutAdded
 			initial.Candidates = 1
-			prior := reviewRow(config.RoleArchitecture, issue.OutcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
+			prior := reviewRow(config.RoleArchitecture, ledger.OutcomeMore, head, withStarted(planStarted.Add(time.Minute)), withDetail("Search for display name resolvers."))
 			f.record(initial, prior)
 			ctx := context.Background()
 			if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []issue.Candidate{first}}, rec: initial}); err != nil {
@@ -1149,7 +1150,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			}
 
 			latest := f.document().Ledger.Last()
-			if latest == nil || latest.Outcome != issue.OutcomeStructured || len(latest.Instances) != len(decisions) {
+			if latest == nil || latest.Outcome != ledger.OutcomeStructured || len(latest.Instances) != len(decisions) {
 				t.Fatalf("architectural review = %+v, want %d accepted consolidation decisions", latest, len(decisions))
 			}
 			brief := h.specs[1].Brief
@@ -1168,12 +1169,12 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 // candidates bypass the size check.
 func TestArchitectureRerunSize(t *testing.T) {
 	pr := openPR("current", true)
-	earlier := &issue.Attempt{Head: "earlier", PR: pr.Number}
+	earlier := &ledger.Attempt{Head: "earlier", PR: pr.Number}
 	structure := &issue.Review{Findings: []issue.Finding{{Verified: &issue.VerifiedFinding{Question: reviewpolicy.QuestionStructure}}}}
 	unverified := &issue.Review{Findings: []issue.Finding{{Severity: "structure"}}}
 	for _, tt := range []struct {
 		name       string
-		latest     *issue.Attempt
+		latest     *ledger.Attempt
 		review     *issue.Review
 		addedSince int
 		prLines    int
@@ -1187,9 +1188,9 @@ func TestArchitectureRerunSize(t *testing.T) {
 		{"at threshold", earlier, nil, 2, 700, 700, actScout},
 		{"above threshold with spread alone", earlier, nil, 0, 701, 700, actArchReview},
 		{"first head", nil, nil, 2, 0, 700, actScout},
-		{"first head of replacement PR", &issue.Attempt{Head: "earlier", PR: pr.Number - 1}, nil, 2, 100, 700, actScout},
+		{"first head of replacement PR", &ledger.Attempt{Head: "earlier", PR: pr.Number - 1}, nil, 2, 100, 700, actScout},
 		{"size check disabled", earlier, nil, 2, 2, 0, actScout},
-		{"judgment on current head", &issue.Attempt{Head: "current", PR: pr.Number}, nil, 0, 100, 700, actArchReview},
+		{"judgment on current head", &ledger.Attempt{Head: "current", PR: pr.Number}, nil, 0, 100, 700, actArchReview},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{
@@ -1232,10 +1233,10 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := duplicateInstance()
-			in.Decision, in.Revisit = issue.DecisionLeave, "A third resolver appears."
+			in.Decision, in.Revisit = ledger.DecisionLeave, "A third resolver appears."
 			h := &scriptedReviewer{results: []string{
-				mustJSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []issue.Instance{in}}),
-				mustJSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []issue.Instance{}}),
+				mustJSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []ledger.Instance{in}}),
+				mustJSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []ledger.Instance{}}),
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
@@ -1257,7 +1258,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 				st.PR.Head.Ref = branch
 			})
 
-			prior := issue.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, PR: 70, Outcome: issue.OutcomeRestructure, Instances: []issue.Instance{in}}
+			prior := ledger.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, PR: 70, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{in}}
 			scout := doneRow(config.RoleScout, withHead(head), withStarted(planStarted.Add(time.Minute)))
 			scout.Trigger = issue.ScoutAdded
 			scout.Candidates = 1
@@ -1298,7 +1299,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 				t.Errorf("repair does not say to omit the settled entry: %s", brief)
 			}
 			latest := f.document().Ledger.Last()
-			if latest == nil || latest.Outcome != issue.OutcomeStructured || len(latest.Instances) != 0 {
+			if latest == nil || latest.Outcome != ledger.OutcomeStructured || len(latest.Instances) != 0 {
 				t.Fatalf("architectural review = %+v, want an accepted empty judgment", latest)
 			}
 			act := f.next()
@@ -1315,7 +1316,7 @@ func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
 	finding := issue.DisplayRecord[issue.Review]{Value: issue.Review{Findings: []issue.Finding{{Severity: "structure"}}}}
 	nonempty := issue.DisplayRecord[issue.ScoutReport]{Value: issue.ScoutReport{Candidates: []issue.Candidate{duplicateCandidate()}}}
 	doc := issue.Document{
-		Ledger: issue.Ledger{Attempts: []issue.Attempt{reviewRow(config.RoleArchitecture, issue.OutcomeMore, "", withStarted(planStarted))}},
+		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{reviewRow(config.RoleArchitecture, ledger.OutcomeMore, "", withStarted(planStarted))}},
 		PullRequests: map[int]issue.PullRequestRecords{
 			70: {
 				Scouts:        []issue.DisplayRecord[issue.ScoutReport]{nonempty, {}},

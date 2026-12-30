@@ -5,17 +5,18 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Deliberate duplication: duplicateInstance in control's architecture_test.go
 // builds the same instance. Join them if a package of test fixtures appears.
-func duplicateInstance() issue.Instance {
-	return issue.Instance{
-		What: "resolve the repository name", Added: issue.Location{Path: "b.go", Line: 3},
-		Existing: []issue.Location{{Path: "a.go", Line: 3}},
+func duplicateInstance() ledger.Instance {
+	return ledger.Instance{
+		What: "resolve the repository name", Added: ledger.Location{Path: "b.go", Line: 3},
+		Existing: []ledger.Location{{Path: "a.go", Line: 3}},
 		Relation: "duplicate", Risk: "present",
 		Divergence: "A renamed repository would be displayed under its old name by one caller.",
-		Cost:       "Call the existing function.", Decision: issue.DecisionConsolidate, Reason: "Both callers need the current name.",
+		Cost:       "Call the existing function.", Decision: ledger.DecisionConsolidate, Reason: "Both callers need the current name.",
 	}
 }
 
@@ -24,32 +25,32 @@ func duplicateInstance() issue.Instance {
 func TestValidateInstances(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		edit func(*instanceCheck, *issue.Instance)
+		edit func(*instanceCheck, *ledger.Instance)
 		want string
 	}{
-		{"valid", func(*instanceCheck, *issue.Instance) {}, ""},
-		{"outside site", func(_ *instanceCheck, in *issue.Instance) { in.Existing[0].Line = 4 }, "instances[0].existing[0]"},
-		{"no risk", func(_ *instanceCheck, in *issue.Instance) { in.Risk = "none" }, "requires latent or present risk"},
-		{"no revisit", func(_ *instanceCheck, in *issue.Instance) { in.Decision = issue.DecisionLeave }, "leave needs a revisit"},
-		{"reopening settled code", func(v *instanceCheck, in *issue.Instance) {
+		{"valid", func(*instanceCheck, *ledger.Instance) {}, ""},
+		{"outside site", func(_ *instanceCheck, in *ledger.Instance) { in.Existing[0].Line = 4 }, "instances[0].existing[0]"},
+		{"no risk", func(_ *instanceCheck, in *ledger.Instance) { in.Risk = "none" }, "requires latent or present risk"},
+		{"no revisit", func(_ *instanceCheck, in *ledger.Instance) { in.Decision = ledger.DecisionLeave }, "leave needs a revisit"},
+		{"reopening settled code", func(v *instanceCheck, in *ledger.Instance) {
 			v.since = map[string]map[int]bool{"b.go": {4: true}}
 			prior := *in
-			prior.Decision = issue.DecisionLeave
-			v.earlier = []issue.Instance{prior}
+			prior.Decision = ledger.DecisionLeave
+			v.earlier = []ledger.Instance{prior}
 		}, "since the earlier judgment"},
-		{"repeated consolidation", func(v *instanceCheck, in *issue.Instance) {
+		{"repeated consolidation", func(v *instanceCheck, in *ledger.Instance) {
 			v.since = map[string]map[int]bool{}
-			v.earlier = []issue.Instance{*in}
+			v.earlier = []ledger.Instance{*in}
 			v.sites = nil
 		}, ""},
-		{"unreported location in repeated consolidation", func(v *instanceCheck, in *issue.Instance) {
-			v.earlier = []issue.Instance{{Decision: issue.DecisionConsolidate, Added: in.Added, Existing: []issue.Location{{Path: "a.go", Line: 4}}}}
+		{"unreported location in repeated consolidation", func(v *instanceCheck, in *ledger.Instance) {
+			v.earlier = []ledger.Instance{{Decision: ledger.DecisionConsolidate, Added: in.Added, Existing: []ledger.Location{{Path: "a.go", Line: 4}}}}
 			v.sites = nil
 		}, "instances[0].existing[0]"},
-		{"reopening a decision on the same head", func(v *instanceCheck, in *issue.Instance) {
+		{"reopening a decision on the same head", func(v *instanceCheck, in *ledger.Instance) {
 			prior := *in
-			prior.Decision = issue.DecisionLeave
-			v.judgedOnHead = []issue.Instance{prior}
+			prior.Decision = ledger.DecisionLeave
+			v.judgedOnHead = []ledger.Instance{prior}
 		}, "already has an architectural decision"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,13 +61,13 @@ func TestValidateInstances(t *testing.T) {
 			}
 			in := duplicateInstance()
 			tt.edit(&v, &in)
-			got := validateInstances(v, result{Status: "judged", Instances: []issue.Instance{in}})
+			got := validateInstances(v, result{Status: "judged", Instances: []ledger.Instance{in}})
 			if tt.want == "" && len(got) != 0 || tt.want != "" && !strings.Contains(strings.Join(got, "\n"), tt.want) {
 				t.Fatalf("refusals = %v, want %q", got, tt.want)
 			}
 		})
 	}
-	if got := validateInstances(instanceCheck{}, result{Status: issue.OutcomeMore, More: "Search for the default name"}); len(got) == 0 {
+	if got := validateInstances(instanceCheck{}, result{Status: ledger.OutcomeMore, More: "Search for the default name"}); len(got) == 0 {
 		t.Fatal("accepted more after a wider search")
 	}
 }

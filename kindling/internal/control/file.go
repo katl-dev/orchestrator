@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -84,14 +85,14 @@ func (r refusal) Error() string { return string(r) }
 // mergedFilingRefusal uses the ordinary hold path once. After its release a
 // second refusal records the terminal outcome for this merged head, leaving
 // the source open for manual resolution.
-func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(issue.Statement) error) error {
+func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(ledger.Statement) error) error {
 	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
-		return s.appendAttempt(ctx, nil, o.Issue.Number, issue.Attempt{
-			Role: issue.RoleKindling, Outcome: issue.OutcomeFilingRefused, Head: o.PR.Head.SHA,
+		return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Head: o.PR.Head.SHA,
 			Started: time.Now(), Detail: r.Error(),
 		})
 	}
-	return hold(fixedStatement(issue.CauseDrafts, r.Error()))
+	return hold(fixedStatement(ledger.CauseDrafts, r.Error()))
 }
 
 // isEpic reports whether i is an epic: its type says so. The label decides
@@ -765,10 +766,10 @@ func (s *Kindling) commentDraft(ctx context.Context, home, source int, d issue.D
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n", source, issue.Neutralise(issue.OneLine(d.Title, 200)))
+	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n", source, issue.Neutralise(ledger.OneLine(d.Title, 200)))
 	if home == 0 {
 		home = on.Number
-		body = fmt.Sprintf("**A repository review draft repeats this issue:** %s\n\n", issue.Neutralise(issue.OneLine(d.Title, 200)))
+		body = fmt.Sprintf("**A repository review draft repeats this issue:** %s\n\n", issue.Neutralise(ledger.OneLine(d.Title, 200)))
 	}
 	if d.Workflow != nil {
 		body += d.Workflow.Markdown()
@@ -805,7 +806,7 @@ func draftIssueText(source int, note string, d issue.Draft) (title, body string,
 		body = d.Workflow.Markdown() + body
 	}
 	body += fmt.Sprintf("%s\n\n%s\n", note, marker)
-	return issue.Neutralise(issue.OneLine(d.Title, 200)), body, nil
+	return issue.Neutralise(ledger.OneLine(d.Title, 200)), body, nil
 }
 
 func reviewIssueRevision(title, body string) issue.FiledIssueRevision {

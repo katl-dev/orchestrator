@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // brief asks the judge to settle the stop's conflict against the admitted text
 // and the default branch at judgment's base.
-func (j *Job) brief(o issue.Snapshot, comments []github.Comment, stop *issue.Attempt, judgment issue.RequirementJudgment) string {
+func (j *Job) brief(o issue.Snapshot, comments []github.Comment, stop *ledger.Attempt, judgment ledger.RequirementJudgment) string {
 	var b strings.Builder
 	j.facts.WriteIssueText(&b, o.Issue, comments)
 	issue.WriteRequirementContext(&b, o.Ledger)

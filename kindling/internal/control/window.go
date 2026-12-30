@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -64,7 +65,7 @@ type windowSummary struct {
 	Units        []spread.Signal `json:",omitempty"` // all qualifying unit levels
 	Deferred     int
 	Gap          bool
-	Attempt      *issue.Attempt
+	Attempt      *ledger.Attempt
 	Answers      []roles.SpreadAnswer
 	Unfiled      map[string]string
 	Coverage     *spread.CohortCost        `json:",omitempty"`
@@ -81,7 +82,7 @@ type windowReview struct {
 	Evidence        []spread.Evidence // admitted citation and match IDs
 	Undispatched    int
 	UndispatchedErr string
-	Attempt         *issue.Attempt
+	Attempt         *ledger.Attempt
 	Raw             json.RawMessage
 	Answers         []roles.SpreadAnswer
 	Drafts          []issue.Draft
@@ -220,13 +221,13 @@ type windowLaunches struct {
 
 func (windowLaunches) Admit(time.Time, config.Limits, bool) error { return nil }
 
-func (w windowLaunches) Grant(a issue.Attempt, _ config.Limits, _ bool) error { return w.Save(a, nil) }
+func (w windowLaunches) Grant(a ledger.Attempt, _ config.Limits, _ bool) error { return w.Save(a, nil) }
 
 func (windowLaunches) Holds(time.Time) bool { return false }
 
 // Save commits a completed result together with its usage, so that a restart
 // can validate it against the reserved evidence IDs without relaunching.
-func (w windowLaunches) Save(a issue.Attempt, result json.RawMessage) error {
+func (w windowLaunches) Save(a ledger.Attempt, result json.RawMessage) error {
 	if result == nil {
 		a.Outcome, a.Detail = "", ""
 	}
@@ -515,7 +516,7 @@ const windowSchema = `{"type":"object","additionalProperties":false,"required":[
 type windowResult struct {
 	Status        string               `json:"status"`
 	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
-	Need          issue.Need           `json:"need"`
+	Need          ledger.Need          `json:"need"`
 }
 
 func (r *windowController) brief(ctx context.Context, doc spreadDocument) (string, []spread.Evidence, error) {
@@ -638,7 +639,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 		result, drafts, problems := validateWindow(p, p.Raw)
 		if len(problems) != 0 || result.Status != "done" {
 			rec := *p.Attempt
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "interrupted or unjudged window review"
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "interrupted or unjudged window review"
 			if len(problems) == 0 && result.Status == "stopped" {
 				rec.Stop(result.Need)
 			} else if len(p.Raw) > 0 {
@@ -648,7 +649,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 			return r.fail(rec)
 		}
 		rec := *p.Attempt
-		rec.Outcome = issue.OutcomeStructured
+		rec.Outcome = ledger.OutcomeStructured
 		if err := r.checkpoint(rec, result.SpreadAnswers, drafts); err != nil {
 			return err
 		}
@@ -687,13 +688,13 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 // Count failed preparation passes durably. A crash before or after this edit
 // only shifts which pass reaches the limit, including a crash before failWindow.
 func (r *windowController) undispatched(err error) error {
-	var failed *issue.Attempt
+	var failed *ledger.Attempt
 	if storeErr := r.store.Edit(func(d *spreadDocument) {
 		p := d.Pending
 		p.Undispatched++
 		p.UndispatchedErr = err.Error()
 		if p.Undispatched >= windowDispatchLimit {
-			failed = &issue.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now(), Outcome: issue.OutcomeFailed, Detail: "window review not dispatched: " + p.UndispatchedErr}
+			failed = &ledger.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now(), Outcome: ledger.OutcomeFailed, Detail: "window review not dispatched: " + p.UndispatchedErr}
 			// The role may have been disabled by a configuration reload.
 			if profiles := r.cfg().Roles[config.RoleArchitecture].Profiles; len(profiles) > 0 {
 				failed.Profile = profiles[0]
@@ -725,7 +726,7 @@ func (r *windowController) judge(ctx context.Context, c jobs.Context, slot jobs.
 	if err != nil {
 		return windowUndispatched{err}
 	}
-	rec := issue.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.EnvID()}
+	rec := ledger.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.EnvID()}
 	var result windowResult
 	var drafts []issue.Draft
 	read := func(run jobs.Reply) ([]string, error) {
@@ -750,7 +751,7 @@ func (r *windowController) judge(ctx context.Context, c jobs.Context, slot jobs.
 		}
 		return r.fail(rec)
 	}
-	rec.Outcome = issue.OutcomeStructured
+	rec.Outcome = ledger.OutcomeStructured
 	return r.checkpoint(rec, result.SpreadAnswers, drafts)
 }
 
@@ -768,7 +769,7 @@ func (r *windowController) checkout(ctx context.Context, c jobs.Context, rev str
 	return work, err
 }
 
-func (r *windowController) checkpoint(rec issue.Attempt, answers []roles.SpreadAnswer, drafts []issue.Draft) error {
+func (r *windowController) checkpoint(rec ledger.Attempt, answers []roles.SpreadAnswer, drafts []issue.Draft) error {
 	return r.store.Edit(func(d *spreadDocument) {
 		p := d.Pending
 		p.Attempt, p.Answers, p.Drafts, p.Validated, p.Raw = &rec, answers, drafts, true, nil
@@ -777,10 +778,10 @@ func (r *windowController) checkpoint(rec issue.Attempt, answers []roles.SpreadA
 
 func windowReason(s string) string {
 	// Neutralisation can add runes, so cap the rendered line as well.
-	return issue.OneLine(issue.Neutralise(issue.OneLine(s, field.LineCap)), field.LineCap)
+	return ledger.OneLine(issue.Neutralise(ledger.OneLine(s, field.LineCap)), field.LineCap)
 }
 
-func (r *windowController) fail(rec issue.Attempt) error {
+func (r *windowController) fail(rec ledger.Attempt) error {
 	return r.store.Edit(func(d *spreadDocument) {
 		summary := d.Summaries[d.Pending.End]
 		summary.Attempt = &rec

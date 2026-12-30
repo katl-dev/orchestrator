@@ -1,4 +1,4 @@
-package issue
+package ledger
 
 import "github.com/katl-dev/orchestrator/kindling/internal/config"
 

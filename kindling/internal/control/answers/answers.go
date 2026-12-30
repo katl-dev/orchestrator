@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -128,15 +129,15 @@ func SplitProperty(raw json.RawMessage, name string, dst any) (json.RawMessage, 
 
 // TranslateNeed maps the template's need onto the Need kindling stores and
 // acts on, with the meanings its fields document.
-func TranslateNeed(in Need) issue.Need {
-	n := issue.Need{
+func TranslateNeed(in Need) ledger.Need {
+	n := ledger.Need{
 		Kind: in.Kind, Summary: in.Missing, Issue: Deref(in.Issue), Tools: in.Commands,
 		State: Deref(in.State), Suggest: Deref(in.Suggest), Category: Deref(in.Category), Scope: Deref(in.Scope), Do: Deref(in.Steps),
 	}
 	switch in.Kind {
-	case issue.NeedHandover:
+	case ledger.NeedHandover:
 		n.What, n.Why = Deref(in.Tried), Deref(in.Concluded)
-	case issue.NeedEnvironment:
+	case ledger.NeedEnvironment:
 		// The template asks an environment need for nothing but the commands.
 		n.What = in.Missing
 		n.Why = "The development shell lacks " + strings.Join(in.Commands, ", ") + "."

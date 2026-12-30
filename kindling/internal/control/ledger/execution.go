@@ -1,4 +1,4 @@
-package issue
+package ledger
 
 type ExecutionEvidence struct {
 	Commit         string `json:"commit"`

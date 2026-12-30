@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -58,7 +59,7 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 // A display that stays at its first value, writes every pass, or uses the
 // current board value to decide what work to do fails these checks.
 func TestIssueStatusLifecycle(t *testing.T) {
-	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(issue.OutcomeApprove)}, "", "printf change > change.txt")
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(ledger.OutcomeApprove)}, "", "printf change > change.txt")
 	f.issueStatus()
 
 	takeSlot(t, f.s, 8)
@@ -337,7 +338,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 
 // Filing can switch from its empty stage into diagnosis during a pass.
 func TestIssueStatusFilingDiagnosis(t *testing.T) {
-	f, h := diagnosisFixture(t, marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "The filing rule needs repair."}))
+	f, h := diagnosisFixture(t, marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "The filing rule needs repair."}))
 	f.issueStatus()
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -21,7 +22,7 @@ func legacyCompletion(d issue.Document, pr *github.PR, repo, branch string) (*is
 	// A current completion row consumes the old display. It cannot be an
 	// account of a decision that was taken in a later cycle.
 	last, _ := d.Ledger.LastCompletion()
-	if d.Closing != nil && (last == nil || last.Outcome != issue.OutcomeCompleted) {
+	if d.Closing != nil && (last == nil || last.Outcome != ledger.OutcomeCompleted) {
 		c := legacyDisplayCompletion(d, pr, last, repo, branch)
 		if (c.PR != 0 || !c.Decision.IsZero()) && !d.Ledger.HasCompletion(c) {
 			return &issue.PendingCompletion{Completion: c}, true
@@ -34,41 +35,41 @@ func legacyCompletion(d issue.Document, pr *github.PR, repo, branch string) (*is
 		}
 	}
 	if n != 0 && !d.Ledger.CompletedPR(n) {
-		return &issue.PendingCompletion{Completion: issue.Completion{PR: n}}, false
+		return &issue.PendingCompletion{Completion: ledger.Completion{PR: n}}, false
 	}
 	return nil, false
 }
 
-func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *issue.Attempt, repo, branch string) issue.Completion {
+func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *ledger.Attempt, repo, branch string) ledger.Completion {
 	legacyMarker, _ := encodeMarker(issue.KindClosing, issue.Closing{})
 	switch d.Closing.Marker {
 	case issue.KeyMarker(issue.KindClosing, "obsolete"):
 		if d.MovedRequirements != nil {
 			if decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: d.Ledger}}).PendingClosure(); decision != nil {
-				return issue.Completion{Decision: decision.Started}
+				return ledger.Completion{Decision: decision.Started}
 			}
 		}
 	case legacyMarker:
 		body := d.Closing.Body
 		if match := legacyMergedClosing.FindStringSubmatch(body); match != nil {
 			if n, err := strconv.Atoi(match[1]); err == nil {
-				return issue.Completion{PR: n}
+				return ledger.Completion{PR: n}
 			}
 		}
 		if pr != nil && pr.Merged {
 			if inv := d.Ledger.MergedInvestigation(pr.Head.SHA); inv != nil &&
 				strings.HasPrefix(body, groomClosingHeader(inv, pr.Number, repo, branch)) {
-				return issue.Completion{PR: pr.Number}
+				return ledger.Completion{PR: pr.Number}
 			}
 		}
 		a := d.Ledger.Last()
-		if a != nil && a.Outcome == issue.OutcomeMet && a.Met != nil && !a.CompletedIssue() &&
+		if a != nil && a.Outcome == ledger.OutcomeMet && a.Met != nil && !a.CompletedIssue() &&
 			body == metClosingBody(a) && (last == nil || body != metClosingBody(last)) {
 			// An identical account can still belong to a prior closed-met row.
-			return issue.Completion{Decision: a.Started}
+			return ledger.Completion{Decision: a.Started}
 		}
 	}
-	return issue.Completion{}
+	return ledger.Completion{}
 }
 
 func (s *Kindling) reopenCount(ctx context.Context, n int) (int, error) {

@@ -13,27 +13,28 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func localRequirementStop(a *issue.Attempt) bool {
-	if !issue.RequirementStop(a) || !a.Class().Active(issue.KindAuthor) || a.Need.Scope != issue.RequirementLocal ||
-		a.Purpose == issue.PurposeCeilingRecovery || a.Purpose == issue.PurposeCeilingRemainder {
+func localRequirementStop(a *ledger.Attempt) bool {
+	if !ledger.RequirementStop(a) || !a.Class().Active(ledger.KindAuthor) || a.Need.Scope != ledger.RequirementLocal ||
+		a.Purpose == ledger.PurposeCeilingRecovery || a.Purpose == ledger.PurposeCeilingRemainder {
 		return false
 	}
 	switch a.Role {
-	case config.RolePlanner, issue.RoleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
+	case config.RolePlanner, ledger.RoleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
 		return len(answers.ValidateNeed(a.Role, *a.Need)) == 0
 	default:
 		return false
 	}
 }
 
-func maintainerNeedStatement(n issue.Need) issue.Statement {
-	return issue.Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: issue.CauseNeed}
+func maintainerNeedStatement(n ledger.Need) ledger.Statement {
+	return ledger.Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: ledger.CauseNeed}
 }
 
-func (c cascade) requirementRoute(o observed, limits config.Limits, stop *issue.Attempt) action {
+func (c cascade) requirementRoute(o observed, limits config.Limits, stop *ledger.Attempt) action {
 	st := maintainerNeedStatement(*stop.Need)
 	hold := action{kind: actEscalate, reason: st.Summary, statement: &st}
 	if !localRequirementStop(stop) || o.Ledger.CeilingRemainder() != nil || o.Ledger.CeilingTriage() != nil ||
@@ -41,7 +42,7 @@ func (c cascade) requirementRoute(o observed, limits config.Limits, stop *issue.
 		return hold
 	}
 	role := o.AuthorRole()
-	if issue.Authored(*stop, config.RolePlanner) {
+	if ledger.Authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
 	switch {
@@ -102,7 +103,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 		why = "The issue is no longer admitted."
 	case !localRequirementStop(stop):
 		why = "The original stop no longer grants local authority."
-	case j.Answer == nil || last.Outcome != issue.OutcomeDone:
+	case j.Answer == nil || last.Outcome != ledger.OutcomeDone:
 		why = "The Requirement judge did not produce a usable answer. " + last.Detail
 	default:
 		comments, err := s.RequirementComments(ctx, n)
@@ -129,16 +130,16 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 			return
 		}
 		entry.Applied = time.Now()
-		entry.Disposition, entry.Detail = issue.RequirementHold, why
+		entry.Disposition, entry.Detail = ledger.RequirementHold, why
 		if why == "" {
 			entry.Disposition = entry.Answer.Action
 		}
 		switch entry.Disposition {
-		case issue.RequirementDecide:
-			issue.AddRecord(&d.Requirements, entry.Stop, n, issue.KeyMarker(issue.KindRequirement, issue.TimeKey(entry.Stop)), issue.RequirementAccount(*entry))
-		case issue.RequirementDesign:
+		case ledger.RequirementDecide:
+			issue.AddRecord(&d.Requirements, entry.Stop, n, issue.KeyMarker(issue.KindRequirement, ledger.TimeKey(entry.Stop)), issue.RequirementAccount(*entry))
+		case ledger.RequirementDesign:
 			a := entry.Answer
-			d.Ledger.Last().Need = &issue.Need{Kind: issue.NeedDesign, Summary: issue.OneLine(a.Question, 120), What: a.Question, Why: a.Reason + "\n\n" + a.Evidence}
+			d.Ledger.Last().Need = &ledger.Need{Kind: ledger.NeedDesign, Summary: ledger.OneLine(a.Question, 120), What: a.Question, Why: a.Reason + "\n\n" + a.Evidence}
 		}
 	})
 	if err == nil {
@@ -147,21 +148,21 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	return err
 }
 
-func (c cascade) requirementNext(o observed, limits config.Limits, a *issue.Attempt) (action, bool) {
+func (c cascade) requirementNext(o observed, limits config.Limits, a *ledger.Attempt) (action, bool) {
 	j := a.Requirement
 	switch j.Disposition {
 	case "":
 		return action{kind: actApplyRequirement, reason: "apply the recorded requirement judgment"}, true
-	case issue.RequirementDesign:
+	case ledger.RequirementDesign:
 		return c.ordinaryTriageStep(o, limits, "The Requirement judge identified a separate design question.\n\n"+
 			a.Need.What+"\n\n"+a.Need.Why), true
-	case issue.RequirementHold, issue.RequirementRefuse:
+	case ledger.RequirementHold, ledger.RequirementRefuse:
 		stop := o.Ledger.RequirementAuthor(j.Stop)
-		if !issue.RequirementStop(stop) {
-			return escalation(issue.CauseNeed, "Requirement judgment has no live author stop", j.Detail), true
+		if !ledger.RequirementStop(stop) {
+			return escalation(ledger.CauseNeed, "Requirement judgment has no live author stop", j.Detail), true
 		}
 		st := maintainerNeedStatement(*stop.Need)
-		if j.Disposition == issue.RequirementRefuse {
+		if j.Disposition == ledger.RequirementRefuse {
 			a := j.Answer
 			st.Blocks += "\n\nOptions in the original stop: " + st.Do +
 				"\n\nThe Requirement judge refused. " + a.Missing + "\n\n" + a.Reason + "\n\n" + a.Evidence
@@ -182,7 +183,7 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 	if direction == nil && saved == nil {
 		return action{}, false
 	}
-	var stop *issue.Attempt
+	var stop *ledger.Attempt
 	reason := "resume delivery under the Requirement judge's decision"
 	switch {
 	case saved != nil:
@@ -194,12 +195,12 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 		stop = o.Ledger.RequirementAuthor(direction.Requirement.Stop)
 	}
 	role := o.AuthorRole()
-	if stop != nil && issue.Authored(*stop, config.RolePlanner) {
+	if stop != nil && ledger.Authored(*stop, config.RolePlanner) {
 		role = config.RolePlanner
 	}
 	// A delivery satisfies this direction across releases and deferrals.
-	if saved == nil && slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
-		return a.Outcome == issue.OutcomeDone && a.Started.After(since) && issue.Authored(a, role)
+	if saved == nil && slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
+		return a.Outcome == ledger.OutcomeDone && a.Started.After(since) && ledger.Authored(a, role)
 	}) {
 		return action{}, false
 	}
@@ -226,13 +227,13 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 	if len(o.groupFailed) > 0 || o.groupOwnCause {
 		fix.CI, fix.Group = o.groupFailed, true
 	}
-	if fix.Review != nil && fix.Review.Verdict == issue.OutcomeApprove {
+	if fix.Review != nil && fix.Review.Verdict == ledger.OutcomeApprove {
 		fix.Review = nil
 	}
 	return c.withFreshAuthor(c.implement(o, limits, fix, reason), fix), true
 }
 
-func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.Ledger) (*issue.RequirementReversal, error) {
+func (s *Kindling) requirementReversal(ctx context.Context, o observed, l ledger.Ledger) (*ledger.RequirementReversal, error) {
 	active := l.RequirementDecisions()
 	if len(active) == 0 {
 		return nil, nil
@@ -244,7 +245,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 	start := hold.Started
 	since := j.Applied
 	for i := len(l.Attempts) - 2; i >= 0; i-- {
-		if prior := l.Attempts[i]; prior.Outcome == issue.OutcomeReleased {
+		if prior := l.Attempts[i]; prior.Outcome == ledger.OutcomeReleased {
 			if prior.Started.After(since) {
 				since = prior.Started
 			}
@@ -319,7 +320,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 	if latestAt.IsZero() {
 		return nil, nil
 	}
-	return &issue.RequirementReversal{Stop: j.Stop, Comment: latest}, nil
+	return &ledger.RequirementReversal{Stop: j.Stop, Comment: latest}, nil
 }
 
 // linkRequirementDecisions stages a pointer on each open PR for the issue.
@@ -347,7 +348,7 @@ func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc
 	return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) {
 		d.EditPR(pr, func(p *issue.PullRequestRecords) {
 			for _, notice := range missing {
-				issue.AddRecord(&p.RequirementLinks, notice.Value, pr, issue.KeyMarker(issue.KindRequirementLink, issue.TimeKey(notice.Value)),
+				issue.AddRecord(&p.RequirementLinks, notice.Value, pr, issue.KeyMarker(issue.KindRequirementLink, ledger.TimeKey(notice.Value)),
 					fmt.Sprintf("See the [recorded requirement decision](%s) for this work.", notice.Display.URL))
 			}
 		})

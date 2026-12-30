@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Job is the risk judge. The ledger entry is the only record of the verdict,
@@ -41,7 +42,7 @@ func New(cfg func() *config.Config, base func() string, git differ, text issueTe
 func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
 	profile := jobs.Escalate(o.Ledger, config.RoleRiskJudge, j.cfg().Roles[config.RoleRiskJudge].Profiles, 0)
-	rec := issue.Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope()}
+	rec := ledger.Attempt{Role: config.RoleRiskJudge, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.PlanScope()}
 	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -70,13 +71,13 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		err := json.Unmarshal(reply.Result, &result)
 		switch {
 		case err != nil:
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
-		case result.Verdict == issue.OutcomeOrdinary:
-			rec.Outcome, rec.Detail = issue.OutcomeOrdinary, result.Reason
-		case result.Verdict == issue.OutcomeRisky:
-			rec.Outcome, rec.Detail = issue.OutcomeRisky, fmt.Sprintf("%s in %s: %s", result.Category, result.Path, result.Reason)
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+err.Error()
+		case result.Verdict == ledger.OutcomeOrdinary:
+			rec.Outcome, rec.Detail = ledger.OutcomeOrdinary, result.Reason
+		case result.Verdict == ledger.OutcomeRisky:
+			rec.Outcome, rec.Detail = ledger.OutcomeRisky, fmt.Sprintf("%s in %s: %s", result.Category, result.Path, result.Reason)
 		default:
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, fmt.Sprintf("unknown verdict %q", result.Verdict)
 		}
 	}
 	return issue.Completed{rec}, nil

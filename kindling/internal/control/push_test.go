@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject saving cancellation as a rejection, losing checked work or the
@@ -71,8 +72,8 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 			if st := f.state(); st.PRTitle != "Extend the queue" || !strings.Contains(st.PRBody, "The replacement scope is delivered.") {
 				t.Fatalf("recovered pull request lost the author's text: title %q, body %q", st.PRTitle, st.PRBody)
 			}
-			if got := f.lastAttempt(config.RoleImplementer).Outcome; got != issue.OutcomeDone ||
-				len(h.specs) != 1 || strings.Contains(f.outcomes(), issue.OutcomePushFailed) {
+			if got := f.lastAttempt(config.RoleImplementer).Outcome; got != ledger.OutcomeDone ||
+				len(h.specs) != 1 || strings.Contains(f.outcomes(), ledger.OutcomePushFailed) {
 				t.Fatalf("want one delivered author launch, got %d launches and %q", len(h.specs), f.outcomes())
 			}
 			requirePushes(t, log, head, pushes)
@@ -131,13 +132,13 @@ func TestRepeatedPushRejectionSettlesOnNextPass(t *testing.T) {
 		t.Fatalf("repeat push returned %v, want the remote diagnostic", err)
 	}
 	doc := f.document()
-	if doc.Push == nil || !strings.Contains(doc.Push.Error, diagnostic) || doc.Ledger.Last().Outcome != issue.OutcomePushing {
+	if doc.Push == nil || !strings.Contains(doc.Push.Error, diagnostic) || doc.Ledger.Last().Outcome != ledger.OutcomePushing {
 		t.Fatalf("rejection did not stay pending for a fresh observation: push %+v, ledger %q", doc.Push, f.outcomes())
 	}
 
 	f.must()
 	doc = f.document()
-	if a := doc.Ledger.Last(); doc.Push != nil || a.Outcome != issue.OutcomePushFailed || !strings.Contains(a.Detail, diagnostic) {
+	if a := doc.Ledger.Last(); doc.Push != nil || a.Outcome != ledger.OutcomePushFailed || !strings.Contains(a.Detail, diagnostic) {
 		t.Fatalf("settled push = %+v, pending push = %+v, want push_failed with diagnostic", a, doc.Push)
 	}
 	if got := f.issueBranchHead(); got != lease {
@@ -193,9 +194,9 @@ func TestPendingPushEligibility(t *testing.T) {
 			if tc.change != nil {
 				tc.change(f)
 			}
-			wantHead, wantOutcome, pushes := f.issueBranchHead(), issue.OutcomePushFailed, 0
+			wantHead, wantOutcome, pushes := f.issueBranchHead(), ledger.OutcomePushFailed, 0
 			if tc.wantPush {
-				wantHead, wantOutcome, pushes = head, issue.OutcomeDone, 1
+				wantHead, wantOutcome, pushes = head, ledger.OutcomeDone, 1
 			}
 			_, log := f.stallPush(false)
 			t.Setenv("KINDLING_TEST_PUSH_STALL", "")
@@ -223,7 +224,7 @@ func (f *fixture) seedPendingPush(lease string) string {
 		f.t.Fatalf("commit in mirror worktree = %q, %v", head, err)
 	}
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{implemented(base, 1), endedRow(config.RoleImplementer, issue.OutcomePushing, withHead(head))}
+		d.Ledger.Attempts = []ledger.Attempt{implemented(base, 1), endedRow(config.RoleImplementer, ledger.OutcomePushing, withHead(head))}
 		d.Push = donePush(1, 2, 1)
 		d.Push.Expected = lease
 	})
@@ -290,7 +291,7 @@ func TestRejectedRebasePush(t *testing.T) {
 	f.s.jobs.Wait()
 	second := f.document()
 	settled := second.Ledger.Attempts[first.Push.Attempt]
-	if settled.Outcome != issue.OutcomePushFailed || settled.Role != issue.RoleKindling {
+	if settled.Outcome != ledger.OutcomePushFailed || settled.Role != ledger.RoleKindling {
 		t.Fatalf("settled rebase = %+v, want push_failed", settled)
 	}
 	for _, want := range []string{issue.BranchName(7), head, lease, "remote rejected", diagnostic} {
@@ -313,7 +314,7 @@ func TestRejectedRebasePush(t *testing.T) {
 	f.must()
 	held := f.document().Ledger.Last()
 	assertHeld(t, f)
-	if held == nil || held.Outcome != issue.OutcomeEscalated || held.Statement == nil || held.Statement.Cause != issue.CauseDelivery {
+	if held == nil || held.Outcome != ledger.OutcomeEscalated || held.Statement == nil || held.Statement.Cause != ledger.CauseDelivery {
 		t.Fatalf("after the second rejection: last row = %+v, labels = %v, want delivery hold", held, f.labels())
 	}
 	statements := f.statements()
@@ -337,11 +338,11 @@ func TestRejectedRebasePush(t *testing.T) {
 func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 	f := newFixture(t)
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{
-			endedRow("", issue.OutcomePushFailed, withHead("first-missed")),
+		d.Ledger.Attempts = []ledger.Attempt{
+			endedRow("", ledger.OutcomePushFailed, withHead("first-missed")),
 			rebasedRow("old", "rebased"),
 			doneRow(config.RoleFixer, withHead("fixed")),
-			endedRow("", issue.OutcomePushing, withHead("second-missed")),
+			endedRow("", ledger.OutcomePushing, withHead("second-missed")),
 		}
 		d.Push = donePush(1, 4, 3)
 	})
@@ -362,12 +363,12 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 
 func TestPushFailureBreaksHarnessStreak(t *testing.T) {
 	failed := failedImpl("", 0)
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: issue.Ledger{Attempts: []issue.Attempt{failed, failed}}}}
-	if got := derive(o, withTriage); got.kind != actEscalate || got.statement.Cause != issue.CauseHarness {
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{failed, failed}}}}
+	if got := derive(o, withTriage); got.kind != actEscalate || got.statement.Cause != ledger.CauseHarness {
 		t.Fatalf("two harness failures = %+v, want harness hold", got)
 	}
 
-	o.Ledger.Attempts = []issue.Attempt{failed, kindlingRow(issue.OutcomePushFailed, withHead("missed")), failed}
+	o.Ledger.Attempts = []ledger.Attempt{failed, kindlingRow(ledger.OutcomePushFailed, withHead("missed")), failed}
 	if got := derive(o, withTriage); got.kind != actImplement {
 		t.Errorf("harness failures around a rejected push = %v (%s), want implement", got.kind, got.reason)
 	}

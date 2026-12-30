@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Result schemas. Every property is required and no other is allowed, which is
@@ -78,7 +79,7 @@ var (
 }`)
 )
 
-func validateFollowups(spawned bool, dependants []int, f []issue.Followup) []string {
+func validateFollowups(spawned bool, dependants []int, f []ledger.Followup) []string {
 	var problems []string
 	if len(f) > 5 {
 		problems = append(problems, "at most five follow-ups are allowed")

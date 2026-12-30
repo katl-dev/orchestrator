@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -22,13 +23,13 @@ import (
 // A resumed fix spends rounds and can pass its first check without starting
 // a new session. Non-implementer turns contribute only their spend.
 func TestMeasureMergedWork(t *testing.T) {
-	got := measure(map[int]issue.Ledger{7: {Attempts: []issue.Attempt{
-		doneRow(config.RoleImplementer, withCost(3), func(a *issue.Attempt) { a.Rounds = 2 }),
-		doneRow(config.RoleImplementer, withCost(1), func(a *issue.Attempt) {
+	got := measure(map[int]ledger.Ledger{7: {Attempts: []ledger.Attempt{
+		doneRow(config.RoleImplementer, withCost(3), func(a *ledger.Attempt) { a.Rounds = 2 }),
+		doneRow(config.RoleImplementer, withCost(1), func(a *ledger.Attempt) {
 			a.Rounds = 1
 			a.Resumed = true
 		}),
-		reviewRow(config.RoleReviewer, issue.OutcomeApprove, "", withCost(2)),
+		reviewRow(config.RoleReviewer, ledger.OutcomeApprove, "", withCost(2)),
 	}}})
 	want := Measures{Merged: 1, Cost: 6, ReachedCheck: 2, PassedFirst: 1, Rounds: 3, FreshStarts: 1}
 	if got != want {
@@ -172,30 +173,30 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
-	row := func(n int, role string, dollars float64) issue.Attempt {
-		return issue.Attempt{Role: role, Started: day(n), Outcome: issue.OutcomeDone, Cost: dollars}
+	row := func(n int, role string, dollars float64) ledger.Attempt {
+		return ledger.Attempt{Role: role, Started: day(n), Outcome: ledger.OutcomeDone, Cost: dollars}
 	}
 	old := row(1, config.RoleImplementer, 10)
 	old.Rounds = 3
 	author := row(3, config.RoleImplementer, 3)
 	author.Rounds, author.FixRounds = 4, new(2)
 	failed := row(4, config.RoleReviewer, 2)
-	failed.Outcome = issue.OutcomeFailed
+	failed.Outcome = ledger.OutcomeFailed
 	// A persisted failure of preparation precedes the model launch. Counting
 	// it would add an attempt and make the known cost and rounds unknown.
 	prepare := row(3, config.RoleImplementer, 0)
 	prepare.Started = day(3).Add(-time.Hour)
-	prepare.Outcome, prepare.Detail = issue.OutcomeFailed, "prepare failed: dependency unavailable"
+	prepare.Outcome, prepare.Detail = ledger.OutcomeFailed, "prepare failed: dependency unavailable"
 	prepare.Resumed = true
 	unknown := row(6, config.RoleImplementer, 0)
 	unknown.Rounds = 2
-	unknown.Outcome, unknown.Detail = issue.OutcomeFailed, "prepare failed: model error"
+	unknown.Outcome, unknown.Detail = ledger.OutcomeFailed, "prepare failed: model error"
 	later := row(8, config.RoleImplementer, 99)
 	zero := row(3, config.RoleImplementer, 0)
 	zero.FixRounds = new(0)
-	zero.Usage = []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
+	zero.Usage = []ledger.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
 	if err := st.Edit(7, func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{old, prepare, author, failed, unknown, later, row(3, issue.RoleKindling, 0)}
+		d.Ledger.Attempts = []ledger.Attempt{old, prepare, author, failed, unknown, later, row(3, ledger.RoleKindling, 0)}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.Edit(8, func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{zero}
+		d.Ledger.Attempts = []ledger.Attempt{zero}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -286,11 +287,11 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
-	row := func(n int, role string, dollars float64) issue.Attempt {
-		return issue.Attempt{Role: role, Started: day(n), Outcome: issue.OutcomeDone, Cost: dollars}
+	row := func(n int, role string, dollars float64) ledger.Attempt {
+		return ledger.Attempt{Role: role, Started: day(n), Outcome: ledger.OutcomeDone, Cost: dollars}
 	}
 	if err := st.Edit(7, func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{
+		d.Ledger.Attempts = []ledger.Attempt{
 			row(1, config.RoleImplementer, 1),
 			row(2, config.RoleImplementer, 2),
 			row(3, config.RoleReviewer, 4),
@@ -350,17 +351,17 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 // entire cost of the change. The applied fallback price remains an estimate.
 func TestSpreadCostCoverage(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	row := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
+	row := ledger.Attempt{Role: config.RoleImplementer, Started: start, Outcome: ledger.OutcomeDone, Rounds: 1}
 	attempt.AddRun(&row, attempt.Result{
 		Cost:  4,
-		Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
+		Usage: []ledger.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
 	})
-	c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{row}}, func(time.Time) bool { return true })
+	c := mergeCost(ledger.Ledger{Attempts: []ledger.Attempt{row}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.InexactAttempts != 1 || c.FixRounds == nil || *c.FixRounds != 0 {
 		t.Fatalf("fallback-priced observation = %+v", c)
 	}
-	attempt.AddRun(&row, attempt.Result{Cost: 2, Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, CostIncomplete: true})
-	c = mergeCost(issue.Ledger{Attempts: []issue.Attempt{row}}, func(time.Time) bool { return true })
+	attempt.AddRun(&row, attempt.Result{Cost: 2, Usage: []ledger.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, CostIncomplete: true})
+	c = mergeCost(ledger.Ledger{Attempts: []ledger.Attempt{row}}, func(time.Time) bool { return true })
 	if c.Dollars != nil || c.RecordedDollars != 6 || c.InexactAttempts != 1 {
 		t.Fatalf("partial observation = %+v", c)
 	}
@@ -388,9 +389,9 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			check := func(a issue.Attempt) {
+			check := func(a ledger.Attempt) {
 				t.Helper()
-				c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{a}}, func(time.Time) bool { return true })
+				c := mergeCost(ledger.Ledger{Attempts: []ledger.Attempt{a}}, func(time.Time) bool { return true })
 				if c.RecordedDollars != 4 || c.InexactAttempts != 1 {
 					t.Fatalf("legacy spend = %+v", c)
 				}
@@ -402,7 +403,7 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 					t.Fatalf("legacy interrupted cost = %g, want unknown", *c.Dollars)
 				}
 			}
-			var a issue.Attempt
+			var a ledger.Attempt
 			if err := json.Unmarshal([]byte(tc.raw), &a); err != nil {
 				t.Fatal(err)
 			}
@@ -411,7 +412,7 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var rewritten issue.Attempt
+			var rewritten ledger.Attempt
 			if err := json.Unmarshal(data, &rewritten); err != nil {
 				t.Fatal(err)
 			}
@@ -423,17 +424,17 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 // Reject omitting explicit completeness evidence for a new, complete attempt.
 func TestSpreadCompleteCostCoverageAfterRewrite(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	a := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
-	attempt.AddRun(&a, attempt.Result{Cost: 4, Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
+	a := ledger.Attempt{Role: config.RoleImplementer, Started: start, Outcome: ledger.OutcomeDone, Rounds: 1}
+	attempt.AddRun(&a, attempt.Result{Cost: 4, Usage: []ledger.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
 	data, err := json.Marshal(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rewritten issue.Attempt
+	var rewritten ledger.Attempt
 	if err := json.Unmarshal(data, &rewritten); err != nil {
 		t.Fatal(err)
 	}
-	c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{rewritten}}, func(time.Time) bool { return true })
+	c := mergeCost(ledger.Ledger{Attempts: []ledger.Attempt{rewritten}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.RecordedDollars != 4 || c.InexactAttempts != 0 {
 		t.Fatalf("complete observation = %+v", c)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -143,7 +144,7 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 		h.results = append(h.results, hotAnswers(answers))
 		f.windowPass()
 		doc = f.windowDoc()
-		if attempt := doc.Summaries[doc.Cursor].Attempt; doc.Pending != nil || attempt == nil || attempt.Outcome != issue.OutcomeStructured {
+		if attempt := doc.Summaries[doc.Cursor].Attempt; doc.Pending != nil || attempt == nil || attempt.Outcome != ledger.OutcomeStructured {
 			t.Fatalf("window %d did not settle the leave answers", doc.Sequence)
 		}
 		f.reopenStore()

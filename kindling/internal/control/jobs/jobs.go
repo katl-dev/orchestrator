@@ -15,6 +15,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 var (
@@ -58,7 +59,7 @@ type Context interface {
 	Save(key string, state any)
 	// Stamp marks an attempt that is recorded without a launch with the
 	// purpose of the job's grant, which a launch would have given it.
-	Stamp(rec *issue.Attempt)
+	Stamp(rec *ledger.Attempt)
 	// WithSlot calls fn while the job holds a slot, waiting for one if the
 	// job was admitted without.
 	WithSlot(ctx context.Context, fn func(Slot) error) error
@@ -93,7 +94,7 @@ type Work interface {
 type Slot interface {
 	// Ask runs one agent turn and adds its spend to rec. It records the launch
 	// before the agent starts and the spend before it returns.
-	Ask(ctx context.Context, w Work, rec *issue.Attempt, t Turn) (Reply, error)
+	Ask(ctx context.Context, w Work, rec *ledger.Attempt, t Turn) (Reply, error)
 }
 
 type Turn struct {

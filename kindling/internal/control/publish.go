@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -48,8 +49,8 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 	waiting := make(map[*issue.Display]bool)
 	for i := range doc.Drafts {
 		r := &doc.Drafts[i]
-		if r.Display.ID == 0 && !slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool {
-			return a.Started.Equal(r.Value.Started) && a.Outcome == issue.OutcomeDone
+		if r.Display.ID == 0 && !slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool {
+			return a.Started.Equal(r.Value.Started) && a.Outcome == ledger.OutcomeDone
 		}) {
 			waiting[&r.Display] = true
 		}
@@ -131,13 +132,13 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	recorded := map[string]bool{}
 	for _, p := range doc.PullRequests {
 		for _, r := range p.Architectures {
-			recorded[issue.TimeKey(r.Value)] = true
+			recorded[ledger.TimeKey(r.Value)] = true
 		}
 	}
-	var missing []issue.Attempt
+	var missing []ledger.Attempt
 	for _, a := range o.Ledger.Attempts {
-		if a.Role != config.RoleArchitecture || (!a.ArchJudgment() && a.Outcome != issue.OutcomeMore && len(a.SpreadCandidates) == 0) ||
-			a.Started.IsZero() || recorded[issue.TimeKey(a.Started)] {
+		if a.Role != config.RoleArchitecture || (!a.ArchJudgment() && a.Outcome != ledger.OutcomeMore && len(a.SpreadCandidates) == 0) ||
+			a.Started.IsZero() || recorded[ledger.TimeKey(a.Started)] {
 			continue
 		}
 		if a.PR == pr || a.PR == 0 && a.PlanStarted.Equal(scope) && o.Ledger.KeptChange(head, a.Head) {
@@ -155,7 +156,7 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	return nil
 }
 
-func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Display, c issue.Completion) error {
+func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Display, c ledger.Completion) error {
 	if old.ID == 0 {
 		// The legacy POST may have landed without recording its address.
 		comments, err := s.gh.Comments(ctx, n)
@@ -176,7 +177,7 @@ func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Disp
 	return s.store.Edit(n, func(d *issue.Document) { d.Closing = &old })
 }
 
-func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *issue.Closing, c *issue.Completion) error {
+func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *issue.Closing, c *ledger.Completion) error {
 	var marker string
 	var pending *issue.PendingCompletion
 	if c == nil {

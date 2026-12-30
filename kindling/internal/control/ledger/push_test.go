@@ -1,4 +1,4 @@
-package issue
+package ledger
 
 import (
 	"testing"

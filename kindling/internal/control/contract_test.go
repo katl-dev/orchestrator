@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 type jobFunc func(context.Context, jobs.Context, issue.Snapshot) (issue.Update, error)
@@ -21,7 +22,7 @@ func (f jobFunc) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 
 // fakeContext runs a job with no store, worktree or agent.
 type fakeContext struct {
-	ask   func(*issue.Attempt, jobs.Turn) (jobs.Reply, error)
+	ask   func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error)
 	turns []jobs.Turn
 
 	tree     jobs.Work // what open and checkout return
@@ -45,7 +46,7 @@ func (c *fakeContext) Resume(string, any) bool { return c.resuming }
 
 func (c *fakeContext) Save(string, any) {}
 
-func (c *fakeContext) Stamp(*issue.Attempt) {}
+func (c *fakeContext) Stamp(*ledger.Attempt) {}
 
 func (c *fakeContext) WithSlot(_ context.Context, fn func(jobs.Slot) error) error {
 	return fn(fakeSlot{c})
@@ -53,7 +54,7 @@ func (c *fakeContext) WithSlot(_ context.Context, fn func(jobs.Slot) error) erro
 
 type fakeSlot struct{ c *fakeContext }
 
-func (s fakeSlot) Ask(_ context.Context, _ jobs.Work, rec *issue.Attempt, t jobs.Turn) (jobs.Reply, error) {
+func (s fakeSlot) Ask(_ context.Context, _ jobs.Work, rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
 	s.c.turns = append(s.c.turns, t)
 	return s.c.ask(rec, t)
 }
@@ -102,7 +103,7 @@ func TestJobAsksOnlyWithASlot(t *testing.T) {
 		t.Fatalf("a job that holds the only slot could not use it: %v", err)
 	}
 
-	if _, err := kept.Ask(t.Context(), &attempt.Tree{}, &issue.Attempt{Role: config.RoleScout}, jobs.Turn{}); !errors.Is(err, attempt.ErrSlotReleased) {
+	if _, err := kept.Ask(t.Context(), &attempt.Tree{}, &ledger.Attempt{Role: config.RoleScout}, jobs.Turn{}); !errors.Is(err, attempt.ErrSlotReleased) {
 		t.Errorf("asking with a slot kept after its call = %v, want %v", err, attempt.ErrSlotReleased)
 	}
 }

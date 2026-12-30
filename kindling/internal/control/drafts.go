@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -43,7 +44,7 @@ func (s *Kindling) CheckResultDrafts(ctx context.Context, n int, role string, dr
 		return refused(fmt.Sprintf("draft %q reuses the key of a draft in force", key)), nil
 	}
 	d := issue.AttemptDrafts{Drafts: drafts}
-	size := len(issue.RenderDrafts(role, d)) + len(issue.KeyMarker(issue.KindDrafts, issue.TimeKey(d.Started))) + len("\n\n\n")
+	size := len(issue.RenderDrafts(role, d)) + len(issue.KeyMarker(issue.KindDrafts, ledger.TimeKey(d.Started))) + len("\n\n\n")
 	if size > issue.MaxCommentBody {
 		return fmt.Sprintf("Your result's drafts are %d characters once recorded, and at most %d fit in the comment that keeps the drafts. Shorten the bodies or workflows, then end your turn with the result again.", size, issue.MaxCommentBody), nil
 	}
@@ -57,7 +58,7 @@ func (s *Kindling) CheckResultDrafts(ctx context.Context, n int, role string, dr
 // own earlier effect: fileDrafts finds the issues by key and the parents and
 // links by reading GitHub, the closing comment is found by its marker, and a
 // recorded completion ends filing for this merge.
-func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.Statement) error) error {
+func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.Statement) error) error {
 	n := o.Issue.Number
 	source, drafts := o.PR.Number, o.mergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"
@@ -138,15 +139,15 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 		}
 	}
 
-	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.Ledger.Attempts, func(a issue.Attempt) bool {
-		return a.Outcome == issue.OutcomeReleased && a.Head == o.PR.Head.SHA
+	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
+		return a.Outcome == ledger.OutcomeReleased && a.Head == o.PR.Head.SHA
 	}) {
 		var facts strings.Builder
 		fmt.Fprintf(&facts, "No recorded author wrote the merged head %s. These drafts may still need filing:\n", issue.ShortSHA(o.PR.Head.SHA))
 		for _, d := range o.unassignedDrafts {
 			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
 		}
-		return hold(fixedStatement(issue.CauseUnassignedDrafts, facts.String()))
+		return hold(fixedStatement(ledger.CauseUnassignedDrafts, facts.String()))
 	}
 
 	var b strings.Builder
@@ -156,7 +157,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 		fmt.Fprintf(&b, "%s merged in #%d, and kindling filed the issues it creates:\n\n", what, o.PR.Number)
 	}
 	for i, st := range stood {
-		fmt.Fprintf(&b, "- #%d %s", st.Issue.Number, issue.Neutralise(issue.OneLine(st.Issue.Title, 200)))
+		fmt.Fprintf(&b, "- #%d %s", st.Issue.Number, issue.Neutralise(ledger.OneLine(st.Issue.Title, 200)))
 		if st.Matched {
 			fmt.Fprintf(&b, " (an existing issue stands for draft %q)", drafts[i].Key)
 		}
@@ -168,7 +169,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(issue.S
 	for _, unfiled := range o.spreadUnfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
-	if err := s.publishClosing(ctx, n, b.String(), nil, &issue.Completion{PR: o.PR.Number}); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
 		return err
 	}
 	s.log.Info("closing merged issue", "issue", n, "pr", o.PR.Number, "drafts", len(stood))
@@ -209,7 +210,7 @@ func reviewFollowUps(o issue.Snapshot) []issue.Draft {
 			if f.DraftEvidence != nil {
 				d.ReviewOrigin.CoveredSites = f.DraftEvidence.CoveredSites
 			}
-			sites := map[issue.Location]bool{f.Location: true}
+			sites := map[ledger.Location]bool{f.Location: true}
 			for _, site := range d.ReviewOrigin.CoveredSites {
 				sites[site] = true
 			}

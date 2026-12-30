@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // brief tells the diagnoser what the maintainer would be told, which build
@@ -55,7 +56,7 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot, files map[string]s
 	return b.String(), nil
 }
 
-func ceilingBrief(o issue.Snapshot, d issue.CeilingDiagnosis) string {
+func ceilingBrief(o issue.Snapshot, d ledger.CeilingDiagnosis) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Issue ceiling diagnosis\n\nThe next blocked step is %s. Recorded spend $%.2f, ceiling $%.2f, outer cap $%.2f. The stopping attempt is %s.\n", d.Blocked, o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, d.Stop.Format(time.RFC3339Nano))
 	if !d.Crossed.IsZero() {

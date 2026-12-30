@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Mechanic makes one agent attempt at a mechanical change and checks it. A
@@ -35,7 +36,7 @@ type Task struct {
 
 // Attempt returns the Attempt's ledger entry, with outcome done only when the
 // task's check passed, and the follow-ups it drafted.
-func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot, w jobs.Work, t Task) (issue.Attempt, []issue.Draft, error) {
+func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot, w jobs.Work, t Task) (ledger.Attempt, []issue.Draft, error) {
 	cfg := m.Config()
 	n, role, nit := o.Issue.Number, t.Role, t.Nit
 	profiles := cfg.Roles[role].Profiles
@@ -43,7 +44,7 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 	if !nit {
 		profile = jobs.Escalate(o.Ledger, role, profiles, 0)
 	}
-	rec := issue.Attempt{Role: role, Profile: profile, From: t.From, EnvID: w.EnvID(), Started: time.Now(), Nit: nit, Purpose: t.Purpose}
+	rec := ledger.Attempt{Role: role, Profile: profile, From: t.From, EnvID: w.EnvID(), Started: time.Now(), Nit: nit, Purpose: t.Purpose}
 	if nit {
 		rec.PlanStarted = o.PlanScope()
 		rec.PR = o.PR.Number
@@ -56,7 +57,7 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 		Reload: func(tools []string) (string, error) {
 			return reloadEnvironment(ctx, w, tools)
 		},
-		Attempt: func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+		Attempt: func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turn.Files = t.Files
 			run, err := slot.Ask(ctx, w, rec, turn)
 			if err == nil && run.Progress != nil && run.Progress.ReloadedResult != nil {
@@ -92,18 +93,18 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 	}
 	res, err := r.Run(rec, t.Brief, "")
 	rec = res.Record
-	if (rec.Outcome == issue.OutcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != issue.NeedMaintainer)) ||
-		(nit && rec.Outcome == issue.OutcomeMet) {
-		rec.Outcome = issue.OutcomeNotMechanical
+	if (rec.Outcome == ledger.OutcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != ledger.NeedMaintainer)) ||
+		(nit && rec.Outcome == ledger.OutcomeMet) {
+		rec.Outcome = ledger.OutcomeNotMechanical
 	}
 	if err != nil && !jobs.Stopping(ctx, err) {
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()
 	}
-	if role == config.RoleImplementer && rec.Outcome == issue.OutcomeDone {
+	if role == config.RoleImplementer && rec.Outcome == ledger.OutcomeDone {
 		rec.Decisions = res.Result.Decisions
 	}
 	var drafts []issue.Draft
-	if keeps && rec.Outcome == issue.OutcomeDone {
+	if keeps && rec.Outcome == ledger.OutcomeDone {
 		drafts = res.Result.Drafts
 	}
 	return rec, drafts, err

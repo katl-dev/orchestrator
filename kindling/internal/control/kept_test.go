@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // keptCommit returns the commit issue 7's kept ref names, or "" without one.
@@ -41,8 +42,8 @@ func (f *fixture) keepUnfinished(rev string) string {
 }
 
 func stoppedResult() string {
-	return mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-		Kind: issue.NeedPrerequisite, Summary: "A dependency must land",
+	return mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+		Kind: ledger.NeedPrerequisite, Summary: "A dependency must land",
 		What: "The upstream API is missing", Why: "It belongs to another change",
 	}})
 }
@@ -106,7 +107,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			if err := f.runAuthor(); err != nil {
 				t.Fatal(err)
 			}
-			if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != issue.OutcomeStopped {
+			if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeStopped {
 				t.Fatalf("the next author did not finish its script: %d launches, ledger %q", len(h.specs), f.outcomes())
 			}
 			if tc.olderPatch {
@@ -240,7 +241,7 @@ func TestStalledKeptWriteStillDelivers(t *testing.T) {
 	if !branchPushed(f) || f.writes("POST pulls") != 1 {
 		t.Fatalf("delivery did not push and open a pull request: writes %q", f.state().Writes)
 	}
-	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != issue.OutcomeDone {
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != ledger.OutcomeDone {
 		t.Errorf("delivery outcome = %s, want done", got)
 	}
 }
@@ -272,7 +273,7 @@ func TestStalledKeptDropRetriesSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.must()
-	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != issue.OutcomeDone || f.document().Push != nil {
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != ledger.OutcomeDone || f.document().Push != nil {
 		t.Fatalf("push did not settle as done: outcome = %s", got)
 	}
 	if got := f.keptCommit(); got != "" {
@@ -294,7 +295,7 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 	}
 
 	f.must()
-	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != issue.OutcomeDone {
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != ledger.OutcomeDone {
 		t.Fatalf("settled outcome = %s, want done", got)
 	}
 	if got := f.keptCommit(); got != "" {
@@ -326,13 +327,13 @@ func TestLandedPushUsesLinkedAttempt(t *testing.T) {
 	previous := f.repo.Run(f.repo.Origin, "rev-parse", head+"^")
 	const linked = 1
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{
+		d.Ledger.Attempts = []ledger.Attempt{
 			implemented(previous, 1),
-			kindlingRow(issue.OutcomePushing, withHead(head), withFrom(previous)),
+			kindlingRow(ledger.OutcomePushing, withHead(head), withFrom(previous)),
 			failedRow(config.RoleFixer, "repair failed", withHead("failed-fixer-head")),
 		}
 		d.Push = donePush(1, 3, linked)
-		d.Push.Outcome = issue.OutcomeRebased
+		d.Push.Outcome = ledger.OutcomeRebased
 	})
 	f.repo.Fetch()
 	if err := f.s.ws.SetKept(context.Background(), 7, head); err != nil {
@@ -342,8 +343,8 @@ func TestLandedPushUsesLinkedAttempt(t *testing.T) {
 	f.must()
 	f.s.jobs.Wait()
 	doc := f.document()
-	if got := doc.Ledger.Attempts[linked].Outcome; got != issue.OutcomeRebased {
-		t.Errorf("settled outcome = %s, want %s", got, issue.OutcomeRebased)
+	if got := doc.Ledger.Attempts[linked].Outcome; got != ledger.OutcomeRebased {
+		t.Errorf("settled outcome = %s, want %s", got, ledger.OutcomeRebased)
 	}
 	if got := f.keptCommit(); got != "" {
 		t.Errorf("delivered work is still kept as %s", got)
@@ -366,7 +367,7 @@ func TestMissedPushKeepsWork(t *testing.T) {
 
 	f.must() // settle the push and run the next author
 	f.s.jobs.Wait()
-	if i := slices.IndexFunc(f.ledger(), func(a issue.Attempt) bool { return a.Started.Equal(missed.Started) }); i < 0 || f.ledger()[i].Outcome != issue.OutcomePushFailed {
+	if i := slices.IndexFunc(f.ledger(), func(a ledger.Attempt) bool { return a.Started.Equal(missed.Started) }); i < 0 || f.ledger()[i].Outcome != ledger.OutcomePushFailed {
 		t.Fatalf("the missed push did not settle as push_failed: %q", f.outcomes())
 	}
 	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "previous attempt's work is applied to /work") {
@@ -428,24 +429,24 @@ func TestReplanDropsKeptWork(t *testing.T) {
 		name, action, disposition string
 		retained                  bool
 	}{
-		{"redo with the pull request kept", issue.TriageRedo, issue.PrKeep, false},
-		{"redo without a pull request", issue.TriageRedo, "", false},
-		{"split", issue.TriageSplit, "", false},
-		{"change that closes the pull request", issue.TriageChange, issue.PrClose, false},
-		{"change that keeps the pull request", issue.TriageChange, issue.PrKeep, true},
-		{"change without a pull request", issue.TriageChange, "", true},
+		{"redo with the pull request kept", ledger.TriageRedo, ledger.PrKeep, false},
+		{"redo without a pull request", ledger.TriageRedo, "", false},
+		{"split", ledger.TriageSplit, "", false},
+		{"change that closes the pull request", ledger.TriageChange, ledger.PrClose, false},
+		{"change that keeps the pull request", ledger.TriageChange, ledger.PrKeep, true},
+		{"change without a pull request", ledger.TriageChange, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := replanFixture(t, []string{triageResult(t, tc.action, tc.disposition)})
 			verdict := ""
 			if tc.disposition != "" {
-				verdict = issue.OutcomeDesign
+				verdict = ledger.OutcomeDesign
 			}
-			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
+			f.seedReplan(verdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}))
 			kept := f.keepUnfinished("origin/main")
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)
-			if last := f.ledger()[len(f.ledger())-1]; last.Outcome != issue.OutcomeReplanned {
+			if last := f.ledger()[len(f.ledger())-1]; last.Outcome != ledger.OutcomeReplanned {
 				t.Fatalf("the decision was not carried out: %q", f.outcomes())
 			}
 			want := ""

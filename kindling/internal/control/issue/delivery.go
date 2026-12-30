@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Delivery stages a checked batch, including the author's complete
@@ -12,7 +13,7 @@ import (
 // interrupted push if its lease still holds. An unchanged kept PR pushes
 // nothing and only needs the durable plan application before its PR edit.
 type Delivery struct {
-	Batch    []Attempt
+	Batch    []ledger.Attempt
 	Final    int    // index of the row that carries the head
 	Expected string // the branch's commit the push must replace
 	Drafts   []Draft
@@ -38,13 +39,13 @@ func (t Delivery) Apply(n int, d *Document) error {
 		return nil
 	}
 	d.Push = &PendingPush{Start: start, End: start + len(t.Batch), Attempt: start + t.Final, Outcome: a.Outcome, Expected: t.Expected, Carry: t.Carry, Open: t.Open}
-	d.Ledger.Attempts[d.Push.Attempt].Outcome = OutcomePushing
+	d.Ledger.Attempts[d.Push.Attempt].Outcome = ledger.OutcomePushing
 	return nil
 }
 
 // Record puts the pull request's text on the delivered row, from which a
 // later pass can open or edit the pull request.
-func (t *PullRequestText) Record(a *Attempt) {
+func (t *PullRequestText) Record(a *ledger.Attempt) {
 	if t == nil {
 		return
 	}
@@ -89,9 +90,9 @@ type Ready struct {
 }
 
 func (r Ready) Key() string {
-	key := TimeKey(r.Author)
+	key := ledger.TimeKey(r.Author)
 	if !r.PlanStarted.IsZero() {
-		key += ":" + TimeKey(r.PlanStarted)
+		key += ":" + ledger.TimeKey(r.PlanStarted)
 	}
 	if r.Change != "" {
 		key += ":" + r.Change

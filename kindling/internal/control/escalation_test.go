@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -229,13 +230,13 @@ func TestHandOverRepeats(t *testing.T) {
 				}
 				hold := f.ledger()[2]
 				statement := f.state().Comments[7][0]
-				if hold.PR != 70 || hold.Statement.Cause != issue.CauseHarness || hold.Statement.URL != statement.HTMLURL {
+				if hold.PR != 70 || hold.Statement.Cause != ledger.CauseHarness || hold.Statement.URL != statement.HTMLURL {
 					t.Errorf("recorded hold for PR %d with statement %+v, want PR #70 and %s", hold.PR, hold.Statement, statement.HTMLURL)
 				}
 				pointers := f.pointers()
 				if len(pointers) != 1 || !strings.HasPrefix(pointers[0].Body, "## Action needed on #7: the harness keeps failing\n") ||
 					!strings.Contains(pointers[0].Body, "[the statement on #7]("+statement.HTMLURL+")") ||
-					!strings.Contains(pointers[0].Body, issue.KeyMarker(issue.KindPointer, issue.TimeKey(hold.Statement.Raised))) {
+					!strings.Contains(pointers[0].Body, issue.KeyMarker(issue.KindPointer, ledger.TimeKey(hold.Statement.Raised))) {
 					t.Errorf("pointers = %+v, want one pointing to %s", pointers, statement.HTMLURL)
 				}
 				expected := slices.Clone(writes)
@@ -447,7 +448,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 		f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 		f.must()
 		// Both labels landed and the write that records the hold did not.
-		f.seed(func(d *issue.Document) { d.Ledger.Last().Outcome = issue.OutcomeRaised })
+		f.seed(func(d *issue.Document) { d.Ledger.Last().Outcome = ledger.OutcomeRaised })
 		f.removePRLabel(issue.LabelActionNeeded)
 		f.must()
 		f.must()
@@ -504,7 +505,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 			} else {
 				f.must()
 				assertOutcomes(t, f, "escalated")
-				if f.ledger()[0].Statement.Cause != issue.CauseManual || f.next().kind != actNone {
+				if f.ledger()[0].Statement.Cause != ledger.CauseManual || f.next().kind != actNone {
 					t.Errorf("open PR did not record a manual hold: ledger %q", f.outcomes())
 				}
 			}
@@ -523,7 +524,7 @@ func TestHandAppliedHold(t *testing.T) {
 	f.must()
 	assertOutcomes(t, f, "escalated")
 	assertNoStatements(t, f)
-	if f.ledger()[0].Statement.Cause != issue.CauseManual || len(f.state().Writes) != before {
+	if f.ledger()[0].Statement.Cause != ledger.CauseManual || len(f.state().Writes) != before {
 		t.Fatalf("ledger %q, writes %q", f.outcomes(), f.state().Writes)
 	}
 	f.removeLabel(issue.LabelActionNeeded)
@@ -558,8 +559,8 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 				f.edit(func(st *ghState) { st.Edges = map[int][]int{9: {8}, 8: {7}} })
 			}
 			f.record(
-				stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedPrerequisite, Summary: "cannot finish linking leases"}),
-				triageRow(issue.Triage{Action: issue.TriageExisting, Issue: 9, Reason: "another issue settles it"}),
+				stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "cannot finish linking leases"}),
+				triageRow(ledger.Triage{Action: ledger.TriageExisting, Issue: 9, Reason: "another issue settles it"}),
 			)
 			f.must()
 
@@ -584,7 +585,7 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 
 func TestStatementKeepsEveryPart(t *testing.T) {
 	long := func(c string) string { return strings.Repeat(c, 3000) + "end" + c }
-	st := issue.Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: issue.CauseNeed, Category: "access"}
+	st := ledger.Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: ledger.CauseNeed, Category: "access"}
 	body := renderStatement(st, attemptRow(""), nil, 0, long("e"))
 	for _, c := range []string{"s", "b", "w", "d", "e"} {
 		if !strings.Contains(body, long(c)) {

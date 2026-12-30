@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // NeedSchema is the schema of a result's need.
@@ -17,7 +18,7 @@ const NeedSchema = `{
 	"additionalProperties": false,
 	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "scope", "do"],
 	"properties": {
-		"kind": {"type": "string", "enum": ["", "` + issue.NeedEnvironment + `", "` + issue.NeedHandover + `", "` + issue.NeedPrerequisite + `", "` + issue.NeedDesign + `", "` + issue.NeedSplit + `", "` + issue.NeedMaintainer + `"]},
+		"kind": {"type": "string", "enum": ["", "` + ledger.NeedEnvironment + `", "` + ledger.NeedHandover + `", "` + ledger.NeedPrerequisite + `", "` + ledger.NeedDesign + `", "` + ledger.NeedSplit + `", "` + ledger.NeedMaintainer + `"]},
 		"summary": {"type": "string"},
 		"what": {"type": "string"},
 		"why": {"type": "string"},
@@ -33,7 +34,7 @@ const NeedSchema = `{
 
 var toolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
-func ValidateNeed(role string, n issue.Need) []string {
+func ValidateNeed(role string, n ledger.Need) []string {
 	var problems []string
 	for _, field := range []struct {
 		name, value string
@@ -50,22 +51,22 @@ func ValidateNeed(role string, n issue.Need) []string {
 	if strings.ContainsAny(n.Summary, "\r\n") {
 		problems = append(problems, "summary must be one line")
 	}
-	if (n.Kind == issue.NeedEnvironment || n.Kind == issue.NeedHandover) &&
+	if (n.Kind == ledger.NeedEnvironment || n.Kind == ledger.NeedHandover) &&
 		role != config.RoleImplementer && role != config.RoleDesigner && role != config.RoleFixer {
 		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
 	}
-	if n.Kind == issue.NeedSplit && role != config.RolePlanner {
+	if n.Kind == ledger.NeedSplit && role != config.RolePlanner {
 		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
 	}
-	if n.Kind == issue.NeedMaintainer && n.Category == issue.CategoryRequirement {
-		if n.Scope != issue.RequirementLocal && n.Scope != issue.RequirementReserved {
+	if n.Kind == ledger.NeedMaintainer && n.Category == ledger.CategoryRequirement {
+		if n.Scope != ledger.RequirementLocal && n.Scope != ledger.RequirementReserved {
 			problems = append(problems, "requirement needs scope local or reserved")
 		}
 	} else if n.Scope != "" {
 		problems = append(problems, "scope must be null outside a maintainer requirement need")
 	}
 	switch n.Kind {
-	case issue.NeedEnvironment:
+	case ledger.NeedEnvironment:
 		if len(n.Tools) == 0 {
 			problems = append(problems, "environment needs at least one tool")
 		}
@@ -74,7 +75,7 @@ func ValidateNeed(role string, n issue.Need) []string {
 				problems = append(problems, fmt.Sprintf("%q is not a command name", name))
 			}
 		}
-	case issue.NeedHandover:
+	case ledger.NeedHandover:
 		if strings.TrimSpace(n.State) == "" {
 			problems = append(problems, "handover needs the worktree state")
 		}
@@ -83,18 +84,18 @@ func ValidateNeed(role string, n issue.Need) []string {
 		default:
 			problems = append(problems, "handover must suggest retry, design or split")
 		}
-	case issue.NeedSplit:
+	case ledger.NeedSplit:
 		if strings.TrimSpace(n.State) == "" {
 			problems = append(problems, "split needs what remains in state")
 		}
-	case issue.NeedMaintainer:
+	case ledger.NeedMaintainer:
 		if !slices.Contains(issue.StatementCategories, n.Category) {
 			problems = append(problems, "maintainer needs a valid category")
 		}
 		if strings.TrimSpace(n.Do) == "" {
 			problems = append(problems, "maintainer needs steps in do")
 		}
-	case issue.NeedPrerequisite, issue.NeedDesign:
+	case ledger.NeedPrerequisite, ledger.NeedDesign:
 	default:
 		problems = append(problems, fmt.Sprintf("unknown need kind %q", n.Kind))
 	}

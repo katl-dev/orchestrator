@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/measures"
@@ -25,19 +26,19 @@ type Measures struct {
 	FreshStarts               int
 }
 
-func measure(ledgers map[int]issue.Ledger) Measures {
+func measure(ledgers map[int]ledger.Ledger) Measures {
 	m := Measures{Merged: len(ledgers)}
 	for _, l := range ledgers {
 		m.Cost += l.TotalSpend()
 		for _, a := range l.Attempts {
-			if !a.Class().Is(issue.KindAuthor) || a.Role != config.RoleImplementer {
+			if !a.Class().Is(ledger.KindAuthor) || a.Role != config.RoleImplementer {
 				continue
 			}
 			switch a.Outcome {
-			case issue.OutcomeDone, issue.OutcomeChecksFailed, issue.OutcomeNoProgress:
+			case ledger.OutcomeDone, ledger.OutcomeChecksFailed, ledger.OutcomeNoProgress:
 				m.ReachedCheck++
 			}
-			if a.Outcome == issue.OutcomeDone && a.Rounds == 1 {
+			if a.Outcome == ledger.OutcomeDone && a.Rounds == 1 {
 				m.PassedFirst++
 			}
 			m.Rounds += a.Rounds
@@ -132,8 +133,8 @@ type mergeBoundary struct {
 	issue int
 }
 
-func spendCoverage(a issue.Attempt) (unknown, inexact bool) {
-	unknown = a.Outcome == issue.OutcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
+func spendCoverage(a ledger.Attempt) (unknown, inexact bool) {
+	unknown = a.Outcome == ledger.OutcomeAbandoned || (a.Cost == 0 && len(a.Usage) == 0) || a.CostIncomplete
 	inexact = unknown || a.CostUnverified
 	for _, usage := range a.Usage {
 		inexact = inexact || usage.FallbackModel != ""
@@ -163,7 +164,7 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo str
 	}
 	merges := measures.MergesByIssue(mergedPRs)
 	type historyAttribution struct {
-		ledger issue.Ledger
+		ledger ledger.Ledger
 		merges map[int]issue.SpreadMerge
 	}
 	byIssue := map[int]historyAttribution{}
@@ -197,15 +198,15 @@ func attributeHistory(changes []spread.Change, prs []github.PR, branch, repo str
 	return nil
 }
 
-func mergeCost(ledger issue.Ledger, assigned func(started time.Time) bool) spread.Cost {
+func mergeCost(history ledger.Ledger, assigned func(started time.Time) bool) spread.Cost {
 	var result spread.Cost
 	attempts, fixes := 0, 0
 	costKnown, fixesKnown := true, true
 	seen := map[time.Time]bool{}
-	for _, a := range ledger.Attempts {
+	for _, a := range history.Attempts {
 		class := a.Class()
 		if a.Started.IsZero() || !assigned(a.Started) ||
-			class.Is(issue.KindKindling) || a.FailedPreparation() {
+			class.Is(ledger.KindKindling) || a.FailedPreparation() {
 			continue
 		}
 		if seen[a.Started.UTC()] {
@@ -221,7 +222,7 @@ func mergeCost(ledger issue.Ledger, assigned func(started time.Time) bool) sprea
 		costKnown = costKnown && !unknown
 		// Only delivery attempts use the check loop. Closure assessments use
 		// the designer role but are read-only judgments.
-		if !class.Is(issue.KindClosureAttempt) && issue.Writes(a.Role) {
+		if !class.Is(ledger.KindClosureAttempt) && ledger.Writes(a.Role) {
 			if a.FixRounds != nil {
 				fixes += *a.FixRounds
 			} else if a.Rounds != 1 {

@@ -1,4 +1,4 @@
-package issue
+package ledger
 
 type Followup struct {
 	Key    string `json:"key"`    // a slug that stays the same when the Investigator runs again

@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -53,8 +54,8 @@ func (f *fixture) checkBuild() {
 // Reject aborting rebuild observation or skipping later blockers after a deletion.
 func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	f, merged, _ := updateFixture(t, nil)
-	grant := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{32}}
-	o := observed{Snapshot: issue.Snapshot{Ledger: issue.Ledger{Attempts: []issue.Attempt{grant}}}}
+	grant := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32}}
+	o := observed{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}
 	ctx := context.Background()
 	need, err := f.s.observeRebuild(ctx, o)
 	if need != nil || err != nil {

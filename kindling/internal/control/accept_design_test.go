@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -29,7 +30,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 		f.s.jobs.Wait()
 
 		designer, fixer := f.lastAttempt(config.RoleDesigner), f.lastAttempt(config.RoleFixer)
-		if designer.Outcome != issue.OutcomeChecksFailed || designer.Head != "" || fixer.Outcome == issue.OutcomeDone {
+		if designer.Outcome != ledger.OutcomeChecksFailed || designer.Head != "" || fixer.Outcome == ledger.OutcomeDone {
 			t.Fatalf("ledger %q, designer %+v, fixer %+v; want a designer attempt that failed its checks and a fixer that did not finish",
 				f.outcomes(), designer, fixer)
 		}
@@ -61,7 +62,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 		f.s.jobs.Wait()
 
 		last := f.lastAttempt(config.RoleDesigner)
-		if last.Outcome != issue.OutcomeChecksFailed || branchPushed(f) {
+		if last.Outcome != ledger.OutcomeChecksFailed || branchPushed(f) {
 			t.Fatalf("ledger %q, pushed %v; want a designer attempt that failed its checks without a push", f.outcomes(), branchPushed(f))
 		}
 		if h.calls != 2 {
@@ -195,7 +196,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 // goes to the fixer on its head, and a green head needs design review.
 func designMergesGreen(t *testing.T) {
 	f, launched := designFixture(t, true)
-	f.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(issue.OutcomeApprove), specs: launched}
+	f.harnesses["one"] = roleHarness{name: "one", result: reviewResultJSON(ledger.OutcomeApprove), specs: launched}
 	head := func() string { return f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) }
 	step := func(want actionKind) {
 		t.Helper()
@@ -224,8 +225,8 @@ func designMergesGreen(t *testing.T) {
 	if got := strings.Join(roles, " "); got != config.RoleFixer+" "+config.RoleDesigner {
 		t.Fatalf("ledger roles %q, outcomes %q; want the local fixer's attempt and then the designer's", roles, f.outcomes())
 	}
-	if repaired, designed := f.lastAttempt(config.RoleFixer), f.lastAttempt(config.RoleDesigner); repaired.Outcome != issue.OutcomeDone ||
-		designed.Outcome != issue.OutcomeDone || designed.Head == "" {
+	if repaired, designed := f.lastAttempt(config.RoleFixer), f.lastAttempt(config.RoleDesigner); repaired.Outcome != ledger.OutcomeDone ||
+		designed.Outcome != ledger.OutcomeDone || designed.Head == "" {
 		t.Fatalf("fixer %+v, designer %+v; want both done and the designer's head pushed", repaired, designed)
 	}
 	if pr := f.state().PR; pr == nil || pr.State != "open" || !branchPushed(f) {
@@ -248,7 +249,7 @@ func designMergesGreen(t *testing.T) {
 	if len(reviewers) != 1 || reviewers[0].Profile.String() != "one/b/low" || reviewers[0].Web {
 		t.Fatalf("reviewer launches = %+v, want independent reviewer with web disabled", reviewers)
 	}
-	if last := f.lastAttempt(config.RoleDesignReviewer); last.Head != approved || last.Outcome != issue.OutcomeApprove {
+	if last := f.lastAttempt(config.RoleDesignReviewer); last.Head != approved || last.Outcome != ledger.OutcomeApprove {
 		t.Fatalf("design reviewer attempt = %+v, want approval of %s", last, approved)
 	}
 	briefHas(t, reviewers[0].Brief, []string{"The designer has no drafts in force"}, []string{"## Risk"})
@@ -259,14 +260,14 @@ func designMergesGreen(t *testing.T) {
 	last := f.lastAttempt(config.RoleFixer)
 	green := head()
 	if len(launches(*launched, fixerText)) != 2 || len(launches(*launched, designerText)) != 1 || last.From != approved ||
-		last.Outcome != issue.OutcomeDone || last.Head != green || green == approved {
+		last.Outcome != ledger.OutcomeDone || last.Head != green || green == approved {
 		t.Fatalf("fixer launches %d, designer launches %d, fixer %+v on head %s; want one fixer attempt that pushed a new head",
 			len(launches(*launched, fixerText)), len(launches(*launched, designerText)), last, approved)
 	}
 	f.edit(func(st *ghState) { st.CIConclusion = "success" })
 	f.harnesses["one"] = roleHarness{name: "one", result: `{"verdict":"holds","summary":"The link repair keeps the design."}`, specs: launched}
 	step(actRecheck)
-	if last := f.lastAttempt(config.RoleRechecker); last.Head != green || last.Outcome != issue.OutcomeHolds {
+	if last := f.lastAttempt(config.RoleRechecker); last.Head != green || last.Outcome != ledger.OutcomeHolds {
 		t.Fatalf("recheck attempt = %+v, want approval carried to %s", last, green)
 	}
 	step(actMerge)

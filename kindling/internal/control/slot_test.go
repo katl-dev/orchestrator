@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -203,14 +204,14 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	s.window = &attempt.Job{Kind: "window-review", Started: start}
 	s.mu.Unlock()
 
-	s.running[7].NoteAttempt(&issue.Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
-	s.window.NoteAttempt(&issue.Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
+	s.running[7].NoteAttempt(&ledger.Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
+	s.window.NoteAttempt(&ledger.Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
 	defer s.running[9].ShowStep("running checks")()
 	defer s.running[12].ShowStep("rebasing")()
 	s.setStatus(observed{
 		Snapshot: issue.Snapshot{
 			Issue: github.Issue{Number: 7},
-			Ledger: issue.Ledger{Attempts: []issue.Attempt{
+			Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
 				{Role: config.RolePlanner, Outcome: "done", Started: last, Cost: 1.5},
 			}},
 		},

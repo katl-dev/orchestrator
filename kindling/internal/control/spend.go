@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 var (
@@ -46,7 +47,7 @@ func admitsAttempt(d issue.Document, started time.Time, limits config.Limits, ri
 func bindCeiling(d *issue.Document, limits config.Limits, risky bool) bool {
 	ceiling := d.Ledger.Ceiling
 	if ceiling == nil {
-		d.Ledger.Ceiling = &issue.Ceiling{Dollars: dollarsForRisk(limits.RescopeAt, risky), Risky: risky}
+		d.Ledger.Ceiling = &ledger.Ceiling{Dollars: dollarsForRisk(limits.RescopeAt, risky), Risky: risky}
 		return true
 	}
 	if risky && !ceiling.Risky {
@@ -63,8 +64,8 @@ func bindCeiling(d *issue.Document, limits config.Limits, risky bool) bool {
 func (s *Kindling) observeSpend(n int, doc issue.Document, limits config.Limits, risky bool) (issueSpend, error) {
 	ceiling := doc.Ledger.Ceiling
 	legacy := ceiling == nil && (len(doc.Running) > 0 || doc.Suspended != nil ||
-		slices.ContainsFunc(doc.Ledger.SinceRelease(), func(a issue.Attempt) bool {
-			return a.Role != issue.RoleKindling && !a.FailedPreparation()
+		slices.ContainsFunc(doc.Ledger.SinceRelease(), func(a ledger.Attempt) bool {
+			return a.Role != ledger.RoleKindling && !a.FailedPreparation()
 		}))
 	if legacy || (ceiling != nil && risky && !ceiling.Risky) {
 		_, err := s.store.Update(n, func(d *issue.Document) bool {
@@ -81,5 +82,5 @@ func (s *Kindling) observeSpend(n int, doc issue.Document, limits config.Limits,
 
 func spendHold(sp issue.Spend) action {
 	reason := fmt.Sprintf("recorded issue spend $%.2f has reached the $%.2f cap (fixed ceiling $%.2f)", sp.Total, sp.Cap, sp.Ceiling)
-	return escalation(issue.CauseSpend, reason, reason)
+	return escalation(ledger.CauseSpend, reason, reason)
 }

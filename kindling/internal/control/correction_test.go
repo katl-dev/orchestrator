@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -153,7 +154,7 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	f.add(github.Issue{Number: 91, State: "closed"})
 	f.add(github.Issue{Number: 92, State: "open"})
 	if err := f.s.store.Edit(90, func(d *issue.Document) {
-		d.Ledger.Attempts = []issue.Attempt{{Role: config.RoleDesigner, Head: "checked-head", Outcome: issue.OutcomeDone, Started: now}}
+		d.Ledger.Attempts = []ledger.Attempt{{Role: config.RoleDesigner, Head: "checked-head", Outcome: ledger.OutcomeDone, Started: now}}
 		d.AddAttemptDrafts(90, d.Ledger.Attempts[0], []issue.Draft{{Key: "first", Kind: issue.DraftTask}, {Key: "second", Kind: issue.DraftTask}})
 		d.Filed = map[int]map[string]int{90: {"first": 91, "second": 92}}
 	}); err != nil {
@@ -205,7 +206,7 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			f.add(github.Issue{Number: firstTask, State: "open"})
 			f.add(github.Issue{Number: matchedTask, State: "open"})
 			if err := f.s.store.Edit(design, func(d *issue.Document) {
-				a := issue.Attempt{Role: config.RoleDesigner, Head: "checked-head", Outcome: issue.OutcomeDone, Started: time.Unix(1, 0).UTC()}
+				a := ledger.Attempt{Role: config.RoleDesigner, Head: "checked-head", Outcome: ledger.OutcomeDone, Started: time.Unix(1, 0).UTC()}
 				d.Ledger.Attempts = append(d.Ledger.Attempts, a)
 				d.AddAttemptDrafts(design, a, []issue.Draft{{Key: "first", Kind: issue.DraftTask}, {Key: "matched", Kind: issue.DraftTask}})
 				d.Filed = map[int]map[string]int{design: {"first": firstTask, "matched": matchedTask}}

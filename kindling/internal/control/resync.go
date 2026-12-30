@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -367,7 +368,7 @@ func (s *Kindling) resync(ctx context.Context) {
 				capCandidates[n] = pr.Number
 			} else if err == nil {
 				last := doc.Ledger.LastAuthor(s.issueAuthor(i))
-				if continuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == issue.OutcomeDone && last.Head != "") {
+				if continuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == ledger.OutcomeDone && last.Head != "") {
 					capCandidates[n] = 0
 				}
 			}

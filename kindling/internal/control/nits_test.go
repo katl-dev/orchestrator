@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
@@ -30,7 +31,7 @@ func nitFixture(t *testing.T, h *scriptedReviewer) (*fixture, string) {
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.edit(func(st *ghState) { st.TrackPR = true })
-	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(head), withStarted(time.Now()), func(a *issue.Attempt) { a.Session = "author-session" }))
+	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(head), withStarted(time.Now()), func(a *ledger.Attempt) { a.Session = "author-session" }))
 	return f, head
 }
 
@@ -75,7 +76,7 @@ func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
 // with the optional implementer's result, or replacing the original author's
 // decision account during a cosmetic rewrite.
 func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
 	unwanted := tableDraft()
 	unwanted.Key, unwanted.Title = "unwanted-nit-draft", "An unrelated nit draft"
 	h := &scriptedReviewer{
@@ -143,7 +144,7 @@ func (f *fixture) seedPendingNit(head string) {
 	f.t.Helper()
 	finding := nitAt("a.go", 1)
 	finding.Disposition = reviewpolicy.Nit
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low", Findings: []issue.Finding{finding}, Nits: issue.ReviewNits{Status: issue.NitPending}})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low", Findings: []issue.Finding{finding}, Nits: issue.ReviewNits{Status: issue.NitPending}})
 }
 
 const (
@@ -155,7 +156,7 @@ const (
 func TestNitFinderPreservesEditLines(t *testing.T) {
 	tabbed := "\tLine 1"
 	long := "Line 2 " + strings.Repeat("word ", 30) + "end"
-	raw := reviewResultJSON(issue.OutcomeApprove, nitAt("a.go", 1))
+	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
 	raw = strings.Replace(raw, `["Line 1"]`, mustJSON([]string{tabbed, long}), 1)
 	script := "{ printf '%s\\n' '" + tabbed + "' '" + long + "'; tail -n +2 a.go; } > edited && mv edited a.go"
 	h := &scriptedReviewer{
@@ -186,7 +187,7 @@ func TestNitFinderPreservesEditLines(t *testing.T) {
 func TestNitFinderRepairsOptionalEdit(t *testing.T) {
 	nit := nitAt("a.go", 1)
 	nit.Body = editlessNit
-	raw := reviewResultJSON(issue.OutcomeApprove, nit)
+	raw := reviewResultJSON(ledger.OutcomeApprove, nit)
 	editless := strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
 	invalidLines := []string{strings.Repeat("x", 4001), "Line\n1"}
 	for _, tc := range []struct {
@@ -254,7 +255,7 @@ func TestNitFinderRepairsOptionalEdit(t *testing.T) {
 				t.Fatalf("checker did not receive the repaired finding: %s", checker)
 			}
 			reviews := f.postedReviews()
-			if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeApprove || len(reviews[0].Findings) != 1 {
+			if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeApprove || len(reviews[0].Findings) != 1 {
 				t.Fatalf("want one approving review with one finding, got %+v", reviews)
 			}
 			findings := reviews[0].Findings
@@ -281,7 +282,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 		t.Run(fmt.Sprintf("checker-corrected=%t", corrected), func(t *testing.T) {
 			nit := nitAt("a.go", 1)
 			nit.Body = editlessNit
-			raw := reviewResultJSON(issue.OutcomeApprove, nit)
+			raw := reviewResultJSON(ledger.OutcomeApprove, nit)
 			raw = strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
 			check := confirmReview(raw)
 			if corrected {
@@ -296,8 +297,8 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			scout := doneRow(config.RoleScout, withHead(start), withStarted(time.Now()))
 			scout.Trigger = issue.ScoutAdded
 			f.record(f.lastAttempt(config.RoleImplementer), scout,
-				reviewRow(config.RoleArchitecture, issue.OutcomeStructured, start),
-				reviewRow(config.RoleRiskJudge, issue.OutcomeOrdinary, start))
+				reviewRow(config.RoleArchitecture, ledger.OutcomeStructured, start),
+				reviewRow(config.RoleRiskJudge, ledger.OutcomeOrdinary, start))
 			if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: start, Started: scout.Started}, rec: scout}); err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +306,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := f.postedReviews()[0]
-			if r.Verdict != issue.OutcomeApprove || len(r.Findings) != 1 || r.Findings[0].Disposition != reviewpolicy.Nit ||
+			if r.Verdict != ledger.OutcomeApprove || len(r.Findings) != 1 || r.Findings[0].Disposition != reviewpolicy.Nit ||
 				len(r.Findings[0].Edits) != 0 || len(followUpDrafts(r.Findings)) != 0 {
 				t.Fatalf("want an approving nit without edits or a draft, got %+v", r)
 			}
@@ -340,7 +341,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 	nit := nitAt("a.go", 3)
 	nit.Body = "Capitalize the trailing comment."
-	raw := reviewResultJSON(issue.OutcomeApprove, nit)
+	raw := reviewResultJSON(ledger.OutcomeApprove, nit)
 	raw = strings.Replace(raw, `"edit":[{"at":{"path":"a.go","line":3},"text":"line 3","replace":["Line 3"]}]`, `"edit":null`, 1)
 	h := &scriptedReviewer{
 		results: []string{raw, confirmReview(raw), doneResult(t)},
@@ -374,7 +375,7 @@ func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 
 // Reject treating the display severity shared by structure findings as a nit.
 func TestStructureFindingDoesNotStartNitJob(t *testing.T) {
-	raw := strings.Replace(reviewResultJSON(issue.OutcomeApprove, blockingAt("a.go", 1, issue.GroundRegression, 0)),
+	raw := strings.Replace(reviewResultJSON(ledger.OutcomeApprove, blockingAt("a.go", 1, issue.GroundRegression, 0)),
 		`"question":"defect"`, `"question":"structure"`, 1)
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := nitFixture(t, h)
@@ -462,7 +463,7 @@ func TestNitEditReportsUneditableFindings(t *testing.T) {
 			uneditable := nitAt(tc.path, 1)
 			uneditable.Disposition, uneditable.Body = reviewpolicy.Nit, "Reword the first line."
 			f.seedReview(issue.Review{
-				Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low",
+				Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
 				Findings: []issue.Finding{editable, uneditable},
 				Nits:     issue.ReviewNits{Status: issue.NitPending},
 			})
@@ -513,7 +514,7 @@ func TestNitEditSkipsWhenNoFindingIsEditable(t *testing.T) {
 	finding := nitAt("b.go", 1)
 	finding.Disposition = reviewpolicy.Nit
 	f.seedReview(issue.Review{
-		Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low",
+		Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
 		Findings: []issue.Finding{finding},
 		Nits:     issue.ReviewNits{Status: issue.NitPending},
 	})
@@ -567,7 +568,7 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 func TestNitFindingsReachBlockingFixRound(t *testing.T) {
 	nit := nitAt("a.go", 1)
 	nit.Body = editlessNit
-	raw := reviewResultJSON(issue.OutcomeChanges, nit, nitAt("a.go", 2), blockingAt("a.go", 3, issue.GroundRegression, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, nit, nitAt("a.go", 2), blockingAt("a.go", 3, issue.GroundRegression, 0))
 	raw = strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw), doneResult(t)}, scripts: []string{"", "", makeNit}}
 	f, _ := nitFixture(t, h)
@@ -590,13 +591,13 @@ func TestNitFindingsReachBlockingFixRound(t *testing.T) {
 // Reject bounding the edit before fix commands, missing added or deleted
 // paths, escalating an optional job, or repeating an interrupted nit attempt.
 func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
-	need := issue.Need{Kind: issue.NeedMaintainer, Summary: "Needs judgment", What: "The edit is ambiguous.", Why: "It changes the meaning.", Category: issue.CategoryRequirement, Scope: issue.RequirementLocal, Do: "Choose the meaning."}
+	need := ledger.Need{Kind: ledger.NeedMaintainer, Summary: "Needs judgment", What: "The edit is ambiguous.", Why: "It changes the meaning.", Category: ledger.CategoryRequirement, Scope: ledger.RequirementLocal, Do: "Choose the meaning."}
 	done := doneResult(t)
-	met := templated(t, author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: "This already holds.", Refs: []string{"a.go"}}})
+	met := templated(t, author.ImplementerResult{Status: ledger.OutcomeMet, Met: author.MetClaim{Account: "This already holds.", Refs: []string{"a.go"}}})
 	for _, tc := range []struct {
 		name, script, result, reason string
 		fix, check                   string
-		prior                        issue.Attempt
+		prior                        ledger.Attempt
 		wantFirstProfile             bool
 	}{
 		{name: "stray edit", script: makeNit + "\necho 'extra' >> a.txt", result: done, reason: `outside the approved change: "a.txt"`},
@@ -606,9 +607,9 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 		{name: "fix command touches another file", script: makeNit, result: done, reason: `outside the approved change: "a.txt"`, fix: "echo 'extra' >> a.txt"},
 		{name: "failed checks", script: makeNit, result: done, reason: "checks still failing", check: "grep -q '^line 1$' a.go"},
 		{name: "maintainer need", result: templated(t, author.ImplementerResult{Status: "stopped", Need: need}), reason: "Needs judgment"},
-		{name: "met", result: met, reason: issue.OutcomeNotMechanical},
+		{name: "met", result: met, reason: ledger.OutcomeNotMechanical},
 		{name: "harness failure with earlier failure", script: "exit 1", result: done, reason: "failed", prior: failedRow(config.RoleImplementer, ""), wantFirstProfile: true},
-		{name: "abandoned", reason: "interrupted", prior: endedRow(config.RoleImplementer, issue.OutcomeAbandoned)},
+		{name: "abandoned", reason: "interrupted", prior: endedRow(config.RoleImplementer, ledger.OutcomeAbandoned)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &scriptedReviewer{}
@@ -626,7 +627,7 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 			if tc.prior.Outcome != "" {
 				f.seed(func(d *issue.Document) {
 					prior := tc.prior
-					prior.From, prior.Nit, prior.Started = head, prior.Outcome == issue.OutcomeAbandoned, time.Now()
+					prior.From, prior.Nit, prior.Started = head, prior.Outcome == ledger.OutcomeAbandoned, time.Now()
 					d.Ledger.Attempts = append(d.Ledger.Attempts, prior)
 				})
 			}
@@ -639,7 +640,7 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 			if f.mergedHead() != head || len(h.specs) != len(h.results) {
 				t.Fatalf("merged %s after %d launches, want %s after %d", f.mergedHead(), len(h.specs), head, len(h.results))
 			}
-			if tc.name == "maintainer need" && f.lastAttempt(config.RoleImplementer).Outcome != issue.OutcomeNotMechanical {
+			if tc.name == "maintainer need" && f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeNotMechanical {
 				t.Fatal("the optional implementer need must end as not mechanical")
 			}
 			if tc.wantFirstProfile && f.lastAttempt(config.RoleImplementer).Profile != "two/c/low" {
@@ -674,7 +675,7 @@ func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 		t.Fatalf("up-to-date legacy review: %v", act)
 	}
 
-	o.Ledger.Attempts = []issue.Attempt{doneRow(config.RoleFixer, withFrom("start"), withHead("h"), func(a *issue.Attempt) { a.Nit = true })}
+	o.Ledger.Attempts = []ledger.Attempt{doneRow(config.RoleFixer, withFrom("start"), withHead("h"), func(a *ledger.Attempt) { a.Nit = true })}
 	o.groupFailed = []github.Job{{Name: "merge group"}}
 	if act := step(o, testLimits); act.kind != actImplement {
 		t.Fatalf("merge-group failure on a nit head: %v", act)
@@ -782,11 +783,11 @@ func TestNitPushRecovery(t *testing.T) {
 func TestNitFinderRepairsBadCitations(t *testing.T) {
 	for _, path := range []string{"a.go", "link.txt"} {
 		t.Run(path, func(t *testing.T) {
-			bad := reviewResultJSON(issue.OutcomeApprove, nitAt(path, 1))
+			bad := reviewResultJSON(ledger.OutcomeApprove, nitAt(path, 1))
 			if path == "a.go" {
 				bad = strings.Replace(bad, `"text":"line 1"`, `"text":"misquoted"`, 1)
 			}
-			good := reviewResultJSON(issue.OutcomeApprove, nitAt("a.go", 1))
+			good := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
 			h := &scriptedReviewer{results: []string{bad, good, confirmReview(good)}}
 			f, head := nitFixture(t, h)
 			if path == "link.txt" {

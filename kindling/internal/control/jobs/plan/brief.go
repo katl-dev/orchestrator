@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // brief asks the planner to plan the issue.
@@ -22,7 +23,7 @@ func (j *Job) brief(ctx context.Context, o issue.Snapshot) (string, error) {
 		issue.WriteTriageGuidance(&b, o, config.RolePlanner)
 		return b.String(), nil
 	}
-	if o.Replan.Role == issue.RoleKindling {
+	if o.Replan.Role == ledger.RoleKindling {
 		return j.stopBrief(ctx, o, &b)
 	}
 	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
@@ -33,7 +34,7 @@ func (j *Job) brief(ctx context.Context, o issue.Snapshot) (string, error) {
 	}
 	fmt.Fprintf(&b, "\n## Triage reason and guidance\n\n%s\n\n%s\n", t.Reason, t.Guidance)
 	issue.WriteTriageGuidance(&b, o, config.RolePlanner)
-	if t.Action != issue.TriageChange {
+	if t.Action != ledger.TriageChange {
 		b.WriteString("\nPlan afresh from the rewritten issue and the triage guidance.\n")
 		return b.String(), nil
 	}

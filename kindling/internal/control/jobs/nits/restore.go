@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // RestoreJob rolls back only the nit commit, asking no agent. The leased
@@ -42,7 +43,7 @@ func (j *RestoreJob) Run(ctx context.Context, _ jobs.Context, o issue.Snapshot) 
 	}
 	return restoredNits{
 		pr: o.PR.Number, planStarted: nit.PlanStarted, reason: reason,
-		rec: issue.Attempt{Role: issue.RoleKindling, From: head, Head: nit.From, Outcome: issue.OutcomeRestored, Started: time.Now()},
+		rec: ledger.Attempt{Role: ledger.RoleKindling, From: head, Head: nit.From, Outcome: ledger.OutcomeRestored, Started: time.Now()},
 	}, nil
 }
 
@@ -52,7 +53,7 @@ type restoredNits struct {
 	pr          int
 	planStarted time.Time
 	reason      string
-	rec         issue.Attempt
+	rec         ledger.Attempt
 }
 
 func (r restoredNits) Apply(n int, d *issue.Document) error {
@@ -70,7 +71,7 @@ func (r restoredNits) Apply(n int, d *issue.Document) error {
 		}
 		source.Nits = issue.ReviewNits{Status: issue.NitDropped, Reason: r.reason}
 		carry := &issue.PushReview{PR: r.pr, Source: source, Note: "Kindling restored the approved head after its nit edit failed CI."}
-		return issue.Delivery{Batch: []issue.Attempt{r.rec}, Expected: head, Carry: carry}.Apply(n, d)
+		return issue.Delivery{Batch: []ledger.Attempt{r.rec}, Expected: head, Carry: carry}.Apply(n, d)
 	}
 	return fmt.Errorf("no carried nit review recorded for %s", issue.ShortSHA(head))
 }

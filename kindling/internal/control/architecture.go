@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // A report can be reused on a later head while the cited code survives.
@@ -65,14 +66,14 @@ func (s *Kindling) carryScoutReport(ctx context.Context, report *issue.ScoutRepo
 
 type architectureFollowUp struct {
 	draft    issue.Draft
-	instance issue.Instance
+	instance ledger.Instance
 	head     string
 }
 
 // architectureFollowUps takes the last judgment about each added line, even
 // when it says to leave the sites apart. Moving a line within the file keeps
 // its decision. An author report settles earlier consolidations only.
-func architectureFollowUps(attempts []issue.Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]architectureFollowUp, error) {
+func architectureFollowUps(attempts []ledger.Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]architectureFollowUp, error) {
 	type blob struct{ head, path string }
 	read := map[blob][]string{}
 	lines := func(rev, path string) ([]string, error) {
@@ -93,7 +94,7 @@ func architectureFollowUps(attempts []issue.Attempt, head string, scope time.Tim
 		if !a.PlanStarted.Equal(scope) {
 			continue
 		}
-		if a.Role == config.RoleImplementer && a.Outcome == issue.OutcomeDone {
+		if a.Role == config.RoleImplementer && a.Outcome == ledger.OutcomeDone {
 			for _, id := range a.Consolidated {
 				consolidated[id] = true
 			}
@@ -127,11 +128,11 @@ func architectureFollowUps(attempts []issue.Attempt, head string, scope time.Tim
 				continue
 			}
 			seen[key] = true
-			if in.Decision != issue.DecisionConsolidate && in.Decision != issue.DecisionIssue {
+			if in.Decision != ledger.DecisionConsolidate && in.Decision != ledger.DecisionIssue {
 				continue
 			}
 			d := architectureDraft(key, a.Head, in)
-			if in.Decision == issue.DecisionConsolidate && consolidated[d.Key] {
+			if in.Decision == ledger.DecisionConsolidate && consolidated[d.Key] {
 				continue
 			}
 			atHead, err := lines(head, path)
@@ -147,7 +148,7 @@ func architectureFollowUps(attempts []issue.Attempt, head string, scope time.Tim
 	return followUps, nil
 }
 
-func architectureDraft(key, head string, in issue.Instance) issue.Draft {
+func architectureDraft(key, head string, in ledger.Instance) issue.Draft {
 	sum := sha256.Sum256([]byte(key + "\x00" + in.What))
 	clean := func(text string) string {
 		return strings.Map(func(r rune) rune {
@@ -158,7 +159,7 @@ func architectureDraft(key, head string, in issue.Instance) issue.Draft {
 		}, text)
 	}
 	what := clean(in.What)
-	title := issue.OneLine(what, 120)
+	title := ledger.OneLine(what, 120)
 	if title == "" {
 		title = "Consolidate a duplicated responsibility"
 		what = title

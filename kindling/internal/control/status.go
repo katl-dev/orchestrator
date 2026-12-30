@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -63,7 +64,7 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 	defer s.mu.Unlock()
 	if o.PR != nil && o.PR.Merged {
 		if s.merged == nil {
-			s.merged = make(map[int]issue.Ledger)
+			s.merged = make(map[int]ledger.Ledger)
 		}
 		ledger := o.Ledger
 		ledger.Attempts = slices.Clone(ledger.Attempts)
@@ -411,7 +412,7 @@ func (s *Kindling) spreadStatus() *SpreadStatus {
 	for _, key := range slices.Sorted(maps.Keys(doc.Corrections)) {
 		status.Corrections = append(status.Corrections, doc.Corrections[key])
 	}
-	addSpend := func(a *issue.Attempt) {
+	addSpend := func(a *ledger.Attempt) {
 		if a == nil || a.Started.IsZero() {
 			return
 		}
@@ -441,8 +442,8 @@ func architectureStats(doc issue.Document) ArchitectureStats {
 	var stats ArchitectureStats
 	more := map[string]bool{}
 	for _, a := range doc.Ledger.Attempts {
-		if a.Role == config.RoleArchitecture && a.Outcome == issue.OutcomeMore {
-			more[issue.TimeKey(a.Started)] = true
+		if a.Role == config.RoleArchitecture && a.Outcome == ledger.OutcomeMore {
+			more[ledger.TimeKey(a.Started)] = true
 		}
 	}
 	for _, pr := range doc.PullRequests {
@@ -457,7 +458,7 @@ func architectureStats(doc issue.Document) ArchitectureStats {
 			}
 		}
 		for _, r := range pr.Architectures {
-			if more[issue.TimeKey(r.Value)] {
+			if more[ledger.TimeKey(r.Value)] {
 				stats.More++
 			}
 		}

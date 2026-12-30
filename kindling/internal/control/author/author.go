@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
@@ -49,7 +50,7 @@ type Author struct {
 		ChangedFrom(ctx context.Context, work, base, pattern string) ([]string, error)
 	}
 	// ValidateFollowups lists what stops a spike's follow-ups from being filed.
-	ValidateFollowups func(spawned bool, dependants []int, followups []issue.Followup) []string
+	ValidateFollowups func(spawned bool, dependants []int, followups []ledger.Followup) []string
 	Text              interface {
 		OutsidePaths(ctx context.Context, work, role string) (string, error)
 		CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
@@ -118,8 +119,8 @@ type authorship struct {
 
 	res           RoundsResult
 	investigation InvestigatorResult
-	reportPath    string          // a spike's report
-	embedded      []issue.Attempt // the finished attempts of the design's fixer
+	reportPath    string           // a spike's report
+	embedded      []ledger.Attempt // the finished attempts of the design's fixer
 }
 
 // Deliver runs the issue's author and, if the checks pass, commits and returns
@@ -150,7 +151,7 @@ func (a *Author) Deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 	// only, which leaves any prior snapshot intact.
 	settled := false
 	defer func() {
-		if !settled && r.res.Record.Outcome != issue.OutcomeMet {
+		if !settled && r.res.Record.Outcome != ledger.OutcomeMet {
 			r.keepWork(ctx, startingCommit)
 		}
 	}()
@@ -242,9 +243,9 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 		r.Log.Info("prepare failed on the conflicted tree", "issue", n, "report", proc.LastLines(failure, 3))
 		return nil, nil
 	}
-	rec := issue.Attempt{
-		Role: r.o.AuthorRole(), Profile: r.d.Profile, Outcome: issue.OutcomeFailed,
-		Detail: issue.PrepareFailedPrefix + proc.LastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.Resume != "",
+	rec := ledger.Attempt{
+		Role: r.o.AuthorRole(), Profile: r.d.Profile, Outcome: ledger.OutcomeFailed,
+		Detail: ledger.PrepareFailedPrefix + proc.LastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.Resume != "",
 	}
 	r.c.Stamp(&rec)
 	return issue.Completed{rec}, nil
@@ -256,7 +257,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 	n := o.Issue.Number
 
 	var fixerFailure string
-	var priorInvestigation *issue.Attempt
+	var priorInvestigation *ledger.Attempt
 	if o.Spike() && o.PR != nil {
 		priorInvestigation = o.Ledger.Author(o.PR.Head.SHA, config.RoleInvestigator)
 	}
@@ -270,7 +271,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 		Reload: func(tools []string) (string, error) {
 			return reloadEnvironment(ctx, work, tools)
 		},
-		Attempt: func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+		Attempt: func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turn.Files, turn.Baseline = st.Files, baseline
 			return slot.Ask(ctx, work, rec, turn)
 		},
@@ -296,7 +297,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 				if err != nil || report != "" {
 					return false, report, err
 				}
-				if priorInvestigation != nil && !slices.EqualFunc(priorInvestigation.Followups, r.investigation.Followups, func(a, b issue.Followup) bool {
+				if priorInvestigation != nil && !slices.EqualFunc(priorInvestigation.Followups, r.investigation.Followups, func(a, b ledger.Followup) bool {
 					return a.Key == b.Key && a.Kind == b.Kind && a.Title == b.Title && a.Body == b.Body &&
 						slices.Equal(a.Blocks, b.Blocks) && slices.Equal(a.After, b.After)
 				}) {
@@ -348,7 +349,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			return DecodeImplementer(template, raw, o.AuthorDrafts())
 		}
 		rs.RefusalRound = true
-		rs.Handover = func(rec *issue.Attempt) (issue.Need, bool, error) {
+		rs.Handover = func(rec *ledger.Attempt) (ledger.Need, bool, error) {
 			// Checkpoint directly into the attempt that will be completed,
 			// including usage from any interrupted handover launch.
 			reply, err := slot.Ask(ctx, work, rec, jobs.Turn{
@@ -356,21 +357,21 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 				Timeout: cfg.Limits.HandoverTimeout.Duration, Schema: template.Schema(),
 			})
 			if errors.Is(err, jobs.ErrSuspended) {
-				return issue.Need{}, false, err
+				return ledger.Need{}, false, err
 			}
 			if err != nil || reply.Outcome != "" {
-				return issue.Need{}, false, nil
+				return ledger.Need{}, false, nil
 			}
 			result, problems := DecodeImplementer(template, reply.Result, nil)
 			if len(problems) > 0 {
-				return issue.Need{}, false, nil
+				return ledger.Need{}, false, nil
 			}
-			return result.Need, result.Status == issue.OutcomeStopped && result.Need.Kind == issue.NeedHandover &&
+			return result.Need, result.Status == ledger.OutcomeStopped && result.Need.Kind == ledger.NeedHandover &&
 				len(answers.ValidateNeed(rs.Role, result.Need)) == 0, nil
 		}
 	}
 	var err error
-	r.res, err = rs.Run(issue.Attempt{
+	r.res, err = rs.Run(ledger.Attempt{
 		Role: o.AuthorRole(), Profile: d.Profile, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope(), Resumed: d.Resume != "",
 		ContinuesCodeHead: o.PR != nil && !o.Spike() && !o.DesignReview(),
 	}, st.Brief, d.Resume)
@@ -393,13 +394,13 @@ func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *str
 	if err == nil || !jobs.Stopping(ctx, err) {
 		r.embedded = append(r.embedded, rec)
 	}
-	if err == nil && rec.Outcome != issue.OutcomeDone {
+	if err == nil && rec.Outcome != ledger.OutcomeDone {
 		*failure = fmt.Sprintf("the fixer could not make the checks pass: %s", proc.LastLines(rec.Detail, 3))
 	}
 	if !errors.Is(err, jobs.ErrSuspended) {
 		r.state.DesignFix = nil
 	}
-	return rec.Outcome == issue.OutcomeDone, phase.Report, err
+	return rec.Outcome == ledger.OutcomeDone, phase.Report, err
 }
 
 func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -429,7 +430,7 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 // record ends the attempt without a delivery. Once a model has run, every way
 // out records the attempt, so its spend counts and the attempt limit holds even
 // when kindling's own step fails.
-func (r *authorship) record(ctx context.Context, rec issue.Attempt, err error) (issue.Update, error) {
+func (r *authorship) record(ctx context.Context, rec ledger.Attempt, err error) (issue.Update, error) {
 	n := r.o.Issue.Number
 	if jobs.Stopping(ctx, err) {
 		if errors.Is(err, jobs.ErrSuspended) && r.res.Report != "" {
@@ -438,7 +439,7 @@ func (r *authorship) record(ctx context.Context, rec issue.Attempt, err error) (
 		return nil, err
 	}
 	if err != nil {
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()
 	}
 	r.Text.WriteLastReport(n, r.res.Report)
 	return issue.Completed(append(r.embedded, rec)), err
@@ -453,13 +454,13 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 		update, err := r.record(ctx, rec, err)
 		return update, false, err
 	}
-	if rec.Outcome == issue.OutcomeMet {
+	if rec.Outcome == ledger.OutcomeMet {
 		if err := r.Met.Check(ctx, work, res.Result.Met, &rec); err != nil {
 			return end(err)
 		}
 		return end(nil)
 	}
-	if rec.Outcome != issue.OutcomeDone {
+	if rec.Outcome != ledger.OutcomeDone {
 		return end(nil)
 	}
 
@@ -491,7 +492,7 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 	kept := o.ApplyingPlan() && o.PR != nil
 	if head == "" {
 		if !kept || res.Result.Status != "done" {
-			rec.Outcome, rec.Detail = issue.OutcomeNoChanges, "reported done without changing any file"
+			rec.Outcome, rec.Detail = ledger.OutcomeNoChanges, "reported done without changing any file"
 			return failed(nil)
 		}
 		head, rec.Unchanged = st.Expected, true
