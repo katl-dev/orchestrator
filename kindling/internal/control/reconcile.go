@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -309,7 +310,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return s.handOver(ctx, o, st)
 		}
 		need = sched.JobSlot
-		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason, job: s.diagnose.with(diagnoseOrder{stop: st})}
+		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason, job: s.diagnose.With(diagnose.Order{Stop: st})}
 		stage = prStage(o, diagnose)
 		return s.start(ctx, o, diagnose, jobName(o, diagnose.kind), s.perform(diagnose.job, o))
 	}

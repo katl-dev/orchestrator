@@ -1708,11 +1708,11 @@ func TestTriageLabelsADefect(t *testing.T) {
 		action, defect, option string
 		want                   []string
 	}{
-		"none":                  {issue.TriageTask, defectNone, "", []string{"kind/task", "kindling"}},
+		"none":                  {issue.TriageTask, issue.DefectNone, "", []string{"kind/task", "kindling"}},
 		"a ledger entry before": {issue.TriageTask, "", "", []string{"kind/task", "kindling"}},
-		"merged":                {issue.TriageTask, defectMerged, "", []string{"bug", "kind/task", "kindling"}},
-		"fails a check":         {issue.TriageTask, defectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
-		"a design that fails":   {issue.TriageDesign, defectFailsCheck, "p0", []string{"bug", "kind/design"}},
+		"merged":                {issue.TriageTask, issue.DefectMerged, "", []string{"bug", "kind/task", "kindling"}},
+		"fails a check":         {issue.TriageTask, issue.DefectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
+		"a design that fails":   {issue.TriageDesign, issue.DefectFailsCheck, "p0", []string{"bug", "kind/design"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
@@ -1734,7 +1734,7 @@ func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 	f := newFiling(t)
 	d := leaseDraft()
 	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}, FieldValues: fakePriorityValue("p3")})
-	f.record(f.triagedDefect(issue.TriageTask, defectFailsCheck))
+	f.record(f.triagedDefect(issue.TriageTask, issue.DefectFailsCheck))
 
 	f.must()
 
@@ -1994,7 +1994,7 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 		},
 		{
 			// Reject applying the ordinary kindling priority to a check failure.
-			name: "check failure", kindling: true, defect: defectFailsCheck,
+			name: "check failure", kindling: true, defect: issue.DefectFailsCheck,
 			option: "p0",
 			want:   []string{labelBug, labelTask, "kindling"},
 		},
@@ -2025,7 +2025,7 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 
 func TestKindlingTriagePriorityOnCreation(t *testing.T) {
 	f := newFiling(t)
-	a := f.triagedDefect(issue.TriageTask, defectMerged)
+	a := f.triagedDefect(issue.TriageTask, issue.DefectMerged)
 	a.Triage.KindlingChange = true
 	f.record(a)
 

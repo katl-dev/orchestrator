@@ -131,10 +131,3 @@ func fixedStatement(cause string, facts ...string) issue.Statement {
 	}
 	return st
 }
-
-func indentedRebuild(steps string) string {
-	if steps == "" {
-		return ""
-	}
-	return "\n    " + strings.ReplaceAll(steps, "\n", "\n    ")
-}

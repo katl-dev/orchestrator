@@ -89,7 +89,7 @@ func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 	})
 	t.Run("task filed by triage", func(t *testing.T) {
 		f := newFiling(t)
-		f.record(f.triagedDefect(issue.TriageTask, defectNone))
+		f.record(f.triagedDefect(issue.TriageTask, issue.DefectNone))
 		f.must()
 		if got := f.createdLabels(); slices.Contains(got, labelNoPlan) {
 			t.Errorf("labels %v include %s", got, labelNoPlan)

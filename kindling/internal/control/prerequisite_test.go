@@ -781,7 +781,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			if tc.final {
 				decision = issue.TriageMaintainer
 			}
-			f, h := replanFixture(t, []string{marshal(t, issue.Triage{Action: decision, Reason: "Inspected the prerequisite.", Defect: defectNone})})
+			f, h := replanFixture(t, []string{marshal(t, issue.Triage{Action: decision, Reason: "Inspected the prerequisite.", Defect: issue.DefectNone})})
 			if tc.final {
 				f.markOrigin(origin{For: 9, Key: "triage", Generation: maxTriageGeneration})
 			}

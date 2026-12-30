@@ -34,7 +34,7 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, issue.Triage{
-				Action: issue.TriageTask, Title: "Adapt the lease parser", Defect: defectNone,
+				Action: issue.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
 				Reason:    "The source needs a lease parser that accepts typed needs.",
 				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 				BlockedBy: []int{30},

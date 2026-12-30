@@ -9,7 +9,7 @@ import (
 
 // Schema is the schema of the triager's result.
 //
-// Deliberate duplication: control's diagnoserSchema states the fields that its
+// Deliberate duplication: diagnose.Schema states the fields that its
 // actions share with these. See there for when to join them.
 var Schema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",

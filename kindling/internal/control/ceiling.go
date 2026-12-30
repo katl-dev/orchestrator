@@ -1,7 +1,6 @@
 package control
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,85 +9,10 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 )
-
-func ceilingDiagnoserSchema() (json.RawMessage, error) {
-	// Narrow the enum before addRequiredProperty compacts the JSON.
-	schema := json.RawMessage(strings.ReplaceAll(string(diagnoserSchema), `"retry", "existing"`, `"scope", "existing"`))
-	extended, err := answers.AddRequiredProperty(schema, "affected_attempts", json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Exact attempt timestamps from the brief for an orchestrator fault, otherwise empty."}`))
-	if err != nil {
-		return nil, fmt.Errorf("ceiling diagnoser schema: %w", err)
-	}
-	return extended, nil
-}
-
-func ceilingDiagnosisBrief(o issue.Snapshot, d issue.CeilingDiagnosis) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "\n## Issue ceiling diagnosis\n\nThe next blocked step is %s. Recorded spend $%.2f, ceiling $%.2f, outer cap $%.2f. The stopping attempt is %s.\n", d.Blocked, o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, d.Stop.Format(time.RFC3339Nano))
-	if !d.Crossed.IsZero() {
-		fmt.Fprintf(&b, "The recorded charges first reached the ceiling at attempt %s.\n", d.Crossed.Format(time.RFC3339Nano))
-	}
-	b.WriteString("Use the ceiling-specific actions and affected_attempts field.\n\n## Recorded charges and attempt identities\n\n")
-	if o.Generation >= maxTriageGeneration {
-		b.WriteString("The filing chain is exhausted. A diagnosis may not file a new fix.\n")
-	}
-	for _, a := range o.Ledger.SinceRelease() {
-		fmt.Fprintf(&b, "- %s %s %s head %s cost $%.4f: %s\n", a.Started.Format(time.RFC3339Nano), a.Role, a.Outcome, a.Head, a.Cost, issue.Neutralise(a.Detail))
-	}
-	return b.String()
-}
-
-func readDiagnosisResult(d *issue.CeilingDiagnosis, o issue.Snapshot, t issue.Triage, raw json.RawMessage) error {
-	var result struct {
-		Affected []time.Time `json:"affected_attempts"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return err
-	}
-	if result.Affected == nil {
-		return fmt.Errorf("ceiling diagnosis lacks affected_attempts")
-	}
-	if strings.TrimSpace(t.Reason) == "" {
-		return fmt.Errorf("ceiling diagnosis lacks a cause")
-	}
-	switch t.Action {
-	case issue.DiagnosisScope, issue.TriageMaintainer:
-		if len(result.Affected) != 0 {
-			return fmt.Errorf("only a fault diagnosis may cite affected attempts")
-		}
-	case issue.TriageExisting, issue.TriageTask, issue.TriageDesign:
-		if o.Generation >= maxTriageGeneration && t.Action != issue.TriageExisting {
-			return fmt.Errorf("the diagnosis filing chain is exhausted")
-		}
-		if len(result.Affected) == 0 ||
-			(t.Action != issue.TriageExisting && (!t.KindlingChange || t.Defect == defectNone || t.Defect == "")) {
-			return fmt.Errorf("fault diagnosis lacks evidence of the stopping attempt or a Kindling fix")
-		}
-		for _, at := range result.Affected {
-			if at.IsZero() || !slices.ContainsFunc(o.Ledger.SinceRelease(), func(a issue.Attempt) bool {
-				return a.Started.Equal(at) && a.Role != issue.RoleKindling && a.Role != config.RoleDiagnoser
-			}) {
-				return fmt.Errorf("fault diagnosis cites unknown attempt %s", at)
-			}
-		}
-		// A diagnosis may explain an earlier rejected review that led to
-		// subsequent futile triages. It must cite that review or its checker.
-		if slices.ContainsFunc(o.RejectedAttempts(), func(a issue.Attempt) bool { return slices.ContainsFunc(result.Affected, a.Started.Equal) }) {
-			d.Role = config.RoleReviewer
-		} else if !slices.ContainsFunc(result.Affected, d.Stop.Equal) || d.Role == "" {
-			return fmt.Errorf("fault diagnosis does not identify the interrupted step")
-		}
-		d.Affected = result.Affected
-		d.IncludeReview(o.Ledger)
-		d.Cause = t.Reason
-	default:
-		return fmt.Errorf("invalid ceiling diagnosis action %q", t.Action)
-	}
-	return nil
-}
 
 // The stopping model attempt is the last grant on this issue, including the
 // checker of a rejected review. A checker belongs to the review step.
@@ -311,7 +235,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 	st := ceilingHold(o, "The next step would be "+act.reason)
 	return action{
 		kind: actDiagnose, reason: st.reason, statement: st.statement, atCeiling: true,
-		job: c.jobs.diagnose.with(diagnoseOrder{stop: *st.statement, ceiling: ceilingStop(o, act)}),
+		job: c.jobs.diagnose.With(diagnose.Order{Stop: *st.statement, Ceiling: ceilingStop(o, act)}),
 	}
 }
 

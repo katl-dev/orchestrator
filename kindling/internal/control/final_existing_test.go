@@ -134,7 +134,7 @@ func TestFinalTriageCannotFile(t *testing.T) {
 	for _, action := range []string{issue.TriageTask, issue.TriageSplit} {
 		t.Run(action, func(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, issue.Triage{
-				Action: action, Title: "Extract the lease parser", Defect: defectNone,
+				Action: action, Title: "Extract the lease parser", Defect: issue.DefectNone,
 				Body: formBody("Read lease files.", "malformed leases are rejected."), Reason: "The lease parser must land first.",
 				Guidance: "Use the extracted parser.",
 			})})

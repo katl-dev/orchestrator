@@ -80,7 +80,7 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 		Title:  fmt.Sprintf("Fix %s failing on the default branch at %s", failed[0].Name, sha[:7]),
 		Body:   body,
 		Kind:   issue.DraftTask,
-		Defect: defectFailsCheck,
+		Defect: issue.DefectFailsCheck,
 	})
 	return err
 }

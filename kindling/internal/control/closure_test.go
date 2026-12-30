@@ -20,7 +20,7 @@ const (
 
 func closeFinding(t *testing.T) string {
 	t.Helper()
-	return marshal(t, issue.Triage{Action: issue.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses the shared queue.", Defect: defectNone})
+	return marshal(t, issue.Triage{Action: issue.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses the shared queue.", Defect: issue.DefectNone})
 }
 
 func moveQueueRequirements() issue.ClosureResult {
