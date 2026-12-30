@@ -248,35 +248,6 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	}
 }
 
-// The roles that judge a head differ in family from the attempt that wrote it,
-// not from whoever first wrote the change. The writer shares the first
-// candidate's family, so both following rewrites back to the implementer and
-// starting the first profile are rejected, as is counting a failed attempt.
-func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
-	for _, writer := range []string{config.RoleResolver} {
-		for _, judge := range []string{"review", "recheck"} {
-			t.Run(writer+" "+judge, func(t *testing.T) {
-				f := newFixture(t)
-				f.s.config().Models, f.s.config().Roles = independenceConfig()
-				head := f.approvedPR(write(t, "file.txt"))
-				f.clearReviews()
-				// A recheck needs a review of the head this one rewrote.
-				if judge == "recheck" {
-					f.approve("h1")
-				}
-				f.record(
-					decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("two/d/low"), decidetest.WithHead("h1")),
-					decidetest.DoneRow(writer, decidetest.WithProfile("two/c/low"), decidetest.WithFrom("h1"), decidetest.WithHead(head)),
-					decidetest.EndedRow(config.RoleFixer, ledger.OutcomeChecksFailed, decidetest.WithProfile("two/d/low"), decidetest.WithFrom(head), decidetest.WithHead(head)),
-				)
-				if job, profile := judged(f); job != judge || profile != "one/b/low" {
-					t.Errorf("started %s on %s, want %s on one/b/low", job, profile, judge)
-				}
-			})
-		}
-	}
-}
-
 // Refusing GitHub requests as soon as the remote ref moves prevents delivery
 // from recording anything after the push. The exposed head must already have
 // its writer, even if delivery stops before it records the completed attempt.

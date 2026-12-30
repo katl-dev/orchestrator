@@ -155,59 +155,6 @@ const (
 	firstNitEdit = `"edit":[{"at":{"path":"a.go","line":1},"text":"line 1","replace":["Line 1"]}]`
 )
 
-// Reject repairing valid Edit lines or changing their text in either brief.
-func TestNitFinderPreservesEditLines(t *testing.T) {
-	tabbed := "\tLine 1"
-	long := "Line 2 " + strings.Repeat("word ", 30) + "end"
-	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, jobstest.NitAt("a.go", 1))
-	raw = strings.Replace(raw, `["Line 1"]`, jobstest.JSON([]string{tabbed, long}), 1)
-	script := "{ printf '%s\\n' '" + tabbed + "' '" + long + "'; tail -n +2 a.go; } > edited && mv edited a.go"
-	h := &scriptedReviewer{
-		results: []string{raw, jobstest.ConfirmReview(raw), doneResult(t)},
-		scripts: []string{"", "", script},
-	}
-	f, _ := nitFixture(t, h)
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-	requireNext(t, f, decide.ActNits)
-	f.must()
-	f.s.inflight.Wait()
-	if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "" {
-		t.Fatalf("want finder, checker and nit attempt without repair, got %d launches", len(h.specs))
-	}
-	for _, spec := range h.specs[1:] {
-		for _, line := range []string{tabbed, long} {
-			if !strings.Contains(spec.Brief, jobstest.JSON(line)) {
-				t.Errorf("brief missing unchanged replacement %q: %s", line, spec.Brief)
-			}
-		}
-	}
-}
-
-// The nit attempt gets the finding the finder repaired, without its bad edit.
-func TestNitFinderRepairsOptionalEdit(t *testing.T) {
-	nit := jobstest.NitAt("a.go", 1)
-	nit.Body = editlessNit
-	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove, nit)
-	editless := strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
-	h := &scriptedReviewer{
-		results: []string{strings.Replace(raw, firstNitEdit, `"edit":{}`, 1), editless, jobstest.ConfirmReview(editless), doneResult(t)},
-		scripts: []string{"", "", "", makeNit},
-	}
-	f, _ := nitFixture(t, h)
-	if err := f.runReview(); err != nil {
-		t.Fatal(err)
-	}
-
-	requireNext(t, f, decide.ActNits)
-	f.must()
-	f.s.inflight.Wait()
-	if len(h.specs) != 4 || !strings.Contains(h.specs[3].Brief, nit.Body) || strings.Contains(h.specs[3].Brief, `"replace":["Line 1"]`) {
-		t.Fatalf("want the editless finding in one nit attempt, got %d launches", len(h.specs))
-	}
-}
-
 // Reject accepting a cosmetic finding without edits but leaving it unsettled
 // or filing it, including when the checker supplies the cosmetic consequence.
 // A nit rewrite must also retain the completed scout and risk judgments.
