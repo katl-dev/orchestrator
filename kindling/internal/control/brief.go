@@ -16,7 +16,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
-	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 // Briefs carry only text written by allowed authors: the issue, their comments
@@ -285,7 +284,7 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o issue.Sna
 	}
 	if fix.review != nil {
 		b.WriteString("\n## Review findings\n")
-		writeReview(b, fix.review)
+		issue.WriteReview(b, fix.review)
 	}
 	if o.AuthorRole() == config.RoleImplementer && !fix.conflict {
 		if err := s.writeOptionalConsolidations(ctx, b, o); err != nil {
@@ -538,7 +537,7 @@ func (s *Kindling) conflictBrief(ctx context.Context, o issue.Snapshot, conflict
 		writeCompletedPrerequisites(&b, o)
 		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != issue.OutcomeApprove {
 			b.WriteString("\n## Review findings\n")
-			writeReview(&b, o.Review)
+			issue.WriteReview(&b, o.Review)
 		}
 		writeAuthorDrafts(&b, o, replaceNote(o))
 		writeTriageGuidance(&b, o, o.AuthorRole())
@@ -622,7 +621,7 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each finding that would block against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
 	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a finding that would block on a line outside the available diff as a follow-up unless it carries an earlier blocking finding. Return each earlier follow-up that still applies as a finding that carries it.\n")
-	writeReview(&b, o.Review)
+	issue.WriteReview(&b, o.Review)
 	rounds := o.Reviews
 	if o.Risk.Risky() {
 		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r issue.Review) bool { return !r.Risky })
@@ -649,7 +648,7 @@ func (s *Kindling) checkerBrief(ctx context.Context, o issue.Snapshot, findings 
 		if haveChanges {
 			b.WriteString("\nThe changes since the earlier review are in /launch/changes.patch.\n")
 		}
-		writeReview(&b, o.Review)
+		issue.WriteReview(&b, o.Review)
 	}
 	b.WriteString("\n## Findings to verify in this review\n\nUse the numbers below for `finding` and for numeric `duplicate` citations.\n")
 	for i, f := range findings {
@@ -863,44 +862,6 @@ func writeEarlierRounds(b *strings.Builder, reviews []issue.Review) {
 	}
 }
 
-func writeReview(b *strings.Builder, r *issue.Review) {
-	fmt.Fprintf(b, "\n%s\n", r.Summary)
-	for i, f := range r.Findings {
-		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.DispositionText())
-		if f.Path != "" {
-			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
-		}
-		fmt.Fprintf(b, ": %s", f.Body)
-		if v := f.Verified; v != nil {
-			fmt.Fprintf(b, "\n  Verified %s, %s, %s, %s.", v.Question, v.Origin, v.Trigger, v.Consequence)
-			for _, site := range v.Elsewhere {
-				fmt.Fprintf(b, " Elsewhere at `%s:%d`.", site.Path, site.Line)
-			}
-			if f.Severity == issue.SeverityFollowUp {
-				fmt.Fprintf(b, "\n  Follow-up title: %s. Done when: %s", v.Title, v.DoneWhen)
-			}
-		} else if f.Draft != nil {
-			// A review stored before the checker carried this text in the draft.
-			fmt.Fprintf(b, "\n  Follow-up title: %s\n\n%s", f.Draft.Title, f.Draft.Body)
-		}
-		if f.Disposition == reviewpolicy.Nit {
-			writeNitEdits(b, f.Edits)
-		}
-	}
-	b.WriteString("\n")
-}
-
-func writeNitEdits(b *strings.Builder, edits []issue.TemplateLineEdit) {
-	if len(edits) == 0 {
-		return
-	}
-	b.WriteString("\n\n")
-	enc := json.NewEncoder(b)
-	enc.SetEscapeHTML(false)
-	// The edit fields are JSON strings, integers and slices written to memory.
-	_ = enc.Encode(edits)
-}
-
 // writePlan adds the recorded plan the change is held to.
 func writePlan(b *strings.Builder, p *issue.Plan) {
 	if p != nil {
@@ -948,7 +909,7 @@ func (s *Kindling) planBrief(ctx context.Context, o issue.Snapshot) (string, err
 	fmt.Fprintf(&b, "\n## Prior plan for revision\n\nRevise this plan using the issue and triage guidance.\n\n%s\n", old.Text)
 	if review := doc.PullRequests[target.PR].LatestReview(); review != nil {
 		b.WriteString("\n## Latest review of the prior work\n\n")
-		writeReview(&b, review)
+		issue.WriteReview(&b, review)
 	}
 	return b.String(), nil
 }
@@ -980,32 +941,6 @@ the default branch changed and what the pull request does.
 	if !o.Design() {
 		writeDrafts(&b, o.FollowUps, addDraftsNote)
 	}
-	return b.String(), nil
-}
-
-func (s *Kindling) recheckBrief(ctx context.Context, o issue.Snapshot) (string, error) {
-	text, err := s.IssueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	fmt.Fprintf(&b, `
-# Task
-
-Pull request #%d implements this issue. Its head %s was reviewed with the
-verdict below. Kindling has since rebased it onto the default branch as %s,
-which /work holds read-only, and a cheap model resolved conflicts or fixed the
-build on the way. Decide whether the review still holds for the new head.
-
-- /launch/reviewed.patch: the change as reviewed.
-- /launch/current.patch: the change now.
-- /launch/interdiff.patch: how the two patches differ, with line numbers and
-  blob hashes removed. Start from it.
-
-## The review of %s: %s
-`, o.PR.Number, issue.ShortSHA(o.Review.Head), issue.ShortSHA(o.PR.Head.SHA), issue.ShortSHA(o.Review.Head), o.Review.Verdict)
-	writeReview(&b, o.Review)
 	return b.String(), nil
 }
 
@@ -1043,7 +978,7 @@ func (s *Kindling) stopPlanBrief(ctx context.Context, o issue.Snapshot, b *strin
 		}
 		if review := doc.PullRequests[target.PR].LatestReview(); review != nil {
 			b.WriteString("\n## Latest review of the prior work\n\n")
-			writeReview(b, review)
+			issue.WriteReview(b, review)
 		}
 		fmt.Fprintf(b, "\nPull request #%d holds the prior work and stays open; the implementer continues on it with your plan.\n", target.PR)
 	}

@@ -1,4 +1,8 @@
-package control
+// Package recheck asks a cheap model whether the review of a head still holds
+// for the head a mechanical rebase made from it, by comparing the change as
+// reviewed with the change now. Whether a head is rechecked, and what a review
+// that does not hold leads to, are not its decisions.
+package recheck
 
 import (
 	"context"
@@ -6,33 +10,42 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 )
 
-// recheckJob asks a cheap model whether the review of a head still holds for
-// the head a mechanical rebase made from it, by comparing the change as
-// reviewed with the change now. A review that holds is carried over with the
-// attempt in the same update. Otherwise the ledger records why and the head
-// gets a full review.
-type recheckJob struct {
+// Job is the rechecker. A review that holds is carried over with the attempt in
+// the same update. Otherwise the ledger records why and the head gets a full
+// review.
+type Job struct {
 	base   func() string
-	judges judges
-	git    interface {
-		Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
-		Diff(ctx context.Context, dir, base string) (string, error)
-		Interdiff(ctx context.Context, dir, base, reviewed, head string) (string, error)
-	}
-	text interface {
-		recheckBrief(ctx context.Context, o issue.Snapshot) (string, error)
-	}
+	judges judges.Chooser
+	git    differ
+	text   issueText
 }
 
-func (j *recheckJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
+// differ is the Git that the rechecker reads.
+type differ interface {
+	Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
+	Diff(ctx context.Context, dir, base string) (string, error)
+	Interdiff(ctx context.Context, dir, base, reviewed, head string) (string, error)
+}
+
+type issueText interface {
+	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
+}
+
+// New returns the rechecker. base names the ref a change is compared against.
+func New(base func() string, chooser judges.Chooser, git differ, text issueText) *Job {
+	return &Job{base: base, judges: chooser, git: git, text: text}
+}
+
+// Run judges whether the review holds for the head of o's pull request.
+func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head, reviewed := o.PR.Head.SHA, o.Review.Head
-	profile, err := j.judges.profile(o, config.RoleRechecker, o.Ledger.LastProfile(config.RoleRechecker))
+	profile, err := j.judges.Profile(o, config.RoleRechecker, o.Ledger.LastProfile(config.RoleRechecker))
 	if err != nil {
 		return nil, err
 	}
@@ -67,13 +80,13 @@ func (j *recheckJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) 
 		// there is nothing for a model to judge.
 		rec.Outcome, rec.Detail = issue.OutcomeHolds, "No model was asked: the interdiff was empty."
 	} else {
-		brief, err := j.text.recheckBrief(ctx, o)
+		brief, err := j.brief(ctx, o)
 		if err != nil {
 			return nil, err
 		}
 		files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
 		err = c.WithSlot(ctx, func(slot jobs.Slot) error {
-			return askRecheck(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files})
+			return ask(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files})
 		})
 		if err != nil {
 			return nil, err
@@ -89,16 +102,16 @@ func (j *recheckJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) 
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
 	} else {
-		src.Family, src.Author = j.judges.relation(o.Ledger.Writer(head), rec.Profile)
+		src.Family, src.Author = j.judges.Relation(o.Ledger.Writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
-	return recordedCarry{pr: o.PR.Number, source: src, head: head, note: note, rec: rec}, nil
+	return carried{pr: o.PR.Number, source: src, head: head, note: note, rec: rec}, nil
 }
 
-// recordedCarry stores a rechecker's attempt with the review it carries to the head.
+// carried stores a rechecker's attempt with the review it carries to the head.
 // As with recordedReview, publication uses the stored marker to recover a comment
 // whose create response was lost.
-type recordedCarry struct {
+type carried struct {
 	pr     int
 	source issue.Review
 	head   string
@@ -106,20 +119,21 @@ type recordedCarry struct {
 	rec    issue.Attempt
 }
 
-func (r recordedCarry) Apply(n int, d *issue.Document) error {
+func (r carried) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
 	d.CarryReview(issue.PushReview{PR: r.pr, Source: r.source, Note: r.note}, r.head, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)))
 	return nil
 }
 
-func askRecheck(ctx context.Context, slot jobs.Slot, w jobs.Work, rec *issue.Attempt, t jobs.Turn) error {
+// ask runs the rechecker's turn and reads its verdict into rec.
+func ask(ctx context.Context, slot jobs.Slot, w jobs.Work, rec *issue.Attempt, t jobs.Turn) error {
 	run, err := slot.Ask(ctx, w, rec, t)
 	if err != nil {
 		return err
 	}
 	rec.Outcome, rec.Detail = run.Outcome, run.Detail
 	if run.Outcome == "" {
-		var result recheckerResult
+		var result verdict
 		if err := json.Unmarshal(run.Result, &result); err != nil {
 			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		} else {

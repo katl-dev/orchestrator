@@ -185,7 +185,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("second action = %v, want architecture review", act)
 			}
-			profile, err := f.s.judges.profile(o.Snapshot, config.RoleArchitecture, "")
+			profile, err := f.s.judges.Profile(o.Snapshot, config.RoleArchitecture, "")
 			if err != nil || profile != "two/c/low" {
 				t.Fatalf("architecture profile = %q, %v", profile, err)
 			}

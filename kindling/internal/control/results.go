@@ -165,16 +165,6 @@ var (
   }
 }`, "MET_PROPERTY", metProperty))
 
-	recheckerSchema = json.RawMessage(`{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["verdict", "summary"],
-  "properties": {
-    "verdict": {"type": "string", "enum": ["holds", "stale"]},
-    "summary": {"type": "string"}
-  }
-}`)
-
 	// Deliberate duplication: diagnoserSchema states the fields that its actions
 	// share with these. See there for when to join them.
 	triagerSchema = json.RawMessage(strings.ReplaceAll(`{
@@ -203,11 +193,6 @@ var (
   }
 }`, "STATEMENT_CATEGORIES", `"", "`+strings.Join(issue.StatementCategories, `", "`)+`"`))
 )
-
-type recheckerResult struct {
-	Verdict string `json:"verdict"`
-	Summary string `json:"summary"`
-}
 
 type plannerResult struct {
 	ExcludedOutcome string          `json:"excluded_outcome"`

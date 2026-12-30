@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -25,7 +26,7 @@ type reviewJob struct {
 	cfg    func() *config.Config
 	base   func() string
 	log    *slog.Logger
-	judges judges
+	judges judges.Chooser
 	git    interface {
 		answers.BlobReader
 		Diff(ctx context.Context, dir, base string) (string, error)
@@ -67,14 +68,14 @@ func (j *reviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (
 	if o.LatestReview != nil && o.LatestReview.Risky == (role == config.RoleRiskyReviewer) {
 		previous = o.LatestReview.Profile
 	}
-	profile, err := j.judges.profile(o, role, previous)
+	profile, err := j.judges.Profile(o, role, previous)
 	if err != nil {
 		return nil, err
 	}
 	// Both are chosen before either runs, so that no finding is paid for
 	// without a profile to check it.
 	r := &reviewing{reviewJob: j, c: c, o: o, fileFollowUps: !o.Spike() && !o.Design()}
-	r.checkerProfile, err = j.judges.profile(o, config.RoleChecker, o.Ledger.LastProfile(config.RoleChecker))
+	r.checkerProfile, err = j.judges.Profile(o, config.RoleChecker, o.Ledger.LastProfile(config.RoleChecker))
 	if err != nil {
 		return nil, err
 	}
@@ -255,9 +256,9 @@ func (r *reviewing) verdict(review issue.Review) issue.Update {
 	_, review.RequirementRevision = o.Ledger.RequirementDirection()
 	review.ReviewerRole = r.rec.Role
 	review.Risky = r.rec.Role == config.RoleRiskyReviewer
-	review.Family, review.Author = r.judges.relation(o.Ledger.Writer(head), r.rec.Profile)
+	review.Family, review.Author = r.judges.Relation(o.Ledger.Writer(head), r.rec.Profile)
 	if checked {
-		if family, author := r.judges.relation(o.Ledger.Writer(head), r.checker.Profile); family == "same" {
+		if family, author := r.judges.Relation(o.Ledger.Writer(head), r.checker.Profile); family == "same" {
 			review.CheckerSameFamily, review.Author = true, author
 		}
 	}

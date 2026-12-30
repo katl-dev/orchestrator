@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -22,7 +23,7 @@ import (
 type archReviewJob struct {
 	cfg    func() *config.Config
 	base   func() string
-	judges judges
+	judges judges.Chooser
 	git    interface {
 		answers.BlobReader
 		Diff(ctx context.Context, dir, base string) (string, error)
@@ -43,7 +44,7 @@ type archReviewJob struct {
 
 func (j *archReviewJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
-	profile, err := j.judges.profile(o, config.RoleArchitecture, o.Ledger.LastProfile(config.RoleArchitecture))
+	profile, err := j.judges.Profile(o, config.RoleArchitecture, o.Ledger.LastProfile(config.RoleArchitecture))
 	if err != nil {
 		return nil, err
 	}
