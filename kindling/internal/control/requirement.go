@@ -135,7 +135,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 		}
 		switch entry.Disposition {
 		case issue.RequirementDecide:
-			issue.AddRecord(&d.Requirements, entry.Stop, n, issue.KeyMarker(issue.KindRequirement, issue.TimeKey(entry.Stop)), entry.Account())
+			issue.AddRecord(&d.Requirements, entry.Stop, n, issue.KeyMarker(issue.KindRequirement, issue.TimeKey(entry.Stop)), issue.RequirementAccount(*entry))
 		case issue.RequirementDesign:
 			a := entry.Answer
 			d.Ledger.Last().Need = &issue.Need{Kind: issue.NeedDesign, Summary: issue.OneLine(a.Question, 120), What: a.Question, Why: a.Reason + "\n\n" + a.Evidence}

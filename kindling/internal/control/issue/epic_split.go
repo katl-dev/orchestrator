@@ -6,8 +6,6 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
-const PurposeEpicSplit = "epic-split"
-
 type EpicPlacement struct {
 	Key     string `json:"key"`
 	Child   int    `json:"child"`

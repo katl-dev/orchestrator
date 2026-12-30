@@ -1,13 +1,10 @@
 package issue
 
 import (
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -123,12 +120,6 @@ func (l Ledger) ReleasedRequirement() *Attempt {
 	return nil
 }
 
-func (j RequirementJudgment) Account() string {
-	a := j.Answer
-	return fmt.Sprintf("## Requirement decision\n\n**Original.** %s\n\n**Replacement.** %s\n\n**Reason.** %s\n\n**Evidence.** %s\n\n**Rejected alternatives.** %s\n\nJudged against default-branch revision `%s`.",
-		Neutralise(a.Original), Neutralise(a.Replacement), Neutralise(a.Reason), Neutralise(a.Evidence), Neutralise(a.Rejected), j.Base)
-}
-
 // RequirementDirection returns the last accepted change to the delivery
 // criterion. A release with qualifying direction binds it to the old decision.
 func (l Ledger) RequirementDirection() (*Attempt, time.Time) {
@@ -159,21 +150,4 @@ func (l Ledger) RequirementDecisions() []*RequirementJudgment {
 	}
 	slices.Reverse(decisions)
 	return decisions
-}
-
-// RequirementInputsOf identifies the issue, comments and open pull request that
-// a requirement judgment reads, including edits even when text is restored.
-func RequirementInputsOf(ghIssue github.Issue, pr *github.PR, comments []github.Comment) RequirementInputs {
-	revisions := make([]string, 0, len(comments))
-	for _, c := range comments {
-		revisions = append(revisions, fmt.Sprintf("%d %s %s %s %s", c.ID, c.User.Login, c.CreatedAt, c.UpdatedAt, tracker.BodyRevision(c.Body)))
-	}
-	input := RequirementInputs{
-		Issue:    tracker.BodyRevision(ghIssue.User.Login + "\n" + ghIssue.Title + "\n" + ghIssue.Body),
-		Comments: tracker.BodyRevision(strings.Join(revisions, "\n")),
-	}
-	if pr != nil && pr.State == "open" && !pr.Merged {
-		input.PR, input.Head = pr.Number, pr.Head.SHA
-	}
-	return input
 }

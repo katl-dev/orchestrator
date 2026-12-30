@@ -164,7 +164,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	case planned != nil:
 		o.Plan = doc.LatestPlan(planned.Started)
 	}
-	if o.Plan != nil && o.Ledger.SupersededPlan(o.Plan) {
+	if o.Plan != nil && o.Ledger.SupersededPlan(o.Plan.Started) {
 		o.Plan = nil
 	}
 	risk := s.config().Risk.Label
@@ -718,7 +718,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != issue.OutcomeMore && !a.ArchJudgment() && a.PR == o.PR.Number {
 				// Spread is settled by the attempt. A pending scout report,
 				// however, keeps its usual retries until a valid judgment.
-				// An empty pending set is the live-state counterpart of !a.mixedArchReview().
+				// An empty pending set is the live-state counterpart of !a.MixedArchReview().
 				o.arch = a
 			}
 			switch a.Outcome {

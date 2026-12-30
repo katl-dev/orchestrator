@@ -2,9 +2,7 @@ package issue
 
 import "github.com/katl-dev/orchestrator/kindling/internal/config"
 
-// BriefState keys the brief of a job's agent in SuspendedJob.State. Records
-// written before keyed state hold it in SuspendedJob.Brief.
-const BriefState = "brief"
+const PurposeEpicSplit = "epic-split"
 
 // GrantPurpose is the grant an attempt runs under when it names none.
 func GrantPurpose(a Attempt) string {

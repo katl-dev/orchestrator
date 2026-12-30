@@ -266,7 +266,7 @@ func (l Ledger) FollowUpAttempts() []Attempt {
 		return a.Class().Is(KindAuthor, KindMechanical) && a.Role == role && a.Outcome == OutcomeDone && a.Head != ""
 	}
 	start := -1
-	attempts := l.afterCompletion()
+	attempts := l.AfterCompletion()
 	for i := len(attempts) - 1; i >= 0 && start < 0; i-- {
 		if pushed(attempts[i], config.RoleImplementer) {
 			start = i

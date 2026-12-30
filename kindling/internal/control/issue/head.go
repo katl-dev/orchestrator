@@ -55,9 +55,9 @@ func (l Ledger) ResolverGaveUp(head string) bool {
 	return false
 }
 
-// owesCodeReview reads the latest delivered author's requirement across the
+// OwesCodeReview reads the latest delivered author's requirement across the
 // whole ledger. A maintainer's commit can break the head's rewrite chain.
-func (l Ledger) owesCodeReview() bool {
+func (l Ledger) OwesCodeReview() bool {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
 		if a.Outcome != OutcomeDone || a.Head == "" || !a.Class().Is(KindAuthor) ||

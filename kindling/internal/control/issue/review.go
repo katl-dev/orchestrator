@@ -11,8 +11,6 @@ func (r Review) MatchesRequirement(l Ledger) bool {
 	return r.RequirementRevision.Equal(revision)
 }
 
-const CheckerFailedDetail = "checker failed"
-
 const (
 	SeverityBlocking = "blocking"
 	SeverityNit      = "nit"

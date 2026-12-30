@@ -4,6 +4,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
+const CheckerFailedDetail = "checker failed"
+
 func HarnessFailure(outcome string) bool {
 	return outcome == OutcomeFailed || outcome == OutcomeTimeout || outcome == OutcomeAbandoned
 }
@@ -35,7 +37,7 @@ func (l Ledger) TrailingHarnessFailures() (n int, onlyArchRefusals bool) {
 		}
 		n++
 		// A mixed review still uses the duplicate review's harness-failure policy.
-		onlyArchRefusals = onlyArchRefusals && (cur[i].archRefused() || len(cur[i].SpreadCandidates) > 0 && !cur[i].mixedArchReview())
+		onlyArchRefusals = onlyArchRefusals && (cur[i].ArchRefused() || len(cur[i].SpreadCandidates) > 0 && !cur[i].MixedArchReview())
 	}
 	return n, n > 0 && onlyArchRefusals
 }
