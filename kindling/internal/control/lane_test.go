@@ -200,7 +200,7 @@ func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
 	s := bareKindling()
 	s.sched = sched.New(sched.Options{Order: &backlog.Ranking{}})
 	s.mu.Lock()
-	s.awaitFirstSyncLocked([]github.Issue{{Number: 3}, {Number: 5}})
+	s.revisit.Await([]github.Issue{{Number: 3}, {Number: 5}})
 	s.mu.Unlock()
 
 	o := lanePR(5)

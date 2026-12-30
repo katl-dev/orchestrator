@@ -2,9 +2,7 @@ package control
 
 import (
 	"context"
-	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,8 +12,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/recovery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/selection"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -106,118 +105,16 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("read pending epic split ancestry", "err", splitErr)
 		return
 	}
-	lineages := map[int]issue.Ancestor{}
-	for _, i := range issues {
-		lineages[i.Number] = issue.Ancestor{Issue: i, Blockers: blockersOf[i.Number]}
-	}
-	blockedBy := map[int][]int{}
-	ancestorsOf := map[int][]issue.Ancestor{}
-	inherited := map[int]bool{}
-	unreadableLineage := map[int]bool{}
-	for _, i := range issues {
-		n := i.Number
-		ancestors, err := s.filer.LineageWithSplits(ctx, i.Parent, lineages, splitParents)
-		if err != nil {
-			s.log.Error("read parents", "issue", n, "err", err)
-			unreadableLineage[n] = true
-		}
-		ancestorsOf[n] = ancestors
-		blockers, more := backlog.Inherit(blockersOf[n], ancestors)
-		if more {
-			inherited[n] = true
-		}
-		blockersOf[n] = blockers
-		if local := backlog.LocalBlockers(blockers, lineages); len(local) > 0 {
-			blockedBy[n] = local
-		}
-	}
+	lineages := backlog.ReadLineages(ctx, s.filer, s.log, issues, blockersOf, splitParents)
+	epicOf := lineages.EpicOf(s.works.Selects)
 
-	epicOf := map[int]int{}
-	for n, ancestors := range ancestorsOf {
-		for _, a := range ancestors {
-			if issue.IsEpic(a.Issue) && s.Selects(a.Issue) {
-				epicOf[n] = a.Issue.Number
-				break
-			}
-		}
-	}
-
-	heldHomes := map[int]bool{}
-	open := make(map[int]bool, len(issues))
-	for _, i := range issues {
-		open[i.Number] = true
-		if i.HasLabel(issue.LabelActionNeeded) {
-			heldHomes[i.Number] = true
-		}
-	}
-	beforeRetirement, err := s.store.Membership()
-	if err != nil {
-		s.log.Error("read membership before retiring refused filings", "err", err)
+	finder := recovery.Finder{Store: s.store, Reader: s.reader, Filer: s.filer, Log: s.log}
+	homes, ok := finder.Retire(ctx, issues)
+	if !ok {
 		return
 	}
-	protected := maps.Clone(open)
-	pendingHomes := map[int]bool{}
-	checkedHomes := map[int]bool{} // whether the observation was conclusive
-	for n := range beforeRetirement.RefusedHomes {
-		if open[n] || heldHomes[n] {
-			continue
-		}
-		o, err := s.reader.Read(ctx, n)
-		checkedHomes[n] = err == nil || github.IsNotFound(err)
-		switch {
-		case github.IsNotFound(err):
-			continue
-		case err != nil:
-			s.log.Error("observe refused filing home", "issue", n, "err", err)
-			// An unreadable home may still be held. Keep its drafts this pass.
-			heldHomes[n] = true
-		// The graph may predate this observation. A home that reopened
-		// in between is live and keeps its filing state.
-		case o.Issue.State == "open" || o.UnfinishedFiling():
-			protected[n] = true
-			pendingHomes[n] = true
-		}
-	}
-	// Retirement also checks the ledger where release can still be recorded.
-	if err := s.store.RetireRefusedFilings(heldHomes, protected); err != nil {
-		s.log.Error("retire refused filings", "err", err)
-		return
-	}
-	membership, err := s.store.Membership()
-	if err != nil {
-		s.log.Error("read membership state", "err", err)
-		return
-	}
-	selected := map[int]bool{}
-	var chosen []github.Issue
-	pick := func(i github.Issue) {
-		if !selected[i.Number] && !unreadableLineage[i.Number] && s.Selects(i) && !s.unverifiedDraft(i, membership) {
-			selected[i.Number] = true
-			chosen = append(chosen, i)
-		}
-	}
-	for _, i := range issues {
-		_, joined := membership.Joined[i.Number]
-		// An unfinished filing can have installed a blocker on its own
-		// home. Resume that operation even if ordinary work would wait.
-		if s.selectsIndependently(i) || joined && issue.IsEpic(i) || membership.Homes[i.Number] {
-			pick(i)
-		}
-	}
-	// Designs, spikes and parents that block selected work join the selection. Open
-	// ancestors join so they can report their sub-issues and close.
-	for k := 0; k < len(chosen); k++ {
-		i := chosen[k]
-		for _, n := range blockedBy[i.Number] {
-			b := lineages[n].Issue
-			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || issue.IsParent(b) {
-				pick(b)
-			}
-		}
-		for _, a := range ancestorsOf[i.Number] {
-			pick(a.Issue)
-		}
-	}
+	membership := homes.Membership
+	selected, chosen := s.works.Choose(selection.Poll{Open: issues, Membership: membership, Lineages: lineages})
 
 	var joined []int
 	for _, i := range chosen {
@@ -232,100 +129,9 @@ func (s *Kindling) resync(ctx context.Context) {
 
 	localByNumber := make(map[int]github.Issue, len(issues))
 	for _, i := range issues {
-		localByNumber[i.Number] = lineages[i.Number].Issue
+		localByNumber[i.Number] = i
 	}
-	// Recovery revisits merged pull requests whose issues may have closed
-	// early. Only a completion for the PR and a settled display end recovery.
-	var recovery []int
-	// landed holds the open issues whose pull request has merged. Their drafts
-	// and closing are due, and the merge does not move the issue's fingerprint.
-	landed := map[int]bool{}
-	for _, pr := range closedPRs {
-		n, ok := issue.PRIssue(pr, s.gh.Repo)
-		if !pr.Merged || !ok {
-			continue
-		}
-		doc, err := s.store.Load(n)
-		if err != nil {
-			s.log.Error("read issue state", "issue", n, "err", err)
-			continue
-		}
-		completed := doc.Ledger.CompletedPR(pr.Number)
-		if _, open := localByNumber[n]; open {
-			landed[n] = landed[n] || !completed
-			continue
-		}
-		if completed && doc.Completing == nil && (doc.Closing == nil || !doc.Closing.Pending) {
-			continue
-		}
-		recovery = append(recovery, n)
-	}
-	live := make(map[int]bool, len(localByNumber))
-	for n := range localByNumber {
-		live[n] = true
-	}
-	// Read joined epics that disappeared from the open graph to confirm
-	// closure, whether it was manual or its response was lost.
-	for n := range membership.Joined {
-		live[n] = true
-		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
-			recovery = append(recovery, n)
-		}
-	}
-
-	// A close can land without a response, and work can be suspended when
-	// an issue closes. Neither needs a PR to be recovered.
-	interrupted, err := s.store.InterruptedIssues(ctx)
-	releaseComplete := err == nil
-	if err != nil {
-		s.log.Error("list interrupted issues", "err", err)
-	}
-	for _, n := range interrupted {
-		live[n] = true
-		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
-			recovery = append(recovery, n)
-		}
-	}
-
-	// A home outside the sets above stays live while its own observation
-	// shows unfinished filing, even off the recent PR page.
-	for n := range membership.Homes {
-		if live[n] {
-			continue
-		}
-		if complete, checked := checkedHomes[n]; checked {
-			releaseComplete = releaseComplete && complete
-			continue
-		}
-		o, err := s.reader.Read(ctx, n)
-		if github.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			s.log.Error("observe filing home", "issue", n, "err", err)
-			releaseComplete = false
-			continue
-		}
-		// The graph may predate this observation if the home reopened
-		// after the listing.
-		if o.Issue.State == "open" || o.UnfinishedFiling() {
-			pendingHomes[n] = true
-		}
-	}
-	for n := range pendingHomes {
-		live[n] = true
-		if !slices.Contains(recovery, n) {
-			recovery = append(recovery, n)
-		}
-	}
-	// Only release from a complete observation of filing homes. The next
-	// resync retires the refused draft identities.
-	if releaseComplete {
-		err := s.filer.ReleaseAbandoned(live)
-		if err != nil {
-			s.log.Error("release abandoned filings", "err", err)
-		}
-	}
+	unfinished := finder.Unfinished(ctx, homes, localByNumber, closedPRs, s.gh.Repo)
 
 	s.mu.Lock()
 	running := make(map[int]bool, len(s.running))
@@ -333,7 +139,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		running[n] = true
 	}
 	s.mu.Unlock()
-	verdicts := s.unworkedBlockers(chosen, localByNumber, blockersOf, selected, openPR, running)
+	verdicts := s.works.UnworkedBlockers(chosen, localByNumber, blockersOf, selected, openPR, running)
 	report := backlog.FindStalls(chosen, blockersOf, selected, openPR, running, verdicts)
 
 	ready := map[int]bool{}
@@ -359,11 +165,11 @@ func (s *Kindling) resync(ctx context.Context) {
 		if doc.Suspended != nil {
 			started[n] = true
 		}
-		if err == nil && !membership.Homes[n] && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
+		if err == nil && !membership.Homes[n] && idleUntilUnblocked(i, withPR[n], lineages.Inherited[n]) &&
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
-			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, BlockedBy: blockedBy[n]}}
+			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, BlockedBy: lineages.BlockedBy[n]}}
 			if stop := o.ReleasedPrerequisite(); stop != nil {
 				for _, b := range stop.Need.NamedIssues(n) {
 					if _, open := localByNumber[b]; open {
@@ -376,7 +182,7 @@ func (s *Kindling) resync(ctx context.Context) {
 				continue
 			}
 			blockers := blockersOf[n]
-			if s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.Reasons) {
+			if s.setBlocked(i, blockers, selection.UnworkedSubIssues(ctx, s.gh, s.log, blockers, subIssuesOf, selected), report.Reasons) {
 				// This wait takes no reconcile pass. Use the same stage as
 				// a blocked reconcile for its board display.
 				s.display.ShowIssue(ctx, n, prStage(o, decide.Action{Kind: decide.ActWait}), false)
@@ -388,13 +194,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		ready[n] = true
 	}
-	edges := backlog.WithSubIssueEdges(blockedBy, issues, func(n int) bool {
-		p, ok := lineages[n]
-		return ok && p.Issue.State == "open" && issue.IsParent(p.Issue)
-	})
+	edges := lineages.SubIssueEdges(issues)
 	keys := backlog.Keys(issues, selected, started, edges)
 	var graph *backlog.Graph
-	if len(unreadableLineage) == 0 {
+	if len(lineages.Unreadable) == 0 {
 		graph = backlog.NewGraph(issues, edges, blockersOf)
 	}
 	if ctx.Err() != nil {
@@ -414,53 +217,49 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	// Publish the graph before reporting first sync, and record what to
 	// await before queuing any of it.
-	first := s.awaitFirstSyncLocked(readyIssues)
+	first := s.revisit.Await(readyIssues)
 	// Count listed pull requests and recover places for unfinished delivery
 	// before queuing any issue.
 	s.board.Resync(lane.Listing{
 		Open: openPR, Candidates: capCandidates, WithPR: withPR, Ready: ready, Selected: selected,
 		Running: func(n int) bool { return s.running[n] != nil },
-		Seen:    func(n int) bool { _, seen := s.seen[n]; return seen },
+		Seen:    s.revisit.Seen,
 	})
 	s.life.forgetUnselected(selected)
-	sweep := time.Since(s.swept) >= sweepInterval
-	if sweep {
-		s.swept = time.Now()
-	}
-	s.listed = map[int]string{}
+	sweep := s.revisit.Relist(time.Now())
 	mayWait := map[int]bool{}
 	var queue []int
 	for n := range ready {
-		i := lineages[n].Issue
+		i := lineages.Issues[n].Issue
 		pr := openPR[n]
 		// A design or a spike starts no job while it has an open blocker.
 		blockedEarly := (i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0
 		mayWait[n] = !issue.Held(i, pr) && !blockedEarly
 		_, hasPlace := s.board.Entry(n)
-		s.listed[n] = fingerprint(i, blockersOf[n], pr)
-		if sweep || ((withPR[n] || issue.IsParent(i)) && !issue.Held(i, pr)) || landed[n] || membership.Homes[n] ||
+		changed := s.revisit.List(n, i, blockersOf[n], pr)
+		if sweep || ((withPR[n] || issue.IsParent(i)) && !issue.Held(i, pr)) || unfinished.Landed[n] || membership.Homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
-			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.board.Capped(n) || s.board.PlanHeld(n) || s.seen[n] != s.listed[n] {
+			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.board.Capped(n) || s.board.PlanHeld(n) || changed {
 			queue = append(queue, n)
 		}
 	}
 	// An admitted issue's open PR can join its recorded hold or mirror
 	// labels after selection changes, without granting delivery work.
 	for n, pr := range openPR {
-		if i, open := localByNumber[n]; open && !selected[n] && s.Selects(i) &&
-			(!i.HasLabel(issue.LabelActionNeeded) || pr.HasLabel(issue.LabelActionNeeded)) && !s.unverifiedDraft(i, membership) {
+		if i, open := localByNumber[n]; open && !selected[n] && s.works.Selects(i) &&
+			(!i.HasLabel(issue.LabelActionNeeded) || pr.HasLabel(issue.LabelActionNeeded)) && !s.works.UnverifiedDraft(i, membership) {
 			queue = append(queue, n)
 		}
 	}
-	for _, n := range recovery {
+	for _, n := range unfinished.Issues {
 		selected[n] = true
 		queue = append(queue, n)
 	}
 	// A refused filing can outlive selection of its home and the open PR
 	// pass above. Queue a release-only pass if the issue label is gone.
 	for n := range membership.RefusedHomes {
-		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.Selects(i) &&
-			!i.HasLabel(issue.LabelActionNeeded) && !s.unverifiedDraft(i, membership) {
+		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.works.Selects(i) &&
+			!i.HasLabel(issue.LabelActionNeeded) && !s.works.UnverifiedDraft(i, membership) {
 			queue = append(queue, n)
 		}
 	}
@@ -480,33 +279,6 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 }
 
-// sweepInterval bounds how long a ready issue goes unreconciled when nothing
-// the resync reads of it changed. Its next step can still change without that:
-// a wait that ends with time, or a change GitHub records elsewhere.
-const sweepInterval = 15 * time.Minute
-
-// fingerprint is what the resync reads of an issue that its next step can
-// depend on: GitHub's update time, which moves on any change to the issue,
-// a comment included, and its open blockers, whose closing does not move it.
-// For a held issue the next step can also depend on its open pull request.
-func fingerprint(i github.Issue, blockers []github.Issue, pr *github.PR) string {
-	ids := make([]int64, 0, len(blockers))
-	for _, b := range blockers {
-		ids = append(ids, b.ID)
-	}
-	slices.Sort(ids)
-	fp := fmt.Sprint(i.UpdatedAt.UnixNano(), ids)
-	if pr == nil {
-		return fp
-	}
-	labels := make([]string, 0, len(pr.Labels))
-	for _, label := range pr.Labels {
-		labels = append(labels, label.Name)
-	}
-	slices.Sort(labels)
-	return fp + fmt.Sprintf(" %d %q %q", pr.Number, pr.Head.SHA, labels)
-}
-
 // reconcileListed reconciles issue n and, when that succeeds without finding
 // a running job, records the fingerprint the resync had listed before it
 // began, so a later resync can skip n until something changes. Unheld parents
@@ -515,7 +287,7 @@ func fingerprint(i github.Issue, blockers []github.Issue, pr *github.PR) string 
 // resync.
 func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	s.mu.Lock()
-	fp, listed := s.listed[n]
+	fp, listed := s.revisit.Listed(n)
 	// A pass that finds a running job can only repair the display. Leave the
 	// fingerprint unrecorded so a poll after the job ends can retry the issue.
 	if s.running[n] != nil {
@@ -525,43 +297,23 @@ func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 	if err := s.reconcile(ctx, n); err != nil {
 		// A sweep may have queued a fingerprint that already succeeded.
 		s.mu.Lock()
-		delete(s.seen, n)
+		s.revisit.Forget(n)
 		s.mu.Unlock()
 		return err
 	}
 	if listed {
 		s.mu.Lock()
-		s.seen[n] = fp
+		s.revisit.Passed(n, fp)
 		s.mu.Unlock()
 	}
 	return nil
-}
-
-// awaitFirstSyncLocked records the issues the first resync is about to queue,
-// so status can say when kindling has looked at each of them once. It returns
-// them, and nothing on a later resync. The caller holds mu.
-func (s *Kindling) awaitFirstSyncLocked(ready []github.Issue) map[int]bool {
-	if s.awaiting != nil {
-		return nil
-	}
-	s.awaiting = map[int]bool{}
-	for _, i := range ready {
-		s.awaiting[i.Number] = true
-	}
-	s.synced = len(s.awaiting) == 0
-	return s.awaiting
 }
 
 // reconciled notes that issue n has been reconciled once since start.
 func (s *Kindling) reconciled(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.synced || s.awaiting == nil {
-		return
-	}
-	delete(s.awaiting, n)
-	s.synced = len(s.awaiting) == 0
-	if s.synced {
+	if s.revisit.Reconciled(n) {
 		s.wakeLocked(s.board.Synced(s.viewLocked()))
 	}
 }
@@ -580,31 +332,6 @@ func (s *Kindling) reconciled(n int) {
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
 	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !issue.IsParent(i) && !hasPR && !i.HasLabel(issue.LabelActionNeeded)
-}
-
-// unworkedSubIssues maps each parent among blockers to its open sub-issues that
-// kindling will never work, which is what keeps the parent from closing. cache
-// holds the sub-issues already read, by parent.
-func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issue, cache map[int][]github.Issue, selected map[int]bool) map[int][]github.Issue {
-	unworked := map[int][]github.Issue{}
-	for _, b := range blockers {
-		if !issue.IsParent(b) {
-			continue
-		}
-		subs, ok := cache[b.Number]
-		if !ok {
-			var err error
-			if subs, err = s.gh.SubIssues(ctx, b.Number); err != nil {
-				s.log.Error("list sub-issues", "issue", b.Number, "err", err)
-				continue
-			}
-			cache[b.Number] = subs
-		}
-		unworked[b.Number] = slices.DeleteFunc(slices.Clone(subs), func(sub github.Issue) bool {
-			return sub.State != "open" || issue.IsParent(sub) || selected[sub.Number]
-		})
-	}
-	return unworked
 }
 
 // finishUnselected marks every issue kindling no longer works on as finished,
@@ -630,37 +357,4 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	}
 	s.statuses.Block(s.log, i, blockedBy, reason)
 	return true
-}
-
-// selectsIndependently applies the configured labels to ordinary work.
-func (s *Kindling) selectsIndependently(i github.Issue) bool {
-	cfg := s.config().Issues
-	if i.HasLabel(cfg.SpikeLabel) {
-		return false
-	}
-	if i.HasLabel(cfg.DesignLabel) {
-		return backlog.ExplicitPriority(i) != backlog.Unprioritised
-	}
-	// Even a target without a selection label waits for intake to admit a
-	// hand-opened issue by giving it a kind.
-	if len(cfg.Labels) == 0 && s.intake.AwaitsKind(i) {
-		return false
-	}
-	return !slices.ContainsFunc(cfg.Labels, func(l string) bool { return !i.HasLabel(l) })
-}
-
-// selects applies admission to both ordinary work and selection exceptions.
-func (s *Kindling) Selects(i github.Issue) bool {
-	_, out := s.inadmissible(i)
-	return !out
-}
-
-// unverifiedDraft also recognises a create with a lost response, before the
-// controller has had a chance to bind its issue number.
-func (s *Kindling) unverifiedDraft(i github.Issue, m store.Membership) bool {
-	if m.Pending[i.Number] {
-		return true
-	}
-	o, err := issue.OriginOf(i, s.id.trusts)
-	return err == nil && o != nil && m.Origins[o.For][o.DraftKey()]
 }

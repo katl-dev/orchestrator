@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
@@ -32,42 +33,24 @@ func TestSettleReconcileEpicSplitWait(t *testing.T) {
 	var logs bytes.Buffer
 	const n = 7
 	s := &Kindling{
-		log:      slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		sched:    sched.New(sched.Options{Order: &backlog.Ranking{}}),
-		failures: map[int]int{n: 1},
+		log:   slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		sched: sched.New(sched.Options{Order: &backlog.Ranking{}}),
 	}
+	s.revisit.Failed(n, errors.New("an earlier failure"))
 	for range 3 {
 		s.settleReconcile(n, fmt.Errorf("placement: %w", filing.ErrSplitPending))
-		if count, ok := s.failures[n]; ok {
-			t.Fatalf("waiting left a failure count of %d", count)
-		}
+	}
+	// A wait ends the streak, so the next failure gets the short first delay.
+	if next, retry := s.revisit.Failed(n, errors.New("probe")); !retry || next > 10*time.Second {
+		t.Fatalf("waiting left the failure streak: next retry %v %t", next, retry)
 	}
 	if got := logs.String(); strings.Contains(got, "level=ERROR") || !strings.Contains(got, `level=DEBUG msg="waiting for epic split"`) {
 		t.Fatalf("unexpected log for a wait: %s", got)
 	}
 
 	s.settleReconcile(n, errors.New("a failed reconcile"))
-	if s.failures[n] != 1 || !strings.Contains(logs.String(), "level=ERROR msg=reconcile") {
-		t.Fatalf("failure should log and start a new retry streak: count %d, logs %s", s.failures[n], &logs)
-	}
-}
-
-// Listing a login twice, including kindling's own, must admit it only once.
-func TestAdmittedAuthors(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		trusted, want []string
-	}{
-		{"distinct", []string{"a", "b"}, []string{"kindling-bot", "a", "b"}},
-		{"duplicates", []string{"a", "b", "a", "kindling-bot"}, []string{"kindling-bot", "a", "b"}},
-		{"shared login", []string{"kindling-bot"}, []string{"kindling-bot"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := admittedAuthors("kindling-bot", tc.trusted)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("admitted authors = %q, want %q", got, tc.want)
-			}
-		})
+	if next, retry := s.revisit.Failed(n, errors.New("probe")); retry || !strings.Contains(logs.String(), "level=ERROR msg=reconcile") {
+		t.Fatalf("a failure should log and count: next retry %v %t, logs %s", next, retry, &logs)
 	}
 }
 
@@ -115,31 +98,6 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 	}
 	if strings.Contains(briefs.String(), "Outsider comment") {
 		t.Error("brief shows an unadmitted comment")
-	}
-}
-
-func TestSelects(t *testing.T) {
-	s := &Kindling{cfg: holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}), id: identity{authors: []string{"me"}}}
-	ghIssue := func(author string, labels ...string) github.Issue {
-		i := github.Issue{User: github.User{Login: author}}
-		for _, l := range labels {
-			i.Labels = append(i.Labels, github.Label{Name: l})
-		}
-		return i
-	}
-	tests := []struct {
-		name  string
-		issue github.Issue
-		want  bool
-	}{
-		{"allowed author", ghIssue("me", "kind/task"), true},
-		{"other author", ghIssue("someone", "kind/task"), false},
-		{"excluded label", ghIssue("me", "kind/task", "kindling/skip"), false},
-	}
-	for _, tt := range tests {
-		if got := s.Selects(tt.issue); got != tt.want {
-			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
-		}
 	}
 }
 
@@ -233,36 +191,6 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	}
 }
 
-// A selected issue blocked by a parent waits on the parent's open sub-issues
-// that kindling will never work, and the reason names them so that the
-// maintainer sees what the wait depends on. A sub-issue that is selected is
-// not named, since kindling will work it.
-func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
-	s := &Kindling{cfg: holding(&config.Config{Issues: config.Issues{Labels: []string{"kind/task"}}}), id: identity{authors: []string{"me"}}}
-	sub := func(n int, labels ...string) github.Issue {
-		i := github.Issue{Number: n, Title: fmt.Sprintf("part %d", n), State: "open", User: github.User{Login: "me"}}
-		for _, l := range labels {
-			i.Labels = append(i.Labels, github.Label{Name: l})
-		}
-		return i
-	}
-	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 3}}
-	nested := sub(12, "kind/task")
-	nested.Type, nested.SubIssues.Total = typed(issue.TypeEpic), 1
-
-	unworked := s.unworkedSubIssues(context.Background(), []github.Issue{parent}, map[int][]github.Issue{
-		9: {sub(10), sub(11, "kind/task"), nested},
-	}, map[int]bool{11: true})
-	reason := backlog.BlockedReason(github.Issue{Number: 7}, []github.Issue{parent}, unworked, nil)
-
-	if !strings.Contains(reason, "#9") || !strings.Contains(reason, "#10 (part 10)") {
-		t.Errorf("reason = %q, want the parent #9 and the unlabelled sub-issue #10", reason)
-	}
-	if strings.Contains(reason, "#11") || strings.Contains(reason, "#12") {
-		t.Errorf("reason = %q names a sub-issue kindling works or that is a parent", reason)
-	}
-}
-
 // Started work stays visible between jobs: a pull request or a recorded attempt
 // marks it, an untouched issue is not, and finishing an issue clears the mark.
 func TestStatusMarksStartedWork(t *testing.T) {
@@ -340,7 +268,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.awaitFirstSyncLocked([]github.Issue{one, two})
+	s.revisit.Await([]github.Issue{one, two})
 	s.mu.Unlock()
 	s.reconciled(1)
 	if s.snapshot().Synced {
@@ -353,7 +281,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 
 	s = &Kindling{updates: &selfupdate.Updater{}, sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), cfg: holding(&config.Config{}), statuses: statusboard.New(), running: map[int]*attempt.Job{}}
 	s.mu.Lock()
-	s.awaitFirstSyncLocked(nil)
+	s.revisit.Await(nil)
 	s.mu.Unlock()
 	if !s.snapshot().Synced {
 		t.Error("a resync that queued nothing leaves kindling unsynced for ever")

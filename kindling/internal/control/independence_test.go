@@ -471,7 +471,7 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 			before := f.outcomes()
 
 			for range 2 {
-				f.s.seen = nil
+				f.s.revisit.Forget(7)
 				f.must()
 				f.s.inflight.Wait()
 			}
@@ -479,8 +479,10 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 			if got := strings.Count(logs.String(), `msg="job failed" issue=7 job=review err="no profile is configured"`); got != 2 {
 				t.Errorf("failed review jobs = %d, logs %s", got, &logs)
 			}
-			if f.s.failures[7] != 0 || f.outcomes() != before || len(h.specs) != 0 {
-				t.Errorf("failures = %d, ledger = %q (was %q), agents asked = %d", f.s.failures[7], f.outcomes(), before, len(h.specs))
+			// A first retry is the short one, so none was counted before it.
+			next, retry := f.s.revisit.Failed(7, errors.New("probe"))
+			if !retry || next > 10*time.Second || f.outcomes() != before || len(h.specs) != 0 {
+				t.Errorf("next retry = %v %t, ledger = %q (was %q), agents asked = %d", next, retry, f.outcomes(), before, len(h.specs))
 			}
 		})
 	}

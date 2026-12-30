@@ -61,7 +61,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
-	if s.unverifiedDraft(v.Issue, membership) {
+	if s.works.UnverifiedDraft(v.Issue, membership) {
 		return nil
 	}
 	// Retire joined epics once closure is observed, including a manual
@@ -71,7 +71,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.parents.Closed(v.Issue)
 	}
 	if claimed {
-		if s.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && issue.IsParent(v.Issue) {
+		if s.works.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && issue.IsParent(v.Issue) {
 			// Resume before publishing pending displays: the closing account
 			// may describe membership that changed since an interrupted write.
 			return s.parents.Close(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue}}})
@@ -137,7 +137,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.stepMu.Lock()
 	unlockStep := sync.OnceFunc(s.stepMu.Unlock)
 	defer unlockStep()
-	if selected != nil && !s.Selects(o.Issue) {
+	if selected != nil && !s.works.Selects(o.Issue) {
 		return nil
 	}
 	if err := s.publisher.Architectures(ctx, o.Snapshot, doc); err != nil {
@@ -412,7 +412,7 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
-	delete(s.seen, n)
+	s.revisit.Forget(n)
 	s.mu.Unlock()
 	s.setStatus(o, act)
 
@@ -489,7 +489,7 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observe.Observatio
 // An admitted issue can outlive selection. Maintain an existing hold and the
 // PR label projection, and release retained refused filings when the hold ends.
 func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation, doc issue.Document, refusedHome bool) error {
-	if !s.Selects(v.Issue) || doc.Ledger.Raised() {
+	if !s.works.Selects(v.Issue) || doc.Ledger.Raised() {
 		return nil
 	}
 	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR, Ledger: doc.Ledger}}}

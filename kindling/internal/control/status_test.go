@@ -25,7 +25,7 @@ import (
 func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	s := slotFixture(3)
 	start := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
-	s.synced = true
+	s.revisit.Await(nil)
 	s.running[7] = &attempt.Job{Kind: "implement", Role: "implementer", Profile: "one/a/low", Started: start}
 	s.running[9] = &attempt.Job{Kind: "rebase", Started: start}
 	s.window = &attempt.Job{Kind: "window-review", Started: start}

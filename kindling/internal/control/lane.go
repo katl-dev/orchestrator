@@ -40,7 +40,7 @@ func (s *Kindling) viewLocked() lane.View {
 		Selected: s.poll.selected,
 		// Until the first resync's issues have each reconciled, a better-ranked
 		// pull request or a ready implementation may be missing.
-		Unsettled: s.awaiting != nil && !s.synced,
+		Unsettled: s.revisit.Unsettled(),
 		Limits:    s.config().Limits,
 	}
 }
@@ -108,7 +108,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observe.Observation
 			continue
 		}
 		fresh := peer.Overlap
-		if peer.BranchHead != fresh.Head || !s.Selects(peer.Issue) || !peer.Owned() || peer.Ledger.Raised() {
+		if peer.BranchHead != fresh.Head || !s.works.Selects(peer.Issue) || !peer.Owned() || peer.Ledger.Raised() {
 			continue
 		}
 		fresh.Ready = decide.MergeReady(s.cascade().Derive(peer.Facts))

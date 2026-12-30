@@ -8,9 +8,13 @@
 // new fact about an issue belongs in observe, a new rule for the next step in
 // decide, a model job under jobs, and a rule over one subject in the package of
 // that subject, such as lane, spend, publish, hold, backlog, filing or finish, or a
-// package of its own below this one when none covers it. Code belongs here only
-// if it must hold the loop's lock or order calls between those packages.
-// Models are called only inside jobs.
+// package of its own below this one when none covers it: selection decides which
+// issues are worked, recovery which unlisted ones have unfinished work and
+// revisit whether an issue needs another pass. Code belongs here only if it
+// reads or changes state that exists only while the loop runs, or decides when a
+// step runs or whether it may still run. Carrying a step out, including several
+// writes in a required order, belongs to the package of that subject, which is
+// handed what it needs. Wiring stays here. Models are called only inside jobs.
 package control
 
 import (
@@ -19,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"os"
 	"slices"
 	"sort"
@@ -66,7 +69,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/revisit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/selection"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
@@ -103,11 +108,9 @@ type Kindling struct {
 	attempts   *attempt.Runner
 	filer      *filing.Filer
 
-	id   identity
-	main *mainci.Watcher // used by the resync loop only
-	// failures counts each issue's consecutive failed reconciles, guarded by mu.
-	failures   map[int]int
-	windowBusy bool // repository review job in flight, guarded by mu
+	id         identity
+	main       *mainci.Watcher // used by the resync loop only
+	windowBusy bool            // repository review job in flight, guarded by mu
 	tracker    *tracker.Server
 
 	sched *sched.Scheduler // takes its own lock after mu
@@ -129,20 +132,10 @@ type Kindling struct {
 	intake  *intake.Intake
 	display *stage.Display // takes its own lock
 
-	// listed is each ready issue's fingerprint as the last resync read it, and
-	// seen its fingerprint when it was last reconciled without error. swept is
-	// when a resync last queued every ready issue.
-	listed map[int]string
-	seen   map[int]string
-	swept  time.Time
+	works   selection.Rules
+	revisit revisit.Board // guarded by mu
 
 	board lane.Board // shared capacity and the merge order, guarded by mu
-
-	// awaiting holds the issues the first resync queued that are not yet
-	// reconciled, nil until that resync has chosen them; synced is true once it
-	// is done and every one of them has been reconciled.
-	awaiting map[int]bool
-	synced   bool
 
 	resyncMu sync.Mutex // serializes graph reads through publication
 
@@ -170,6 +163,9 @@ type authorText struct {
 	*facts.Facts
 	*author.Briefs
 }
+
+// Selects lets a brief ask whether an issue is still admitted.
+func (t loopText) Selects(i github.Issue) bool { return t.works.Selects(i) }
 
 // hardStopGrace bounds how long Run waits for jobs after the hard stop.
 const hardStopGrace = 10 * time.Second
@@ -209,10 +205,10 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		life:      newLifecycle(),
 		running:   map[int]*attempt.Job{},
 		statuses:  statusboard.New(),
-		seen:      map[int]string{},
 		ranks:     &backlog.Ranking{},
 	}
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
+	s.works = selection.Rules{Config: s.config, Trusts: s.id.trusts, AwaitsKind: func(i github.Issue) bool { return s.intake.AwaitsKind(i) }}
 	chooser := judges.New(s.config)
 	s.updates = selfupdate.New(s.config, s.log, s.ws, s.id.defaultRef)
 	s.facts = &facts.Facts{
@@ -228,7 +224,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.judgments = &judgment.Judgments{
-		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.Selects, Wake: s.sched.Add,
+		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.works.Selects, Wake: s.sched.Add,
 		Self: func() string { return s.id.self }, Trusted: func() []string { return s.id.trusted },
 	}
 	told := loopText{s, s.facts, s.judgments}
@@ -239,7 +235,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
-		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.Selects, Render: s.facts.Render,
+		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.works.Selects, Render: s.facts.Render,
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
@@ -256,7 +252,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.main = mainci.New(s.gh, s.filer, func() string { return s.id.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
-		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.Selects,
+		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.works.Selects,
 		Record: s.publisher.Record, Publish: s.publisher.Pending,
 	})
 	s.display = stage.New(s.config, s.log, s.gh)
@@ -275,7 +271,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	}
 	s.parents = &finish.Parents{
 		GitHub: s.gh, Store: s.store, Reader: s.reader, Publisher: s.publisher, Log: s.log,
-		Selects: s.Selects, Trusts: s.id.trusts, Repo: func() string { return s.gh.Repo }, Wake: s.sched.Add,
+		Selects: s.works.Selects, Trusts: s.id.trusts, Repo: func() string { return s.gh.Repo }, Wake: s.sched.Add,
 	}
 	s.jobs.Review = reviewjob.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, heads, s.filer, s.gh)
 	s.jobs.Recheck = recheck.New(s.id.defaultRef, chooser, s.ws, s.facts)
@@ -366,7 +362,7 @@ func (s *Kindling) Reload() error {
 	s.updates.Reconfigure(func() { s.cfg.Store(next) })
 	// Labels, limits and roles may have changed what is selected and what
 	// each ready issue's next step is, so the next resync looks at all of them.
-	s.swept = time.Time{}
+	s.revisit.SweepNext()
 	s.sched.SetSlots(next.Slots)
 	s.mu.Unlock()
 	s.log.Info("configuration reloaded", "file", cur.Path)
@@ -552,34 +548,17 @@ func (s *Kindling) settleReconcile(n int, err error) {
 		return
 	}
 	s.mu.Lock()
-	delete(s.failures, n)
+	s.revisit.Settled(n)
 	s.mu.Unlock()
 }
 
-// retryDelays are the waits before a failed reconcile is queued again, for a
-// failure that passes quickly, such as a read that does not yet show a write.
-// After them the resync retries the issue at each poll.
-var retryDelays = []time.Duration{5 * time.Second, 15 * time.Second}
-
-// retrySoon queues issue n again after the next delay, with jitter. A spent
-// rate limit is left to the resync, since an early retry would only spend more.
+// retrySoon queues issue n again after a delay while revisit allows it.
 func (s *Kindling) retrySoon(n int, err error) {
-	var limited *github.ErrRateLimited
-	if errors.As(err, &limited) {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	failed := s.failures[n]
-	if failed >= len(retryDelays) {
-		return
+	if d, retry := s.revisit.Failed(n, err); retry {
+		time.AfterFunc(d, func() { s.sched.Add(n) })
 	}
-	if s.failures == nil {
-		s.failures = map[int]int{}
-	}
-	s.failures[n]++
-	d := retryDelays[failed]
-	time.AfterFunc(d+rand.N(d/2), func() { s.sched.Add(n) })
 }
 
 // finish waits for the jobs in flight. A drain lets them complete. A hard stop

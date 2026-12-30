@@ -5,7 +5,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/api"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
@@ -74,7 +73,7 @@ func (s *Kindling) snapshot() status.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.life.draining, Synced: s.synced, Spread: spread}
+	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.life.draining, Synced: s.revisit.Synced(), Spread: spread}
 	identity, behind := s.updates.Status()
 	st.Behind = behind
 	if len(cfg.Self.Sources) != 0 {
@@ -131,7 +130,7 @@ func (s *Kindling) criticalPath(n int) (result status.CriticalPath, listed, read
 // unworkedLocked classifies an issue on a critical path. The caller holds mu.
 func (s *Kindling) unworkedLocked(i github.Issue, listed bool) (backlog.Unworked, bool) {
 	onHold := listed && issue.Held(i, s.board.Listed(i.Number))
-	return s.classify(i, listed, listed && s.poll.selected[i.Number], false, onHold)
+	return s.works.Classify(i, listed, listed && s.poll.selected[i.Number], false, onHold)
 }
 
 // requestResync starts a resync that the maintainer asked for, without waiting
@@ -139,7 +138,7 @@ func (s *Kindling) unworkedLocked(i github.Issue, listed bool) (backlog.Unworked
 func (s *Kindling) requestResync(ctx context.Context) {
 	// Asked for by the maintainer, so every ready issue is looked at.
 	s.mu.Lock()
-	s.swept = time.Time{}
+	s.revisit.SweepNext()
 	s.mu.Unlock()
 	go s.resync(context.WithoutCancel(ctx))
 }
