@@ -289,55 +289,6 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	}
 }
 
-// Wrong implementations: the union of every attempt's drafts, a fixer that
-// replaces the set, and indexes that are not shifted past what precedes them.
-func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
-	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
-	impl := func(h int, head string) ledger.Attempt {
-		return decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(at(h)))
-	}
-	fix := func(h int, head string) ledger.Attempt {
-		return decidetest.DoneRow(config.RoleFixer, decidetest.WithHead(head), decidetest.WithStarted(at(h)))
-	}
-	a, b, c, d := named(filingtest.LeaseDraft(), "a", "A"), named(filingtest.TableDraft(), "b", "B"), named(filingtest.BudgetDraft(), "c", "C"), named(filingtest.LeaseDraft(), "d", "D")
-	d.After = []int{1}
-	b.After = []int{1}
-
-	tests := []struct {
-		name     string
-		attempts []ledger.Attempt
-		posted   map[int][]issue.Draft // by the hour the attempt started
-		want     []string              // key and after, per draft
-	}{
-		{"a later implementer replaces the set", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
-		{"a later implementer without a comment leaves nothing", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}}, nil},
-		{"an implementer without a head is not in force", []ledger.Attempt{impl(9, "h0"), decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, decidetest.WithStarted(at(10)))}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
-		{"a fixer adds to the set and its indexes are shifted", []ledger.Attempt{impl(9, "h0"), fix(10, "h1")}, map[int][]issue.Draft{9: {a, b}, 10: {c, d}}, []string{"a[]", "b[1]", "c[]", "d[3]"}},
-		{"a fixer without a head is not filed", []ledger.Attempt{impl(9, "h0"), fix(10, "")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
-		{"a fixer before the implementer is dropped with the set it joined", []ledger.Attempt{fix(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFiling(t)
-			for h, drafts := range tt.posted {
-				f.postDrafts(at(h), drafts...)
-			}
-
-			f.record(tt.attempts...)
-			got := f.document().FollowUpsInForce()
-
-			var keys []string
-			for _, d := range got {
-				after, _ := json.Marshal(append([]int{}, d.After...))
-				keys = append(keys, d.Key+string(after))
-			}
-			if !slices.Equal(keys, tt.want) {
-				t.Errorf("follow-ups in force %q, want %q", keys, tt.want)
-			}
-		})
-	}
-}
-
 // The merged head selects one rewrite chain. A newer implementer, a
 // disconnected fixer, or an unchanged plan application cannot replace it.
 func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {

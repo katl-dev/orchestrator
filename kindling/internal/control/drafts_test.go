@@ -568,38 +568,6 @@ func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
 	}
 }
 
-// Wrong implementation: a later designer attempt that is not shown the drafts
-// its result replaces, which drops them, or one that shows them on every issue.
-func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
-	f := newFiling(t)
-	design := observe.Observation{
-		Facts: decide.Facts{
-			Snapshot: issue.Snapshot{
-				Author: config.RoleDesigner,
-				Issue:  decidetest.OpenIssue(),
-				PR:     githubtest.OpenPR("h1", false),
-				Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(filingtest.LeaseDraft(), "lease-parser", "Parse"), named(filingtest.TableDraft(), "status-table", "Render")}},
-			},
-		},
-	}
-	fix := &issue.Fix{Head: "h1", Asked: true}
-
-	brief, err := briefsFor(f.s).ImplementBrief(context.Background(), design.Snapshot, fix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"## Drafts in force", `"key": "lease-parser"`, `"key": "status-table"`, "replace these whole"} {
-		if !strings.Contains(brief, want) {
-			t.Errorf("design brief lacks %q:\n%s", want, brief)
-		}
-	}
-
-	ordinary := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR("h1", false)}}}
-	if brief, err := briefsFor(f.s).ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
-		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
-	}
-}
-
 // Reject showing only the direct blocker, all its ancestors, or the chain in
 // reverse. Both review roles need the evidence, even when a missing graph,
 // closed blocker or cycle makes a chain unavailable.

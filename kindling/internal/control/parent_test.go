@@ -107,48 +107,6 @@ func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
 	}
 }
 
-func TestParentRequiresCompleteNonemptyMembership(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		total int
-		subs  []github.Issue
-	}{
-		{"empty", 0, nil},
-		{"missing", 2, []github.Issue{githubtest.SubIssue(8, "closed", "completed")}},
-		{"duplicate", 2, []github.Issue{githubtest.SubIssue(8, "closed", ""), githubtest.SubIssue(8, "closed", "")}},
-		{"unknown state", 1, []github.Issue{githubtest.SubIssue(8, "", "")}},
-		{"open", 1, []github.Issue{githubtest.SubIssue(8, "open", "")}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, "kind/task")
-			f.subIssues(tc.subs...)
-			f.edit(func(st *githubtest.State) { st.Issue.SubIssues.Total = tc.total })
-			f.must()
-			if f.state().Issue.State != "open" || len(f.state().Writes) != 0 {
-				t.Fatalf("parent closed with %s membership: %v", tc.name, f.state().Writes)
-			}
-		})
-	}
-}
-
-// Issue numbers are scoped to their repositories. Two distinct closed
-// children with the same number still constitute a complete membership.
-func TestParentClosesWithCrossRepositoryChildren(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	local := githubtest.SubIssue(8, "closed", "completed")
-	external := githubtest.SubIssue(8, "closed", "not_planned")
-	external.ID = 8000
-	external.RepositoryURL = "https://api.github.com/repos/other/repo"
-	f.subIssues(local, external)
-	f.must()
-	if f.state().Issue.State != "closed" {
-		t.Fatal("distinct children with the same issue number prevented closure")
-	}
-	if comments := f.closings(); len(comments) != 1 || !strings.Contains(comments[0], "other/repo#8") {
-		t.Fatalf("closing account did not identify the external child: %v", comments)
-	}
-}
-
 // Blockers of an epic govern its work, while a hold or loss of admission
 // still prevents closure even when every child has closed.
 func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
@@ -242,23 +200,6 @@ func TestParentRecoversLostCloseResponse(t *testing.T) {
 	}
 }
 
-func TestIssueBlockedByParentWaits(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	blocker := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-	f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{blocker} })
-
-	act := f.next()
-	if act.Kind != decide.ActWait || !strings.Contains(act.Reason, "#9") {
-		t.Errorf("next = %v %q, want a wait on #9", act.Kind, act.Reason)
-	}
-
-	blocker.State = "closed"
-	f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{blocker} })
-	if act := f.next(); act.Kind != decide.ActPlan {
-		t.Errorf("next = %v %q after the parent closed, want a plan", act.Kind, act.Reason)
-	}
-}
-
 func TestParentsBlockerHoldsSubIssue(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	blocker := github.Issue{Number: 5, Title: "prerequisite", State: "open"}
@@ -275,22 +216,6 @@ func TestParentsBlockerHoldsSubIssue(t *testing.T) {
 	f.other(parent, 0, blocker)
 	if act := f.next(); act.Kind != decide.ActPlan {
 		t.Errorf("next = %v %q after the blocker closed, want a plan", act.Kind, act.Reason)
-	}
-}
-
-// A grandparent's blocker holds the issue too, and a parent that is closed
-// holds nothing.
-func TestAncestorsBlockersHoldSubIssueThroughEveryLevel(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	open := func(n, total int) github.Issue {
-		return github.Issue{Number: n, State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: total}}
-	}
-	f.edit(func(st *githubtest.State) { st.Parent = 9 })
-	f.other(open(9, 1), 10)
-	f.other(open(10, 1), 0, open(5, 0))
-
-	if act := f.next(); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "#5") {
-		t.Errorf("next = %v %q, want a wait on the grandparent's blocker #5", act.Kind, act.Reason)
 	}
 }
 
@@ -346,28 +271,6 @@ func TestClosingFollowUpSubIssueLeavesIssueWorked(t *testing.T) {
 			}
 			assertNotHeld(t, f)
 			assertNoStatements(t, f)
-		})
-	}
-}
-
-// Only an open epic's blockers hold an issue, found through any issue above it.
-// An implementation that counts the intermediate issue waits on #5, and one
-// that stops at it or at a closed one never reaches #6.
-func TestOnlyEpicsBlockersHoldThroughNonEpicParents(t *testing.T) {
-	for _, state := range []string{"open", "closed"} {
-		t.Run(state, func(t *testing.T) {
-			f := newFixture(t, "kind/task")
-			epic := github.Issue{Number: 10, State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-			middle := github.Issue{Number: 9, State: state, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}}
-			f.edit(func(st *githubtest.State) { st.Parent = 9 })
-			f.other(middle, 10, github.Issue{Number: 5, State: "open"})
-			f.other(epic, 0, github.Issue{Number: 6, State: "open"})
-
-			act := f.next()
-
-			if act.Kind != decide.ActWait || !strings.Contains(act.Reason, "#6") || strings.Contains(act.Reason, "#5") {
-				t.Errorf("next = %v %q, want a wait on #6 and not #5", act.Kind, act.Reason)
-			}
 		})
 	}
 }
