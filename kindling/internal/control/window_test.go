@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
-	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -50,7 +49,7 @@ func (f *fixture) windowStep(path string, i int) string {
 	return f.repo.Commit("main", map[string]string{path: fmt.Sprintf("var a = %d\n", i)}, "window change")
 }
 
-func (f *fixture) windowDoc() spreadDocument {
+func (f *fixture) windowDoc() window.Document {
 	f.t.Helper()
 	doc, err := f.s.spreadRow().Load()
 	if err != nil {
@@ -61,20 +60,29 @@ func (f *fixture) windowDoc() spreadDocument {
 
 func (f *fixture) windowPass() {
 	f.t.Helper()
-	if err := f.s.reconcileSpreadWindow(context.Background()); err != nil {
+	if err := f.s.windowController().Reconcile(context.Background()); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
 func (f *fixture) reserveSpread() {
 	f.t.Helper()
-	if err := f.s.windowController().reserve(context.Background(), f.windowDoc()); err != nil {
+	if err := f.s.windowController().Reserve(context.Background()); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
+// dispatchLimit is how many failed preparations spend a window end.
+const dispatchLimit = 3
+
+// windowResult is the answer a window reviewer returns.
+type windowResult struct {
+	Status        string               `json:"status"`
+	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
+}
+
 func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
-	a := answerSpread(spread.Candidate{ID: windowKey(key)}, decision)
+	a := answerSpread(spread.Candidate{ID: window.ID(key)}, decision)
 	if decision == "issue" {
 		a.Correction = &roles.SpreadCorrection{Title: "Centralize the resolver", Kind: "task", Change: "Move the resolver selection to its callers' shared boundary.", Acceptance: "Both affected callers use the same resolver.", Planning: "plan"}
 	}
@@ -82,70 +90,6 @@ func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
 }
 
 func hotKey(path string) spread.Key { return spread.Key{Measure: spread.Hot, Path: path} }
-
-// Reject excluding unit or gain-set keys from selection, giving them places of
-// their own, or saving their supports with the levels.
-func TestWindowScopeSignalsCompete(t *testing.T) {
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name       string
-		hotPercent int
-		paths      []string
-		want       []spread.Measure
-		deferred   int
-	}{
-		{
-			"unit share", 50,
-			[]string{"unit/a.go", "unit/b.go", "unit/c.go", "unit/d.go", "unit/e.go"},
-			[]spread.Measure{spread.UnitShare, spread.Hot, spread.Hot, spread.Hot, spread.Hot},
-			1,
-		},
-		{
-			"gain set", 75,
-			[]string{"unit/a.go", "unit/b.go", "unit/c.go"},
-			[]spread.Measure{spread.UnitShare, spread.GainSet},
-			0,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := windowFixture(t, &scriptedReviewer{})
-			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
-				c.Spread.HotPercent = tc.hotPercent
-			})
-			f.windowStep("unclassified", 1)
-			f.windowStep("unclassified", 2)
-			text := ""
-			for i := range 2 {
-				files := map[string]string{}
-				text += fmt.Sprintf("addition %d\n", i)
-				for _, path := range tc.paths {
-					files[path] = path + "\n" + text
-				}
-				f.repo.Commit("main", files, "extend the unit")
-			}
-			f.reserveSpread()
-			doc := f.windowDoc()
-			summary := doc.Summaries[doc.Cursor]
-			var got []spread.Measure
-			for _, signal := range summary.Selected {
-				got = append(got, signal.Key.Measure)
-				if signal.Support != nil || signal.Groups != nil {
-					t.Errorf("saved support with %+v", signal)
-				}
-			}
-			if !slices.Equal(got, tc.want) || summary.Deferred != tc.deferred {
-				t.Fatalf("selected %v with %d deferred, want %v and %d", got, summary.Deferred, tc.want, tc.deferred)
-			}
-			if len(summary.Units) != 1 || summary.Units[0].Key.Path != "unit" || summary.Units[0].Count != 2 {
-				t.Fatalf("unit rows = %+v", summary.Units)
-			}
-			if _, evidence, err := f.s.windowController().brief(ctx, doc); err != nil || len(evidence) != len(tc.want) {
-				t.Fatalf("brief evidence %+v, error %v", evidence, err)
-			}
-		})
-	}
-}
 
 // Reject recording scope measurements only for keys selected for judgment.
 func TestWindowScopeRowsSurviveWithoutAReview(t *testing.T) {
@@ -178,7 +122,7 @@ func TestWindowScopeRowsSurviveWithoutAReview(t *testing.T) {
 		t.Fatalf("scope status depended on a review: %+v", status)
 	}
 	for _, measure := range []spread.Measure{spread.UnitShare, spread.GainSet} {
-		if !slices.ContainsFunc(status.Measurements, func(row SpreadMeasurement) bool {
+		if !slices.ContainsFunc(status.Measurements, func(row window.Measurement) bool {
 			return row.Signal.Key.Measure == measure && row.Support == 2 && row.Cost.Support.Dollars.Total == 2
 		}) {
 			t.Fatalf("missing persisted %s support and coverage: %+v", measure, status.Measurements)
@@ -219,7 +163,7 @@ func TestWindowCrossingsAndRestart(t *testing.T) {
 	f.windowStep("a.go", 6)
 	h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "leave")}}))
 	f.windowPass()
-	if len(h.specs) != 2 || f.windowDoc().Dispositions[windowKey(hotKey("a.go"))].Judged.Count != 3 {
+	if len(h.specs) != 2 || f.windowDoc().Dispositions[window.ID(hotKey("a.go"))].Judged.Count != 3 {
 		t.Fatal("higher level did not cross")
 	}
 }
@@ -299,7 +243,7 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 		t.Fatalf("window did not settle: %+v", doc.Pending)
 	}
 	for _, path := range []string{"a.go", "b.go"} {
-		d := doc.Dispositions[windowKey(hotKey(path))]
+		d := doc.Dispositions[window.ID(hotKey(path))]
 		if d.Judged.Count != 2 || d.RetryAfter != 0 {
 			t.Fatalf("%s disposition = %+v, want a successful judgment at count 2", path, d)
 		}
@@ -338,7 +282,7 @@ func TestWindowDeferredOverflowAcrossReopen(t *testing.T) {
 		}
 		answers = append(answers, windowAnswer(key, "leave"))
 	}
-	deferredKey := windowKey(hotKey("f.go"))
+	deferredKey := window.ID(hotKey("f.go"))
 	first := doc.Dispositions[deferredKey].EligibleSince
 	if doc.Summaries[doc.Cursor].Deferred != 1 || first == 0 || first != doc.Sequence {
 		t.Fatalf("initial overflow: deferred %d, eligible since %d, sequence %d", doc.Summaries[doc.Cursor].Deferred, first, doc.Sequence)
@@ -412,7 +356,7 @@ func TestWindowRecoveryLostCreate(t *testing.T) {
 	}
 	h.results = []string{mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}})}
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
-	if err := f.s.reconcileSpreadWindow(context.Background()); err == nil {
+	if err := f.s.windowController().Reconcile(context.Background()); err == nil {
 		t.Fatal("expected lost create response")
 	}
 	if p := f.windowDoc().Pending; p == nil || !p.Validated {
@@ -421,7 +365,7 @@ func TestWindowRecoveryLostCreate(t *testing.T) {
 	f.reopenStore()
 	f.windowPass()
 	doc := f.windowDoc()
-	if len(h.specs) != 1 || len(f.created()) != 1 || doc.Pending != nil || doc.Dispositions[windowKey(hotKey("a.go"))].Issue == 0 {
+	if len(h.specs) != 1 || len(f.created()) != 1 || doc.Pending != nil || doc.Dispositions[window.ID(hotKey("a.go"))].Issue == 0 {
 		t.Fatalf("recovery: calls %d, issues %d, doc %+v", len(h.specs), len(f.created()), doc)
 	}
 	f.windowStep("a.go", 5)
@@ -466,7 +410,7 @@ func TestWindowStartedRecovery(t *testing.T) {
 			var turnErr error
 			go func() {
 				defer close(done)
-				turnErr = f.s.reconcileSpreadWindow(ctx)
+				turnErr = f.s.windowController().Reconcile(ctx)
 			}()
 			defer func() {
 				cancel()
@@ -501,7 +445,7 @@ func TestWindowStartedRecovery(t *testing.T) {
 				!slices.Equal(a.Usage, wantUsage) || !slices.Equal(a.SessionUsage, []agent.Usage{wantTokens}) {
 				t.Fatalf("recovered attempt = %+v, want %s in s1 with usage %+v and cost 3", a, wantOutcome, wantUsage)
 			}
-			if !tc.completed && got.Dispositions[windowKey(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
+			if !tc.completed && got.Dispositions[window.ID(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
 				t.Fatalf("failure retry: %+v", got)
 			}
 			var rows int
@@ -514,98 +458,6 @@ func TestWindowStartedRecovery(t *testing.T) {
 				t.Fatal("immediate re-review")
 			}
 		})
-	}
-}
-
-// Reject raw failure details in a disposition or brief, byte-based truncation,
-// and reasons that retain newlines or bare mentions.
-func TestWindowFailureReasonBounded(t *testing.T) {
-	f := windowFixture(t, &scriptedReviewer{})
-	for i := range 4 {
-		f.windowStep("a.go", i)
-	}
-	f.reserveSpread()
-	ctx := context.Background()
-	_, ev, err := f.s.windowController().brief(ctx, f.windowDoc())
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := windowAnswer(hotKey("a.go"), "leave")
-	candidate := "@someone\n" + strings.Repeat("界", 500)
-	a.Candidates[0].Candidate = candidate
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
-		d.Pending.Evidence = ev
-		d.Pending.Attempt = &ledger.Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
-		d.Pending.Raw = json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{a}}))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	f.windowPass()
-	doc := f.windowDoc()
-	key := windowKey(hotKey("a.go"))
-	reason := doc.Dispositions[key].Reason
-	if utf8.RuneCountInString(reason) != field.LineCap || !utf8.ValidString(reason) ||
-		strings.ContainsAny(reason, "\r\n") || strings.Contains(reason, "@someone") ||
-		!strings.Contains(reason, "@\u200bsomeone 界") || !strings.HasSuffix(reason, "…") {
-		t.Fatalf("failure reason is not a bounded, neutralised line: %q", reason)
-	}
-	if windowReason(reason) != reason {
-		t.Fatalf("stored reason changes when rendered again: %q", reason)
-	}
-	if rec := doc.Summaries[doc.Cursor].Attempt; rec == nil || !rec.Refused || !strings.Contains(rec.Detail, candidate) {
-		t.Fatalf("missing original refusal detail: %+v", rec)
-	}
-
-	// After a full window of fresh changes, the next brief can read a reason
-	// persisted by an older version of Kindling.
-	for i := range 4 {
-		f.windowStep("a.go", i+4)
-		if i < 3 {
-			f.windowPass()
-		}
-	}
-	f.reserveSpread()
-	raw := "old @someone\n" + strings.Repeat("界", 500)
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
-		k := d.Dispositions[key]
-		k.Reason = raw
-		d.Dispositions[key] = k
-	}); err != nil {
-		t.Fatal(err)
-	}
-	brief, _, err := f.s.windowController().brief(ctx, f.windowDoc())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, rest, found := strings.Cut(brief, "Previous: ")
-	previous, next, _ := strings.Cut(rest, "\n")
-	if !found || !strings.HasSuffix(previous, "Reason:"+windowReason(raw)+"}") || !strings.HasPrefix(next, "Evidence 1:") ||
-		strings.Contains(brief, raw) || strings.Contains(previous, "@someone") {
-		t.Fatalf("brief did not show a single bounded previous reason: %q", previous)
-	}
-}
-
-// A match closed between validation and binding cannot become coverage.
-func TestWindowClosedMatch(t *testing.T) {
-	h := &scriptedReviewer{}
-	f := windowFixture(t, h)
-	for i := range 4 {
-		f.windowStep("a.go", i)
-	}
-	f.reserveSpread()
-	f.add(github.Issue{Number: 90, Title: "Consolidate the resolver", State: "closed"})
-	a := windowAnswer(hotKey("a.go"), "issue")
-	a.Correction = nil
-	a.CoveredBy = new(90)
-	doc := f.windowDoc()
-	if err := f.s.windowController().checkpoint(ledger.Attempt{Role: config.RoleArchitecture}, []roles.SpreadAnswer{a}, nil); err != nil {
-		t.Fatal(err)
-	}
-	f.windowPass()
-	got := f.windowDoc()
-	disposition := got.Dispositions[windowKey(hotKey("a.go"))]
-	if len(f.created()) != 0 || len(got.Summaries[doc.Cursor].Unfiled) != 1 || disposition.Issue != 0 || disposition.Next != (spread.Level{}) {
-		t.Fatalf("closed match: %+v", got)
 	}
 }
 
@@ -630,25 +482,6 @@ func TestWindowIntakeMatchRecovery(t *testing.T) {
 	}
 }
 
-func TestWindowFirstParentEnds(t *testing.T) {
-	settings := spread.Defaults()
-	settings.Window, settings.Stride = 3, 2
-	history := []string{"g", "f", "e", "d", "c", "b", "a"}
-	doc := spreadDocument{Cursor: "c"}
-	if end, steps, gap := nextWindowEnd(history, doc, settings); end != "e" || steps != 2 || gap {
-		t.Fatalf("end %s %d %t", end, steps, gap)
-	}
-	doc.Cursor = "lost"
-	if end, _, gap := nextWindowEnd(history, doc, settings); end != "g" || !gap {
-		t.Fatalf("gap %s %t", end, gap)
-	}
-	doc.Cursor = "b"
-	settings.Window = 5
-	if end, steps, gap := nextWindowEnd(history, doc, settings); end != "f" || steps != 4 || gap {
-		t.Fatalf("larger window end %s %d %t", end, steps, gap)
-	}
-}
-
 // A malformed judgment is repaired once. A filing cap records the valid
 // answer as unfiled and spends its level, without restarting the review.
 func TestWindowRepairAndFilingCap(t *testing.T) {
@@ -670,7 +503,7 @@ func TestWindowRepairAndFilingCap(t *testing.T) {
 	}
 	f.windowStep("a.go", 5)
 	f.windowPass()
-	if len(h.specs) != 2 || doc.Dispositions[windowKey(hotKey("a.go"))].Issue != 0 {
+	if len(h.specs) != 2 || doc.Dispositions[window.ID(hotKey("a.go"))].Issue != 0 {
 		t.Fatal("unfiled answer became coverage or retried immediately")
 	}
 }
@@ -688,10 +521,10 @@ func TestWindowMissingHistory(t *testing.T) {
 		f.windowStep("a.go", i+2)
 	}
 	f.reserveSpread()
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
+	if err := f.s.spreadRow().Edit(func(d *window.Document) { d.Pending.End = "missing" }); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.reconcileSpreadWindow(context.Background()); err == nil {
+	if err := f.s.windowController().Reconcile(context.Background()); err == nil {
 		t.Fatal("missing history accepted")
 	}
 	if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || len(h.specs) != 0 {
@@ -721,7 +554,7 @@ func TestWindowShallowHistory(t *testing.T) {
 	if err != nil || shallow != "true" {
 		t.Fatalf("shallow mirror setup = %q, %v, want true", shallow, err)
 	}
-	if err := f.s.reconcileSpreadWindow(ctx); !errors.Is(err, gitdiff.ErrIncompleteHistory) {
+	if err := f.s.windowController().Reconcile(ctx); !errors.Is(err, gitdiff.ErrIncompleteHistory) {
 		t.Fatalf("reconcileSpreadWindow = %v, want %v", err, gitdiff.ErrIncompleteHistory)
 	}
 	if doc := f.windowDoc(); doc.Cursor != "" || doc.Pending != nil || len(h.specs) != 0 {
@@ -741,15 +574,15 @@ func TestWindowUndispatchedEndIsSpent(t *testing.T) {
 	const missing = "missing"
 	// Simulate a reserved end no longer present in the mirror, keeping the
 	// reservation, cursor and summary identified by the same end.
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *window.Document) {
 		d.Summaries[missing] = d.Summaries[d.Cursor]
 		delete(d.Summaries, d.Cursor)
 		d.Cursor, d.Pending.End = missing, missing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i < windowDispatchLimit; i++ {
-		err := f.s.reconcileSpreadWindow(context.Background())
+	for i := 1; i < dispatchLimit; i++ {
+		err := f.s.windowController().Reconcile(context.Background())
 		if err == nil {
 			t.Fatal("missing history accepted before limit")
 		}
@@ -761,10 +594,10 @@ func TestWindowUndispatchedEndIsSpent(t *testing.T) {
 	// A cancelled pass at the limit must leave the crossing available.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := f.s.reconcileSpreadWindow(ctx); err == nil {
+	if err := f.s.windowController().Reconcile(ctx); err == nil {
 		t.Fatal("cancelled pass accepted")
 	}
-	if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || p.Undispatched != windowDispatchLimit-1 {
+	if p := f.windowDoc().Pending; p == nil || p.Attempt != nil || p.Undispatched != dispatchLimit-1 {
 		t.Fatalf("cancellation spent a crossing: %+v", p)
 	}
 	f.windowPass()
@@ -773,7 +606,7 @@ func TestWindowUndispatchedEndIsSpent(t *testing.T) {
 	if doc.Pending != nil || a == nil || a.Outcome != ledger.OutcomeFailed || a.Head != missing || !strings.Contains(a.Detail, "not dispatched") || a.Profile != "two/c/low" || len(h.specs) != 0 {
 		t.Fatalf("missing unjudged summary: pending %+v, attempt %+v, specs %d", doc.Pending, a, len(h.specs))
 	}
-	if got := doc.Dispositions[windowKey(hotKey("a.go"))].RetryAfter; got != doc.Sequence+doc.Settings.Window {
+	if got := doc.Dispositions[window.ID(hotKey("a.go"))].RetryAfter; got != doc.Sequence+doc.Settings.Window {
 		t.Fatalf("retry after %d, want %d", got, doc.Sequence+doc.Settings.Window)
 	}
 	// The missing cursor is a history gap. The path's failure stays with its
@@ -798,8 +631,8 @@ func TestWindowUndispatchedShellIsSpent(t *testing.T) {
 	f.reserveSpread()
 	f.repo.Run(f.repo.Origin, "rm", "broken-shell")
 	next := f.repo.Commit("main", nil, "repair shell")
-	for i := 1; i < windowDispatchLimit; i++ {
-		err := f.s.reconcileSpreadWindow(context.Background())
+	for i := 1; i < dispatchLimit; i++ {
+		err := f.s.windowController().Reconcile(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "window shell:") {
 			t.Fatalf("expected pinned shell report, got %v", err)
 		}
@@ -833,10 +666,10 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 			defer cancel()
 			switch state {
 			case "missing history":
-				if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
+				if err := f.s.spreadRow().Edit(func(d *window.Document) { d.Pending.End = "missing" }); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.s.reconcileSpreadWindow(ctx); err == nil {
+				if err := f.s.windowController().Reconcile(ctx); err == nil {
 					t.Fatal("missing history accepted")
 				}
 			case "busy":
@@ -856,7 +689,7 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 					t.Fatalf("window job = %+v", j)
 				}
 			default:
-				if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Pending.Attempt = &ledger.Attempt{Role: config.RoleArchitecture} }); err != nil {
+				if err := f.s.spreadRow().Edit(func(d *window.Document) { d.Pending.Attempt = &ledger.Attempt{Role: config.RoleArchitecture} }); err != nil {
 					t.Fatal(err)
 				}
 				f.windowPass()
@@ -867,113 +700,6 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 			}
 			cancel()
 			f.s.jobs.Wait()
-		})
-	}
-}
-
-// Reject briefs that lose the commit, path, or side behind a path ID, and
-// validation that counts commit-only, invented, or one-sided citations.
-func TestWindowBoundaryCitations(t *testing.T) {
-	f := windowFixture(t, &scriptedReviewer{})
-	f.configure(func(c *config.Config) {
-		c.Architecture = config.Architecture{Code: []string{"**/*.go"}}
-		c.Spread.HotPercent = 75
-		c.Spread.TogetherCount = 2
-	})
-	files := func(text string) map[string]string {
-		return map[string]string{"unit/a.go": "dispatch " + text + "\n", "unit/b.go": "register " + text + "\n", "zunit/z.go": "select " + text + "\n"}
-	}
-	first := f.repo.Commit("main", files("first"), "add a choice")
-	secondChanges := files("first")
-	for path, content := range files("second") {
-		secondChanges[path] += content
-	}
-	second := f.repo.Commit("main", secondChanges, "add another choice")
-	f.windowStep("unclassified", 3)
-	end := f.windowStep("unclassified", 4)
-	if err := f.s.ws.Sync(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	cfg := f.s.config()
-	ctx := context.Background()
-	w, err := f.s.measurePinnedHistory(ctx, end, cfg.Spread, cfg.Architecture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coupled := spread.Key{Measure: spread.CoupledUnits, Path: "unit", Companion: "zunit", Unit: true}
-	gain := (spread.Key{Measure: spread.GainSet}).WithMembers([]spread.Name{
-		{Path: "unit/a.go", Revision: end}, {Path: "unit/b.go", Revision: end}, {Path: "zunit/z.go", Revision: end},
-	})
-	for _, key := range []spread.Key{coupled, gain} {
-		t.Run(string(key.Measure), func(t *testing.T) {
-			p := &windowReview{End: end, Selected: []spread.Signal{w.Observation(key)}}
-			brief, evidence, err := f.s.windowController().brief(ctx, spreadDocument{Settings: cfg.Spread, Paths: cfg.Architecture, Pending: p})
-			if err != nil {
-				t.Fatal(err)
-			}
-			excerpts, err := w.Evidence(f.s.historyGit(ctx), p.Selected)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(evidence) != 1 {
-				t.Fatalf("got %d citation values for one window candidate", len(evidence))
-			}
-			want := excerpts[0].Citations()
-			got := evidence[0]
-			if got.ID != windowKey(key) || got.Measure != key.Measure {
-				t.Fatalf("window citation ID and measure: got %q %q, want %q %q", got.ID, got.Measure, windowKey(key), key.Measure)
-			}
-			if !maps.Equal(got.Sites, want.Sites) || !maps.Equal(got.WindowSites, want.WindowSites) {
-				t.Fatalf("window citations: got %v %v, want %v %v", got.Sites, got.WindowSites, want.Sites, want.WindowSites)
-			}
-			if !strings.Contains(brief, `"ID":"1.2"`) ||
-				evidence[0].WindowSites["1.1"].Commit != second || evidence[0].WindowSites["2.1"].Commit != first ||
-				strings.ContainsRune(brief, '\x00') {
-				t.Fatalf("numbered brief or citation context missing: %s, %+v", brief, evidence)
-			}
-			// The same validation is available after restoring a saved review.
-			var saved []spread.Evidence
-			if err := json.Unmarshal([]byte(mustJSON(evidence)), &saved); err != nil {
-				t.Fatal(err)
-			}
-			p.Evidence = saved
-			check := func(decision string, ids []string, want string) []issue.Draft {
-				t.Helper()
-				a := windowAnswer(key, decision)
-				a.Candidates[0].Evidence = ids
-				a.Reason = "The same route choice appears in the cited files."
-				if decision == "leave" {
-					a.Reason = "The first addition alone cannot establish a shared choice."
-				} else {
-					a.Obligation = "Dispatcher and registrar choose the same route."
-					a.NextEdit = "One registration interface removes the separate dispatch entries. The callers still choose distinct handlers."
-					a.Cost = "Migrate both callers and pass handlers through the registration boundary."
-					a.Correction = &roles.SpreadCorrection{
-						Title: "Design a route registration interface", Kind: "design",
-						Change:     "Design one route owner while preserving the caller-specific handlers.",
-						Acceptance: "Before, new routes require matching edits in both files. After, the design shows one registration and preserves distinct handlers.",
-					}
-				}
-				raw := json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{a}}))
-				_, drafts, problems := validateWindow(p, raw)
-				if want == "" && len(problems) != 0 || want != "" && !strings.Contains(strings.Join(problems, "\n"), want) {
-					t.Fatalf("validation for %v = %v, want %q", ids, problems, want)
-				}
-				return drafts
-			}
-			check("leave", []string{"1"}, "")
-			check("leave", []string{"1.9"}, "unknown or repeated evidence")
-			if key.Measure == spread.CoupledUnits {
-				check("issue", []string{"1.1", "2.1", "2.3"}, "both sides")
-				check("issue", []string{"1.1", "1.2", "2"}, "two distinct changes")
-			} else {
-				check("issue", []string{"1.1", "2.2"}, "two cited files in each")
-			}
-			drafts := check("issue", []string{"1.1", "1.2", "2.1", "2.2"}, "")
-			if len(drafts) != 1 || drafts[0].Kind != "design" || !strings.Contains(drafts[0].Body, first) ||
-				!strings.Contains(drafts[0].Body, second) || !strings.Contains(drafts[0].Body, "unit/a.go") {
-				t.Fatalf("draft did not carry the accepted citations: %+v", drafts)
-			}
 		})
 	}
 }

@@ -48,6 +48,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -241,7 +242,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
 	s.filer = filing.New(filing.Deps{
-		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: spreadFiled{s},
+		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.Render,
 		Lineage: s.lineage, Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,

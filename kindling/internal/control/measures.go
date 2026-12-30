@@ -3,11 +3,8 @@ package control
 import (
 	"context"
 	"fmt"
-	"path"
-	"slices"
 	"time"
 
-	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -54,10 +51,11 @@ func measure(ledgers map[int]ledger.Ledger) Measures {
 // The caller owns scheduling and retries. No process-lifetime totals are used.
 func (s *Kindling) measureHistory(ctx context.Context, end string) (spread.Window, error) {
 	cfg := s.config()
-	return s.measurePinnedHistory(ctx, end, cfg.Spread, cfg.Architecture)
+	return s.MeasurePinnedHistory(ctx, end, cfg.Spread, cfg.Architecture)
 }
 
-func (s *Kindling) historyGit(ctx context.Context) func(...string) ([]byte, error) {
+// HistoryGit runs Git in the mirror, for reading the default branch's history.
+func (s *Kindling) HistoryGit(ctx context.Context) func(...string) ([]byte, error) {
 	return func(args ...string) ([]byte, error) {
 		command, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -65,7 +63,9 @@ func (s *Kindling) historyGit(ctx context.Context) func(...string) ([]byte, erro
 	}
 }
 
-func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, settings spread.Settings, paths config.Architecture) (spread.Window, error) {
+// MeasurePinnedHistory measures the window ending at end under settings and
+// paths.
+func (s *Kindling) MeasurePinnedHistory(ctx context.Context, end string, settings spread.Settings, paths config.Architecture) (spread.Window, error) {
 	// Attribute costs to every pinned step, including those whose shared
 	// spread classification leaves no edits. Read all pages, including PRs
 	// older than the window that claimed an earlier portion of a reopened
@@ -78,7 +78,7 @@ func (s *Kindling) measurePinnedHistory(ctx context.Context, end string, setting
 }
 
 func (s *Kindling) measureHistoryWithPRs(ctx context.Context, end string, settings spread.Settings, paths config.Architecture, prs []github.PR) (spread.Window, error) {
-	changes, err := spread.ReadWindow(s.historyGit(ctx), end, settings.Window, paths.Classify)
+	changes, err := spread.ReadWindow(s.HistoryGit(ctx), end, settings.Window, paths.Classify)
 	if err != nil {
 		return spread.Window{}, err
 	}
@@ -86,46 +86,6 @@ func (s *Kindling) measureHistoryWithPRs(ctx context.Context, end string, settin
 		return spread.Window{}, err
 	}
 	return spread.MeasureWindow(changes, settings)
-}
-
-// windowTranslation follows names over the steps since the saved cursor. The
-// measured window usually holds them. A rewritten branch leaves every name
-// unresolved, without a guess at its continuity.
-func (s *Kindling) windowTranslation(ctx context.Context, doc spreadDocument, end string, steps int, gap bool, paths config.Architecture, measured []spread.Change) (spread.Translation, error) {
-	if gap {
-		return spread.NewTranslation(end, nil), nil
-	}
-	if len(measured) < steps {
-		var err error
-		if measured, err = spread.ReadWindow(s.historyGit(ctx), end, steps, paths.Classify); err != nil {
-			return spread.Translation{}, err
-		}
-	}
-	changes := measured[len(measured)-steps:]
-	if doc.CheckLegacyPaths && len(doc.Dispositions) != 0 {
-		dirs, err := gitdiff.Inventory(s.historyGit(ctx), doc.Cursor)
-		if err != nil {
-			return spread.Translation{}, err
-		}
-		// Format 8 stored file paths without retiring them on deletion.
-		// End paths absent at the cursor before following the actual moves.
-		changes = slices.Clone(changes)
-		first := &changes[0].Structure
-		first.Deletions = slices.Clone(first.Deletions)
-		checked := map[string]bool{}
-		for _, d := range doc.Dispositions {
-			for _, n := range d.Key.Names(doc.Cursor) {
-				if n.Unit || n.State != spread.Live || checked[n.Path] {
-					continue
-				}
-				checked[n.Path] = true
-				if !slices.Contains(dirs[path.Dir(n.Path)], n.Path) {
-					first.Deletions = append(first.Deletions, n.Path)
-				}
-			}
-		}
-	}
-	return spread.NewTranslation(end, changes), nil
 }
 
 type mergeBoundary struct {
