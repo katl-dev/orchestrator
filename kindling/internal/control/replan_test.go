@@ -58,7 +58,7 @@ func replanDecision(action, disposition string) issue.Triage {
 	decision := issue.Triage{
 		Action: action, Reason: replanReason, Guidance: scopeChange, PRDisposition: disposition,
 		ReplacementBody: formBody("The issue now covers the queue.", "the queue expires leases."),
-		Defect:          defectNone,
+		Defect:          issue.DefectNone,
 	}
 	if action == issue.TriageSplit {
 		decision.Title, decision.Body = "Extract the lease parser", formBody("Read lease files.", "malformed leases are rejected.")
@@ -198,7 +198,7 @@ func TestPlannerSplitRetryIncludesTriageGuidance(t *testing.T) {
 	const guidance = "Plan the parser and its caller together because they share a private format."
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "stopped", Need: plannerSplitNeed()}),
-		marshal(t, issue.Triage{Action: issue.TriageRetry, Reason: "The first part cannot land alone.", Guidance: guidance, Defect: defectNone}),
+		marshal(t, issue.Triage{Action: issue.TriageRetry, Reason: "The first part cannot land alone.", Guidance: guidance, Defect: issue.DefectNone}),
 		planResult(t),
 	})
 
@@ -328,7 +328,7 @@ func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
 			What: "Issues #32, #39 and #43 provide the required records.",
 			Why:  "Those records are absent from the default branch.",
 		}}),
-		marshal(t, issue.Triage{Action: issue.TriageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: defectNone}),
+		marshal(t, issue.Triage{Action: issue.TriageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: issue.DefectNone}),
 	})
 	f.seedReplan("", stoppedRow(config.RoleImplementer, issue.Need{
 		Kind: issue.NeedPrerequisite, Summary: "Check the scope against the default branch",
@@ -474,7 +474,7 @@ func TestTriageFilesTaskWithDependency(t *testing.T) {
 	for _, state := range []string{"open", "closed"} {
 		t.Run(state, func(t *testing.T) {
 			f, _ := replanFixture(t, []string{marshal(t, issue.Triage{
-				Action: issue.TriageTask, Title: "Adapt the lease parser", Defect: defectNone,
+				Action: issue.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
 				Reason:    "The source needs a lease parser that accepts typed needs.",
 				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 				BlockedBy: []int{30},

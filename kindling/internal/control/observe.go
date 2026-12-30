@@ -544,7 +544,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 		}
 		return nil, nil
 	}
-	built, err := s.syncBuild(ctx)
+	built, err := s.SyncBuild(ctx)
 	if err != nil || built == "" {
 		if err == nil && strict {
 			return nil, errRecoveryInstallation

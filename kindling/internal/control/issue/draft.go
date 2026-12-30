@@ -73,3 +73,9 @@ const (
 	// generated draft.
 	MaxDraftBody = MaxCommentBody - 1024
 )
+
+const (
+	DefectNone       = "none"        // the issue is not a fix for a defect in merged code
+	DefectMerged     = "merged"      // the issue fixes a defect in merged code
+	DefectFailsCheck = "fails_check" // a defect in merged code that fails a check on the default branch or the checks of several pull requests
+)

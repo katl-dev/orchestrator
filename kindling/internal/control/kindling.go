@@ -28,6 +28,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
@@ -62,7 +63,7 @@ type Kindling struct {
 	author      *author.Author
 	implement   *implementJob
 	rebase      *rebaseJob
-	diagnose    *diagnoseJob
+	diagnose    *diagnose.Job
 	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh          *github.Client
 	store       *store.Store
@@ -257,7 +258,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
 	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
 	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
-	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.judges.Family, facts: s}
+	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s)
 	s.warnConfig(cfg)
 	s.built, s.builtTree = readBuildIdentity()
 	if s.built == "" && s.builtTree == "" {
@@ -334,7 +335,7 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 	if len(cfg.Self.Sources) == 0 {
 		return nil
 	}
-	built, err := s.syncBuild(ctx)
+	built, err := s.SyncBuild(ctx)
 	if err != nil || built == "" {
 		return err
 	}
@@ -389,7 +390,7 @@ func (s *Kindling) noteBuild(cfg *config.Config, differs bool, built, head strin
 			s.behind += ", but " + s.updateError
 		}
 	} else {
-		s.behind += "to run them:" + indentedRebuild(strings.Join(cfg.Self.Rebuild, "\n"))
+		s.behind += "to run them:" + issue.IndentedRebuild(strings.Join(cfg.Self.Rebuild, "\n"))
 	}
 	if head != s.behindLogged {
 		s.log.Warn(s.behind)

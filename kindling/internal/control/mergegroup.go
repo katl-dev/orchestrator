@@ -218,7 +218,7 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 		Title:  fmt.Sprintf("Investigate %s interruption in the merge queue", jobs[0].Name),
 		Body:   body.String(),
 		Kind:   issue.DraftTask,
-		Defect: defectMerged,
+		Defect: issue.DefectMerged,
 	})
 	return ghIssue.Number, err
 }

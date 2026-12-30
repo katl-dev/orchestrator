@@ -840,7 +840,7 @@ func (s *Kindling) submitDraft(ctx context.Context, d issue.Draft, title, text s
 	}
 	// Labels and priority ride on the create, whose repeat the origin marker
 	// detects. An issue that already stands for the draft keeps both.
-	if d.Defect == defectMerged || d.Defect == defectFailsCheck {
+	if d.Defect == issue.DefectMerged || d.Defect == issue.DefectFailsCheck {
 		labels = append(labels, labelBug)
 	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
@@ -879,7 +879,7 @@ func (s *Kindling) logUnsetPriority(number int, option string, err error) {
 }
 
 func (s *Kindling) draftPriority(d issue.Draft) priority {
-	if d.Defect == defectFailsCheck {
+	if d.Defect == issue.DefectFailsCheck {
 		return p0
 	}
 	if !d.KindlingChange {

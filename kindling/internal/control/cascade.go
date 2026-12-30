@@ -3,6 +3,7 @@ package control
 import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
@@ -29,7 +30,7 @@ type jobSet struct {
 	review      *reviewjob.Job
 	recheck     *recheck.Job
 	triage      *triage.Job
-	diagnose    *diagnoseJob
+	diagnose    *diagnose.Job
 	requirement *requirementJob
 	grouping    *epicSplitJob
 	closure     *closureJob

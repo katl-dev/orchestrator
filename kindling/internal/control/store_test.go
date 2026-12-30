@@ -559,7 +559,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		SessionUsage: []agent.Usage{tokens}, OtherModels: []string{"fallback"},
 		Triage: &issue.Triage{
 			Evidence: "Observed failure", Action: issue.TriageChange, Reason: "Scope changed", Issue: 41,
-			Title: "Follow-up", Body: "Track the work.", Defect: defectMerged, Guidance: "Preserve the plan.",
+			Title: "Follow-up", Body: "Track the work.", Defect: issue.DefectMerged, Guidance: "Preserve the plan.",
 			ReplacementBody: "Updated requirement", PRDisposition: "keep", KindlingChange: true,
 		},
 		Unchanged: true, KeptPRSummary: &summary, KeptPRTitle: "Extend the queue", PlanStarted: start,

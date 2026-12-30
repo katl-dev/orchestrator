@@ -124,7 +124,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 
 func refusedSplitTriage(t *testing.T) string {
 	t.Helper()
-	return marshal(t, issue.Triage{Action: issue.TriageExisting, Reason: "The source is its own blocker.", BlockedBy: []int{7}, Defect: defectNone})
+	return marshal(t, issue.Triage{Action: issue.TriageExisting, Reason: "The source is its own blocker.", BlockedBy: []int{7}, Defect: issue.DefectNone})
 }
 
 func finalSplitTriage(t *testing.T) string {
@@ -201,7 +201,7 @@ func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/restart=%t", action, restart), func(t *testing.T) {
 				decision := issue.Triage{
 					Action: action, Title: "Add lease records", Body: formBody("Represent leases.", "the queue records leases."),
-					Reason: "The queue needs lease records.", Defect: defectNone,
+					Reason: "The queue needs lease records.", Defect: issue.DefectNone,
 				}
 				const existing = 30
 				if action == issue.TriageExisting {

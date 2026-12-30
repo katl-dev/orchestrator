@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
@@ -94,7 +95,7 @@ var resultSchemas = map[string]json.RawMessage{
 	"risk-judge":   risk.Schema,
 	"investigator": investigatorSchema,
 	"triager":      triage.Schema,
-	"diagnoser":    diagnoserSchema,
+	"diagnoser":    diagnose.Schema,
 }
 
 // resultSchema is the schema of a turn of role: the turn's own, else that of

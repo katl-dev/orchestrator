@@ -33,8 +33,8 @@ func readBuildIdentity() (commit, tree string) {
 	return "", ""
 }
 
-// syncBuild gives both rebuild checks a commit in the refreshed mirror.
-func (s *Kindling) syncBuild(ctx context.Context) (string, error) {
+// SyncBuild gives both rebuild checks a commit in the refreshed mirror.
+func (s *Kindling) SyncBuild(ctx context.Context) (string, error) {
 	s.buildMu.Lock()
 	hasIdentity := s.built != "" || s.builtTree != ""
 	s.buildMu.Unlock()

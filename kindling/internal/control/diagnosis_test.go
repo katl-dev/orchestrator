@@ -37,7 +37,7 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	f, h := diagnosisFixture(t, marshal(t, issue.Triage{
 		Action: issue.TriageTask, Reason: "The range rule refuses a function edited in part.",
 		Title: "Accept a partly edited range", Body: formBody("The rule is too strict.", "a mixed range is accepted."),
-		Defect: defectMerged, KindlingChange: true, Guidance: "Cite the whole function.",
+		Defect: issue.DefectMerged, KindlingChange: true, Guidance: "Cite the whole function.",
 	}))
 	f.record(refusedScouts()...)
 	reports := filepath.Join(f.s.ws.IssueDir(7), "reports")

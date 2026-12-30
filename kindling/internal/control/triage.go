@@ -339,7 +339,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *issue.A
 		return refusal("The replacement issue body exceeds GitHub's body limit.")
 	}
 	if t.Action == issue.TriageSplit && (strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" ||
-		!slices.Contains([]string{defectNone, defectMerged, defectFailsCheck}, t.Defect)) {
+		!slices.Contains([]string{issue.DefectNone, issue.DefectMerged, issue.DefectFailsCheck}, t.Defect)) {
 		return refusal("A split requires a first part with a title, body and defect classification.")
 	}
 	if t.Action == issue.TriageSplit && !hasDoneWhen(t.Body) {
