@@ -172,6 +172,15 @@ func prIssue(pr github.PR, repo string) (int, bool) {
 	return branchIssue(pr.Head.Ref)
 }
 
+// openPRsByIssue indexes the open delivery pull requests by issue.
+func (s *Kindling) openPRsByIssue(ctx context.Context) (map[int]*github.PR, error) {
+	prs, err := s.gh.OpenPRs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return openPRByIssue(prs, s.gh.Repo), nil
+}
+
 func openPRByIssue(prs []github.PR, repo string) map[int]*github.PR {
 	byIssue := map[int]*github.PR{}
 	for _, pr := range prs {

@@ -169,12 +169,12 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		o.Plan = nil
 	}
 	risk := s.config().Risk.Label
-	o.noPlan = o.Issue.HasLabel(labelNoPlan) && (risk == "" || !o.Issue.HasLabel(risk))
+	o.noPlan = o.Issue.HasLabel(issue.LabelNoPlan) && (risk == "" || !o.Issue.HasLabel(risk))
 	o.Spawned = s.trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
 	if o.Spawned {
 		// An unreadable marker leaves the generation at zero.
-		if mark, err := s.originOf(o.Issue); err == nil && mark != nil {
-			o.Generation = mark.generation()
+		if mark, err := issue.OriginOf(o.Issue, s.trusts); err == nil && mark != nil {
+			o.Generation = mark.ChainGeneration()
 		}
 	}
 	pr := o.Ledger.WithoutCompletedPR(o.Issue, v.PR)
@@ -247,7 +247,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			return o, err
 		}
 		for _, a := range ancestors {
-			for _, b := range a.blockers {
+			for _, b := range a.Blockers {
 				if !slices.Contains(o.blockedBy, b.Number) {
 					o.blockedBy = append(o.blockedBy, b.Number)
 				}
@@ -287,7 +287,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			}
 		}
 	}
-	if isParent(o.Issue) {
+	if issue.IsParent(o.Issue) {
 		if err := s.observeSubIssues(ctx, &o); err != nil {
 			return o, err
 		}
@@ -849,7 +849,7 @@ func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login 
 		published := s.store.Published(c.ID)
 		return published
 	})
-	return findMarker[issue.Closing](comments, trusted, issue.KindClosing)
+	return issue.FindMarker[issue.Closing](comments, trusted, issue.KindClosing)
 }
 
 // observeApproval reads the trusted logins' reviews of a pull request that

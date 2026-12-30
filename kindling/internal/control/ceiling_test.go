@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -37,7 +38,7 @@ func TestCeilingReplacementPrepareFails(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "prepare")
 	f.s.config().Commands.Prepare = []string{"bash", "-ec", `echo prepare >> "$1"; exit 1`, "prepare", counter}
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
 
 	at := time.Now().Add(-time.Hour)
@@ -1859,7 +1860,7 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 				f.s.config().Limits.Triages = 0
 			}
 			if name == "generation" {
-				f.markOrigin(origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 			}
 			f.replanStep(actDiagnose)
 			next := f.next()
@@ -1935,7 +1936,7 @@ func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 	}
 
 	requireNext(t, f, actUnblock)
-	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
+	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatalf("first filing = %v, want pending placement", err)
 	}
 	part := createdIssue(replanDecision(ledger.TriageSplit, ledger.PrClose).Title)
@@ -2006,8 +2007,8 @@ func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
 	if decision == nil || decision.Triage == nil {
 		t.Fatal("missing ceiling split decision")
 	}
-	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
-		t.Fatalf("first split reconcile = %v, want %v", err, errEpicSplitPending)
+	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
+		t.Fatalf("first split reconcile = %v, want %v", err, filing.ErrSplitPending)
 	}
 	// The fake GitHub numbers the first filed issue 100.
 	const part = 100
@@ -2260,7 +2261,7 @@ func TestCeilingSplitPreservesEditsDuringWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := ceilingSplitFixture(t, true)
 			pending := f.document().Ledger.PendingCeilingSplit()
-			marker, err := encodeMarker(issue.KindSplit, pending.Started)
+			marker, err := issue.EncodeMarker(issue.KindSplit, pending.Started)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2376,7 +2377,7 @@ func (g *splitEditGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // change missed by the body check or an extra marker missed by the scope check.
 func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 	rewrittenBody := issue.ReplacementScope(replanDecision(ledger.TriageSplit, "").ReplacementBody)
-	marker, err := encodeMarker(issue.KindStatement, ledger.Statement{Summary: "Unrelated statement."})
+	marker, err := issue.EncodeMarker(issue.KindStatement, ledger.Statement{Summary: "Unrelated statement."})
 	if err != nil {
 		t.Fatal(err)
 	}

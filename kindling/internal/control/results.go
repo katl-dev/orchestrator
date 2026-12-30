@@ -100,7 +100,7 @@ func validateFollowups(spawned bool, dependants []int, f []ledger.Followup) []st
 		if strings.TrimSpace(entry.Title) == "" || strings.ContainsFunc(entry.Title, unicode.IsControl) || utf8.RuneCountInString(entry.Title) > 120 {
 			problem("title must be one non-empty line of at most 120 characters")
 		}
-		if utf8.RuneCountInString(entry.Body) > 4000 || !hasDoneWhen(entry.Body) {
+		if utf8.RuneCountInString(entry.Body) > 4000 || !issue.HasDoneWhen(entry.Body) {
 			problem("body must be at most 4,000 characters and contain a " + issue.DoneWhenHeading + " line")
 		}
 		for _, n := range entry.Blocks {

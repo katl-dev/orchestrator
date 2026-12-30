@@ -290,7 +290,7 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Commands.Prepare = []string{"bash", "-ec", "exit 1"}
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
 	f.replanStep(actImplement)
 	d := f.document()

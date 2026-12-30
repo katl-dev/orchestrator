@@ -15,7 +15,7 @@ import (
 // Reject copying arbitrary labels, using inherited priority, and treating a
 // matching label already on the PR as a copy owned by kindling.
 func TestMirrorLabels(t *testing.T) {
-	f := newFixture(t, labelTask, labelBug, "area/x", "area/y", labelNoPlan, "kindling/skip", "kind/other", "priority/p3")
+	f := newFixture(t, issue.LabelTask, issue.LabelBug, "area/x", "area/y", issue.LabelNoPlan, "kindling/skip", "kind/other", "priority/p3")
 	f.addOpenPR()
 	f.edit(func(st *ghState) {
 		st.CIStatus = "in_progress"
@@ -23,7 +23,7 @@ func TestMirrorLabels(t *testing.T) {
 		st.PR.Labels = labelsNamed("area/y", "priority/p0", "priority/custom")
 	})
 	f.s.rankBy(rankKeys(
-		[]github.Issue{f.state().Issue, prioritised(labelled(8, labelTask), "p0")},
+		[]github.Issue{f.state().Issue, prioritised(labelled(8, issue.LabelTask), "p0")},
 		map[int]bool{7: true, 8: true}, nil, map[int][]int{8: {7}},
 	))
 	if !f.s.ranks.Urgent(7) {
@@ -39,7 +39,7 @@ func TestMirrorLabels(t *testing.T) {
 		}
 	}
 	f.must()
-	checkLabels(labelTask, labelBug, "area/x", "area/y", "priority/p1", "priority/custom")
+	checkLabels(issue.LabelTask, issue.LabelBug, "area/x", "area/y", "priority/p1", "priority/custom")
 	writes := len(f.state().Writes)
 	f.must()
 	if len(f.state().Writes) != writes {
@@ -49,15 +49,15 @@ func TestMirrorLabels(t *testing.T) {
 	// Removing a copy by hand is repaired, without changing its ownership.
 	f.removePRLabel("area/x")
 	f.must()
-	checkLabels(labelTask, labelBug, "area/x", "area/y", "priority/p1", "priority/custom")
+	checkLabels(issue.LabelTask, issue.LabelBug, "area/x", "area/y", "priority/p1", "priority/custom")
 	f.removeLabel("area/x")
 	f.removeLabel("area/y")
 	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p2") })
 	f.must()
-	checkLabels(labelTask, labelBug, "area/y", "priority/p2", "priority/custom")
+	checkLabels(issue.LabelTask, issue.LabelBug, "area/y", "priority/p2", "priority/custom")
 	f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
 	f.must()
-	checkLabels(labelTask, labelBug, "area/y", "priority/custom")
+	checkLabels(issue.LabelTask, issue.LabelBug, "area/y", "priority/custom")
 }
 
 // Rejects making label maintenance depend on keeping an issue selected for
@@ -70,8 +70,8 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 		{"design loses priority", "kind/design", "priority/p1", func(f *fixture) {
 			f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
 		}},
-		{"task loses selection label", labelTask, labelTask, func(f *fixture) {
-			f.removeLabel(labelTask)
+		{"task loses selection label", issue.LabelTask, issue.LabelTask, func(f *fixture) {
+			f.removeLabel(issue.LabelTask)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 
 // Reject a label-only pass that ignores the hold on a recorded closed PR.
 func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
-	f := priorityFixture(t, labelTask, "area/x")
+	f := priorityFixture(t, issue.LabelTask, "area/x")
 	f.addOpenPR()
 	f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 	f.must()
@@ -143,7 +143,7 @@ func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
 		st.PR = openPR(st.PR.Head.SHA, true)
 		st.PR.Number, st.PR.Head.Ref = 71, issue.BranchName(7)
 	})
-	f.removeLabel(labelTask)
+	f.removeLabel(issue.LabelTask)
 	f.drain()
 	ctx := context.Background()
 	f.s.resync(ctx)
@@ -198,7 +198,7 @@ func TestMirrorLabelsUnresolvedPriority(t *testing.T) {
 // A target can name its design and spike labels differently, but even a
 // configured tool-prefixed label must stay on its own side of the projection.
 func TestMirrorLabelsConfiguredKinds(t *testing.T) {
-	f := newFixture(t, "decision", "design-kind", "investigate", labelEpic, labelNoPlan)
+	f := newFixture(t, "decision", "design-kind", "investigate", issue.LabelEpic, issue.LabelNoPlan)
 	f.s.config().Issues = config.Issues{
 		DesignLabel: "decision",
 		DesignKind:  "design-kind",
@@ -207,14 +207,14 @@ func TestMirrorLabelsConfiguredKinds(t *testing.T) {
 	f.addOpenPR()
 	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
 	f.must()
-	for _, label := range []string{"decision", "design-kind", "investigate", labelEpic} {
+	for _, label := range []string{"decision", "design-kind", "investigate", issue.LabelEpic} {
 		if !f.state().PR.HasLabel(label) {
 			t.Errorf("missing kind label %q", label)
 		}
 	}
-	f.s.config().Issues.DesignKind = labelNoPlan
+	f.s.config().Issues.DesignKind = issue.LabelNoPlan
 	f.must()
-	if f.state().PR.HasLabel(labelNoPlan) || f.state().PR.HasLabel("design-kind") {
+	if f.state().PR.HasLabel(issue.LabelNoPlan) || f.state().PR.HasLabel("design-kind") {
 		t.Fatalf("PR labels after configuration change = %v", f.prLabels())
 	}
 }
@@ -372,7 +372,7 @@ func TestMirrorLabelsChecksLatestAddAfterEventReadFailure(t *testing.T) {
 func TestMirrorLabelsHeld(t *testing.T) {
 	t.Parallel()
 	for _, onIssue := range []bool{false, true} {
-		f := newSerialFixture(t, labelTask, "area/x")
+		f := newSerialFixture(t, issue.LabelTask, "area/x")
 		f.addOpenPR()
 		f.edit(func(st *ghState) {
 			st.PR.Labels = labelsNamed("area/old", "priority/p0")
@@ -410,7 +410,7 @@ func TestPRLabelProjectionsSkipIneligiblePR(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := waitingPR(t)
-			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelTask, "area/x") })
+			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(issue.LabelTask, "area/x") })
 			f.must()
 			f.edit(func(st *ghState) {
 				// Remove projected labels and arrange the stage display so it needs no repair.

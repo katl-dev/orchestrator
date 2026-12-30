@@ -542,7 +542,7 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 		t.Fatalf("%d issues filed: %+v", len(created), created)
 	}
 	for _, i := range created {
-		o, err := f.s.originOf(i)
+		o, err := issue.OriginOf(i, f.s.trusts)
 		if err != nil || o == nil || o.For != 7 {
 			t.Errorf("#%d origin %+v, %v; want one for #7", i.Number, o, err)
 		}
@@ -832,7 +832,7 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 	// once its sub-issues have.
 	t.Run("waiting", func(t *testing.T) {
 		f := newFixture(t, "kind/task")
-		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
+		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
 		blockedBy := func(i github.Issue) { f.edit(func(st *ghState) { st.Blockers = []github.Issue{i} }) }
 
 		blockedBy(epic) // whatever has closed under it, the epic has not
@@ -889,11 +889,11 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 	if _, err := f.database().Exec("UPDATE issues SET document = ? WHERE number = 7", marshal(t, raw)); err != nil {
 		t.Fatal(err)
 	}
-	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: epic.Key})
+	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 7, Key: epic.Key})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.add(github.Issue{Number: 60, Title: epic.Title, Body: epic.Body + "\n" + marker, Type: typed(typeEpic)})
+	f.add(github.Issue{Number: 60, Title: epic.Title, Body: epic.Body + "\n" + marker, Type: typed(issue.TypeEpic)})
 	old := store.Batch{Source: 7, Home: 7, Key: "format,lease-parser,retry-budget,scheduler,storage"}
 	if err := f.s.store.RegisterFiling(old, []store.Endpoint{
 		{Number: 20, Epic: true}, {Key: epic.Key, Number: 60, Epic: true}, {Key: retired.Key},

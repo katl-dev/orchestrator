@@ -66,7 +66,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.finishEpicClose(v.Issue)
 	}
 	if claimed {
-		if s.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && isParent(v.Issue) {
+		if s.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && issue.IsParent(v.Issue) {
 			// Resume before publishing pending displays: the closing account
 			// may describe membership that changed since an interrupted write.
 			return s.closeParent(ctx, observed{Snapshot: issue.Snapshot{Issue: v.Issue}})
@@ -532,14 +532,14 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 // publishing the keyed comment or closing the issue.
 func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	n := o.Issue.Number
-	mark, err := s.originOf(o.Issue)
+	mark, err := issue.OriginOf(o.Issue, s.trusts)
 	if err != nil {
 		return err
 	}
 	var source int
 	var key string
 	if mark != nil {
-		source, key = mark.For, mark.key()
+		source, key = mark.For, mark.DraftKey()
 	}
 	claimed, err := s.store.ClaimEpic(n, source, key)
 	if err != nil || !claimed {
@@ -553,7 +553,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		return s.finishEpicClose(v.Issue)
 	}
 	o.Issue, o.PR = v.Issue, v.PR
-	if !isParent(o.Issue) || !s.Selects(o.Issue) || o.held() {
+	if !issue.IsParent(o.Issue) || !s.Selects(o.Issue) || o.held() {
 		return s.store.ReleaseEpic(n, false)
 	}
 	if err := s.observeSubIssues(ctx, &o); err != nil {
@@ -662,9 +662,9 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	}
 	issues := s.config().Issues
 	desired := areaLabels(o.Issue)
-	for _, label := range []string{labelTask, labelEpic, labelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
+	for _, label := range []string{issue.LabelTask, issue.LabelEpic, issue.LabelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
 		if label != "" && o.Issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
-			!strings.HasPrefix(label, labelPriorityPrefix) && !slices.Contains(desired, label) {
+			!strings.HasPrefix(label, issue.LabelPriorityPrefix) && !slices.Contains(desired, label) {
 			desired = append(desired, label)
 		}
 	}
@@ -723,14 +723,14 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	// REST may leave field names unresolved after a failed lookup. Until
 	// the Priority field can be identified, an unnamed selection is not
 	// evidence that the priority was cleared.
-	if o.Issue.FieldOption(priorityField) == "" && slices.ContainsFunc(o.Issue.FieldValues, func(v github.IssueFieldValue) bool {
+	if o.Issue.FieldOption(issue.PriorityField) == "" && slices.ContainsFunc(o.Issue.FieldValues, func(v github.IssueFieldValue) bool {
 		return v.FieldName == "" && v.Option != nil
 	}) {
 		return nil
 	}
 	want := explicitPriority(o.Issue)
 	for option := p3; option <= p0; option++ {
-		label := labelPriorityPrefix + priorityOptions[option]
+		label := issue.LabelPriorityPrefix + priorityOptions[option]
 		if option != want && o.PR.HasLabel(label) {
 			if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
 				return err
@@ -738,7 +738,7 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 		}
 	}
 	if want != unprioritised {
-		label := labelPriorityPrefix + priorityOptions[want]
+		label := issue.LabelPriorityPrefix + priorityOptions[want]
 		if !o.PR.HasLabel(label) {
 			return s.gh.AddLabel(ctx, o.PR.Number, label)
 		}
@@ -813,7 +813,7 @@ func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*ledger.Ledg
 
 // stateBlocked updates the singleton triage display at its recorded address.
 func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
-	marker, err := encodeMarker(issue.KindBlocked, struct{}{})
+	marker, err := issue.EncodeMarker(issue.KindBlocked, struct{}{})
 	if err != nil {
 		return err
 	}

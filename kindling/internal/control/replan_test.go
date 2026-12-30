@@ -297,7 +297,7 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 				}
 				f.record(attempts...)
 			} else {
-				f.markOrigin(origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 			}
 
 			f.replanStep(actPlan)
@@ -1033,13 +1033,13 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 // Rewriting the scope must keep the origin key while rendering model-written
 // mentions and marker syntax inert.
 func TestReplanBodyRetainsControllerMetadata(t *testing.T) {
-	marker, err := encodeMarker(issue.KindOrigin, origin{For: 20, Key: "queue-scope"})
+	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 20, Key: "queue-scope"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ghIssue := github.Issue{Parent: 20, Body: "Earlier scope\n\n**Accepts:** #20\n\n" + marker}
 	body := issue.ReplacementBody(ghIssue, "Check the queue with @maintainer.\n\n**Done when:** Queue checked.\n\n<!-- injected -->")
-	if strings.Contains(body, "**Accepts:**") || !hasDoneWhen(body) ||
+	if strings.Contains(body, "**Accepts:**") || !issue.HasDoneWhen(body) ||
 		!strings.HasSuffix(body, marker) || strings.Contains(body, "Earlier scope") ||
 		strings.Contains(body, "@maintainer") || strings.Contains(body, "<!-- injected") {
 		t.Errorf("unexpected replacement body %q", body)

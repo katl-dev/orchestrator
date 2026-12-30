@@ -51,10 +51,10 @@ func requireCriticalPath(t *testing.T, s *Kindling, number int, want ...int) []I
 // Reject ignoring open sub-issues, or applying an epic's blockers to the epic
 // alone.
 func TestCriticalPathThroughEpic(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.addEpic(20)
 	for _, n := range []int{9, 11, 12, 13, 14} {
-		f.add(labelled(n, labelTask))
+		f.add(labelled(n, issue.LabelTask))
 	}
 	f.edit(func(st *ghState) {
 		st.Edges = map[int][]int{20: {9}, 12: {13}, 13: {14}}
@@ -71,8 +71,8 @@ func TestCriticalPathThroughEpic(t *testing.T) {
 
 // Keep reporting the last poll until resync, then exclude the closed blocker.
 func TestCriticalPathDropsClosedBlockerOnResync(t *testing.T) {
-	f := priorityFixture(t, labelTask)
-	f.add(labelled(11, labelTask))
+	f := priorityFixture(t, issue.LabelTask)
+	f.add(labelled(11, issue.LabelTask))
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
@@ -85,8 +85,8 @@ func TestCriticalPathDropsClosedBlockerOnResync(t *testing.T) {
 
 // Reject overwriting the last complete graph when a parent read fails.
 func TestCriticalPathKeepsLastCompleteGraph(t *testing.T) {
-	f := priorityFixture(t, labelTask)
-	f.add(labelled(11, labelTask))
+	f := priorityFixture(t, issue.LabelTask)
+	f.add(labelled(11, issue.LabelTask))
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
 	f.s.resync(context.Background())
 	requireCriticalPath(t, f.s, 7, 11, 7)
@@ -101,7 +101,7 @@ func TestCriticalPathKeepsLastCompleteGraph(t *testing.T) {
 
 // Reject following the listing order or sorting by database ID on a tie.
 func TestCriticalPathTiesUseIssueNumber(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.add(github.Issue{Number: 11, ID: 15000})
 	f.add(github.Issue{Number: 13, ID: 10000})
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13, 11}} })
@@ -112,9 +112,9 @@ func TestCriticalPathTiesUseIssueNumber(t *testing.T) {
 // Reject dropping rows missing from status, overlooking a PR hold, or treating
 // an unheld PR as a reason to hide why an issue was unselected.
 func TestCriticalPathReportsIssueStatus(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(11))
-	f.add(labelled(13, labelTask))
+	f.add(labelled(13, issue.LabelTask))
 	f.edit(func(st *ghState) {
 		unselected := openPR("unselected", false)
 		unselected.Head.Ref = issue.BranchName(11)
@@ -142,7 +142,7 @@ func TestCriticalPathReportsIssueStatus(t *testing.T) {
 
 // Reject using the local status for an external blocker with the same number.
 func TestCriticalPathExternalBlocker(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.edit(func(st *ghState) {
 		st.ForeignBlockers = map[int][]github.Issue{7: {{
 			Number: 7, ID: 9999, Title: "Foreign issue", State: "open", RepositoryURL: "https://api.github.com/repos/other/repo",
@@ -161,10 +161,10 @@ func TestCriticalPathExternalBlocker(t *testing.T) {
 // Reject reusing the stall cycles, which have no edge from the epic to its
 // sub-issue.
 func TestCriticalPathCycleThroughEpic(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.addEpic(20)
-	f.add(labelled(11, labelTask))
-	f.add(labelled(13, labelTask))
+	f.add(labelled(11, issue.LabelTask))
+	f.add(labelled(13, issue.LabelTask))
 	f.edit(func(st *ghState) {
 		st.Edges = map[int][]int{11: {13}, 13: {20}}
 		st.Parents = map[int]int{11: 20}
@@ -192,15 +192,15 @@ func TestCriticalPathCycleThroughEpic(t *testing.T) {
 // Distinguish invalid input, an unpublished graph, and issues that were absent
 // from the listing for different reasons.
 func TestCriticalPathTargetDiagnostics(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	row := askCriticalPath(f.s, "7")
 	if row.Code != http.StatusServiceUnavailable {
 		t.Fatalf("before resync: %d %s", row.Code, row.Body)
 	}
 	f.add(github.Issue{Number: 11, State: "closed"})
 	f.add(github.Issue{Number: 12, State: "closed", PullRequest: &github.IssuePR{}})
-	f.add(labelled(13, labelTask))
-	f.add(labelled(14, labelTask))
+	f.add(labelled(13, issue.LabelTask))
+	f.add(labelled(14, issue.LabelTask))
 	f.edit(func(st *ghState) {
 		st.Unlisted = map[int]bool{13: true, 14: true}
 		st.FailOn = "GET issues/14"

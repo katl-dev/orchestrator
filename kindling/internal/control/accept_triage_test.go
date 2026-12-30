@@ -38,7 +38,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 1, 1
 			f.seedReplan("", endedRow(config.RoleImplementer, ledger.OutcomeNoProgress))
 			if tc.spawned {
-				marker, err := encodeMarker(issue.KindOrigin, origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+				marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 				if err != nil {
 					t.Fatal(err)
 				}

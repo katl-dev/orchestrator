@@ -57,7 +57,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				ctx := context.Background()
-				f := newFixture(t, labelTask)
+				f := newFixture(t, issue.LabelTask)
 				f.s.config().Merge.Queue = queued
 				f.s.config().Architecture.Code = []string{"**/*.go"}
 				f.s.config().Architecture.Tests = []string{"**/*_test.go"}
@@ -91,7 +91,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				if tc.advanceHead {
 					head = f.repo.Commit(issue.BranchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
 				}
-				ghIssue := openIssue(labelTask)
+				ghIssue := openIssue(issue.LabelTask)
 				ghIssue.Number, ghIssue.User.Login = 6, "a"
 				if tc.initialEdit {
 					tc.edit(peer, &ghIssue)

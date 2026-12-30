@@ -1,8 +1,9 @@
 package issue
 
-import "github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-
-import "github.com/katl-dev/orchestrator/kindling/internal/github"
+import (
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
 
 // Fix is what a fix attempt must address on the PR head.
 type Fix struct {

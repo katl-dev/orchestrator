@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -78,10 +79,12 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.ingest(ctx)
 	// Pair the graph with the saved split ancestry. Otherwise a group can
 	// attach and clear its checkpoint between the graph read and the store read.
-	s.placementMu.Lock()
-	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, nil)
-	splitParents, splitErr := splitParents(s.store)
-	s.placementMu.Unlock()
+	var issues []github.Issue
+	var blockersOf map[int][]github.Issue
+	var err error
+	splitParents, splitErr := s.filer.ReadWithSplits(func() {
+		issues, blockersOf, err = s.gh.OpenIssueGraph(ctx, nil)
+	})
 	if err != nil && ctx.Err() != nil {
 		return // interrupted by the drain or the hard stop
 	}
@@ -114,12 +117,12 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("read pending epic split ancestry", "err", splitErr)
 		return
 	}
-	lineages := map[int]ancestor{}
+	lineages := map[int]issue.Ancestor{}
 	for _, i := range issues {
-		lineages[i.Number] = ancestor{i, blockersOf[i.Number]}
+		lineages[i.Number] = issue.Ancestor{Issue: i, Blockers: blockersOf[i.Number]}
 	}
 	blockedBy := map[int][]int{}
-	ancestorsOf := map[int][]ancestor{}
+	ancestorsOf := map[int][]issue.Ancestor{}
 	inherited := map[int]bool{}
 	unreadableLineage := map[int]bool{}
 	for _, i := range issues {
@@ -132,7 +135,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		ancestorsOf[n] = ancestors
 		blockers := slices.Clone(blockersOf[n])
 		for _, a := range ancestors {
-			for _, b := range a.blockers {
+			for _, b := range a.Blockers {
 				if !slices.ContainsFunc(blockers, func(o github.Issue) bool { return o.ID == b.ID }) {
 					blockers = append(blockers, b)
 					inherited[n] = true
@@ -142,7 +145,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		blockersOf[n] = blockers
 		for _, b := range blockers {
 			// An external blocker can share a number with a local issue.
-			if local, ok := lineages[b.Number]; ok && local.issue.ID == b.ID && local.issue.State == "open" {
+			if local, ok := lineages[b.Number]; ok && local.Issue.ID == b.ID && local.Issue.State == "open" {
 				blockedBy[n] = append(blockedBy[n], b.Number)
 			}
 		}
@@ -151,8 +154,8 @@ func (s *Kindling) resync(ctx context.Context) {
 	epicOf := map[int]int{}
 	for n, ancestors := range ancestorsOf {
 		for _, a := range ancestors {
-			if isEpic(a.issue) && s.Selects(a.issue) {
-				epicOf[n] = a.issue.Number
+			if issue.IsEpic(a.Issue) && s.Selects(a.Issue) {
+				epicOf[n] = a.Issue.Number
 				break
 			}
 		}
@@ -216,7 +219,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		_, joined := membership.Joined[i.Number]
 		// An unfinished filing can have installed a blocker on its own
 		// home. Resume that operation even if ordinary work would wait.
-		if s.selectsIndependently(i) || joined && isEpic(i) || membership.Homes[i.Number] {
+		if s.selectsIndependently(i) || joined && issue.IsEpic(i) || membership.Homes[i.Number] {
 			pick(i)
 		}
 	}
@@ -225,19 +228,19 @@ func (s *Kindling) resync(ctx context.Context) {
 	for k := 0; k < len(chosen); k++ {
 		i := chosen[k]
 		for _, n := range blockedBy[i.Number] {
-			b := lineages[n].issue
-			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || isParent(b) {
+			b := lineages[n].Issue
+			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || issue.IsParent(b) {
 				pick(b)
 			}
 		}
 		for _, a := range ancestorsOf[i.Number] {
-			pick(a.issue)
+			pick(a.Issue)
 		}
 	}
 
 	var joined []int
 	for _, i := range chosen {
-		if isParent(i) {
+		if issue.IsParent(i) {
 			joined = append(joined, i.Number)
 		}
 	}
@@ -248,7 +251,7 @@ func (s *Kindling) resync(ctx context.Context) {
 
 	localByNumber := make(map[int]github.Issue, len(issues))
 	for _, i := range issues {
-		localByNumber[i.Number] = lineages[i.Number].issue
+		localByNumber[i.Number] = lineages[i.Number].Issue
 	}
 	// Recovery revisits merged pull requests whose issues may have closed
 	// early. Only a completion for the PR and a settled display end recovery.
@@ -337,9 +340,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	// Only release from a complete observation of filing homes. The next
 	// resync retires the refused draft identities.
 	if releaseComplete {
-		s.placementMu.Lock()
-		err := s.store.ReleaseFilings(live)
-		s.placementMu.Unlock()
+		err := s.filer.ReleaseAbandoned(live)
 		if err != nil {
 			s.log.Error("release abandoned filings", "err", err)
 		}
@@ -409,7 +410,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	edges := withSubIssueEdges(blockedBy, issues, func(n int) bool {
 		p, ok := lineages[n]
-		return ok && p.issue.State == "open" && isParent(p.issue)
+		return ok && p.Issue.State == "open" && issue.IsParent(p.Issue)
 	})
 	keys := rankKeys(issues, selected, started, edges)
 	var graph *waitGraph
@@ -467,7 +468,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	mayWait := map[int]bool{}
 	var queue []int
 	for n := range ready {
-		i := lineages[n].issue
+		i := lineages[n].Issue
 		pr := openPR[n]
 		// A design or a spike starts no job while it has an open blocker.
 		blockedEarly := (i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0
@@ -475,7 +476,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		_, hasPlace := s.lane[n]
 		_, planHeld := s.heldPlans[n]
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
-		if sweep || ((withPR[n] || isParent(i)) && !issue.Held(i, pr)) || landed[n] || membership.Homes[n] ||
+		if sweep || ((withPR[n] || issue.IsParent(i)) && !issue.Held(i, pr)) || landed[n] || membership.Homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
 			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || planHeld || s.seen[n] != s.listed[n] {
 			queue = append(queue, n)
@@ -616,13 +617,7 @@ func (s *Kindling) reconciled(n int) {
 // marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(issue.LabelActionNeeded)
-}
-
-// ancestor is an issue read by the lineage walk, with its open blockers.
-type ancestor struct {
-	issue    github.Issue
-	blockers []github.Issue
+	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !issue.IsParent(i) && !hasPR && !i.HasLabel(issue.LabelActionNeeded)
 }
 
 // lineage returns the open epics above an issue whose parent is n, nearest
@@ -631,19 +626,19 @@ type ancestor struct {
 // only an open epic is returned, so only its blockers hold the issue. memo
 // holds the issues already read, by number, and gains those this walk reads; a
 // nil memo starts empty. The walk stops at an issue it has seen.
-func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([]ancestor, error) {
-	parents, err := splitParents(s.store)
+func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]issue.Ancestor) ([]issue.Ancestor, error) {
+	parents, err := filing.SplitParents(s.store)
 	if err != nil {
 		return nil, err
 	}
 	return s.lineageWithSplits(ctx, n, memo, parents)
 }
 
-func (s *Kindling) lineageWithSplits(ctx context.Context, n int, memo map[int]ancestor, splitParents map[int]int) ([]ancestor, error) {
+func (s *Kindling) lineageWithSplits(ctx context.Context, n int, memo map[int]issue.Ancestor, splitParents map[int]int) ([]issue.Ancestor, error) {
 	if memo == nil {
-		memo = map[int]ancestor{}
+		memo = map[int]issue.Ancestor{}
 	}
-	var found []ancestor
+	var found []issue.Ancestor
 	seen := map[int]bool{}
 	next := []int{n}
 	for len(next) > 0 {
@@ -658,17 +653,17 @@ func (s *Kindling) lineageWithSplits(ctx context.Context, n int, memo map[int]an
 			if err != nil {
 				return nil, err
 			}
-			a = ancestor{i, blockers}
+			a = issue.Ancestor{Issue: i, Blockers: blockers}
 			memo[n] = a
 		}
-		if a.issue.State == "open" && isEpic(a.issue) {
+		if a.Issue.State == "open" && issue.IsEpic(a.Issue) {
 			found = append(found, a)
 		}
-		if original := splitParents[n]; original != 0 && original != a.issue.Parent {
+		if original := splitParents[n]; original != 0 && original != a.Issue.Parent {
 			// A conflicting manual parent must not hide either ancestry.
 			next = append(next, original)
 		}
-		next = append(next, a.issue.Parent)
+		next = append(next, a.Issue.Parent)
 	}
 	return found, nil
 }
@@ -693,7 +688,7 @@ func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue, parent fu
 func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issue, cache map[int][]github.Issue, selected map[int]bool) map[int][]github.Issue {
 	unworked := map[int][]github.Issue{}
 	for _, b := range blockers {
-		if !isParent(b) {
+		if !issue.IsParent(b) {
 			continue
 		}
 		subs, ok := cache[b.Number]
@@ -706,7 +701,7 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 			cache[b.Number] = subs
 		}
 		unworked[b.Number] = slices.DeleteFunc(slices.Clone(subs), func(sub github.Issue) bool {
-			return sub.State != "open" || isParent(sub) || selected[sub.Number]
+			return sub.State != "open" || issue.IsParent(sub) || selected[sub.Number]
 		})
 	}
 	return unworked
@@ -803,6 +798,6 @@ func (s *Kindling) unverifiedDraft(i github.Issue, m store.Membership) bool {
 	if m.Pending[i.Number] {
 		return true
 	}
-	o, err := s.originOf(i)
-	return err == nil && o != nil && m.Origins[o.For][o.key()]
+	o, err := issue.OriginOf(i, s.trusts)
+	return err == nil && o != nil && m.Origins[o.For][o.DraftKey()]
 }

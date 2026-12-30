@@ -213,7 +213,7 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 	body.WriteString(suffix)
 	// The origin key makes a repeat after a lost create response find the
 	// existing issue, including one that has already been closed.
-	ghIssue, err := s.createDraft(ctx, 0, "_Filed by kindling from a merge group. See the merge controller in docs/design/control-plane.md._", issue.Draft{
+	ghIssue, err := s.filer.Create(ctx, 0, "_Filed by kindling from a merge group. See the merge controller in docs/design/control-plane.md._", issue.Draft{
 		Key:    key,
 		Title:  fmt.Sprintf("Investigate %s interruption in the merge queue", jobs[0].Name),
 		Body:   body.String(),

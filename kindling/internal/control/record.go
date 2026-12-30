@@ -1,81 +1,17 @@
 package control
 
 import (
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// labelNoPlan sends an implementer issue to the implementer without a plan,
-// unless it also carries the risk label. Labels are the only input to that
-// decision.
-const labelNoPlan = "kindling/no-plan"
 
 // labelMaintainerMerge shows on a pull request that it changes kindling, so
 // it merges only once the maintainer approves it. Kindling writes it from the
 // changed paths and never decides anything from it.
 const labelMaintainerMerge = "kindling/maintainer-merge"
-
-// encodeMarker hides data in an HTML comment. Base64 keeps "--" and anything
-// else a model wrote from ending the comment early.
-func encodeMarker(kind string, v any) (string, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	return issue.MarkerPrefix(kind) + base64.StdEncoding.EncodeToString(b) + " -->", nil
-}
-
-// trustedMarkers returns the marker and its address in comment order.
-func trustedMarkers(comments []github.Comment, trusted func(login string) bool, kind string, visit func(string, github.Comment)) {
-	for _, c := range comments {
-		if !trusted(c.User.Login) {
-			continue
-		}
-		for _, m := range issue.MarkerRE.FindAllStringSubmatch(c.Body, -1) {
-			if m[1] == kind {
-				visit(m[2], c)
-			}
-		}
-	}
-}
-
-func decodeMarker[T any](token string, c github.Comment) (T, error) {
-	var v T
-	b, err := base64.StdEncoding.DecodeString(token)
-	if err == nil {
-		err = json.Unmarshal(b, &v)
-	}
-	if err != nil {
-		return v, fmt.Errorf("comment %d: %w", c.ID, err)
-	}
-	return v, nil
-}
-
-// findMarker decodes a maintainer's closing input or a filed issue's origin.
-func findMarker[T any](comments []github.Comment, trusted func(login string) bool, kind string) (*T, error) {
-	var result *T
-	var resultErr error
-	trustedMarkers(comments, trusted, kind, func(token string, c github.Comment) {
-		if strings.HasPrefix(token, "key:") {
-			return
-		}
-		v, err := decodeMarker[T](token, c)
-		if err != nil && resultErr == nil {
-			resultErr = err
-		}
-		result = &v
-	})
-	return result, resultErr
-}
 
 // ownsPath reports causes that already name the step only the maintainer can
 // take. No diagnosis or ceiling recovery overrules them. Add new causes that

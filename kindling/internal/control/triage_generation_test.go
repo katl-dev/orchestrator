@@ -11,9 +11,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (f *fixture) markOrigin(o origin) {
+func (f *fixture) markOrigin(o issue.Origin) {
 	f.t.Helper()
-	marker, err := encodeMarker(issue.KindOrigin, o)
+	marker, err := issue.EncodeMarker(issue.KindOrigin, o)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -25,13 +25,13 @@ func (f *fixture) markOrigin(o origin) {
 func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		mark origin
+		mark issue.Origin
 		want int
 	}{
-		{"designer draft", origin{For: 9, Key: "lease-format"}, 1},
+		{"designer draft", issue.Origin{For: 9, Key: "lease-format"}, 1},
 		// A marker triage wrote before generations existed counts as the first.
-		{"legacy triage filing", origin{For: 9, Started: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, 2},
-		{"recorded generation", origin{For: 9, Key: "triage-1", Generation: 1}, 2},
+		{"legacy triage filing", issue.Origin{For: 9, Started: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, 2},
+		{"recorded generation", issue.Origin{For: 9, Key: "triage-1", Generation: 1}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{
@@ -51,26 +51,10 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 			if len(h.specs) != 1 || len(filed) != 1 || strings.Contains(h.specs[0].Brief, "Only `maintainer` may be returned") {
 				t.Fatalf("calls %d, filed %d, want one ordinary triage that filed one issue", len(h.specs), len(filed))
 			}
-			got, err := f.s.originOf(filed[0])
+			got, err := issue.OriginOf(filed[0], f.s.trusts)
 			if err != nil || got == nil || got.Generation != tc.want {
 				t.Errorf("origin of the filed issue = %+v (%v), want generation %d", got, err, tc.want)
 			}
 		})
-	}
-}
-
-func TestOriginGeneration(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		o    origin
-		want int
-	}{
-		{"keyed draft", origin{For: 1, Key: "a-draft"}, 0},
-		{"legacy triage filing", origin{For: 1, Started: time.Unix(5, 0)}, 1},
-		{"recorded", origin{For: 1, Key: "triage-5", Generation: 2}, 2},
-	} {
-		if got := tc.o.generation(); got != tc.want {
-			t.Errorf("%s: generation = %d, want %d", tc.name, got, tc.want)
-		}
 	}
 }

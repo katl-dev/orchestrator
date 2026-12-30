@@ -1,6 +1,8 @@
 package issue
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -73,3 +75,56 @@ const (
 const MaxCommentBody = 65536
 
 func MarkerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
+
+// EncodeMarker hides data in an HTML comment. Base64 keeps "--" and anything
+// else a model wrote from ending the comment early.
+func EncodeMarker(kind string, v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return MarkerPrefix(kind) + base64.StdEncoding.EncodeToString(b) + " -->", nil
+}
+
+// TrustedMarkers returns the marker and its address in comment order.
+func TrustedMarkers(comments []github.Comment, trusted func(login string) bool, kind string, visit func(string, github.Comment)) {
+	for _, c := range comments {
+		if !trusted(c.User.Login) {
+			continue
+		}
+		for _, m := range MarkerRE.FindAllStringSubmatch(c.Body, -1) {
+			if m[1] == kind {
+				visit(m[2], c)
+			}
+		}
+	}
+}
+
+func DecodeMarker[T any](token string, c github.Comment) (T, error) {
+	var v T
+	b, err := base64.StdEncoding.DecodeString(token)
+	if err == nil {
+		err = json.Unmarshal(b, &v)
+	}
+	if err != nil {
+		return v, fmt.Errorf("comment %d: %w", c.ID, err)
+	}
+	return v, nil
+}
+
+// FindMarker decodes a maintainer's closing input or a filed issue's origin.
+func FindMarker[T any](comments []github.Comment, trusted func(login string) bool, kind string) (*T, error) {
+	var result *T
+	var resultErr error
+	TrustedMarkers(comments, trusted, kind, func(token string, c github.Comment) {
+		if strings.HasPrefix(token, "key:") {
+			return
+		}
+		v, err := DecodeMarker[T](token, c)
+		if err != nil && resultErr == nil {
+			resultErr = err
+		}
+		result = &v
+	})
+	return result, resultErr
+}

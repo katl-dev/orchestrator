@@ -29,7 +29,7 @@ const (
 // after it closes gets its own.
 //
 // A repeat is safe: the pass looks for the origin marker of an earlier issue
-// for the commit first, and createDraft's marker is how the next pass finds
+// for the commit first, and filing's origin marker is how the next pass finds
 // this one.
 func (s *Kindling) watchDefaultBranch(ctx context.Context) error {
 	sha, err := s.gh.Head(ctx, s.defaultBranch)
@@ -75,7 +75,7 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 	}
 	body += fmt.Sprintf("\n%s the default branch's checks pass at a commit that has the fix, or this issue says why the failure was not a defect.", issue.DoneWhenHeading)
 
-	_, err = s.createDraft(ctx, 0, "_Filed by kindling from the default branch's checks._", issue.Draft{
+	_, err = s.filer.Create(ctx, 0, "_Filed by kindling from the default branch's checks._", issue.Draft{
 		Key:    key,
 		Title:  fmt.Sprintf("Fix %s failing on the default branch at %s", failed[0].Name, sha[:7]),
 		Body:   body,
@@ -97,7 +97,7 @@ func (s *Kindling) repositoryDrafts(ctx context.Context) (map[string]github.Issu
 			known[i.Number] = i
 		}
 	}
-	return s.filedFor(0, known), nil
+	return s.filer.FiledFor(0, known), nil
 }
 
 // Deliberate duplication: commandLogTail in runner/delivery.go also bounds

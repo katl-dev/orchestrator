@@ -510,7 +510,7 @@ func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
 				for _, ghIssue := range f.created() {
 					if ghIssue.Title == "resolve the repository name" {
 						if len(ghIssue.Body) > issue.MaxCommentBody || !strings.Contains(ghIssue.Body, in.Cost) ||
-							!strings.Contains(ghIssue.Body, in.Reason) || !strings.Contains(doneWhen(ghIssue.Body), "b.go:3") {
+							!strings.Contains(ghIssue.Body, in.Reason) || !strings.Contains(issue.DoneWhen(ghIssue.Body), "b.go:3") {
 							t.Errorf("body has %d bytes, want bounded divergence and remaining evidence with sites", len(ghIssue.Body))
 						}
 					} else if ghIssue.Title != leaseDraft().Title {
@@ -647,7 +647,7 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 				t.Errorf("%q lacks %q in its body", i.Title, text)
 			}
 		}
-		origin, err := f.s.originOf(i)
+		origin, err := issue.OriginOf(i, f.s.trusts)
 		if err != nil || origin == nil || origin.For != 70 || !strings.HasPrefix(origin.Key, "architecture-") || keys[origin.Key] {
 			t.Errorf("%q origin = %+v, %v, want a unique architecture key for PR 70", i.Title, origin, err)
 		} else {

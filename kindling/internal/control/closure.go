@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
@@ -17,13 +18,13 @@ import (
 
 // The source changing is found when assessing and again when transferring.
 const (
-	sourceChanged               = refusal(issue.SourceChanged)
-	sourceChangedDuringTransfer = refusal("The source issue scope changed during the transfer.")
+	sourceChanged               = filing.Refusal(issue.SourceChanged)
+	sourceChangedDuringTransfer = filing.Refusal("The source issue scope changed during the transfer.")
 )
 
 func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 	decision, assessment := o.PendingClosure()
-	var rejected refusal
+	var rejected filing.Refusal
 	err := s.transferClosure(ctx, o, decision, assessment)
 	if errors.As(err, &rejected) {
 		doc, err := s.store.Load(o.Issue.Number)
@@ -53,7 +54,7 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 
 func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, assessment *ledger.Attempt) error {
 	if assessment.Outcome != issue.ClosureClose {
-		return refusal("The designer could not establish that the issue should close. " + assessment.Detail)
+		return filing.Refusal("The designer could not establish that the issue should close. " + assessment.Detail)
 	}
 	target, n := decision.TriageTarget, o.Issue.Number
 	if target == nil || issue.ClosureScope(o.Issue) != target.SourceScope {
@@ -68,14 +69,14 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		return rec.Display.Marker == key
 	})
 	if k < 0 || doc.ClosureAssessments[k].Value.Verdict != issue.ClosureClose {
-		return refusal("The recorded closure account is missing or does not match the ledger.")
+		return filing.Refusal("The recorded closure account is missing or does not match the ledger.")
 	}
 	r := doc.ClosureAssessments[k].Value
 	if assessment.Purpose == ledger.PurposeCeilingClosure && (assessment.TriageTarget == nil || !assessment.TriageTarget.AllowFiling) && len(r.Drafts) > 0 {
-		return refusal("The ceiling closure cannot file drafts at the filing bound.")
+		return filing.Refusal("The ceiling closure cannot file drafts at the filing bound.")
 	}
 	if problem := answers.ValidateClosure(r, o.Issue); problem != "" {
-		return refusal(problem)
+		return filing.Refusal(problem)
 	}
 	if _, err := s.checkTriagePR(ctx, n, o.PR, o.BranchHead, target, true); err != nil {
 		return err
@@ -91,7 +92,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 
 	// Keep the source scheduled if a later pass must finish after the PR
 	// closes. The marker contributes no authority and does not change scope.
-	marker, err := encodeMarker(issue.KindClosingPending, decision.Started)
+	marker, err := issue.EncodeMarker(issue.KindClosingPending, decision.Started)
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		if target.PR != 0 && !strings.Contains(o.Issue.Body, marker) {
 			marked := o.Issue.Body + "\n\n" + marker
 			if len(marked) > issue.MaxCommentBody {
-				return refusal("There is no room in the source issue for the pending closure marker.")
+				return filing.Refusal("There is no room in the source issue for the pending closure marker.")
 			}
 			if err := s.replaceIssueBody(ctx, o.Issue, marked); err != nil {
 				return err
@@ -120,7 +121,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		drafts[k].OriginKey = issue.ClosureDraftKey(decision.Started, drafts[k].Key)
 	}
 	var verified []github.Issue
-	verify := func(filed []standing) error {
+	verify := func(filed []filing.Standing) error {
 		for _, f := range filed {
 			destinations = append(destinations, f.Issue)
 		}
@@ -142,16 +143,16 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		}
 		for k, move := range r.Replacements {
 			if i := verified[k]; i.Body != issue.ReplacementBody(i, move.Body) {
-				return refusal(fmt.Sprintf("The replacement for #%d is no longer visible.", i.Number))
+				return filing.Refusal(fmt.Sprintf("The replacement for #%d is no longer visible.", i.Number))
 			}
 		}
 		for _, f := range filed {
-			i, problem, err := s.openIssueByNumber(ctx, f.Issue.Number)
+			i, problem, err := s.filer.OpenIssue(ctx, f.Issue.Number)
 			if err != nil {
 				return err
 			}
 			if problem != "" || i.ID != f.Issue.ID {
-				return refusal(fmt.Sprintf("The filed destination #%d is no longer open.", f.Issue.Number))
+				return filing.Refusal(fmt.Sprintf("The filed destination #%d is no longer open.", f.Issue.Number))
 			}
 			verified = append(verified, i)
 		}
@@ -165,8 +166,8 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 
 		return nil
 	}
-	filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to carry work from #%d._", n), drafts, filingHooks{
-		before: prepare, verify: verify, destinations: destinations,
+	filed, err := s.filer.File(ctx, n, n, fmt.Sprintf("_Opened by kindling to carry work from #%d._", n), drafts, filing.Hooks{
+		Before: prepare, Verify: verify, Destinations: destinations,
 	})
 	if err != nil {
 		return err
@@ -178,24 +179,24 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 func (s *Kindling) closureDestinations(ctx context.Context, moves []issue.ClosureReplacement) ([]github.Issue, error) {
 	var destinations []github.Issue
 	for _, move := range moves {
-		i, problem, err := s.openIssueByNumber(ctx, move.Issue)
+		i, problem, err := s.filer.OpenIssue(ctx, move.Issue)
 		if err != nil {
 			return nil, err
 		}
 		if problem != "" {
-			return nil, refusal(problem)
+			return nil, filing.Refusal(problem)
 		}
 		i.Parent = s.gh.ParentOf(i)
 		visible, admitted := s.Render(i.User.Login, i.Body)
 		if !admitted {
-			return nil, refusal(fmt.Sprintf("The body of #%d is withheld, so its requirements cannot be preserved.", i.Number))
+			return nil, filing.Refusal(fmt.Sprintf("The body of #%d is withheld, so its requirements cannot be preserved.", i.Number))
 		}
 		body := issue.ReplacementBody(i, move.Body)
 		if len(body) > issue.MaxCommentBody {
-			return nil, refusal(fmt.Sprintf("The replacement for #%d exceeds GitHub's body limit.", i.Number))
+			return nil, filing.Refusal(fmt.Sprintf("The replacement for #%d exceeds GitHub's body limit.", i.Number))
 		}
 		if i.Body != body && tracker.BodyRevision(visible) != move.Revision {
-			return nil, refusal(fmt.Sprintf("The body of #%d changed after the designer read it. Its edit has been preserved.", i.Number))
+			return nil, filing.Refusal(fmt.Sprintf("The body of #%d changed after the designer read it. Its edit has been preserved.", i.Number))
 		}
 		destinations = append(destinations, i)
 	}
@@ -205,7 +206,7 @@ func (s *Kindling) closureDestinations(ctx context.Context, moves []issue.Closur
 func (s *Kindling) replaceIssueBody(ctx context.Context, i github.Issue, body string) error {
 	err := s.gh.SetIssueBody(ctx, i.Number, body, i.Body)
 	if errors.Is(err, github.ErrIssueBodyChanged) {
-		return refusal(fmt.Sprintf("Issue #%d changed before Kindling could rewrite its body.", i.Number))
+		return filing.Refusal(fmt.Sprintf("Issue #%d changed before Kindling could rewrite its body.", i.Number))
 	}
 	return err
 }
@@ -225,29 +226,29 @@ func (s *Kindling) readDirectDependencies(ctx context.Context, n int) (directDep
 }
 
 func (s *Kindling) transferClosureLinks(ctx context.Context, deps directDependencies, destinations []github.Issue) error {
-	var links []link
+	var links []filing.Link
 	for _, d := range destinations {
 		for _, b := range deps.blockers {
-			links = append(links, link{d, b})
+			links = append(links, filing.Link{Waiting: d, Blocker: b})
 		}
 		for _, w := range deps.dependants {
-			links = append(links, link{w, d})
+			links = append(links, filing.Link{Waiting: w, Blocker: d})
 		}
 	}
 	for _, l := range links {
-		if l.waiting.State != "open" || l.blocker.State != "open" || l.waiting.ID == l.blocker.ID {
+		if l.Waiting.State != "open" || l.Blocker.State != "open" || l.Waiting.ID == l.Blocker.ID {
 			continue
 		}
-		for _, i := range []github.Issue{l.waiting, l.blocker} {
+		for _, i := range []github.Issue{l.Waiting, l.Blocker} {
 			if !strings.EqualFold(s.gh.RepositoryOf(i), s.gh.Repo) {
-				return refusal(fmt.Sprintf("Cannot safely transfer an edge involving %s#%d.", s.gh.RepositoryOf(i), i.Number))
+				return filing.Refusal(fmt.Sprintf("Cannot safely transfer an edge involving %s#%d.", s.gh.RepositoryOf(i), i.Number))
 			}
 		}
 	}
-	return s.applyLinks(ctx, links)
+	return s.filer.ApplyLinks(ctx, links)
 }
 
-func (s *Kindling) finishClosure(ctx context.Context, n int, decision *ledger.Attempt, r issue.ClosureResult, destinations []github.Issue, filed []standing) error {
+func (s *Kindling) finishClosure(ctx context.Context, n int, decision *ledger.Attempt, r issue.ClosureResult, destinations []github.Issue, filed []filing.Standing) error {
 	target := decision.TriageTarget
 	var moved []int
 	for _, i := range destinations {

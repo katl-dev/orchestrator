@@ -123,7 +123,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 			f.addEpic(20)
 			f.edit(func(st *ghState) {
 				st.Parent = 20
-				st.update(20, func(i *github.Issue) { i.Labels = []github.Label{{Name: labelEpic}} })
+				st.update(20, func(i *github.Issue) { i.Labels = []github.Label{{Name: issue.LabelEpic}} })
 				st.Edges = map[int][]int{7: {8}, 40: {7}}
 				st.SubIssues = map[int][]github.Issue{20: {st.Issue}}
 			})

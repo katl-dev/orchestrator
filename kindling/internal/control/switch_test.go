@@ -665,8 +665,8 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 
 // Reject ranking a suspended first attempt as fresh when it has no PR or ledger.
 func TestSwitchRanksSuspendedJobAheadOfFreshWork(t *testing.T) {
-	f := priorityFixture(t, labelTask)
-	f.add(labelled(8, labelTask))
+	f := priorityFixture(t, issue.LabelTask)
+	f.add(labelled(8, issue.LabelTask))
 	if err := f.s.store.Edit(8, func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "implement"}
 	}); err != nil {
@@ -1166,7 +1166,7 @@ func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 
 // A closed issue with no PR disappears from the open graph during a switch.
 func TestSwitchSettlesClosedIssueOutsideOpenGraph(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.seed(func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "implement", Attempts: []issue.SuspendedAttempt{{
 			Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3)),

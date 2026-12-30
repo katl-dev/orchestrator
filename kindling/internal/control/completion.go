@@ -41,7 +41,7 @@ func legacyCompletion(d issue.Document, pr *github.PR, repo, branch string) (*is
 }
 
 func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *ledger.Attempt, repo, branch string) ledger.Completion {
-	legacyMarker, _ := encodeMarker(issue.KindClosing, issue.Closing{})
+	legacyMarker, _ := issue.EncodeMarker(issue.KindClosing, issue.Closing{})
 	switch d.Closing.Marker {
 	case issue.KeyMarker(issue.KindClosing, "obsolete"):
 		if d.MovedRequirements != nil {

@@ -27,13 +27,14 @@ import (
 
 // Job is the review.
 type Job struct {
-	cfg    func() *config.Config
-	base   func() string
-	log    *slog.Logger
-	judges judges.Chooser
-	git    tree
-	text   issueText
-	filing filing
+	cfg      func() *config.Config
+	base     func() string
+	log      *slog.Logger
+	judges   judges.Chooser
+	git      tree
+	text     issueText
+	previews previewer
+	filing   filing
 }
 
 // tree is the Git that the review reads.
@@ -57,9 +58,13 @@ type issueText interface {
 	WriteOpenBlockerChains(b *brief.Brief, drafts []issue.Draft)
 }
 
-// filing previews whether what the review would file can be filed.
-type filing interface {
+// previewer renders what the architecture review would file.
+type previewer interface {
 	PreviewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error)
+}
+
+// filing says whether what the review would file can be filed.
+type filing interface {
 	// CheckDraft returns why d can never be filed for the issue source, or "".
 	CheckDraft(ctx context.Context, source int, d issue.Draft) (refusal string, err error)
 	CheckDraftCount(count int) error
@@ -67,9 +72,9 @@ type filing interface {
 
 // New returns the review. base names the ref a change is compared against.
 func New(
-	cfg func() *config.Config, base func() string, log *slog.Logger, judges judges.Chooser, git tree, text issueText, filing filing,
+	cfg func() *config.Config, base func() string, log *slog.Logger, judges judges.Chooser, git tree, text issueText, previews previewer, filing filing,
 ) *Job {
-	return &Job{cfg: cfg, base: base, log: log, judges: judges, git: git, text: text, filing: filing}
+	return &Job{cfg: cfg, base: base, log: log, judges: judges, git: git, text: text, previews: previews, filing: filing}
 }
 
 // reviewing is one run of a reviewJob.
@@ -146,7 +151,7 @@ func (r *reviewing) prepare(ctx context.Context) (string, map[string]string, err
 	r.o.PlanHistory = r.text.PlanHistory(ctx, n, r.o.Plan, head)
 	r.diff = diff
 	if r.fileFollowUps {
-		r.archDrafts, err = r.filing.PreviewArchitectureDrafts(ctx, &r.o)
+		r.archDrafts, err = r.previews.PreviewArchitectureDrafts(ctx, &r.o)
 		if err != nil {
 			return "", nil, fmt.Errorf("preview architectural follow-ups: %w", err)
 		}

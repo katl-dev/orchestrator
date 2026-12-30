@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -182,7 +183,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 	var pending *issue.PendingCompletion
 	if c == nil {
 		var err error
-		marker, err = encodeMarker(issue.KindClosing, issue.Closing{})
+		marker, err = issue.EncodeMarker(issue.KindClosing, issue.Closing{})
 		if err != nil {
 			return err
 		}
@@ -196,7 +197,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 	}
 	if moved != nil {
 		if len(body)+len(marker)+len("\n\n\n") > issue.MaxCommentBody {
-			return refusal("The closing account exceeds GitHub's comment limit.")
+			return filing.Refusal("The closing account exceeds GitHub's comment limit.")
 		}
 	}
 	var expected string

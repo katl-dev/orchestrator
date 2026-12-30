@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -28,7 +29,7 @@ func TestSettleReconcileEpicSplitWait(t *testing.T) {
 		failures: map[int]int{n: 1},
 	}
 	for range 3 {
-		s.settleReconcile(n, fmt.Errorf("placement: %w", errEpicSplitPending))
+		s.settleReconcile(n, fmt.Errorf("placement: %w", filing.ErrSplitPending))
 		if count, ok := s.failures[n]; ok {
 			t.Fatalf("waiting left a failure count of %d", count)
 		}
@@ -64,15 +65,15 @@ func TestAdmittedAuthors(t *testing.T) {
 
 // Admitting only one trusted login drops the second login's issue before briefing.
 func TestAdmittedIssuesReachBriefs(t *testing.T) {
-	f := newFixture(t, labelTask)
+	f := newFixture(t, issue.LabelTask)
 	f.s.self = "kindling-bot"
 	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
-	f.s.config().Issues.Labels = []string{labelTask}
+	f.s.config().Issues.Labels = []string{issue.LabelTask}
 	f.edit(func(st *ghState) { st.ListGraph = true })
 	logins := []string{"kindling-bot", "a", "b", "other"}
 	for index, login := range logins {
 		n := 8 + index
-		i := stallIssue(n, labelTask)
+		i := stallIssue(n, issue.LabelTask)
 		i.User.Login = login
 		i.Body = "Body written by " + login
 		f.add(i)
@@ -153,7 +154,7 @@ func TestIdleUntilUnblocked(t *testing.T) {
 	}
 	// A parent is derived on every pass, so that its count and its closing
 	// never wait on its own blockers.
-	parent := github.Issue{Type: typed(typeEpic), Dependencies: github.Dependencies{BlockedBy: 1}, SubIssues: github.SubIssuesSummary{Total: 2}}
+	parent := github.Issue{Type: typed(issue.TypeEpic), Dependencies: github.Dependencies{BlockedBy: 1}, SubIssues: github.SubIssuesSummary{Total: 2}}
 	if idleUntilUnblocked(parent, false, false) || idleUntilUnblocked(parent, false, true) {
 		t.Error("a parent with a blocker is skipped")
 	}
@@ -271,9 +272,9 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 		}
 		return i
 	}
-	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 3}}
+	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 3}}
 	nested := sub(12, "kind/task")
-	nested.Type, nested.SubIssues.Total = typed(typeEpic), 1
+	nested.Type, nested.SubIssues.Total = typed(issue.TypeEpic), 1
 
 	unworked := s.unworkedSubIssues(context.Background(), []github.Issue{parent}, map[int][]github.Issue{
 		9: {sub(10), sub(11, "kind/task"), nested},

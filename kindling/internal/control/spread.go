@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -193,8 +194,8 @@ func clipSpreadContext(context string) string {
 func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text {
 	corpus := map[int]issues.Text{}
 	for _, i := range all {
-		if i.State == "open" && i.PullRequest == nil && i.Number != exclude && s.trusts(i.User.Login) && !isEpic(i) {
-			corpus[i.Number] = issueText(i)
+		if i.State == "open" && i.PullRequest == nil && i.Number != exclude && s.trusts(i.User.Login) && !issue.IsEpic(i) {
+			corpus[i.Number] = filing.Text(i)
 		}
 	}
 	return corpus
@@ -297,7 +298,7 @@ func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...stri
 	room := field.ProseCap - utf8.RuneCountInString(evidence+details+acceptance)
 	prefix := evidence + spreadDraftPathLine(paths, room) + details
 	body := prefix + acceptance
-	sectionPrefix, _, ok := issues.SectionWithPrefix(body, doneWhenName)
+	sectionPrefix, _, ok := issues.SectionWithPrefix(body, issue.DoneWhenName)
 	title := field.Neutralise(c.Title)
 	_, titleErr := field.NewLine(title, field.LineCap)
 	_, bodyErr := field.NewProse(body, field.ProseCap)
@@ -356,7 +357,7 @@ type spreadBinding struct {
 	Cohort       []spread.HeadIdentity
 }
 
-func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, filing *spreadFiling, duplicates []issue.Draft) ([]issue.Draft, error) {
+func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, found *spreadFiling, duplicates []issue.Draft) ([]issue.Draft, error) {
 	cfg := s.config().Architecture
 	if len(cfg.Code)+len(cfg.Tests) == 0 {
 		return nil, nil
@@ -449,10 +450,10 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, f
 		return nil, err
 	}
 	if o.PR.Merged {
-		filing.spreadMerged = &issue.SpreadMerge{Revision: head.Revision}
+		found.spreadMerged = &issue.SpreadMerge{Revision: head.Revision}
 		for _, group := range head.Decisions {
 			if len(group.Sites) > 0 {
-				filing.spreadMerged.Decisions = append(filing.spreadMerged.Decisions, group)
+				found.spreadMerged.Decisions = append(found.spreadMerged.Decisions, group)
 			}
 		}
 		if len(head.Discarded) > 0 {
@@ -497,22 +498,22 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, f
 			binding := spreadBinding{Key: key, Paths: spreadPaths(answer, candidates), Cohort: cohort}
 			if answer.CoveredBy != nil {
 				// Recheck coverage at merge. Closed coverage awaits fresh evidence.
-				ghIssue, problem, err := s.openIssueByNumber(ctx, *answer.CoveredBy)
+				ghIssue, problem, err := s.filer.OpenIssue(ctx, *answer.CoveredBy)
 				if err != nil {
 					return nil, err
 				}
-				if problem == "" && s.trusts(ghIssue.User.Login) && !isEpic(ghIssue) {
+				if problem == "" && s.trusts(ghIssue.User.Login) && !issue.IsEpic(ghIssue) {
 					binding.Issue = *answer.CoveredBy
-					filing.spreadBindings = append(filing.spreadBindings, binding)
+					found.spreadBindings = append(found.spreadBindings, binding)
 				} else if o.PR.Merged {
-					filing.spreadUnfiled = append(filing.spreadUnfiled, fmt.Sprintf("%s: coverage #%d is no longer admitted open work", key, *answer.CoveredBy))
+					found.spreadUnfiled = append(found.spreadUnfiled, fmt.Sprintf("%s: coverage #%d is no longer admitted open work", key, *answer.CoveredBy))
 				}
 				continue
 			}
 			d, err := spreadDraft(answer, candidates, o.PR.Number)
 			if err != nil {
 				if o.PR.Merged {
-					filing.spreadUnfiled = append(filing.spreadUnfiled, key+": "+err.Error())
+					found.spreadUnfiled = append(found.spreadUnfiled, key+": "+err.Error())
 				}
 				continue
 			}
@@ -523,7 +524,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, f
 			} else {
 				drafts = append(drafts, d)
 			}
-			filing.spreadBindings = append(filing.spreadBindings, binding)
+			found.spreadBindings = append(found.spreadBindings, binding)
 		}
 	}
 	return drafts, nil

@@ -120,7 +120,7 @@ func storedReview(t *testing.T, findings []templateFinding, checks []templateChe
 	run := &scriptedRun{replies: []string{mustJSON(templateReview{Summary: "s", Findings: findings}), checkResultJSON(checks...)}}
 	// A design takes no follow-ups, so this is an ordinary issue's review, and
 	// it needs nothing of the loop beyond these.
-	job := reviewjob.New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), run, loopless{}, loopless{})
+	job := reviewjob.New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), run, loopless{}, loopless{}, loopless{})
 	o := issue.Snapshot{Issue: openIssue(), PR: openPR("merged-head", true), Review: earlier}
 	update, err := job.Run(t.Context(), run, o)
 	if err != nil {
@@ -151,7 +151,7 @@ func briefs(t *testing.T, f *fixture, text reviewText, o issue.Snapshot) (finder
 	get := func() *config.Config { return &cfg }
 	found := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
 	run := &scriptedRun{replies: []string{found, confirmReview(found)}}
-	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s)
+	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s, f.s.filer)
 	if _, err := job.Run(t.Context(), run, o); err != nil {
 		t.Fatal(err)
 	}

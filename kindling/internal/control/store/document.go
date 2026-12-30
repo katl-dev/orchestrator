@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	_ "modernc.org/sqlite"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Load returns an issue's document, empty when none is stored.

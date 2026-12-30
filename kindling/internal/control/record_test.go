@@ -340,7 +340,7 @@ func TestRounds(t *testing.T) {
 // render that passes a marker through, strips text around it, or strips an
 // outsider's text instead of withholding it.
 func TestRenderStripsMarkersAfterAdmission(t *testing.T) {
-	marker, err := encodeMarker("origin", map[string]int{"for": 34})
+	marker, err := issue.EncodeMarker("origin", map[string]int{"for": 34})
 	if err != nil {
 		t.Fatal(err)
 	}

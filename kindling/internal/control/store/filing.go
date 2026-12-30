@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	_ "modernc.org/sqlite"
 )
 
 // A filing reserves known endpoints (empty key) and draft identities before

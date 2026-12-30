@@ -32,7 +32,7 @@ func priorityFixture(t *testing.T, labels ...string) *fixture {
 
 func setupPriorityFixture(f *fixture) *fixture {
 	f.s.setSlots(1)
-	f.s.config().Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
+	f.s.config().Issues = config.Issues{Labels: []string{issue.LabelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
 	f.edit(func(st *ghState) {
 		st.ListGraph = true
 		st.Issue.ID, st.Issue.User.Login = 7000, "me"
@@ -59,13 +59,13 @@ func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 // promotions, and cross-repository dependencies and parents sharing local
 // numbers. An unreadable lineage must also leave the rest of the queue usable.
 func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
 	f.record(failedRow(config.RoleImplementer, "", withStarted(time.Now())))
 	f.must() // reconcile observes issue 7's ledger
-	f.add(prioritised(labelled(11, labelTask), "p2"))
-	f.add(prioritised(labelled(12, labelTask), "p1"))
-	f.add(labelled(13, labelTask))
+	f.add(prioritised(labelled(11, issue.LabelTask), "p2"))
+	f.add(prioritised(labelled(12, issue.LabelTask), "p1"))
+	f.add(labelled(13, issue.LabelTask))
 	f.add(prioritised(labelled(14), "p0"))
 	f.add(prioritised(labelled(15), "p0"))
 	f.add(labelled(16))
@@ -156,7 +156,7 @@ func (priorityHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // p0, and a continuation whose checkout, session or allowance is reset wrongly.
 // An interrupted launch must remain visible in the same ledger entry.
 func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p1") })
 	f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 1
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
@@ -231,7 +231,7 @@ touch %q
 	}
 	addP0 := func(n int) {
 		t.Helper()
-		f.add(prioritised(labelled(n, labelTask), "p0"))
+		f.add(prioritised(labelled(n, issue.LabelTask), "p0"))
 		seedPlan(n)
 		f.s.resync(ctx)
 	}
@@ -320,9 +320,9 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		15: {"p0", []string{design, issue.LabelActionNeeded}},
 		17: {"p0", []string{design}},
 		18: {"", []string{design}},
-		19: {"", []string{labelTask}},
+		19: {"", []string{issue.LabelTask}},
 		20: {"", []string{"unselected"}},
-		21: {"", []string{labelTask}},
+		21: {"", []string{issue.LabelTask}},
 		22: {"", []string{"unselected"}},
 	} {
 		ghIssue := labelled(n, tc.labels...)
@@ -330,7 +330,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 			ghIssue = prioritised(ghIssue, tc.option)
 		}
 		if n == 22 {
-			ghIssue.Type = typed(typeEpic) // the parent of #11 and #13
+			ghIssue.Type = typed(issue.TypeEpic) // the parent of #11 and #13
 		}
 		f.add(ghIssue)
 	}

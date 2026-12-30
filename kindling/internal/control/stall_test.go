@@ -26,18 +26,18 @@ func TestStallsClassifiesDeadEnds(t *testing.T) {
 	s := &Kindling{
 		authors: []string{"me"},
 		cfg: holding(&config.Config{Issues: config.Issues{
-			Exclude: []string{"kindling/skip"}, Labels: []string{labelTask},
+			Exclude: []string{"kindling/skip"}, Labels: []string{issue.LabelTask},
 			DesignKind: "kind/design", DesignLabel: "kindling/design", SpikeLabel: "kind/spike",
 		}}),
 	}
-	root, worked := stallIssue(30, labelTask), stallIssue(25, labelTask)
-	otherRoot := stallIssue(31, labelTask)
+	root, worked := stallIssue(30, issue.LabelTask), stallIssue(25, issue.LabelTask)
+	otherRoot := stallIssue(31, issue.LabelTask)
 	for _, tc := range []struct {
 		name, author, label string
 		reason, action      string
 	}{
 		{"excluded", "me", "kindling/skip", "carries `kindling/skip`", "remove `kindling/skip` from #13"},
-		{"unadmitted", "stranger", labelTask, "was opened by @stranger, whose login is outside the admitted set (kindling and `github.trusted`)", "do #13 by hand"},
+		{"unadmitted", "stranger", issue.LabelTask, "was opened by @stranger, whose login is outside the admitted set (kindling and `github.trusted`)", "do #13 by hand"},
 		{"held", "me", issue.LabelActionNeeded, "is Action needed", "resolve the hold on #13"},
 		{"design", "me", "kind/design", "is a design issue without `kindling/design`", "add `kindling/design` to #13"},
 		{"unselected", "me", "other", "is not selected (it lacks `kind/task`)", "remove the blocked-by link to #13 from #25"},
@@ -66,10 +66,10 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 		authors: []string{"me"},
 		cfg:     holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}),
 	}
-	root, prIssue, jobIssue := stallIssue(30, labelTask), stallIssue(25, labelTask), stallIssue(20, "kindling/skip")
+	root, prIssue, jobIssue := stallIssue(30, issue.LabelTask), stallIssue(25, issue.LabelTask), stallIssue(20, "kindling/skip")
 	b := stallIssue(13, "kindling/skip")
 	parent := stallIssue(15)
-	parent.Type = typed(typeEpic)
+	parent.Type = typed(issue.TypeEpic)
 	parent.SubIssues.Total = 1
 	list := []github.Issue{root, prIssue, jobIssue, parent}
 	local := map[int]github.Issue{13: b, 15: parent, 20: jobIssue, 25: prIssue, 30: root}
@@ -93,7 +93,7 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	}
 
 	// The same boundary applies when the running issue is itself a root.
-	jobIssue.Labels = []github.Label{{Name: labelTask}}
+	jobIssue.Labels = []github.Label{{Name: issue.LabelTask}}
 	list[2], local[20], edges[30][1] = jobIssue, jobIssue, jobIssue
 	selected[20] = true
 	progress = s.stallsOf(list, local, edges, selected, openPRs, running)
@@ -104,9 +104,9 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 
 // Reject treating a blocker with a held PR as able to progress.
 func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
-	f.add(labelled(13, labelTask))
+	f.add(labelled(13, issue.LabelTask))
 	f.edit(func(st *ghState) {
 		pr := openPR("head", false)
 		pr.Head.Ref = issue.BranchName(13)
@@ -191,7 +191,7 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 
 // Reject stopping selection at a design or marking its spike a dead end.
 func TestResyncSelectsSpikeBehindDesign(t *testing.T) {
-	f := priorityFixture(t, labelTask)
+	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
 	f.add(labelled(13, "kind/design"))
 	f.add(labelled(14, "kind/spike"))

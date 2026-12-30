@@ -149,7 +149,7 @@ func newDependencyObservationFixture(t *testing.T, task, blocked int, method, pa
 	s := f.s
 	a := designDone("h1")
 	mergedDesign(f, a)
-	ready := openIssue("kindling", labelTask)
+	ready := openIssue("kindling", issue.LabelTask)
 	ready.Number, ready.Title = task, "Waiting issue"
 	f.add(ready)
 	if blocked != task {

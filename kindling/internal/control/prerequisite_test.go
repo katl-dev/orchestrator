@@ -591,7 +591,7 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 			if tc.role == config.RoleImplementer {
 				f.seedReplan("", attemptRow(""))
 			}
-			f.markOrigin(origin{For: 9, Key: "prerequisite-test", Generation: tc.generation})
+			f.markOrigin(issue.Origin{For: 9, Key: "prerequisite-test", Generation: tc.generation})
 			history := f.ledger()
 			for range tc.spent {
 				history = append(history, doneRow(config.RoleTriager),
@@ -742,7 +742,7 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 // A bad second name must leave the first one untouched. Triage sees the
 // reason once, and its decision supersedes the refused stop.
 func TestPrerequisiteLinkRefusals(t *testing.T) {
-	epic := github.Issue{Number: 40, Type: &github.IssueType{Name: typeEpic}, SubIssues: github.SubIssuesSummary{Total: 1}}
+	epic := github.Issue{Number: 40, Type: &github.IssueType{Name: issue.TypeEpic}, SubIssues: github.SubIssuesSummary{Total: 1}}
 	for _, tc := range []struct {
 		name     string
 		numbers  []int
@@ -784,7 +784,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			}
 			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{Action: decision, Reason: "Inspected the prerequisite.", Defect: issue.DefectNone})})
 			if tc.final {
-				f.markOrigin(origin{For: 9, Key: "triage", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "triage", Generation: maxTriageGeneration})
 			}
 			f.add(github.Issue{Number: 30})
 			for _, i := range tc.issues {

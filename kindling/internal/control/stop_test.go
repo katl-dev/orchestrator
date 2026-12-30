@@ -160,7 +160,7 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelNoPlan})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
 	requireNext(t, f, actImplement)
 	if err := f.s.reconcile(ctx, 7); err != nil {

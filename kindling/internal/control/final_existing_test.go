@@ -36,7 +36,7 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 					history = append(history, failedRow(config.RoleTriager, ""))
 				}
 			} else {
-				f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
+				f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 			}
 			f.record(append(history, finalLinkStop())...)
 			before := f.document().Ledger.Triages()
@@ -62,7 +62,7 @@ func TestFinalExistingReleasesBeforeCycleCheck(t *testing.T) {
 		Action: ledger.TriageExisting, BlockedBy: []int{43}, ReleaseDependants: []int{51},
 		Reason: "Issue #51 no longer needs the source. The source needs #43.",
 	})})
-	f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
+	f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 	f.add(github.Issue{Number: 43})
 	f.add(github.Issue{Number: 51})
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{43: {51}, 51: {7}} })
@@ -139,7 +139,7 @@ func TestFinalTriageCannotFile(t *testing.T) {
 				Body: formBody("Read lease files.", "malformed leases are rejected."), Reason: "The lease parser must land first.",
 				Guidance: "Use the extracted parser.",
 			})})
-			f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
+			f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 			f.record(finalLinkStop())
 
 			f.replanStep(actTriage)
@@ -167,7 +167,7 @@ func TestFinalExistingCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{30}, Reason: "Issue #30 supplies the parser."}
 			f, h := replanFixture(t, []string{marshal(t, decision)})
-			f.markOrigin(origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
+			f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 			f.add(github.Issue{Number: 29, State: "closed"})
 			f.add(github.Issue{Number: 30})
 			var history []ledger.Attempt

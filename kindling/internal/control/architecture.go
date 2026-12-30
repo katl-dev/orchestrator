@@ -247,7 +247,7 @@ func (s *Kindling) PreviewArchitectureDrafts(ctx context.Context, o *issue.Snaps
 // architectureDraftsForHead previews the drafts while reviewing and selects
 // the same surviving judgments at merge. It records in filing what filing the
 // spread drafts needs.
-func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snapshot, filing *spreadFiling) ([]issue.Draft, error) {
+func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snapshot, found *spreadFiling) ([]issue.Draft, error) {
 	followUps, err := s.architectureFollowUpsForHead(ctx, *o)
 	if err != nil {
 		return nil, err
@@ -256,7 +256,7 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snaps
 	for _, f := range followUps {
 		duplicates = append(duplicates, f.draft)
 	}
-	spreadDrafts, err := s.spreadDraftsForHead(ctx, o, filing, duplicates)
+	spreadDrafts, err := s.spreadDraftsForHead(ctx, o, found, duplicates)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +266,7 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snaps
 		remaining := max(0, s.config().Limits.FiledDrafts-len(o.FollowUps)-len(reviewFollowUps(*o))-len(duplicates))
 		if remaining < len(spreadDrafts) {
 			for _, d := range spreadDrafts[remaining:] {
-				filing.spreadUnfiled = append(filing.spreadUnfiled, d.Key+": filing limit")
+				found.spreadUnfiled = append(found.spreadUnfiled, d.Key+": filing limit")
 			}
 			spreadDrafts = spreadDrafts[:remaining]
 		}

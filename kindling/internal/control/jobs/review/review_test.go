@@ -130,7 +130,7 @@ func (r *reviewRun) CheckDraftCount(count int) error {
 func (r *reviewRun) run(t *testing.T, o issue.Snapshot) (*issue.Review, []ledger.Attempt) {
 	t.Helper()
 	get := func() *config.Config { return r.cfg }
-	job := New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), r, r, r)
+	job := New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), r, r, r, r)
 	update, err := job.Run(t.Context(), r, o)
 	if err != nil {
 		t.Fatal(err)

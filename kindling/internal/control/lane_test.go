@@ -404,11 +404,11 @@ func TestOpenPullRequestCap(t *testing.T) {
 func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 	limits := testLimits
 	limits.OpenPRs, limits.PlannedAhead = 1, 2
-	inherited := labelled(7, labelTask)
+	inherited := labelled(7, issue.LabelTask)
 	issues := []github.Issue{
 		inherited,
-		labelled(11, labelTask, labelNoPlan),
-		prioritised(labelled(12, labelTask, labelNoPlan), "p2"),
+		labelled(11, issue.LabelTask, issue.LabelNoPlan),
+		prioritised(labelled(12, issue.LabelTask, issue.LabelNoPlan), "p2"),
 		prioritised(labelled(13), "p2"),
 		prioritised(labelled(14), "p1"),
 	}
@@ -484,7 +484,7 @@ func TestPlannedAheadExemptions(t *testing.T) {
 
 func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixture, context.Context) {
 	t.Helper()
-	f := priorityFixture(t, labelTask, labelNoPlan)
+	f := priorityFixture(t, issue.LabelTask, issue.LabelNoPlan)
 	cfg := f.s.config()
 	f.s.setSlots(4)
 	cfg.Limits.OpenPRs = cap
@@ -502,7 +502,7 @@ func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixt
 
 func (f *fixture) listCapPR(n int) {
 	f.t.Helper()
-	f.add(labelled(n, labelTask))
+	f.add(labelled(n, issue.LabelTask))
 	head := f.repo.Commit(issue.BranchName(n), map[string]string{"change.txt": "change\n"}, "change")
 	pr := openPR(head, true)
 	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", issue.BranchName(n)
@@ -571,8 +571,8 @@ func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 	f.s.setSlots(0)
 	f.s.config().Limits.PlannedAhead = 1
 	f.listCapPR(11)
-	f.add(labelled(8, labelTask, labelNoPlan))
-	f.add(labelled(9, labelTask))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(labelled(9, issue.LabelTask))
 	f.syncPlanningQueue(ctx)
 	f.requirePlanWait(9, 2)
 
@@ -602,8 +602,8 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	cfg.Self = config.Self{}
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.approvedPR(write(t, "docs/merge.md"))
-	f.add(labelled(8, labelTask))
-	f.add(labelled(9, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask))
+	f.add(labelled(9, issue.LabelTask, issue.LabelNoPlan))
 	f.syncPlanningQueue(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
@@ -646,7 +646,7 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 			f.s.setSlots(0)
 			f.s.config().Limits.PlannedAhead = 1
 			f.listCapPR(11)
-			f.add(labelled(8, labelTask))
+			f.add(labelled(8, issue.LabelTask))
 			f.add(labelled(10))
 			f.syncPlanningQueue(ctx)
 			f.requirePlanWait(8, 1)
@@ -685,8 +685,8 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 	f.s.setSlots(1)
 	cfg.Limits.PlannedAhead = 1
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelTask) })
-	f.add(labelled(8, labelTask, issue.LabelActionNeeded))
+	f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(issue.LabelTask) })
+	f.add(labelled(8, issue.LabelTask, issue.LabelActionNeeded))
 	f.s.resync(ctx)
 
 	if n := f.stepCapQueue(ctx); n != 7 {
@@ -719,7 +719,7 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 	f, ctx := implementationCapFixture(t, 2, h)
 	f.listCapPR(11)
-	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	var observations []observed
 	var actions []action
@@ -758,8 +758,8 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 	}
 	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
-	f.add(labelled(8, labelTask, labelNoPlan))
-	f.add(labelled(9, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(labelled(9, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	for f.s.queueLen() > 0 {
 		f.stepCapQueue(ctx)
@@ -787,7 +787,7 @@ func TestImplementationCapRequeuesAfterWorkEndsWithoutPR(t *testing.T) {
 func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	h := &scriptedReviewer{results: []string{replanDelivery}, scripts: []string{"printf finished > result.txt"}}
 	f, ctx := implementationCapFixture(t, 1, h)
-	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.edit(func(st *ghState) { st.FailOn = "POST pulls" })
 	f.s.resync(ctx)
 	if n, ok := f.s.sched.Next(ctx); !ok || n != 7 {
@@ -852,8 +852,8 @@ func TestImplementationCapCountsPRAndRunningJobOnce(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the implementation did not create its PR")
 	}
-	f.add(labelled(8, labelTask, labelNoPlan))
-	f.add(labelled(9, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(labelled(9, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
@@ -913,7 +913,7 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	}, "", holdChild, holdChild)
 	f.s.setSlots(4)
 	f.s.config().Limits.OpenPRs = 1
-	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelTask}) })
+	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelTask}) })
 	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
@@ -933,7 +933,7 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
-	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
 		t.Fatal(err)
@@ -963,7 +963,7 @@ func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
 	if d := f.document(); d.Suspended == nil {
 		t.Fatal("the switch did not save the running implementation")
 	}
-	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.restartReplan()
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 8); err != nil {
@@ -988,7 +988,7 @@ func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
-			f.add(labelled(8, labelTask, labelNoPlan))
+			f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 			head := f.repo.Commit(issue.BranchName(7), map[string]string{"change.txt": "change\n"}, "change")
 			f.seed(func(d *issue.Document) {
 				d.Ledger.Attempts = []ledger.Attempt{doneRow(config.RoleImplementer, withHead(head))}
@@ -1016,7 +1016,7 @@ func TestImplementationCapLetsP0StartAndCountsIt(t *testing.T) {
 	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	f.listCapPR(11)
-	f.add(labelled(8, labelTask, labelNoPlan))
+	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p0") })
 	f.s.resync(ctx)
 	if err := f.s.reconcile(ctx, 7); err != nil {
@@ -1037,7 +1037,7 @@ func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
 			h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 			f, ctx := implementationCapFixture(t, 1, h)
 			f.seed(func(d *issue.Document) { d.Suspended = &issue.SuspendedJob{Kind: actImplement.String()} })
-			f.add(labelled(8, labelTask, labelNoPlan))
+			f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 			if name == "held" {
 				f.edit(func(st *ghState) {
 					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
@@ -1065,10 +1065,10 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 	const ordinaryPath = "docs/change.md"
 	setup := func(t *testing.T, path string) *fixture {
 		t.Helper()
-		f := priorityFixture(t, labelTask, labelNoPlan)
+		f := priorityFixture(t, issue.LabelTask, issue.LabelNoPlan)
 		f.s.config().Limits.OpenPRs = 1
 		f.s.setSlots(0)
-		f.add(labelled(12, labelTask, labelNoPlan))
+		f.add(labelled(12, issue.LabelTask, issue.LabelNoPlan))
 		head := f.repo.Commit(issue.BranchName(12), map[string]string{path: "change\n"}, "change")
 		pr := openPR(head, true)
 		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", issue.BranchName(12)
