@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -40,11 +41,15 @@ func statusMutations(writes []string) []string {
 
 // A stage added to the PR display must also get a board bucket.
 func TestBoardStatusCoversPRStages(t *testing.T) {
-	check := func(stage string) {
+	f := newFixture(t)
+	f.issueStatus()
+	check := func(shown string) {
 		t.Helper()
-		_, ok := boardStatus(stage)
-		if ok != (stage != "" && stage != "Action needed") {
-			t.Errorf("stage %q: mapped = %t", stage, ok)
+		f.edit(func(st *githubtest.State) { st.IssueStatusID = "" })
+		f.s.display.ShowIssue(t.Context(), 7, shown, false)
+		ok := f.state().IssueStatusID != ""
+		if ok != (shown != "" && shown != "Action needed") {
+			t.Errorf("stage %q: mapped = %t", shown, ok)
 		}
 	}
 	for kind := actionKind(0); kind < actCount; kind++ {
@@ -90,7 +95,7 @@ func TestIssueStatusLifecycle(t *testing.T) {
 	}
 	f.replanStep(actReview)
 	f.board("In Review")
-	if !f.state().PR.HasLabel(stagePrefix + "Review") {
+	if !f.state().PR.HasLabel(stage.Prefix + "Review") {
 		t.Fatalf("review stage missing: %v", f.prLabels())
 	}
 	f.replanStep(actMerge)
@@ -125,7 +130,7 @@ func TestIssueStatusMatchesPRStage(t *testing.T) {
 		f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
 		f.replanStep(actImplement)
 		f.board("In Progress")
-		if !f.state().PR.HasLabel(stagePrefix + "Fixing CI") {
+		if !f.state().PR.HasLabel(stage.Prefix + "Fixing CI") {
 			t.Fatalf("PR stage = %v", f.prLabels())
 		}
 	})
@@ -140,7 +145,7 @@ func TestIssueStatusMatchesPRStage(t *testing.T) {
 		})
 		f.must()
 		f.board("In Review")
-		if !f.state().PR.HasLabel(stagePrefix + "Queued") {
+		if !f.state().PR.HasLabel(stage.Prefix + "Queued") {
 			t.Fatalf("PR stage = %v", f.prLabels())
 		}
 	})
@@ -211,27 +216,6 @@ func TestIssueStatusHeldAndDisabled(t *testing.T) {
 		f.board("In Review")
 		if !slices.Equal(labels, f.labels()) || slices.ContainsFunc(f.state().Writes, func(w string) bool { return strings.HasPrefix(w, "status ") }) {
 			t.Fatalf("labels %v, writes %v", f.labels(), f.state().Writes)
-		}
-	}
-}
-
-// A mapping to a closed category could close the issue during a display write.
-func TestIssueStatusConfiguration(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, missing, want string }{
-		{"Done", "", "must have an open category"},
-		{"Not planned", "", "must have an open category"},
-		{"Duplicate", "", "must have an open category"},
-		{"In Review", "In Review", "issue_status.in_review"},
-		{"In Review", "", ""},
-	} {
-		f := newSerialFixture(t)
-		f.issueStatus()
-		f.s.config().IssueStatus.InReview = tc.name
-		f.edit(func(st *githubtest.State) { st.MissingIssueStatus = tc.missing })
-		err := f.s.CheckIssueStatus(context.Background())
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Fatalf("status %q, missing %q: got %v, want %q", tc.name, tc.missing, err, tc.want)
 		}
 	}
 }

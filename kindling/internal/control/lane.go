@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -354,7 +356,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 	}
 	if ahead := spread.OlderReadyOverlap(subject, peers, !o.queueConfigured); ahead != 0 {
 		s.sched.Add(issuesByPR[ahead])
-		return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
+		return action{kind: actWait, waitStage: stage.WaitingToMerge, reason: fmt.Sprintf("PR #%d moves or splits code; waiting for older ready overlapping PR #%d", subject.PR, ahead)}
 	}
 	return act
 }

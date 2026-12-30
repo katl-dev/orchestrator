@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
@@ -269,9 +271,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		delete(s.awaitingBuild, n)
 	}
 	s.mu.Unlock()
-	stage := prStage(o, act)
+	shown := prStage(o, act)
 	if act.kind == actEscalate && s.diagnosable(o, act.statement.Cause) {
-		stage = prStage(o, action{kind: actDiagnose})
+		shown = prStage(o, action{kind: actDiagnose})
 	}
 	defer func() {
 		unlockStep()
@@ -280,16 +282,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		slot := s.sched.Snapshot().Slots[n]
 		waiting := need == sched.JobSlot && slot.Waits || slot.Claims
-		switch o.Issue.State {
-		case "closed":
-			s.showIssueStatus(ctx, n, statusDone)
-		default:
-			s.showIssueStage(ctx, n, stage, waiting)
+		// A closed issue keeps the status GitHub gave it.
+		if o.Issue.State != "closed" {
+			s.display.ShowIssue(ctx, n, shown, waiting)
 		}
 	}()
 	if o.PR != nil && o.PR.State == "open" && !o.PR.Merged {
 		// The display is best effort. The next observation repairs a partial update.
-		if err := s.showStage(ctx, o.PR, stage); err != nil {
+		if err := s.display.ShowPR(ctx, o.PR, shown); err != nil {
 			s.log.Warn("show pull request stage", "pr", o.PR.Number, "err", err)
 		}
 	}
@@ -308,12 +308,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	hold := func(st ledger.Statement) error {
 		if !s.diagnosable(o, st.Cause) {
-			stage = "Action needed"
+			shown = stage.ActionNeeded
 			return s.handOver(ctx, o, st)
 		}
 		need = sched.JobSlot
 		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason, job: s.diagnose.With(diagnose.Order{Stop: st})}
-		stage = prStage(o, diagnose)
+		shown = prStage(o, diagnose)
 		return s.start(ctx, o, diagnose, jobName(o, diagnose.kind), s.perform(diagnose.job, o))
 	}
 	if act.job != nil {

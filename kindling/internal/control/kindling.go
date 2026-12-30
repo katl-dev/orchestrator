@@ -28,6 +28,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
@@ -47,6 +48,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
@@ -114,9 +116,6 @@ type Kindling struct {
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
 
-	issueStatusMu  sync.Mutex
-	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
-
 	mu        sync.Mutex
 	draining  bool                  // set by Drain
 	switching bool                  // set only by a switch drain, never by Stop
@@ -128,6 +127,8 @@ type Kindling struct {
 	idle      string                // the idle summary last logged, or "" while there is work
 
 	updates *selfupdate.Updater // takes its own locks after mu
+	intake  *intake.Intake
+	display *stage.Display // takes its own lock
 
 	// The switch to a newer build, guarded by mu.
 	awaitingBuild map[int]bool // issues whose next step needs a newer build
@@ -168,8 +169,8 @@ type Kindling struct {
 	// epicOf, epics and reports are what the last resync found about epics.
 	// mu guards them and epicsRead.
 	epicOf  map[int]int // an issue to its nearest open epic ancestor
-	epics   []EpicState
-	reports []Report
+	epics   []intake.EpicState
+	reports []intake.Report
 	// epicsRead is true once keepEpics has read the open epics since startup.
 	// Before then, empty epics means unknown.
 	epicsRead bool
@@ -237,6 +238,12 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
+	s.intake = intake.New(intake.Deps{
+		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
+		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects,
+		Record: s.recordDisplay, Publish: s.publishPending,
+	})
+	s.display = stage.New(s.config, s.log, s.gh)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
 	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s, s.filer, s.gh)
 	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)

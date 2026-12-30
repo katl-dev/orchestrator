@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -33,7 +35,7 @@ func TestMirrorLabels(t *testing.T) {
 	}
 	checkLabels := func(want ...string) {
 		t.Helper()
-		got := slices.DeleteFunc(f.prLabels(), func(l string) bool { return strings.HasPrefix(l, stagePrefix) })
+		got := slices.DeleteFunc(f.prLabels(), func(l string) bool { return strings.HasPrefix(l, stage.Prefix) })
 		slices.Sort(want)
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
@@ -380,7 +382,7 @@ func TestMirrorLabelsHeld(t *testing.T) {
 			st.PR.Labels = labelsNamed("area/old", "priority/p0")
 			if onIssue {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
-				st.PR.Labels = append(st.PR.Labels, github.Label{Name: stagePrefix + "Action needed"})
+				st.PR.Labels = append(st.PR.Labels, github.Label{Name: stage.Prefix + "Action needed"})
 			} else {
 				st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 			}
@@ -405,7 +407,7 @@ func TestPRLabelProjectionsSkipIneligiblePR(t *testing.T) {
 	}{
 		{"held issue", func(st *githubtest.State) {
 			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
-			st.PR.Labels = labelsNamed(stagePrefix + "Action needed")
+			st.PR.Labels = labelsNamed(stage.Prefix + "Action needed")
 		}},
 		{"closed PR", func(st *githubtest.State) { st.PR.State = "closed" }},
 		{"closed issue", func(st *githubtest.State) { st.Issue.State = "closed" }},

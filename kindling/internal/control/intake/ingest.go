@@ -1,4 +1,4 @@
-package control
+package intake
 
 import (
 	"context"
@@ -14,28 +14,34 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (s *Kindling) hasIngestKind(i github.Issue) bool {
-	cfg := s.config().Issues
+func (s *Intake) hasIngestKind(i github.Issue) bool {
+	cfg := s.d.Config().Issues
 	labels := slices.Concat([]string{issue.LabelTask, issue.LabelEpic, cfg.DesignLabel, cfg.DesignKind, cfg.SpikeLabel}, cfg.Labels)
 	return issue.IsEpic(i) || slices.ContainsFunc(labels, i.HasLabel)
 }
 
-func (s *Kindling) handOpened(i github.Issue) bool {
-	if i.User.Login == s.self {
+// AwaitsKind reports whether i was opened by hand and has no kind yet, so
+// Ingest has still to admit it.
+func (s *Intake) AwaitsKind(i github.Issue) bool {
+	return s.handOpened(i) && !s.hasIngestKind(i)
+}
+
+func (s *Intake) handOpened(i github.Issue) bool {
+	if i.User.Login == s.d.Self() {
 		return false
 	}
-	o, err := issue.OriginOf(i, s.trusts)
+	o, err := issue.OriginOf(i, s.d.Trusts)
 	return err == nil && o == nil
 }
 
-// ingest precedes selection and admits hand-opened tasks in issue order.
-func (s *Kindling) ingest(ctx context.Context) {
+// Ingest precedes selection and admits hand-opened tasks in issue order.
+func (s *Intake) Ingest(ctx context.Context) {
 	now := time.Now()
 	// Items' since filters by update time, which would omit older open issues.
 	// filing.Comparable restricts the closed part of this complete listing.
-	all, err := s.gh.Items(ctx, time.Time{})
+	all, err := s.d.GitHub.Items(ctx, time.Time{})
 	if err != nil {
-		s.log.Error("list issues for intake", "err", err)
+		s.d.Log.Error("list issues for intake", "err", err)
 		return
 	}
 	known := map[int]github.Issue{}
@@ -47,15 +53,15 @@ func (s *Kindling) ingest(ctx context.Context) {
 		// Admission limits which issues we ingest. The duplicate corpus
 		// also includes trusted issues being worked outside kindling.
 		known[i.Number] = i
-		if _, out := s.inadmissible(i); out || !s.handOpened(i) {
+		if !s.d.Selects(i) || !s.handOpened(i) {
 			continue
 		}
 		if i.State != "open" && !i.HasLabel(issue.LabelDuplicate) {
 			continue
 		}
-		doc, err := s.store.Load(i.Number)
+		doc, err := s.d.Store.Load(i.Number)
 		if err != nil {
-			s.log.Error("read intake", "issue", i.Number, "err", err)
+			s.d.Log.Error("read intake", "issue", i.Number, "err", err)
 			continue
 		}
 		state := doc.Ingest
@@ -66,7 +72,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 			// A close whose response was lost is observed in the next listing.
 			if state != nil && state.Matched > 0 {
 				if err := s.finishIngest(i.Number); err != nil {
-					s.log.Error("finish intake", "issue", i.Number, "err", err)
+					s.d.Log.Error("finish intake", "issue", i.Number, "err", err)
 				}
 			}
 			continue
@@ -87,17 +93,17 @@ func (s *Kindling) ingest(ctx context.Context) {
 		// Leave later candidates out of the corpus until their turn, so
 		// neither of two new duplicates can close the earlier one.
 		corpus := map[int]github.Issue{}
-		parent := s.gh.ParentOf(i)
+		parent := s.d.GitHub.ParentOf(i)
 		for m, other := range known {
 			if _, pending := candidates[m]; pending && m > n {
 				continue
 			}
-			if s.filer.Comparable(other, issue.Draft{Kind: issue.DraftTask}, n, n, parent, now) {
+			if s.d.Corpus.Comparable(other, issue.Draft{Kind: issue.DraftTask}, n, n, parent, now) {
 				corpus[m] = other
 			}
 		}
 		if err := s.ingestIssue(ctx, i, state, corpus, parent); err != nil {
-			s.log.Error("ingest issue", "issue", n, "err", err)
+			s.d.Log.Error("ingest issue", "issue", n, "err", err)
 		}
 		if state.Matched != 0 {
 			// Only a task decided distinct can stand for a later candidate.
@@ -108,15 +114,15 @@ func (s *Kindling) ingest(ctx context.Context) {
 	}
 }
 
-func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue.Ingestion, corpus map[int]github.Issue, parent int) error {
+func (s *Intake) ingestIssue(ctx context.Context, i github.Issue, state *issue.Ingestion, corpus map[int]github.Issue, parent int) error {
 	n := i.Number
 	if state.Matched == -1 {
 		if !issues.HasSection(issue.StripMarkers(i.Body), issue.DoneWhenName) {
 			if state.Asked != nil {
-				return s.publishPending(ctx, n)
+				return s.d.Publish(ctx, n)
 			}
 			const request = "Please add a `## Done when` section describing how to verify the work. Kindling will pick up the issue when it is present."
-			return s.recordDisplay(ctx, n, func(doc *issue.Document) {
+			return s.d.Record(ctx, n, func(doc *issue.Document) {
 				if doc.Ingest == nil {
 					doc.Ingest = &issue.Ingestion{Matched: -1}
 				}
@@ -124,19 +130,19 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 			})
 		}
 		matched, ok := filing.Duplicate(filing.Text(i), corpus, func(m int) bool {
-			return parent != 0 && s.gh.ParentOf(corpus[m]) == parent
+			return parent != 0 && s.d.GitHub.ParentOf(corpus[m]) == parent
 		})
 		state.Matched = 0
 		if ok && matched.State == "open" {
 			state.Matched = matched.Number
 		}
-		if err := s.store.Edit(n, func(doc *issue.Document) {
+		if err := s.d.Store.Edit(n, func(doc *issue.Document) {
 			doc.Ingest = state
 		}); err != nil {
 			return err
 		}
 	}
-	labels := slices.Concat([]string{issue.LabelTask}, s.config().Issues.Labels)
+	labels := slices.Concat([]string{issue.LabelTask}, s.d.Config().Issues.Labels)
 	if state.Matched > 0 {
 		if err := s.ingestDuplicate(ctx, i, state.Matched); err != nil {
 			return err
@@ -147,7 +153,7 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 	// was lost. A checkpointed decision resumes even after a kind was added.
 	for _, l := range labels {
 		if !i.HasLabel(l) {
-			if err := s.gh.AddLabel(ctx, n, l); err != nil {
+			if err := s.d.GitHub.AddLabel(ctx, n, l); err != nil {
 				return err
 			}
 			i.Labels = append(i.Labels, github.Label{Name: l})
@@ -155,23 +161,23 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue
 	}
 	if state.Matched > 0 {
 		// Only open issues reach this step; a repeated pass observes closure.
-		if err := s.gh.CloseObsoleteIssue(ctx, n); err != nil {
+		if err := s.d.GitHub.CloseObsoleteIssue(ctx, n); err != nil {
 			return err
 		}
 	}
 	return s.finishIngest(n)
 }
 
-func (s *Kindling) finishIngest(n int) error {
-	return s.store.Edit(n, func(doc *issue.Document) { doc.Ingest.Done = true })
+func (s *Intake) finishIngest(n int) error {
+	return s.d.Store.Edit(n, func(doc *issue.Document) { doc.Ingest.Done = true })
 }
 
-func (s *Kindling) ingestDuplicate(ctx context.Context, i github.Issue, matched int) error {
+func (s *Intake) ingestDuplicate(ctx context.Context, i github.Issue, matched int) error {
 	// The source number makes the display on the matched issue unique. The
 	// store and publisher detect repeats using destination and marker.
 	marker := issue.KeyMarker(issue.KindIngest, fmt.Sprintf("duplicate-%d", i.Number))
 	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, issue.Neutralise(ledger.OneLine(i.Title, 200)), issue.Neutralise(issue.DoneWhen(issue.StripMarkers(i.Body))))
-	return s.recordDisplay(ctx, i.Number, func(doc *issue.Document) {
+	return s.d.Record(ctx, i.Number, func(doc *issue.Document) {
 		doc.SetDuplicateDisplay(matched, marker, body)
 		doc.SetDuplicateDisplay(i.Number, marker, fmt.Sprintf("Kindling found this issue repeats #%d.", matched))
 	})

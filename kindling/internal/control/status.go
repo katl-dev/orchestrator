@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 
@@ -137,25 +139,25 @@ func (s *Kindling) logIfIdle() {
 
 // Status is the API's view of kindling.
 type Status struct {
-	Measures     Measures          `json:"measures"`
-	Architecture ArchitectureStats `json:"architecture"`
-	Spread       *SpreadStatus     `json:"spread,omitempty"`
-	Repo         string            `json:"repo"`
-	Build        string            `json:"build,omitempty"`
-	Behind       string            `json:"behind,omitempty"`
-	Warnings     []string          `json:"warnings,omitempty"` // what the configuration sets and this build ignores
-	Slots        int               `json:"slots"`
-	SlotsUsed    int               `json:"slots_used"`
-	SlotRows     []SlotState       `json:"slot_rows"`
-	SlotlessJobs []JobState        `json:"slotless_jobs"`
-	Draining     bool              `json:"draining"`
-	Synced       bool              `json:"synced"` // the first resync is done and its issues are reconciled
-	Issues       []IssueState      `json:"issues"`
-	Epics        []EpicState       `json:"epics"`
-	Reports      []Report          `json:"reports"`
-	Stalled      bool              `json:"stalled"`
-	DeadEnds     []backlog.DeadEnd `json:"dead_ends"`
-	Cycles       []backlog.Cycle   `json:"cycles"`
+	Measures     Measures           `json:"measures"`
+	Architecture ArchitectureStats  `json:"architecture"`
+	Spread       *SpreadStatus      `json:"spread,omitempty"`
+	Repo         string             `json:"repo"`
+	Build        string             `json:"build,omitempty"`
+	Behind       string             `json:"behind,omitempty"`
+	Warnings     []string           `json:"warnings,omitempty"` // what the configuration sets and this build ignores
+	Slots        int                `json:"slots"`
+	SlotsUsed    int                `json:"slots_used"`
+	SlotRows     []SlotState        `json:"slot_rows"`
+	SlotlessJobs []JobState         `json:"slotless_jobs"`
+	Draining     bool               `json:"draining"`
+	Synced       bool               `json:"synced"` // the first resync is done and its issues are reconciled
+	Issues       []IssueState       `json:"issues"`
+	Epics        []intake.EpicState `json:"epics"`
+	Reports      []intake.Report    `json:"reports"`
+	Stalled      bool               `json:"stalled"`
+	DeadEnds     []backlog.DeadEnd  `json:"dead_ends"`
+	Cycles       []backlog.Cycle    `json:"cycles"`
 
 	// LegacyJobs is populated when reading a service that lacks slot rows.
 	// Its jobs have unknown slot occupancy.
