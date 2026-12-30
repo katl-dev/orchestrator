@@ -78,7 +78,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	}
 	v.PR = o.Ledger.WithoutCompletedPR(v.Issue, v.PR)
 	if issue.Held(v.Issue, v.PR) {
-		return s.recordHold(ctx, observed{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR}})
+		return s.holds.Record(ctx, issue.Snapshot{Issue: v.Issue, PR: v.PR})
 	}
 	if v.Issue.State != "open" || v.PR != nil && v.PR.Merged {
 		return nil
@@ -220,7 +220,7 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 	return c.withFreshAuthor(c.implement(o, limits, fix, reason), fix), true
 }
 
-func (s *Kindling) requirementReversal(ctx context.Context, o observed, l ledger.Ledger) (*ledger.RequirementReversal, error) {
+func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l ledger.Ledger) (*ledger.RequirementReversal, error) {
 	active := l.RequirementDecisions()
 	if len(active) == 0 {
 		return nil, nil

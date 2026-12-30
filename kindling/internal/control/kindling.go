@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
@@ -60,6 +61,7 @@ import (
 
 type Kindling struct {
 	publisher     *publish.Publisher
+	holds         *hold.Holder
 	judges        judges.Chooser
 	review        *reviewjob.Job
 	recheck       *recheck.Job
@@ -257,6 +259,11 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.publisher = &publish.Publisher{
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
+	}
+	s.holds = &hold.Holder{
+		Store: s.store, Publisher: s.publisher, GitHub: s.gh, Log: s.log, Wake: s.sched.Add,
+		Append:   func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Reversal: s.requirementReversal, LastCheckReport: s.facts.LastCheckReport,
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},

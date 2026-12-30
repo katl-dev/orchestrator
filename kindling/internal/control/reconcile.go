@@ -121,7 +121,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.removeReadyImplementationLocked(n)
 		s.releaseImplementationLocked(n)
 		s.mu.Unlock()
-		return s.finishHold(ctx, v.Issue, v.PR)
+		return s.holds.Finish(ctx, v.Issue, v.PR)
 	}
 	if err := s.publisher.Pending(ctx, n); err != nil {
 		return err
@@ -145,7 +145,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	// Finish an interrupted handoff even when the source has already closed.
 	if o.unfinishedFiling() && o.Ledger.Raised() {
-		return s.finishHold(ctx, o.Issue, o.PR)
+		return s.holds.Finish(ctx, o.Issue, o.PR)
 	}
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
@@ -329,9 +329,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actAskMerge:
 		return s.askMerge(ctx, o)
 	case actRecordHold:
-		return s.recordHold(ctx, o)
+		return s.holds.Record(ctx, o.Snapshot)
 	case actRelease:
-		return s.release(ctx, o)
+		return s.holds.Release(ctx, o.Snapshot)
 	case actEscalate:
 		return hold(*act.statement)
 	case actApplyRequirement:
@@ -628,11 +628,11 @@ func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation
 	}
 	switch {
 	case o.needsHoldPR():
-		return s.recordHold(ctx, o)
+		return s.holds.Record(ctx, o.Snapshot)
 	case o.held():
 		return nil
 	case refusedHome && o.Ledger.Escalated():
-		return s.release(ctx, o)
+		return s.holds.Release(ctx, o.Snapshot)
 	case o.PR != nil && o.canShowPRLabels():
 		o.labelCopies = doc.PullRequests[o.PR.Number].Labels
 		return s.mirrorLabels(ctx, o)
