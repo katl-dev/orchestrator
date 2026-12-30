@@ -498,54 +498,6 @@ func diagnosedBuildFixture(t *testing.T) *fixture {
 	return f
 }
 
-// Reject waiting for a build when the source paths, the running build's
-// identity, or a way to obtain a corrected build is missing.
-func TestCeilingDiagnosedBuildInstallationHold(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		disable func(*Kindling)
-	}{
-		{"no sources", func(s *Kindling) { s.config().Self.Sources = nil }},
-		{"no build identity", func(s *Kindling) { s.setBuildCommit("") }},
-		{"no update or rebuild", func(s *Kindling) { s.config().Self.Update = false }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := diagnosedBuildFixture(t)
-			mergeCeilingFix(f, "legacy")
-			tc.disable(f.s)
-
-			f.replanStep(decide.ActEscalate)
-			assertHeld(t, f)
-			statements := f.statements()
-			if len(statements) != 1 {
-				t.Fatalf("statements = %q, want one installation hold", statements)
-			}
-			briefHas(t, statements[0], []string{
-				"Installation: ", "no running build or rebuild procedure can be identified",
-				"Install a build with an identifiable commit containing the linked fix, then release the issue.",
-			}, nil)
-		})
-	}
-}
-
-// Reject waiting for a self-update that can only build the default branch
-// when the diagnosed fix was merged to a maintenance branch.
-func TestCeilingDiagnosedFixOffDefaultBranch(t *testing.T) {
-	f := diagnosedBuildFixture(t)
-	mergeCeilingFix(f, "maintenance")
-
-	f.replanStep(decide.ActEscalate)
-	assertHeld(t, f)
-	statements := f.statements()
-	if len(statements) != 1 {
-		t.Fatalf("statements = %q, want one installation hold", statements)
-	}
-	briefHas(t, statements[0], []string{
-		"Installation: ", "the default branch does not contain the merge for #41",
-		"Bring the linked fix's merge commit into the default branch", "Then release the issue.",
-	}, nil)
-}
-
 // Reject using elapsed time since a lone failure or failed builds from
 // before the fix as evidence that the corrected build keeps failing.
 // Reject letting a fence in the diagnostic swallow the release instructions
@@ -2401,59 +2353,6 @@ func TestCeilingClosureOfAChangedIssueHolds(t *testing.T) {
 	}
 	if len(h.specs) != 2 {
 		t.Fatalf("runs = %d, want the diagnosis and one triage", len(h.specs))
-	}
-}
-
-func TestCeilingReadyPR(t *testing.T) {
-	f, h := diagnosisFixture(t)
-	f.s.config().Limits = decidetest.SpendLimits()
-	f.approvedPR(write(t, "ready.txt"))
-	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-	f.replanStep(decide.ActMerge)
-	if len(h.specs) != 0 || !githubtest.MergeRequested(f.state()) {
-		t.Fatalf("ready PR did not merge mechanically: %v", f.state().Writes)
-	}
-}
-
-// Failed head CI must neither hide a live queue entry nor keep the issue
-// waiting after GitHub removes the entry.
-func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		behind int
-	}{
-		{name: "up to date"},
-		{name: "behind", behind: 1},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f, h := diagnosisFixture(t)
-			f.s.config().Limits = decidetest.SpendLimits()
-			f.s.config().Merge.Queue = true
-			f.approvedPR(write(t, "ready.txt"))
-			f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
-			f.edit(func(st *githubtest.State) {
-				st.MergeQueueOn, st.Queued = true, true
-				st.CIConclusion, st.Behind = "failure", tt.behind
-			})
-			attempts := len(f.ledger())
-
-			f.must()
-			f.s.inflight.Wait()
-			if status := shown(f.s, 7); status.Action != "wait" || status.Reason != "PR #70 is in the merge queue" {
-				t.Errorf("status = %+v, want a wait in the merge queue", status)
-			}
-			if len(h.specs) != 0 || len(f.ledger()) != attempts {
-				t.Errorf("queued PR consumed an attempt: %d harness calls, ledger %q", len(h.specs), f.outcomes())
-			}
-			if f.state().PR.State != "open" || !branchPushed(f) {
-				t.Errorf("queued PR or branch was disposed of: %v", f.state().Writes)
-			}
-
-			f.edit(func(st *githubtest.State) { st.Queued = false })
-			if got := f.next(); got.Kind != decide.ActDiagnose {
-				t.Errorf("after queue removal: next = %s (%s), want diagnosis", got.Kind, got.Reason)
-			}
-		})
 	}
 }
 

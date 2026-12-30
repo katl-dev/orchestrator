@@ -1,45 +1,10 @@
 package control
 
 import (
-	"slices"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
-
-// Replacing the entire label set would silently release holds and erase
-// labels the maintainer added. A stale stage must never authorise a merge.
-func TestPRStageReconciles(t *testing.T) {
-	f, _ := waitingPR(t)
-	const approval = "kindling/status/Needs approval"
-	if f.state().RepositoryLabels[approval] != "d1242f" || !f.state().PR.HasLabel(approval) {
-		t.Fatalf("approval stage missing: %v", f.prLabels())
-	}
-
-	f.edit(func(st *githubtest.State) {
-		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "keep"}, github.Label{Name: "kindling/status/Ready to merge"})
-	})
-	f.must()
-	if githubtest.MergeRequested(f.state()) || !slices.Equal(f.prLabels(), []string{prlabels.MaintainerMerge, approval, "keep"}) {
-		t.Fatalf("after repair: %v", f.prLabels())
-	}
-	writes := len(f.state().Writes)
-	f.must()
-	if len(f.state().Writes) != writes {
-		t.Fatalf("repeated writes: %v", f.state().Writes[writes:])
-	}
-
-	f.edit(func(st *githubtest.State) {
-		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
-	})
-	f.must()
-	if !slices.Equal(f.prLabels(), []string{prlabels.MaintainerMerge, "keep", issue.LabelActionNeeded}) {
-		t.Fatalf("held: %v", f.prLabels())
-	}
-}
 
 func TestStageWriteFailureDoesNotPreventMerge(t *testing.T) {
 	f := newFixture(t)

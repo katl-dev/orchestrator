@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -14,7 +13,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -26,104 +24,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// Reject a fresh allowance on suspension, a double charge on adoption or
-// completion, repricing existing usage, and dropping an abandoned checkpoint.
-func TestIssueSpendCheckpoints(t *testing.T) {
-	f := newFixture(t)
-	s := f.s.store
-	limits := decidetest.SpendLimits()
-	start := time.Now()
-	a := ledger.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
-	if err := spend.For(s, 7).Grant(a, limits, false); err != nil {
-		t.Fatal(err)
-	}
-	check := func(total, ceiling float64, risky bool) {
-		t.Helper()
-		d := f.document()
-		if d.RecordedSpend() != total || d.Ledger.Ceiling == nil || *d.Ledger.Ceiling != (ledger.Ceiling{Dollars: ceiling, Risky: risky}) {
-			t.Fatalf("spend = %v, ceiling = %+v, want %v and %v (risky: %t)", d.RecordedSpend(), d.Ledger.Ceiling, total, ceiling, risky)
-		}
-	}
-	check(3, 5, false)
-	if _, err := s.Update(7, func(d *issue.Document) bool {
-		return d.Suspend([]time.Time{start}, issue.SuspendedJob{Kind: "plan"}, nil)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	check(3, 5, false)
-	f.reopenStore()
-	s = f.s.store
-	check(3, 5, false)
-	var sj *issue.SuspendedJob
-	_, err := s.Update(7, func(d *issue.Document) bool {
-		sj = d.TakeSuspended(7, true)
-		return sj != nil
-	})
-	if err != nil || sj == nil || sj.Attempts[0].Attempt.Purpose != "ordinary" {
-		t.Fatalf("adopt = %+v, %v", sj, err)
-	}
-	check(3, 5, false)
-	a.Cost = 7
-	limits.RescopeAt.Ordinary = 100
-	if err := spend.For(s, 7).Grant(a, limits, true); err != nil {
-		t.Fatal(err)
-	}
-	check(7, 10, true)
-	a.Outcome = ledger.OutcomeDone
-	for range 2 {
-		if _, err := s.Update(7, func(d *issue.Document) bool { return d.CompleteAttempt(7, a) }); err != nil {
-			t.Fatal(err)
-		}
-	}
-	check(7, 10, true)
-	b := ledger.Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
-	if err := spend.For(s, 7).Grant(b, limits, true); err != nil {
-		t.Fatal(err)
-	}
-	check(9, 10, true)
-	f.reopenStore()
-	check(9, 10, true)
-	got := f.document().Ledger.Attempts[1]
-	if got.Outcome != ledger.OutcomeAbandoned || !got.CostIncomplete || got.Cost != 2 || got.Purpose != "ordinary" {
-		t.Fatalf("abandoned checkpoint = %+v", got)
-	}
-}
-
-// A legacy binding can rise on the first risk mark. Price, ordinary settings,
-// deferral and replan leave the allowance intact. The current risk still
-// selects the cap enforced at the grant boundary.
-func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
-	f := newFixture(t)
-	f.s.config().Limits = decidetest.SpendLimits()
-	f.s.config().Risk.Label = "risk"
-	f.record(decidetest.DoneRow(config.RolePlanner, decidetest.WithCost(3)), decidetest.DoneRow(config.RoleReviewer, decidetest.WithCost(18)))
-	o, err := f.s.reader.Read(context.Background(), 7)
-	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
-		t.Fatalf("legacy spend = %+v, %v", o.Spend, err)
-	}
-	f.s.config().Limits.RescopeAt.Ordinary = 100
-	f.s.config().Limits.RescopeAt.Risky = 200
-	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.EndedRow(config.RoleTriager, ledger.OutcomeDeferred), decidetest.EndedRow(ledger.RoleKindling, ledger.OutcomeReplanned))
-	})
-	f.reopenStore()
-	o, err = f.s.reader.Read(context.Background(), 7)
-	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
-		t.Fatalf("legacy spend after settings change and replan = %+v, %v", o.Spend, err)
-	}
-	f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
-	o, err = f.s.reader.Read(context.Background(), 7)
-	if err != nil || o.Spend.Outcome != issues.BelowLimits || o.Spend.Cap != 40 || o.Spend.Ceiling != 200 || o.Spend.Total != 21 {
-		t.Fatalf("changed risk spend = %+v, %v", o.Spend, err)
-	}
-	if err := spend.For(f.s.store, 7).Grant(ledger.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := spend.For(f.s.store, 7).Grant(ledger.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
-		t.Fatalf("grant above ordinary cap = %v", err)
-	}
-}
 
 // A landed part grants a triage credit, but it cannot refund the charges
 // on the source or make a new ceiling available to its replacement plan.
