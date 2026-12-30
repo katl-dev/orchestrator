@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -30,9 +31,9 @@ type Job struct {
 
 type issueText interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
-	WriteLinkedWork(ctx context.Context, b *strings.Builder, n int) error
-	WriteStop(b *strings.Builder, o issue.Snapshot)
-	WriteOpenIssues(ctx context.Context, b *strings.Builder, except int) error
+	WriteLinkedWork(ctx context.Context, b *brief.Brief, n int) error
+	WriteStop(b *brief.Brief, o issue.Snapshot)
+	WriteOpenIssues(ctx context.Context, b *brief.Brief, except int) error
 	RecordedIssue(ctx context.Context, n int) (github.Issue, error)
 }
 

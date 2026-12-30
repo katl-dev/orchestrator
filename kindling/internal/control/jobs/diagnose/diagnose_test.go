@@ -3,10 +3,10 @@ package diagnose
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -38,11 +38,11 @@ func (fakeFacts) IssueText(context.Context, issue.Snapshot) (string, error) {
 	return "why did it stop", nil
 }
 
-func (fakeFacts) WriteLinkedWork(context.Context, *strings.Builder, int) error { return nil }
+func (fakeFacts) WriteLinkedWork(context.Context, *brief.Brief, int) error { return nil }
 
-func (fakeFacts) WriteStop(*strings.Builder, issue.Snapshot) {}
+func (fakeFacts) WriteStop(*brief.Brief, issue.Snapshot) {}
 
-func (fakeFacts) WriteOpenIssues(context.Context, *strings.Builder, int) error { return nil }
+func (fakeFacts) WriteOpenIssues(context.Context, *brief.Brief, int) error { return nil }
 
 func (fakeFacts) SyncBuild(context.Context) (string, error) { return "", nil }
 

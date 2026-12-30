@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
@@ -166,7 +167,7 @@ type reviewText interface {
 	PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
 	OpenDependants(ctx context.Context, n int) ([]github.Issue, error)
 	Render(login, text string) (string, bool)
-	WriteOpenBlockerChains(b *strings.Builder, drafts []issue.Draft)
+	WriteOpenBlockerChains(b *brief.Brief, drafts []issue.Draft)
 }
 
 // loopless has an empty issue and refuses no draft.

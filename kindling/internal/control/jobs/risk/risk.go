@@ -51,14 +51,14 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	brief, err := j.brief(ctx, o)
+	brief, files, err := j.brief(ctx, o, diff)
 	if err != nil {
 		return nil, err
 	}
 
 	var reply jobs.Reply
 	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
-		reply, err = slot.Ask(ctx, work, &rec, jobs.Turn{Text: brief, Files: map[string]string{"diff.patch": diff}})
+		reply, err = slot.Ask(ctx, work, &rec, jobs.Turn{Text: brief, Files: files})
 		return err
 	})
 	if err != nil {

@@ -7,12 +7,12 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/field"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
-// WriteReview adds a review's summary and findings to a brief.
+// WriteReview renders a review's summary and findings, for a brief and for the
+// statement of a hold.
 func WriteReview(b *strings.Builder, r *Review) {
 	fmt.Fprintf(b, "\n%s\n", r.Summary)
 	for i, f := range r.Findings {
@@ -50,115 +50,6 @@ func WriteNitEdits(b *strings.Builder, edits []TemplateLineEdit) {
 	enc.SetEscapeHTML(false)
 	// The edit fields are JSON strings, integers and slices written to memory.
 	_ = enc.Encode(edits)
-}
-
-// WriteHandovers passes forward the work left by non-nit attempts since the
-// last successful delivery by this author.
-func WriteHandovers(b *strings.Builder, l ledger.Ledger, role string) {
-	start := len(l.Attempts)
-	for start > 0 {
-		a := l.Attempts[start-1]
-		if ledger.Authored(a, role) && a.Outcome == ledger.OutcomeDone || a.Replan != nil && a.Purpose == ledger.PurposeCeilingTriage {
-			break
-		}
-		start--
-	}
-
-	heading := false
-	for _, a := range l.Attempts[start:] {
-		if !a.Class().Is(ledger.KindAuthor, ledger.KindReviewAttempt, ledger.KindJudge, ledger.KindMechanical, ledger.KindClosureAttempt, ledger.KindKindling) {
-			continue
-		}
-		n := a.Need
-		if n == nil || n.Kind != ledger.NeedHandover {
-			continue
-		}
-		if !heading {
-			b.WriteString("\n## Handovers\n")
-			heading = true
-		}
-		fmt.Fprintf(b, "\n**%s (%s)**", Neutralise(a.Profile), Neutralise(a.Outcome))
-		if n.Built {
-			b.WriteString(" (built by kindling)")
-		}
-		fmt.Fprintf(b, "\n\n%s\n\n**Concluded.** %s\n\n**State.** %s\n\n**Suggests.** %s\n",
-			Neutralise(n.What), Neutralise(n.Why), Neutralise(n.State), Neutralise(n.Suggest))
-	}
-}
-
-// WriteTriageGuidance adds the guidance of the decision that deferred the role.
-func WriteTriageGuidance(b *strings.Builder, o Snapshot, role string) {
-	if o.Ledger.CeilingRemainder() != nil {
-		return
-	}
-	_, decision := o.Ledger.Deferral(role)
-	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
-		heading := "Triage guidance"
-		if decision.Role == config.RoleDiagnoser {
-			heading = "Diagnosis guidance"
-		}
-		fmt.Fprintf(b, "\n## %s\n\n%s\n\n%s\n", heading, decision.Triage.Reason, decision.Triage.Guidance)
-	}
-}
-
-// WritePlan adds the recorded plan the change is held to.
-func WritePlan(b *strings.Builder, p *Plan) {
-	if p != nil {
-		fmt.Fprintf(b, "\n## Plan\n\n%s\n", strings.TrimSpace(p.Text))
-	}
-}
-
-// WritePlanHistory lists the merges since the plan that touch files it names.
-func WritePlanHistory(b *strings.Builder, history PlanHistory, author bool) {
-	if len(history.Commits) == 0 {
-		return
-	}
-	b.WriteString("\n## Merges since the plan\n\n")
-	if author {
-		b.WriteString("These commits landed after the plan was written. Check the parts of the plan that touch these files against the checkout. The plan's scope, design decisions and Done-when still bind. If repository evidence disproves a planned detail, correct it within those constraints and test the required behaviour. Stop with a `design` need if the correction requires a new design decision.\n\n")
-	} else {
-		b.WriteString("The plan predates these commits, which changed files it names.\n\n")
-	}
-	for _, commit := range history.Commits {
-		fmt.Fprintf(b, "- `%s` %s", ShortSHA(commit.Hash), Neutralise(ledger.OneLine(commit.Subject, 200)))
-		for _, path := range commit.Paths {
-			fmt.Fprintf(b, " %s", field.CodeSpan(Neutralise(path)))
-		}
-		b.WriteByte('\n')
-	}
-	if omitted := history.Total - len(history.Commits); omitted > 0 {
-		fmt.Fprintf(b, "\nOmitted %d of %d matching commits.\n", omitted, history.Total)
-	}
-}
-
-// WriteRequirementNeed writes the conflict an author stopped on.
-func WriteRequirementNeed(b *strings.Builder, n ledger.Need) {
-	fmt.Fprintf(b, "\n**%s.** %s / %s", Neutralise(n.Summary), n.Kind, n.Category)
-	if n.Scope != "" {
-		fmt.Fprintf(b, " / %s", n.Scope)
-	}
-	if n.Issue != 0 {
-		fmt.Fprintf(b, " (source #%d)", n.Issue)
-	}
-	fmt.Fprintf(b, "\n\n**Conflict.** %s\n\n**Why the author stopped.** %s\n\n**Options and steps.** %s\n",
-		Neutralise(n.What), Neutralise(n.Why), Neutralise(n.Do))
-}
-
-// WriteRequirementContext writes what the ledger records of earlier requirement
-// decisions, the maintainer's replacements and a saved stop.
-func WriteRequirementContext(b *strings.Builder, l ledger.Ledger) {
-	if a, _ := l.RequirementDirection(); a != nil && a.Reversal != nil {
-		c := a.Reversal.Comment
-		fmt.Fprintf(b, "\n## Maintainer direction on release\n\nThis direction supersedes the previous Requirement judge choice.\n\n**%s** wrote:\n\n%s\n",
-			c.User.Login, strings.TrimSpace(c.Body))
-	}
-	for _, j := range l.RequirementDecisions() {
-		fmt.Fprintf(b, "\n%s\n\nUse the replacement for the cited clause wherever it appears in the issue, plan or earlier findings. Check the cited requirements if the default branch advanced. Stop again if they changed. Update any contradicted design in the same change and cover the replacement in the evidence and review.\n", RequirementAccount(*j))
-	}
-	if stop := l.ReleasedRequirement(); stop != nil {
-		b.WriteString("\n## Saved requirement stop\n\nThe maintainer released the hold. Recheck this saved conflict. If it still blocks the work, return it as a fresh typed need with scope. The release itself supplies no decision.\n")
-		WriteRequirementNeed(b, *stop.Need)
-	}
 }
 
 func RenderReview(r Review) string {

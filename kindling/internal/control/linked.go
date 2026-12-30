@@ -7,11 +7,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (s *Kindling) WriteLinkedWork(ctx context.Context, b *strings.Builder, n int) error {
+func (s *Kindling) WriteLinkedWork(ctx context.Context, b *brief.Brief, n int) error {
 	deps, err := s.readDirectDependencies(ctx, n)
 	if err != nil {
 		return err
@@ -55,34 +56,37 @@ func (s *Kindling) WriteLinkedWork(ctx context.Context, b *strings.Builder, n in
 		}
 	}
 
-	b.WriteString("\n## Linked work\n\nDirect links and their current states. Read the tracker and the default branch for other relevant work.\n")
+	b.Section("Linked work")
+	b.Text("Direct links and their current states. Read the tracker and the default branch for other relevant work.")
 	refs := slices.SortedFunc(maps.Keys(relationships), func(a, b github.WorkRef) int {
 		if c := strings.Compare(a.Repo, b.Repo); c != 0 {
 			return c
 		}
 		return a.Number - b.Number
 	})
+	var lines []string
 	for _, ref := range refs {
 		i, ok := items[ref]
 		if !ok {
 			i, err = s.gh.WorkIssue(ctx, ref)
 			if github.IsNotFound(err) {
-				fmt.Fprintf(b, "- %s#%d (%s), state unavailable\n", ref.Repo, ref.Number, strings.Join(relationships[ref], ", "))
+				lines = append(lines, fmt.Sprintf("%s#%d (%s), state unavailable", ref.Repo, ref.Number, strings.Join(relationships[ref], ", ")))
 				continue
 			}
 			if err != nil {
 				return err
 			}
 		}
-		fmt.Fprintf(b, "- %s#%d (%s, %s; %s)", ref.Repo, ref.Number, tracker.Kind(i), tracker.State(i), strings.Join(relationships[ref], ", "))
+		line := fmt.Sprintf("%s#%d (%s, %s; %s)", ref.Repo, ref.Number, tracker.Kind(i), tracker.State(i), strings.Join(relationships[ref], ", "))
 		if title, admitted := s.Render(i.User.Login, i.Title); admitted {
-			fmt.Fprintf(b, " %s", title)
+			line += " " + title
 			if tracker.Kind(i) == "issue" {
 				body, _ := s.Render(i.User.Login, i.Body)
-				fmt.Fprintf(b, " [body revision: %s]", tracker.BodyRevision(body))
+				line += fmt.Sprintf(" [body revision: %s]", tracker.BodyRevision(body))
 			}
 		}
-		b.WriteByte('\n')
+		lines = append(lines, line)
 	}
+	b.List(lines)
 	return nil
 }

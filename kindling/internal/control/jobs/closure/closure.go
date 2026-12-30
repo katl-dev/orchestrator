@@ -8,7 +8,6 @@ package closure
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -31,7 +31,7 @@ type Job struct {
 // facts is what the designer is told of the issue and of what it may file.
 type facts interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
-	WriteLinkedWork(ctx context.Context, b *strings.Builder, n int) error
+	WriteLinkedWork(ctx context.Context, b *brief.Brief, n int) error
 	// Triageable reports whether ordinary triage is still available to the
 	// issue, which is when its closure may file new work.
 	Triageable(o issue.Snapshot) bool
@@ -62,14 +62,15 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	var b strings.Builder
-	b.WriteString(text)
-	if err := j.facts.WriteLinkedWork(ctx, &b, n); err != nil {
+	b := brief.New(text)
+	if err := j.facts.WriteLinkedWork(ctx, b, n); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(&b, "\n# Task\n\nAssess the proposed closure in closure mode. /work holds the default branch, read-only.\n\n## Triage finding\n\n%s\n\n%s\n", t.Reason, t.Evidence)
+	b.Task("Assess the proposed closure in closure mode. /work holds the default branch, read-only.")
+	b.Section("Triage finding")
+	b.Text("%s\n\n%s", t.Reason, t.Evidence)
 	if target.PR > 0 {
-		fmt.Fprintf(&b, "\nTriage saw the issue's open PR #%d at %s.\n", target.PR, target.Head)
+		b.Text("Triage saw the issue's open PR #%d at %s.", target.PR, target.Head)
 	}
 
 	cfg := j.cfg()
@@ -87,10 +88,11 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		rec.Purpose = ledger.PurposeCeilingClosure
 		rec.TriageTarget = &ledger.TriageTarget{AllowFiling: allowFiling}
 		if !allowFiling {
-			b.WriteString("\nThe filing allowance is exhausted. Return no new drafts.\n")
+			b.Task("The filing allowance is exhausted. Return no new drafts.")
 		}
 	}
 	var result issue.ClosureResult
+	prompt, _ := b.Turn()
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run jobs.Reply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.Outcome, run.Detail
@@ -111,7 +113,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return nil, nil
 	}
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
-		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: b.String(), Schema: schema}, read)
+		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: prompt, Schema: schema}, read)
 	})
 	rec.Detail = ledger.OneLine(rec.Detail, 800)
 	if err != nil {

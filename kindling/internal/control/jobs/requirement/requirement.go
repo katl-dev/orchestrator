@@ -9,11 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
@@ -49,8 +49,8 @@ type observer interface {
 type facts interface {
 	Selects(ghIssue github.Issue) bool
 	RequirementComments(ctx context.Context, n int) ([]github.Comment, error)
-	WriteIssueText(b *strings.Builder, ghIssue github.Issue, comments []github.Comment)
-	WriteStopEvidence(b *strings.Builder, o issue.Snapshot)
+	WriteIssueText(b *brief.Brief, ghIssue github.Issue, comments []github.Comment)
+	WriteStopEvidence(b *brief.Brief, o issue.Snapshot)
 }
 
 // New returns the Requirement judge. base names the default branch.
@@ -123,15 +123,13 @@ func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, r
 		judgment.Inputs != issue.RequirementInputsOf(live.Issue, live.PR, comments) {
 		return false, fmt.Errorf("the admitted issue or pull request changed before judgment")
 	}
-	brief := j.brief(o, comments, stop, *judgment)
-	var files map[string]string
+	var patch string
 	if judgment.Inputs.PR != 0 {
-		patch, err := j.git.Git(ctx, work.Dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
-		if err != nil {
+		if patch, err = j.git.Git(ctx, work.Dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head); err != nil {
 			return false, err
 		}
-		files = map[string]string{"diff.patch": patch}
 	}
+	text, files := j.brief(o, comments, stop, *judgment, patch)
 	read := func(run jobs.Reply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.Outcome, run.Detail
 		if run.Outcome != "" {
@@ -146,7 +144,7 @@ func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, r
 	}
 	// The judge is asked once, so that an interrupted judgment spends the grant.
 	turn := jobs.Turn{
-		Text: brief, Files: files, Once: true,
+		Text: text, Files: files, Once: true,
 		Timeout:     boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
 		Compactions: &jobs.CompactionLimit{Max: template.Limits.Compactions, Exceeded: errRequirementCompactions},
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
@@ -53,7 +54,7 @@ type issueText interface {
 	OpenDependants(ctx context.Context, n int) ([]github.Issue, error)
 	// Render is what a model may read of text by login, if admitted.
 	Render(login, text string) (string, bool)
-	WriteOpenBlockerChains(b *strings.Builder, drafts []issue.Draft)
+	WriteOpenBlockerChains(b *brief.Brief, drafts []issue.Draft)
 }
 
 // filing previews whether what the review would file can be filed.
