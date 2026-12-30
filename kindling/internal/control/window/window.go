@@ -1,8 +1,9 @@
 // Package window is the repository's spread review over windows of first-parent
 // commits. It owns the cursor, the pending review and its stages (reserved,
-// asked, validated, filed) and the schema of the document that holds them. The
-// loop decides when it runs, lends it a slot and a checkout, measures history
-// and observes corrections, filing files its drafts and control/spreadissue
+// asked, validated, filed), what each window measured and cost, whether its
+// findings were corrected, the schema of the document that holds these and what
+// status reports of it. The loop decides when it runs and lends it a slot and a
+// checkout, filing files its drafts and control/spreadissue
 // renders them. The loop picks no issue for it, so it is no jobs.Job.
 //
 // It never imports control or a job package.
@@ -25,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -35,34 +37,38 @@ const windowDispatchLimit = 3
 // Controller reviews the default branch over windows of first-parent commits.
 // It borrows a jobs.Context for its one agent turn.
 type Controller struct {
-	cfg         func() *config.Config
-	base        func() string
-	log         *slog.Logger
-	mirror      mirror
-	store       Store
-	history     history
-	corrections corrections
-	tracker     tracker
-	trusts      func(login string) bool
-	filing      filer
-	borrow      Borrow
+	cfg     func() *config.Config
+	base    func() string
+	branch  func() string
+	repo    string
+	log     *slog.Logger
+	mirror  mirror
+	store   Store
+	records records
+	tracker tracker
+	trusts  func(login string) bool
+	filing  filer
+	borrow  Borrow
 }
 
 type mirror interface {
 	Sync(ctx context.Context) error
+	Mirror() string
+	GitOutput(ctx context.Context, dir, index string, stdin []byte, args ...string) ([]byte, error)
 }
 
-type history interface {
-	HistoryGit(ctx context.Context) func(...string) ([]byte, error)
-	MeasurePinnedHistory(ctx context.Context, end string, settings spread.Settings, paths config.Architecture) (spread.Window, error)
-}
-
-type corrections interface {
-	ScanCorrections(ctx context.Context, doc *Document, history []string, end string, settings spread.Settings, paths config.Architecture) error
+// records reads what the issues' documents hold of merged work.
+type records interface {
+	Load(n int) (issue.Document, error)
+	FiledMerges() ([]store.FiledMerges, error)
 }
 
 type tracker interface {
 	Items(ctx context.Context, since time.Time) ([]github.Issue, error)
+	Issue(ctx context.Context, n int) (github.Issue, error)
+	PR(ctx context.Context, n int) (*github.PR, error)
+	MergedPRs(ctx context.Context) ([]github.PR, error)
+	MergedClosingPRs(ctx context.Context, n int) ([]github.PR, error)
 }
 
 type filer interface {
@@ -76,24 +82,25 @@ type Borrow func() (c jobs.Context, showStep func(string) func(), done func())
 
 // Deps is what a Controller is built from. Every field must be set.
 type Deps struct {
-	Config      func() *config.Config
-	Base        func() string // the ref of the default branch
-	Log         *slog.Logger
-	Mirror      mirror
-	Store       Store
-	History     history
-	Corrections corrections
-	Tracker     tracker
-	Trusts      func(login string) bool
-	Filing      filer
-	Borrow      Borrow
+	Config  func() *config.Config
+	Base    func() string // the ref of the default branch
+	Branch  func() string // the name of the default branch
+	Repo    string        // owner/name
+	Log     *slog.Logger
+	Mirror  mirror
+	Store   Store
+	Records records
+	Tracker tracker
+	Trusts  func(login string) bool
+	Filing  filer
+	Borrow  Borrow
 }
 
 // New returns the window review.
 func New(d Deps) *Controller {
 	return &Controller{
-		cfg: d.Config, base: d.Base, log: d.Log, mirror: d.Mirror, store: d.Store, history: d.History,
-		corrections: d.Corrections, tracker: d.Tracker, trusts: d.Trusts, filing: d.Filing, borrow: d.Borrow,
+		cfg: d.Config, base: d.Base, branch: d.Branch, repo: d.Repo, log: d.Log, mirror: d.Mirror, store: d.Store,
+		records: d.Records, tracker: d.Tracker, trusts: d.Trusts, filing: d.Filing, borrow: d.Borrow,
 	}
 }
 
@@ -173,7 +180,7 @@ func (r *Controller) Reserve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	git := r.history.HistoryGit(ctx)
+	git := r.historyGit(ctx)
 	if err := gitdiff.RequireFullHistory(git); err != nil {
 		return err
 	}
@@ -187,7 +194,7 @@ func (r *Controller) Reserve(ctx context.Context) error {
 	if len(history) == 0 {
 		return nil
 	}
-	if err := r.corrections.ScanCorrections(ctx, &doc, history, cmp.Or(end, history[0]), cfg.Spread, paths); err != nil {
+	if err := r.scanCorrections(ctx, &doc, history, cmp.Or(end, history[0]), cfg.Spread, paths); err != nil {
 		return err
 	}
 	// Only the window worker writes corrections and dispositions. Keep the
@@ -221,7 +228,7 @@ func (r *Controller) Reserve(ctx context.Context) error {
 			}
 		})
 	}
-	w, err := r.history.MeasurePinnedHistory(ctx, end, cfg.Spread, paths)
+	w, err := r.measureHistory(ctx, end, cfg.Spread, paths)
 	if err != nil {
 		return err
 	}

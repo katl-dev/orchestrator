@@ -17,18 +17,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
-	"github.com/katl-dev/orchestrator/review/spread"
-	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 )
 
 // IssueState is what the API reports for one issue.
@@ -141,7 +137,7 @@ func (s *Kindling) logIfIdle() {
 type Status struct {
 	Measures     Measures           `json:"measures"`
 	Architecture ArchitectureStats  `json:"architecture"`
-	Spread       *SpreadStatus      `json:"spread,omitempty"`
+	Spread       *window.Status     `json:"spread,omitempty"`
 	Repo         string             `json:"repo"`
 	Build        string             `json:"build,omitempty"`
 	Behind       string             `json:"behind,omitempty"`
@@ -299,93 +295,11 @@ func jobOrder(a, b int) int {
 	return cmp.Compare(a, b)
 }
 
-type SpreadStatus struct {
-	End                     string
-	Changes, Deferred       int
-	Gap                     bool
-	Files                   map[spread.Class][2]int
-	Coverage                *spread.CohortCost
-	Qualifying              map[spread.Measure]int
-	Measurements            []window.Measurement
-	Omissions               window.Omissions
-	Movement                []spread.Movement
-	Review, Detail          string
-	Answers                 []roles.SpreadAnswer
-	Unfiled                 []string
-	Decisions               []SpreadDecision
-	Reviews, InexactReviews int
-	ReviewSpend             float64
-	Corrections             []window.Correction
-}
-
-type SpreadDecision struct {
-	Key spread.Key
-	spread.Disposition
-}
-
-func (s *Kindling) spreadStatus() *SpreadStatus {
+func (s *Kindling) spreadStatus() *window.Status {
 	if s.store == nil {
 		return nil
 	}
-	doc, err := s.spreadRow().Load()
-	if err != nil {
-		return &SpreadStatus{Detail: "spread record unavailable"}
-	}
-	if doc.Cursor == "" && len(doc.Corrections) == 0 {
-		return nil
-	}
-	w := doc.Summaries[doc.Cursor]
-	status := &SpreadStatus{
-		End: doc.Cursor, Changes: w.Settings.Window, Deferred: w.Deferred, Gap: w.Gap,
-		Files: w.Files, Coverage: w.Coverage, Qualifying: w.Qualifying,
-		Measurements: w.Measurements, Omissions: w.Omissions, Answers: w.Answers, Movement: w.Movement,
-		Review: "no findings",
-	}
-	if len(status.Measurements) == 0 {
-		for _, signal := range w.Selected {
-			status.Measurements = append(status.Measurements, window.Measurement{ID: window.ID(signal.Key), Signal: signal})
-		}
-	}
-	if w.Attempt != nil {
-		status.Review, status.Detail = w.Attempt.Outcome, window.Reason(w.Attempt.Detail)
-	}
-	if p := doc.Pending; p != nil && p.End == doc.Cursor {
-		status.Review = "pending review"
-		status.Detail = window.Reason(p.UndispatchedErr)
-		if p.Validated {
-			status.Review, status.Answers = "pending filing", p.Answers
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(w.Unfiled)) {
-		status.Unfiled = append(status.Unfiled, window.Reason(w.Unfiled[key]))
-	}
-	for _, key := range slices.Sorted(maps.Keys(doc.Dispositions)) {
-		d := doc.Dispositions[key]
-		if d.Issue != 0 || d.Reason != "" {
-			d.Reason = window.Reason(d.Reason)
-			status.Decisions = append(status.Decisions, SpreadDecision{Key: d.Key, Disposition: d.Disposition})
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(doc.Corrections)) {
-		status.Corrections = append(status.Corrections, doc.Corrections[key])
-	}
-	addSpend := func(a *ledger.Attempt) {
-		if a == nil || a.Started.IsZero() {
-			return
-		}
-		status.Reviews++
-		status.ReviewSpend += a.Cost
-		if _, inexact := a.SpendCoverage(); inexact {
-			status.InexactReviews++
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(doc.Summaries)) {
-		addSpend(doc.Summaries[key].Attempt)
-	}
-	if p := doc.Pending; p != nil && doc.Summaries[p.End].Attempt == nil {
-		addSpend(p.Attempt)
-	}
-	return status
+	return window.ReadStatus(s.spreadRow())
 }
 
 type ArchitectureStats struct {

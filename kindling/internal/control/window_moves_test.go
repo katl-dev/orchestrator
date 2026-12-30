@@ -84,7 +84,14 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	both("m.go", "n.go", 4)
 	check()
 	doc = f.windowDoc()
-	w, err := f.s.measureHistory(context.Background(), doc.Cursor)
+	cfg := f.s.config()
+	changes, err := spread.ReadWindow(func(args ...string) ([]byte, error) {
+		return f.s.ws.GitOutput(t.Context(), f.s.ws.Mirror(), "", nil, args...)
+	}, doc.Cursor, cfg.Spread.Window, cfg.Architecture.Classify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := spread.MeasureWindow(changes, cfg.Spread)
 	if err != nil {
 		t.Fatal(err)
 	}
