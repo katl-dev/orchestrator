@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -170,4 +171,41 @@ func (c *Client) RepositoryOf(i Issue) string {
 		}
 	}
 	return strings.ToLower(c.Repo)
+}
+
+// MergedClosingPRs returns the merged pull requests of this repository that
+// close issue n.
+func (c *Client) MergedClosingPRs(ctx context.Context, n int) ([]PR, error) {
+	refs, err := c.ClosingPullRequests(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	var prs []PR
+	for _, ref := range refs {
+		if !strings.EqualFold(ref.Repo, c.Repo) || ref.Number <= 0 {
+			continue
+		}
+		pr, err := c.PR(ctx, ref.Number)
+		if IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if pr.Merged && pr.MergeCommitSHA != "" {
+			prs = append(prs, *pr)
+		}
+	}
+	return prs, nil
+}
+
+// OpenDependants returns the open issues of this repository that issue n blocks.
+func (c *Client) OpenDependants(ctx context.Context, n int) ([]Issue, error) {
+	all, err := c.Blocking(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(i Issue) bool {
+		return i.State != "open" || i.PullRequest != nil || !strings.EqualFold(c.RepositoryOf(i), c.Repo)
+	}), nil
 }

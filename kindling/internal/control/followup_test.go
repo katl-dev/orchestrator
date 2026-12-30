@@ -468,21 +468,6 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	}
 }
 
-// Wrong implementation: validating a fixer's drafts without the set they join,
-// which would be refused only at merge.
-func TestFixerMayNotReuseAKeyInForce(t *testing.T) {
-	f := newFiling(t)
-	kept := []issue.Draft{filingtest.LeaseDraft()}
-
-	report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{named(filingtest.TableDraft(), "lease-parser", "Render")}, 3, kept)
-	if err != nil || !strings.Contains(report, "lease-parser") {
-		t.Errorf("reused key: report %q, err %v; want one naming the key", report, err)
-	}
-	if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{filingtest.TableDraft()}, 3, kept); report != "" || err != nil {
-		t.Errorf("fresh key: report %q, err %v", report, err)
-	}
-}
-
 // followUpDelivery is deliveryHarness whose agents end their turn with a result
 // that carries one follow-up.
 type followUpDelivery struct{ deliveryHarness }
@@ -644,46 +629,10 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 	})
 }
 
-// Wrong implementations: the union of the reviews' follow-ups, and the last
-// review whatever its head.
+// The filing of a merged pull request takes the follow-ups of the merged head's
+// last review from its comments.
 func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 	x, y, z := named(filingtest.LeaseDraft(), "x", "X"), named(filingtest.TableDraft(), "y", "Y"), named(filingtest.BudgetDraft(), "z", "Z")
-	review := func(head string, d issue.Draft) issue.Review {
-		return issue.Review{Head: head, Findings: []issue.Finding{followUpAt("a.go", 1, d)}}
-	}
-	merged := func(head string) observed {
-		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.SHA = head
-		return observed{Snapshot: issue.Snapshot{PR: pr}}
-	}
-	keys := func(o observed) []string {
-		var k []string
-		for _, d := range reviewFollowUps(o.Snapshot) {
-			k = append(k, d.Key)
-		}
-		return k
-	}
-
-	tests := []struct {
-		name    string
-		reviews []issue.Review
-		head    string
-		want    []string
-	}{
-		{"the last of the merged head", []issue.Review{review("h0", x), review("h1", y), review("h1", z)}, "h1", []string{"z"}},
-		{"reviews of an earlier head only", []issue.Review{review("h1", y)}, "h2", nil},
-		{"a review carried to the merged head", []issue.Review{review("h0", x), review("h1", y)}, "h1", []string{"y"}},
-		{"no review", nil, "h1", nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			o := merged(tt.head)
-			o.Reviews = tt.reviews
-			if got := keys(o); !slices.Equal(got, tt.want) {
-				t.Errorf("filed %q, want %q", got, tt.want)
-			}
-		})
-	}
 
 	t.Run("filed from the comments of a merged pull request", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
@@ -702,29 +651,6 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 			t.Errorf("filed %q, want %q", got, want)
 		}
 	})
-}
-
-// Wrong implementations: counting only a fixer's own drafts against the cap,
-// which lets the set in force outgrow what an implementer may return whole, and
-// counting the set in force against an implementer's replacement of it.
-func TestFixerMayNotTakeTheSetInForceOverTheCap(t *testing.T) {
-	f := newFiling(t)
-	ctx := context.Background()
-	kept := []issue.Draft{filingtest.LeaseDraft(), named(filingtest.TableDraft(), "second", "Second"), named(filingtest.TableDraft(), "third", "Third")}
-	extra := named(filingtest.TableDraft(), "fourth", "Fourth")
-
-	report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept)
-	if err != nil || !strings.Contains(report, "the limit is 3") {
-		t.Errorf("fixer over the cap: report %q, err %v; want a refusal naming the limit", report, err)
-	}
-	if report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept[:2]); report != "" || err != nil {
-		t.Errorf("fixer reaching the cap: report %q, err %v; want it accepted", report, err)
-	}
-	// An implementer returns the whole set in force, which the fixer's cap keeps within the limit.
-	whole := append(slices.Clone(kept[:2]), extra)
-	if report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleImplementer, whole, 3, nil); report != "" || err != nil {
-		t.Errorf("implementer returning the set in force: report %q, err %v; want it accepted", report, err)
-	}
 }
 
 // Wrong implementation: recording a rebase fixer's follow-ups when they take

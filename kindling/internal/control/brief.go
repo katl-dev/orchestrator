@@ -255,7 +255,7 @@ func (s *Kindling) WriteInterruptedJobs(ctx context.Context, b *strings.Builder,
 				b.WriteString(unreadable)
 			}
 		case len(messages) > 0:
-			message := issue.Neutralise(logTail(strings.Join(messages, "\n")))
+			message := issue.Neutralise(issue.LogTail(strings.Join(messages, "\n")))
 			message = strings.ReplaceAll(message, "\n", "\n  ")
 			available := share - len(openingFence+closingFence)
 			if limit != math.MaxInt {
@@ -344,7 +344,7 @@ func (s *Kindling) InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *
 		}
 	}
 
-	dependants, err := s.OpenDependants(ctx, n)
+	dependants, err := s.gh.OpenDependants(ctx, n)
 	if err != nil {
 		return "", nil, err
 	}

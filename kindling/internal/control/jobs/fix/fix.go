@@ -30,6 +30,7 @@ type Job struct {
 // tree is the Git that the fix writes.
 type tree interface {
 	Amend(ctx context.Context, dir string) (string, error)
+	Outside(ctx context.Context, dir string, patterns []string) ([]string, error)
 }
 
 // issueText is what the fix takes from the loop's view of the issue and the
@@ -38,7 +39,6 @@ type issueText interface {
 	CheckFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
 	CIExcerpt(ctx context.Context, id int64) string
 	WriteInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job, limit int)
-	OutsidePaths(ctx context.Context, work, role string) (string, error)
 }
 
 // New returns the fix.
@@ -85,7 +85,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 		rec, drafts, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
 			Role: config.RoleFixer, From: head, Brief: brief,
 			Check: func() (bool, string, error) {
-				if report, err := j.text.OutsidePaths(ctx, work.Dir(), o.AuthorRole()); err != nil || report != "" {
+				if report, err := author.OutsidePaths(ctx, j.git, j.mechanic.Config(), work.Dir(), o.AuthorRole()); err != nil || report != "" {
 					return false, report, err
 				}
 				return work.Check(ctx, nil, true)

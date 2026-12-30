@@ -118,7 +118,7 @@ func (j *Job) writeReviewSource(ctx context.Context, b *brief.Brief, o issue.Sna
 				b.Text("Blocks: %v. After: %v.", f.Blocks, f.After)
 			}
 		}
-		dependants, err := j.text.OpenDependants(ctx, o.Issue.Number)
+		dependants, err := j.blocked.OpenDependants(ctx, o.Issue.Number)
 		if err != nil {
 			return err
 		}

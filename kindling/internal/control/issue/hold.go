@@ -19,3 +19,20 @@ func Held(ghIssue github.Issue, pr *github.PR) bool {
 
 // BranchName is the branch kindling works an issue on.
 func BranchName(n int) string { return fmt.Sprintf("kindling/issue-%d", n) }
+
+// BranchIssue is the inverse of BranchName.
+func BranchIssue(branch string) (int, bool) {
+	var n int
+	if _, err := fmt.Sscanf(branch, "kindling/issue-%d", &n); err != nil || BranchName(n) != branch {
+		return 0, false
+	}
+	return n, true
+}
+
+// PRIssue identifies Kindling's work branches in the target repository.
+func PRIssue(pr github.PR, repo string) (int, bool) {
+	if !pr.HeadIn(repo) {
+		return 0, false
+	}
+	return BranchIssue(pr.Head.Ref)
+}

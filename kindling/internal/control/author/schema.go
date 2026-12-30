@@ -1,4 +1,4 @@
-package control
+package author
 
 import (
 	"encoding/json"
@@ -16,8 +16,8 @@ import (
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
-	// resolverSchema is the result of a role that only resolves markers.
-	resolverSchema = json.RawMessage(`{
+	// ResolverSchema is the result of a role that only resolves markers.
+	ResolverSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_subject", "commit_body", "need"],
@@ -29,10 +29,10 @@ var (
     "need": ` + answers.NeedSchema + `
   }
 }`)
-	// draftingSchema is the result of the designer and the fixer, and of the
+	// DraftingSchema is the result of the designer and the fixer, and of the
 	// implementer's handover turn. The implementer's own result derives from its
 	// role template.
-	draftingSchema = json.RawMessage(strings.ReplaceAll(`{
+	DraftingSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_subject", "commit_body", "need", "drafts"],
@@ -48,7 +48,8 @@ var (
     }
   }
 }`, "DRAFT_ITEM", answers.DraftItem(`"task", "design", "spike", "epic"`)))
-	investigatorSchema = json.RawMessage(`{
+	// InvestigatorSchema is the result of the investigator.
+	InvestigatorSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "answer", "summary", "commit_subject", "commit_body", "followups", "need"],

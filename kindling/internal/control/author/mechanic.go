@@ -18,9 +18,10 @@ type Mechanic struct {
 	Config    func() *config.Config
 	CanResume func(profile string) bool
 	Halt      func() error
-	Text      interface {
+	Drafts    interface {
 		CheckResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
 	}
+	Text interface{}
 }
 
 type Task struct {
@@ -88,7 +89,7 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 	if keeps {
 		r.RefusalRound = true
 		r.Validate = func(res ImplementerResult, _ json.RawMessage) (string, error) {
-			return m.Text.CheckResultDrafts(ctx, n, role, res.Drafts, cfg.Limits.AuthorFollowUps, o.FollowUps)
+			return m.Drafts.CheckResultDrafts(ctx, n, role, res.Drafts, cfg.Limits.AuthorFollowUps, o.FollowUps)
 		}
 	}
 	res, err := r.Run(rec, t.Brief, "")

@@ -155,23 +155,6 @@ func (s *Kindling) WriteLastReport(n int, report string) {
 	}
 }
 
-// branchIssue is the inverse of branchName.
-func branchIssue(branch string) (int, bool) {
-	var n int
-	if _, err := fmt.Sscanf(branch, "kindling/issue-%d", &n); err != nil || issue.BranchName(n) != branch {
-		return 0, false
-	}
-	return n, true
-}
-
-// prIssue identifies Kindling's work branches in the target repository.
-func prIssue(pr github.PR, repo string) (int, bool) {
-	if !pr.HeadIn(repo) {
-		return 0, false
-	}
-	return branchIssue(pr.Head.Ref)
-}
-
 // openPRsByIssue indexes the open delivery pull requests by issue.
 func (s *Kindling) openPRsByIssue(ctx context.Context) (map[int]*github.PR, error) {
 	prs, err := s.gh.OpenPRs(ctx)
@@ -184,22 +167,10 @@ func (s *Kindling) openPRsByIssue(ctx context.Context) (map[int]*github.PR, erro
 func openPRByIssue(prs []github.PR, repo string) map[int]*github.PR {
 	byIssue := map[int]*github.PR{}
 	for _, pr := range prs {
-		if n, ok := prIssue(pr, repo); ok {
+		if n, ok := issue.PRIssue(pr, repo); ok {
 			p := pr
 			byIssue[n] = &p
 		}
 	}
 	return byIssue
-}
-
-// OutsidePaths fails a change that touches a path outside the patterns of
-// role's configuration, with a report naming the paths. It runs where the
-// commit is made, before the checks, so the agent cannot skip it.
-func (s *Kindling) OutsidePaths(ctx context.Context, work, role string) (string, error) {
-	paths, err := s.ws.Outside(ctx, work, s.config().Roles[role].Paths)
-	if err != nil || len(paths) == 0 {
-		return "", err
-	}
-	return fmt.Sprintf("The %s may change only files matching %s. Your change also touches:\n\n- %s\n\nRevert those paths.",
-		role, strings.Join(s.config().Roles[role].Paths, ", "), strings.Join(paths, "\n- ")), nil
 }

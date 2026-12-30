@@ -276,7 +276,7 @@ func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []
 	if len(named) == 0 {
 		return nil, nil
 	}
-	dependants, err := s.OpenDependants(ctx, source.Number)
+	dependants, err := s.gh.OpenDependants(ctx, source.Number)
 	if err != nil {
 		return nil, err
 	}

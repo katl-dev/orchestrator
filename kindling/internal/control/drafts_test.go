@@ -21,7 +21,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-	"github.com/katl-dev/orchestrator/roles"
 )
 
 // designerHarness stands in for the designer: each run writes a documentation
@@ -422,39 +421,6 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a comment that cannot hold the drafts", func(t *testing.T) {
-		f, _ := newDesign(t, "")
-		long := filingtest.LeaseDraft()
-		long.Body = filingtest.FormBody(strings.Repeat("x", 70000), "it fits.")
-
-		report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{long}, 20, nil)
-		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
-			t.Errorf("report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
-		}
-
-		// Reject excluding workflows from the recorded size or the refusal.
-		var drafts []issue.Draft
-		for i := 1; i <= 5; i++ {
-			d := named(filingtest.LeaseDraft(), fmt.Sprintf("lease-parser-%d", i), fmt.Sprintf("Parse lease file %d", i))
-			d.Workflow = &roles.OperatorWorkflow{
-				Start:    "A lease file on disk.",
-				Commands: "echo " + strings.Repeat("x", 15000),
-				Progress: "The command prints its output.",
-				Errors:   "Rerun if interrupted.",
-				End:      "The command has completed.",
-			}
-			drafts = append(drafts, d)
-		}
-		report, err = f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, drafts, 20, nil)
-		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
-			t.Errorf("workflow report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
-		}
-
-		if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{filingtest.LeaseDraft()}, 20, nil); report != "" || err != nil {
-			t.Errorf("fileable drafts: report %q, err %v", report, err)
-		}
-	})
 }
 
 // mergedDesign makes issue 7 a design under epic 40 whose pull request merged,

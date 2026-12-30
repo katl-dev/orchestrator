@@ -260,7 +260,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	// and closing are due, and the merge does not move the issue's fingerprint.
 	landed := map[int]bool{}
 	for _, pr := range closedPRs {
-		n, ok := prIssue(pr, s.gh.Repo)
+		n, ok := issue.PRIssue(pr, s.gh.Repo)
 		if !pr.Merged || !ok {
 			continue
 		}

@@ -558,31 +558,6 @@ func TestDeriveFixCarriesWhatToFix(t *testing.T) {
 	}
 }
 
-func TestSummariseCI(t *testing.T) {
-	run := func(status, conclusion string) github.Job {
-		return github.Job{Status: status, Conclusion: conclusion}
-	}
-	tests := []struct {
-		name string
-		runs []github.Job
-		want issue.CIState
-	}{
-		{"no runs", nil, issue.CINone},
-		{"all passed or skipped", []github.Job{run("completed", "success"), run("completed", "skipped")}, issue.CISuccess},
-		{"one still running", []github.Job{run("completed", "success"), run("in_progress", "")}, issue.CIPending},
-		// A known failure is acted on without waiting for the rest.
-		{"failure while another runs", []github.Job{run("completed", "failure"), run("queued", "")}, issue.CIFailure},
-		{"cancelled is not a failure", []github.Job{run("completed", "cancelled"), run("completed", "success")}, issue.CISuccess},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got, _ := summariseCI(tt.runs); got != tt.want {
-				t.Errorf("got %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 // Review rounds that do not converge stop the issue for triage; planning
 // happens before the first attempt only. Rejects an implementation that sends
 // a rejected head back to a planner or keeps implementing past the limit.

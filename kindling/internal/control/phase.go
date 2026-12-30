@@ -1026,7 +1026,7 @@ func (o observed) mergedDrafts() []issue.Draft {
 	if o.Design() {
 		return o.AuthorDrafts()
 	}
-	return issue.JoinDrafts(o.FollowUps, reviewFollowUps(o.Snapshot), o.archFollowUps)
+	return issue.JoinDrafts(o.FollowUps, o.ReviewFollowUps(), o.archFollowUps)
 }
 
 // Compare ledger order because wall-clock times can move back between runs.
