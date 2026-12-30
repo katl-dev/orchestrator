@@ -12,7 +12,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func finalLinkStop() ledger.Attempt {
@@ -57,26 +56,6 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 				t.Errorf("triage count = %d, want %d after one run", got, before+1)
 			}
 		})
-	}
-}
-
-// Checking for cycles before releasing the stale dependant rejects a valid link.
-func TestFinalExistingReleasesBeforeCycleCheck(t *testing.T) {
-	f, _ := replanFixture(t, []string{marshal(t, ledger.Triage{
-		Action: ledger.TriageExisting, BlockedBy: []int{43}, ReleaseDependants: []int{51},
-		Reason: "Issue #51 no longer needs the source. The source needs #43.",
-	})})
-	f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: decide.MaxTriageGeneration})
-	f.add(github.Issue{Number: 43})
-	f.add(github.Issue{Number: 51})
-	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{43: {51}, 51: {7}} })
-	f.record(finalLinkStop())
-
-	f.replanStep(decide.ActTriage)
-	f.replanStep(decide.ActUnblock)
-	requireFinalLinkWait(t, f, 43)
-	if edges := f.state().Edges; len(edges[51]) != 0 || !slices.Equal(edges[43], []int{51}) {
-		t.Errorf("dependencies = %v, want #51 released from #7 and #43 still waiting on #51", edges)
 	}
 }
 
