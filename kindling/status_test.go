@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 )
 
 // Reject reordering the path, printing full titles, or printing a table for a
@@ -31,7 +32,7 @@ func TestPrintCriticalPath(t *testing.T) {
 		},
 		{
 			name: "cycle",
-			path: control.CriticalPath{Cycles: []control.CycleState{
+			path: control.CriticalPath{Cycles: []backlog.Cycle{
 				{Text: "#3 waits for #5; #5 waits for #3"},
 				{Text: "#7 waits for #7"},
 			}},
@@ -291,11 +292,11 @@ func TestPrintStatusReportsStalls(t *testing.T) {
 		Repo:    "o/r",
 		Slots:   1,
 		Stalled: true,
-		DeadEnds: []control.DeadEndState{{
+		DeadEnds: []backlog.DeadEnd{{
 			Number: 13, Title: "A dependency", Reason: "carries `kindling/skip`",
 			Holds: []int{25, 30}, Action: "remove `kindling/skip` from #13",
 		}},
-		Cycles: []control.CycleState{{
+		Cycles: []backlog.Cycle{{
 			Members: []int{3, 5, 7}, Text: "#3 is blocked by #5; #5 is blocked by #7; #7 is blocked by #3",
 		}},
 	}

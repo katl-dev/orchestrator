@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -372,7 +373,7 @@ func TestIssueSpendInterruptedHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSwitchMarker(t, s.ws.IssueWorktree(7), "ready")
-	s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
+	s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 	held, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()

@@ -199,7 +199,7 @@ func (f *Filer) reaches(ctx context.Context, from, target github.Issue, prior ma
 			return nil, Refusal(fmt.Sprintf("cannot check the open blockers of #%d (issue ID %d) in this repository", i.Number, id))
 		}
 		memo[i.Number] = node
-		ancestors, err := f.lineage(ctx, node.Issue.Parent, memo)
+		ancestors, err := f.Lineage(ctx, node.Issue.Parent, memo)
 		if err != nil {
 			return nil, err
 		}

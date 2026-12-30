@@ -546,7 +546,7 @@ func prerequisiteNeed(numbers ...int) ledger.Need {
 	}
 	if len(numbers) > 0 {
 		n.Issue = numbers[0]
-		n.Summary = "Blocked by " + issueRefs(numbers) + ": the code needs these changes"
+		n.Summary = "Blocked by " + issue.NumberList(numbers) + ": the code needs these changes"
 	}
 	return n
 }

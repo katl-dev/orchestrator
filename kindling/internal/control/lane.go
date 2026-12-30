@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -169,27 +170,27 @@ func (s *Kindling) removeReadyImplementationLocked(n int) {
 	}
 }
 
-func (s *Kindling) countReadyImplementationsLocked(n int, subject priority) int {
+func (s *Kindling) countReadyImplementationsLocked(n int, subject backlog.Priority) int {
 	count := 0
 	for m := range s.readyImplementations {
-		if p := s.ranks.of(m).priority; m != n && p != p0 && p >= subject {
+		if p := s.ranks.of(m).Priority; m != n && p != backlog.P0 && p >= subject {
 			count++
 		}
 	}
 	return count
 }
 
-func (s *Kindling) noteCapacityLocked(n int, explicit priority, o *observed) {
+func (s *Kindling) noteCapacityLocked(n int, explicit backlog.Priority, o *observed) {
 	// Until the first resync's issues have each reconciled, a better-ranked
 	// pull request or a ready implementation may be missing.
 	o.laneUnsettled = s.awaiting != nil && !s.synced
 	o.openPRs = s.countLaneLocked(n)
-	p := max(explicit, s.ranks.of(n).priority)
-	o.p0 = p == p0
+	p := max(explicit, s.ranks.of(n).Priority)
+	o.p0 = p == backlog.P0
 	o.readyImplementations = s.countReadyImplementationsLocked(n, p)
 }
 
-func (s *Kindling) requeuePlanIfReadyLocked(n int, explicit priority, limits config.Limits) {
+func (s *Kindling) requeuePlanIfReadyLocked(n int, explicit backlog.Priority, limits config.Limits) {
 	if s.selected != nil && !s.selected[n] {
 		return
 	}
@@ -237,7 +238,7 @@ func (s *Kindling) noteLane(o *observed) {
 	if previous.owned && !entry.owned {
 		s.requeueCappedLocked()
 	}
-	s.noteCapacityLocked(n, explicitPriority(o.Issue), o)
+	s.noteCapacityLocked(n, backlog.ExplicitPriority(o.Issue), o)
 	o.laneAhead = 0
 	if entry.inLane {
 		best, bestIssue := entry, n

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -23,7 +24,7 @@ func TestMirrorLabels(t *testing.T) {
 		st.Issue.FieldValues = githubtest.PriorityValue("p1")
 		st.PR.Labels = labelsNamed("area/y", "priority/p0", "priority/custom")
 	})
-	f.s.rankBy(rankKeys(
+	f.s.rankBy(backlog.Keys(
 		[]github.Issue{f.state().Issue, githubtest.Prioritised(labelled(8, issue.LabelTask), "p0")},
 		map[int]bool{7: true, 8: true}, nil, map[int][]int{8: {7}},
 	))

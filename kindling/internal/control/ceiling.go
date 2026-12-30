@@ -62,7 +62,7 @@ func ceilingHold(o observed, reason string) action {
 }
 
 func ceilingInstalledFix(fault *ledger.Attempt) string {
-	return fmt.Sprintf("The running build contains the diagnosed fix from %s.", issueRefs(fault.RecordedBlockers()))
+	return fmt.Sprintf("The running build contains the diagnosed fix from %s.", issue.NumberList(fault.RecordedBlockers()))
 }
 
 func ceilingRecoveryHold(o observed, fault *ledger.Attempt, reason string) action {

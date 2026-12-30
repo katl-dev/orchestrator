@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -364,7 +365,7 @@ func TestSwitchStopsTurnWaitingForSlot(t *testing.T) {
 		return err
 	})
 	// The admitted job yields its slot to a p0 and will claim it for its next turn.
-	s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
+	s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 	if s.sched.Start(8, true) {
 		t.Fatal("the p0 found a free slot")
 	}
@@ -987,7 +988,7 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 			waitSwitchMarker(t, s.ws.IssueWorktree(7), "ready")
 
 			// A p0 claimant interrupts the child and holds the freed slot.
-			s.rankBy(map[int]rankKey{8: {number: 8, priority: p0}})
+			s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 			held, release := make(chan struct{}), make(chan struct{})
 			finish := sync.OnceFunc(func() { close(release) })
 			defer finish()

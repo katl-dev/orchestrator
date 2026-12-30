@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -127,27 +127,19 @@ func (s *Kindling) resync(ctx context.Context) {
 	unreadableLineage := map[int]bool{}
 	for _, i := range issues {
 		n := i.Number
-		ancestors, err := s.lineageWithSplits(ctx, i.Parent, lineages, splitParents)
+		ancestors, err := s.filer.LineageWithSplits(ctx, i.Parent, lineages, splitParents)
 		if err != nil {
 			s.log.Error("read parents", "issue", n, "err", err)
 			unreadableLineage[n] = true
 		}
 		ancestorsOf[n] = ancestors
-		blockers := slices.Clone(blockersOf[n])
-		for _, a := range ancestors {
-			for _, b := range a.Blockers {
-				if !slices.ContainsFunc(blockers, func(o github.Issue) bool { return o.ID == b.ID }) {
-					blockers = append(blockers, b)
-					inherited[n] = true
-				}
-			}
+		blockers, more := backlog.Inherit(blockersOf[n], ancestors)
+		if more {
+			inherited[n] = true
 		}
 		blockersOf[n] = blockers
-		for _, b := range blockers {
-			// An external blocker can share a number with a local issue.
-			if local, ok := lineages[b.Number]; ok && local.Issue.ID == b.ID && local.Issue.State == "open" {
-				blockedBy[n] = append(blockedBy[n], b.Number)
-			}
+		if local := backlog.LocalBlockers(blockers, lineages); len(local) > 0 {
+			blockedBy[n] = local
 		}
 	}
 
@@ -352,7 +344,8 @@ func (s *Kindling) resync(ctx context.Context) {
 		running[n] = true
 	}
 	s.mu.Unlock()
-	report := s.stallsOf(chosen, localByNumber, blockersOf, selected, openPR, running)
+	verdicts := s.unworkedBlockers(chosen, localByNumber, blockersOf, selected, openPR, running)
+	report := backlog.FindStalls(chosen, blockersOf, selected, openPR, running, verdicts)
 
 	ready := map[int]bool{}
 	subIssuesOf := map[int][]github.Issue{} // read once per resync
@@ -394,7 +387,7 @@ func (s *Kindling) resync(ctx context.Context) {
 				continue
 			}
 			blockers := blockersOf[n]
-			if s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons) {
+			if s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.Reasons) {
 				// This wait takes no reconcile pass. Use the same stage as
 				// a blocked reconcile for its board display.
 				if st, ok := boardStatus(prStage(o, action{kind: actWait})); ok {
@@ -408,14 +401,14 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		ready[n] = true
 	}
-	edges := withSubIssueEdges(blockedBy, issues, func(n int) bool {
+	edges := backlog.WithSubIssueEdges(blockedBy, issues, func(n int) bool {
 		p, ok := lineages[n]
 		return ok && p.Issue.State == "open" && issue.IsParent(p.Issue)
 	})
-	keys := rankKeys(issues, selected, started, edges)
-	var graph *waitGraph
+	keys := backlog.Keys(issues, selected, started, edges)
+	var graph *backlog.Graph
 	if len(unreadableLineage) == 0 {
-		graph = newWaitGraph(issues, edges, blockersOf)
+		graph = backlog.NewGraph(issues, edges, blockersOf)
 	}
 	if ctx.Err() != nil {
 		return
@@ -459,7 +452,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
 	maps.DeleteFunc(s.readyImplementations, func(n int, _ bool) bool { return !ready[n] || !selected[n] })
-	maps.DeleteFunc(s.heldPlans, func(n int, _ priority) bool { return !ready[n] || !selected[n] })
+	maps.DeleteFunc(s.heldPlans, func(n int, _ backlog.Priority) bool { return !ready[n] || !selected[n] })
 	sweep := time.Since(s.swept) >= sweepInterval
 	if sweep {
 		s.swept = time.Now()
@@ -620,68 +613,6 @@ func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !issue.IsParent(i) && !hasPR && !i.HasLabel(issue.LabelActionNeeded)
 }
 
-// lineage returns the open epics above an issue whose parent is n, nearest
-// first, with their open blockers; n is 0 for an issue with no parent. The walk
-// follows parent links through every issue, open or closed, epic or not, but
-// only an open epic is returned, so only its blockers hold the issue. memo
-// holds the issues already read, by number, and gains those this walk reads; a
-// nil memo starts empty. The walk stops at an issue it has seen.
-func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]issue.Ancestor) ([]issue.Ancestor, error) {
-	parents, err := filing.SplitParents(s.store)
-	if err != nil {
-		return nil, err
-	}
-	return s.lineageWithSplits(ctx, n, memo, parents)
-}
-
-func (s *Kindling) lineageWithSplits(ctx context.Context, n int, memo map[int]issue.Ancestor, splitParents map[int]int) ([]issue.Ancestor, error) {
-	if memo == nil {
-		memo = map[int]issue.Ancestor{}
-	}
-	var found []issue.Ancestor
-	seen := map[int]bool{}
-	next := []int{n}
-	for len(next) > 0 {
-		n, next = next[0], next[1:]
-		if n == 0 || seen[n] {
-			continue
-		}
-		seen[n] = true
-		a, ok := memo[n]
-		if !ok {
-			i, blockers, err := s.gh.IssueGraph(ctx, n)
-			if err != nil {
-				return nil, err
-			}
-			a = issue.Ancestor{Issue: i, Blockers: blockers}
-			memo[n] = a
-		}
-		if a.Issue.State == "open" && issue.IsEpic(a.Issue) {
-			found = append(found, a)
-		}
-		if original := splitParents[n]; original != 0 && original != a.Issue.Parent {
-			// A conflicting manual parent must not hide either ancestry.
-			next = append(next, original)
-		}
-		next = append(next, a.Issue.Parent)
-	}
-	return found, nil
-}
-
-// withSubIssueEdges adds to blockedBy, for each issue whose parent is one (as
-// parent reports), that the parent waits on it. What waits on a parent then
-// counts as waiting on its open sub-issues, so they rank by it. An issue that
-// is not a parent does not wait on its sub-issues. blockedBy is not modified.
-func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue, parent func(n int) bool) map[int][]int {
-	edges := maps.Clone(blockedBy)
-	for _, i := range issues {
-		if i.Parent != 0 && parent(i.Parent) {
-			edges[i.Parent] = append(slices.Clone(edges[i.Parent]), i.Number)
-		}
-	}
-	return edges
-}
-
 // unworkedSubIssues maps each parent among blockers to its open sub-issues that
 // kindling will never work, which is what keeps the parent from closing. cache
 // holds the sub-issues already read, by parent.
@@ -707,29 +638,6 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 	return unworked
 }
 
-// blockedReason says what an issue waits on: its blockers, and for a blocker
-// that is a parent, the open sub-issues that kindling will never work.
-func blockedReason(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) string {
-	if len(blockers) == 0 {
-		return fmt.Sprintf("blocked by %d open issues", i.Dependencies.BlockedBy)
-	}
-	names := make([]string, len(blockers))
-	for k, b := range blockers {
-		names[k] = fmt.Sprintf("#%d (%s)", b.Number, b.Title)
-		if reason := reasons[b.ID]; reason != "" {
-			names[k] += ", not worked: " + reason
-		}
-		if subs := unworked[b.Number]; len(subs) > 0 {
-			held := make([]string, len(subs))
-			for j, sub := range subs {
-				held[j] = fmt.Sprintf("#%d (%s)", sub.Number, sub.Title)
-			}
-			names[k] += ", which waits on " + strings.Join(held, ", ") + ", not worked by kindling"
-		}
-	}
-	return "blocked by " + strings.Join(names, ", ")
-}
-
 // finishUnselected marks every issue kindling no longer works on as finished,
 // such as one its merge closed, which is never reconciled again, so that the
 // idle log stops reporting its last step. Its status stays, so its spend still
@@ -752,7 +660,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	if s.running[i.Number] != nil {
 		return false
 	}
-	reason := blockedReason(i, blockers, unworked, reasons)
+	reason := backlog.BlockedReason(i, blockers, unworked, reasons)
 	if prev := s.status[i.Number]; prev.Reason != reason {
 		s.log.Debug("blocked", "issue", i.Number, "reason", reason)
 	}
@@ -776,7 +684,7 @@ func (s *Kindling) selectsIndependently(i github.Issue) bool {
 		return false
 	}
 	if i.HasLabel(cfg.DesignLabel) {
-		return explicitPriority(i) != unprioritised
+		return backlog.ExplicitPriority(i) != backlog.Unprioritised
 	}
 	// Even a target without a selection label waits for intake to admit a
 	// hand-opened issue by giving it a kind.

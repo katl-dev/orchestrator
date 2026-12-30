@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -111,7 +112,7 @@ func TestJobAndItsSlotChangeTogether(t *testing.T) {
 func TestStartedMarkSurvivesAConcurrentResync(t *testing.T) {
 	s := slotFixture(1)
 	s.mu.Lock()
-	next := s.ranks.next(map[int]rankKey{6: {number: 6}, 7: {number: 7}})
+	next := s.ranks.next(map[int]backlog.Key{6: {Number: 6}, 7: {Number: 7}})
 	marked := make(chan struct{})
 	go func() {
 		s.markStarted(7)

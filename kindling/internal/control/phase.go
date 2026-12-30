@@ -442,7 +442,7 @@ func awaitBuild(need rebuildNeed) action {
 }
 
 func awaitBlockers(o observed) action {
-	return action{kind: actWait, waitOnBlockers: true, reason: "blocked by " + issueRefs(o.blockedBy)}
+	return action{kind: actWait, waitOnBlockers: true, reason: "blocked by " + issue.NumberList(o.blockedBy)}
 }
 
 // fileStep decides an issue whose pull request merged: its drafts are filed and
@@ -648,7 +648,7 @@ func (c cascade) step(o observed, limits config.Limits) action {
 					blocks += "\n\n" + n.State
 				}
 				if len(named) > 0 {
-					blocks += "\n\nThe need names " + issueRefs(named) + "."
+					blocks += "\n\nThe need names " + issue.NumberList(named) + "."
 				}
 				stop := escalation(ledger.CauseStopped, reason, blocks)
 				if n.Kind == ledger.NeedHandover && ledger.Authored(*last, o.AuthorRole()) {
@@ -691,7 +691,7 @@ func (c cascade) step(o observed, limits config.Limits) action {
 		if len(o.blockedBy) > 0 {
 			return awaitBlockers(o)
 		}
-		reason := "the maintainer released the hold while " + issueRefs(o.NamedOpen) + ", which the stop names, remained open"
+		reason := "the maintainer released the hold while " + issue.NumberList(o.NamedOpen) + ", which the stop names, remained open"
 		return escalation(ledger.CauseStopped, reason, reason)
 	}
 
@@ -952,14 +952,6 @@ func (c cascade) rebase(o observed, limits config.Limits, reason string) action 
 		return c.authorExhausted(o, limits, reason)
 	}
 	return c.rebaseStep(reason, true)
-}
-
-func issueRefs(ns []int) string {
-	refs := make([]string, len(ns))
-	for i, n := range ns {
-		refs[i] = fmt.Sprintf("#%d", n)
-	}
-	return strings.Join(refs, ", ")
 }
 
 func (c cascade) implement(o observed, limits config.Limits, fix *issue.Fix, reason string) action {

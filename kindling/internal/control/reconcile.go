@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 
@@ -255,9 +256,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.settleImplementationLocked(o, act)
 	if planningHeld && act == planWait && (s.selected == nil || s.selected[n]) {
 		if s.heldPlans == nil {
-			s.heldPlans = map[int]priority{}
+			s.heldPlans = map[int]backlog.Priority{}
 		}
-		explicit := explicitPriority(o.Issue)
+		explicit := backlog.ExplicitPriority(o.Issue)
 		s.heldPlans[n] = explicit
 		// Capacity or the first sync may have settled since noteLane read it.
 		s.requeuePlanIfReadyLocked(n, explicit, s.config().Limits)
@@ -728,17 +729,17 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	}) {
 		return nil
 	}
-	want := explicitPriority(o.Issue)
-	for option := p3; option <= p0; option++ {
-		label := issue.LabelPriorityPrefix + priorityOptions[option]
+	want := backlog.ExplicitPriority(o.Issue)
+	for option := backlog.P3; option <= backlog.P0; option++ {
+		label := issue.LabelPriorityPrefix + option.Option()
 		if option != want && o.PR.HasLabel(label) {
 			if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
 				return err
 			}
 		}
 	}
-	if want != unprioritised {
-		label := issue.LabelPriorityPrefix + priorityOptions[want]
+	if want != backlog.Unprioritised {
+		label := issue.LabelPriorityPrefix + want.Option()
 		if !o.PR.HasLabel(label) {
 			return s.gh.AddLabel(ctx, o.PR.Number, label)
 		}

@@ -1,7 +1,8 @@
 // Package filing files issues from drafts: what makes a draft fileable, which
 // issue already stands for one, placing the issues under epics within their
-// capacity, recording what blocks what, and the filing half of splitting a full
-// epic (finding it full, staging the request and applying the grouping).
+// capacity, recording what blocks what, the epics an issue inherits blockers
+// from, and the filing half of splitting a full epic (finding it full, staging
+// the request and applying the grouping).
 //
 // It does not decide when to file or what a source does with the result, it
 // does not group the children of an epic, which the split designer does, and it
@@ -75,9 +76,6 @@ type Deps struct {
 	Trusts  func(login string) bool
 	Selects func(github.Issue) bool // the issue is one kindling works
 	Render  func(login, text string) (string, bool)
-	// Lineage returns the open epics above an issue whose parent is n, with
-	// their blockers, which the issue inherits.
-	Lineage func(ctx context.Context, n int, memo map[int]issue.Ancestor) ([]issue.Ancestor, error)
 	// Recorded reads a blocker the ledger names.
 	Recorded func(ctx context.Context, n int) (github.Issue, error)
 	// OpenPRs returns the open delivery pull request of each issue.
@@ -105,7 +103,6 @@ type Filer struct {
 	trusts     func(string) bool
 	selects    func(github.Issue) bool
 	render     func(string, string) (string, bool)
-	lineage    func(context.Context, int, map[int]issue.Ancestor) ([]issue.Ancestor, error)
 	recorded   func(context.Context, int) (github.Issue, error)
 	openPRs    func(context.Context) (map[int]*github.PR, error)
 	display    func(context.Context, int, func(*issue.Document)) error
@@ -121,7 +118,7 @@ type Filer struct {
 func New(d Deps) *Filer {
 	return &Filer{
 		config: d.Config, log: d.Log, gh: d.GitHub, repo: d.Repo, store: d.Store, review: d.Repository,
-		self: d.Self, trusts: d.Trusts, selects: d.Selects, render: d.Render, lineage: d.Lineage,
+		self: d.Self, trusts: d.Trusts, selects: d.Selects, render: d.Render,
 		recorded: d.Recorded, openPRs: d.OpenPRs, display: d.Display, wake: d.Wake,
 		childLimit: d.ChildLimit, writes: d.LinkWrites,
 	}

@@ -254,7 +254,7 @@ func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 		t.Fatal("expected interrupted attachment")
 	}
 	f.restartReplan()
-	ancestors, err := f.s.lineage(context.Background(), 101, nil)
+	ancestors, err := f.s.filer.Lineage(context.Background(), 101, nil)
 	if err != nil || !slices.ContainsFunc(ancestors, func(a issue.Ancestor) bool {
 		return a.Issue.Number == 30 && slices.ContainsFunc(a.Blockers, func(b github.Issue) bool { return b.Number == 40 })
 	}) {

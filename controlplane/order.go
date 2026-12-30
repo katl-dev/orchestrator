@@ -70,7 +70,7 @@ type orderKey struct {
 // controller's admission and the Order field of a lease's Job take their
 // values from it. The Job's P0 takes the same Top decision through EffectiveTop.
 //
-// Deliberate duplication: kindling/internal/control/schedule.go (rankKey,
+// Deliberate duplication: kindling/internal/control/backlog/rank.go (Key,
 // dependants) ranks the same way without the release keys. Joining them is
 // worth it once kindling ranks through this function or the Scope controller
 // replaces kindling's scheduler.

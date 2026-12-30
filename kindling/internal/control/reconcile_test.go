@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -260,7 +261,7 @@ func TestReconcileKeepsSlotClaimAfterInterveningDependencyLink(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDependencyObservationFixture(t, task, unrelated, http.MethodGet, "/repos/o/r/issues/50", false)
 			s := f.s
-			s.rankBy(map[int]rankKey{task: {number: task}, waiter: {number: waiter}})
+			s.rankBy(map[int]backlog.Key{task: {Number: task}, waiter: {Number: waiter}})
 			s.setSlots(0)
 			s.sched.Start(waiter, true)
 			if tc.returning {

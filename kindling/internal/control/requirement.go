@@ -205,7 +205,7 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 		return action{}, false
 	}
 	if len(o.blockedBy) > 0 {
-		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}, true
+		return action{kind: actWait, reason: "blocked by " + issue.NumberList(o.blockedBy)}, true
 	}
 	if role == config.RolePlanner {
 		act := c.plan(o, limits)
