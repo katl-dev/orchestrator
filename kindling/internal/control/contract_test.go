@@ -20,45 +20,6 @@ func (f jobFunc) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	return f(ctx, c, o)
 }
 
-// fakeContext runs a job with no store, worktree or agent.
-type fakeContext struct {
-	ask   func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error)
-	turns []jobs.Turn
-
-	tree     jobs.Work // what open and checkout return
-	resuming bool
-}
-
-func (c *fakeContext) Open(context.Context, string) (jobs.Work, error) { return c.worktree(), nil }
-
-func (c *fakeContext) Checkout(context.Context, string, bool) (jobs.Work, error) {
-	return c.worktree(), nil
-}
-
-func (c *fakeContext) worktree() jobs.Work {
-	if c.tree == nil {
-		return &fakeTree{}
-	}
-	return c.tree
-}
-
-func (c *fakeContext) Resume(string, any) bool { return c.resuming }
-
-func (c *fakeContext) Save(string, any) {}
-
-func (c *fakeContext) Stamp(*ledger.Attempt) {}
-
-func (c *fakeContext) WithSlot(_ context.Context, fn func(jobs.Slot) error) error {
-	return fn(fakeSlot{c})
-}
-
-type fakeSlot struct{ c *fakeContext }
-
-func (s fakeSlot) Ask(_ context.Context, _ jobs.Work, rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
-	s.c.turns = append(s.c.turns, t)
-	return s.c.ask(rec, t)
-}
-
 // Reject dropping the update when the job also fails, which would lose the
 // spend of an attempt that finished before the failure.
 func TestFailedJobStoresWhatFinished(t *testing.T) {

@@ -11,6 +11,10 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
+// Deliberate duplication: ledger/builders_test.go and author/builders_test.go
+// build the same ledger rows. A test support package is worth it once their
+// callers need one shape of them.
+
 func impl(outcome, head string, cost float64) ledger.Attempt {
 	return ledger.Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcome, Head: head, Cost: cost}
 }
@@ -105,10 +109,6 @@ func implemented(head string, cost float64) ledger.Attempt {
 
 func failedImpl(head string, cost float64) ledger.Attempt {
 	return impl(ledger.OutcomeFailed, head, cost)
-}
-
-func stoppedImpl(head string, cost float64) ledger.Attempt {
-	return impl(ledger.OutcomeStopped, head, cost)
 }
 
 func designDone(head string) ledger.Attempt {

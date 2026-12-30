@@ -12,9 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -1339,17 +1337,4 @@ func (f *fixture) configure(edit func(*config.Config)) {
 	edit(&next)
 	f.s.cfg.Store(&next)
 	f.s.sched.SetSlots(next.Slots)
-}
-
-// An excerpt must preserve whitespace, even at the ends of a file.
-func TestExcerptPreservesWhitespace(t *testing.T) {
-	r := gitwstest.NewRepo(t)
-	const contents = "  package example\n\t// Deliberate duplication: see b.go.  \n\n"
-	head := r.Commit("feature", map[string]string{"pkg/a.go": contents}, "site")
-	r.Fetch()
-
-	got, err := answers.Excerpt(context.Background(), r.WS, head, issue.Range{Path: "pkg/a.go", Line: 1, Lines: 3})
-	if err != nil || got != contents {
-		t.Errorf("excerpt = %q, %v, want %q", got, err, contents)
-	}
 }

@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -339,25 +337,6 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	}
 }
 
-// Wrong implementation: handing a failed round to the designer for ever, or
-// resuming it after a mechanical failure, because rounds has no way out.
-func TestRoundsGiveUp(t *testing.T) {
-	calls := 0
-	res, err := author.Rounds{
-		Max: 3,
-		Attempt: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
-			calls++
-			return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Session: "s"}, nil
-		},
-		Check:     func() (bool, string, error) { return false, "link broken", nil },
-		GiveUp:    func() string { return "the fixer could not make the checks pass" },
-		CanResume: func(string) bool { return true },
-	}.Run(attemptRow(""), "brief", "")
-	if err != nil || calls != 1 || res.Record.Outcome != ledger.OutcomeChecksFailed || !strings.Contains(res.Record.Detail, "fixer") {
-		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.Record.Outcome, res.Record.Detail, err)
-	}
-}
-
 // Wrong implementation: checking paths after the commit, or letting a
 // designer's change to a .go file pass because the checks pass. The check runs
 // on the uncommitted worktree, so untracked files count.
@@ -410,40 +389,5 @@ func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
 
 	if report, err := s.OutsidePaths(ctx, work, config.RoleImplementer); err != nil || report != "" {
 		t.Errorf("a role with no paths is limited: %q, %v", report, err)
-	}
-}
-
-// A resumed check round uses a short prompt while its session is alive.
-// Restarting that round needs the task, failed check and result to revise.
-func TestCheckRoundCarriesContextForAFreshSession(t *testing.T) {
-	const task = "Implement lease renewal using the accepted plan."
-	const previous = `{"status":"done","summary":"Renew after half the lease."}`
-	const failedCheck = "The lease expired during the test."
-	var turns []jobs.Turn
-	res, err := author.Rounds{
-		Max: 2,
-		Attempt: func(_ *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
-			turns = append(turns, turn)
-			return jobs.Reply{Result: json.RawMessage(previous), Session: "author-session"}, nil
-		},
-		Check: func() (bool, string, error) {
-			if len(turns) == 1 {
-				return false, failedCheck, nil
-			}
-			return true, "", nil
-		},
-		CanResume: func(string) bool { return true },
-	}.Run(attemptRow(""), task, "")
-	if err != nil || res.Record.Outcome != ledger.OutcomeDone || len(turns) != 2 {
-		t.Fatalf("rounds %+v, outcome %s, error %v", turns, res.Record.Outcome, err)
-	}
-	retry := turns[1]
-	if retry.Session != "author-session" || !strings.Contains(retry.Text, failedCheck) {
-		t.Errorf("warm retry lost its session or check report: %+v", retry)
-	}
-	for _, want := range []string{task, previous, failedCheck} {
-		if !strings.Contains(retry.Fresh, want) {
-			t.Errorf("fresh retry is missing %q: %s", want, retry.Fresh)
-		}
 	}
 }

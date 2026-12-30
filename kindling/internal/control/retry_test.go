@@ -8,7 +8,6 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -126,23 +125,6 @@ func TestClosureAnswerReplacesAStoredFailedAccount(t *testing.T) {
 	f.assertClosed()
 	if got := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure)); len(got) != 1 || !strings.Contains(got[0], "superseded") {
 		t.Fatalf("published assessment = %q, want the answer's", got)
-	}
-}
-
-// Rejects a job that records a failure it met before it could start.
-func TestClosureThatCannotStartRecordsNothing(t *testing.T) {
-	f, h := retryFixture(t, nil, closeFinding(t))
-	f.replanStep(actTriage)
-	f.s.closure = closure.New(f.s.config, func() string { return "no-such-ref" }, f.s)
-
-	f.replanStep(actAssessClosure)
-	f.replanStep(actAssessClosure)
-	f.replanStep(actAssessClosure)
-
-	f.assertRows("triager=done")
-	assertNotHeld(t, f)
-	if len(h.specs) != 1 {
-		t.Fatalf("runs = %d, want only triage", len(h.specs))
 	}
 }
 

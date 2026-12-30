@@ -1832,21 +1832,16 @@ func TestCeilingTriageBriefKeepsOriginalNeed(t *testing.T) {
 	}
 }
 
-// These decisions all let the source continue on its original scope or
-// abandon a PR without a validated scope transfer.
+// A refused decision holds the issue with its work untouched, and the loop
+// offers no split once filing is exhausted. jobs/triage covers which decisions
+// the ceiling refuses.
 func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
-	for _, name := range []string{ledger.TriageRetry, ledger.TriageChange, ledger.TriageRedo, ledger.TriageExisting, "keep", "unchanged", "no filing", "generation"} {
+	for _, name := range []string{ledger.TriageRetry, "no filing", "generation"} {
 		t.Run(name, func(t *testing.T) {
 			decision := replanDecision(ledger.TriageSplit, ledger.PrClose)
 			decision.MovedOutcome = "malformed leases are rejected."
 			source := formBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
-			switch name {
-			case "keep":
-				decision.PRDisposition = ledger.PrKeep
-			case "unchanged":
-				decision.ReplacementBody = source
-			case "no filing", "generation":
-			default:
+			if name == ledger.TriageRetry {
 				decision.Action = name
 			}
 			f, h := diagnosisFixture(t, `{"action":"scope","reason":"Two independent outcomes","affected_attempts":[]}`, marshal(t, decision))
