@@ -81,3 +81,11 @@ func (s *Kindling) serveCriticalPath(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("#%d is newer than the last poll. Run kindling resync", n), http.StatusConflict)
 	}
 }
+
+// publishedWaits returns the last complete wait graph. It is immutable, so a
+// reader needs no lock.
+func (s *Kindling) publishedWaits() *backlog.Graph {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.waitGraph
+}

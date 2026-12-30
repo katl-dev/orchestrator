@@ -887,7 +887,7 @@ func (s *Kindling) observeReady(o *observed, requests []issue.DisplayRecord[issu
 			o.ready = true
 		}
 		if slices.ContainsFunc(prComments, func(later github.Comment) bool {
-			return s.admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
+			return s.facts.Admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
 		}) {
 			o.asked = true
 		}

@@ -207,7 +207,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	brief, _, err := f.s.InvestigateBrief(ctx, issue.Snapshot{Issue: f.state().Issue}, nil, "two/c/low")
+	brief, _, err := f.s.briefs.InvestigateBrief(ctx, issue.Snapshot{Issue: f.state().Issue}, nil, "two/c/low")
 	if err != nil {
 		t.Fatal(err)
 	}

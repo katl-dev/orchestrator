@@ -3,8 +3,6 @@ package control
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
@@ -143,16 +141,6 @@ func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, s
 	}
 	_, err = s.gh.CreatePR(ctx, issue.BranchName(n), s.defaultBranch, title, body, true)
 	return err
-}
-
-const lastCheckName = "last-check.md"
-
-// WriteLastReport replaces the previous report so triage sees the latest
-// check failure, if any.
-func (s *Kindling) WriteLastReport(n int, report string) {
-	if err := os.WriteFile(filepath.Join(s.ws.IssueDir(n), lastCheckName), []byte(report), 0o644); err != nil {
-		s.log.Warn("write last check report", "issue", n, "err", err)
-	}
 }
 
 // openPRsByIssue indexes the open delivery pull requests by issue.

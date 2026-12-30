@@ -175,7 +175,7 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	if len(doc.Ledger.Attempts) != 0 || len(doc.Running) != 0 || len(h.specs) != 0 {
 		t.Fatalf("cancelled prepare left attempts: ledger %+v, running %+v, launches %d", doc.Ledger.Attempts, doc.Running, len(h.specs))
 	}
-	if _, err := os.Stat(filepath.Join(f.s.ws.IssueDir(7), lastCheckName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(f.s.ws.IssueDir(7), "last-check.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled prepare left a check report: %v", err)
 	}
 }

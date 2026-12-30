@@ -179,7 +179,7 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, lastCheckName), []byte("Check failed: lease expiry is absent.\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "last-check.md"), []byte("Check failed: lease expiry is absent.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f.replanStep(actTriage)
@@ -219,7 +219,7 @@ func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := f.s.ImplementBrief(ctx, o.Snapshot, nil)
+	later, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

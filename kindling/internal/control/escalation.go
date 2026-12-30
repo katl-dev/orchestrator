@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -267,7 +265,7 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 // not approve and the diagnosis of the stop, as far as kindling holds them.
 func (s *Kindling) evidence(o observed) string {
 	var b strings.Builder
-	b.WriteString(s.lastCheckReport(o.Snapshot))
+	b.WriteString(s.facts.LastCheckReport(o.Snapshot))
 	if o.Review != nil && o.Review.Verdict != ledger.OutcomeApprove {
 		b.WriteString("\nLatest review:\n")
 		issue.WriteReview(&b, o.Review)
@@ -279,12 +277,4 @@ func (s *Kindling) evidence(o observed) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
-}
-
-func (s *Kindling) lastCheckReport(o issue.Snapshot) string {
-	if last := o.Ledger.LastAuthor(o.AuthorRole()); last == nil || last.Outcome == ledger.OutcomeDone {
-		return ""
-	}
-	report, _ := os.ReadFile(filepath.Join(s.ws.IssueDir(o.Issue.Number), lastCheckName))
-	return strings.TrimSpace(string(report))
 }

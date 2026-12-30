@@ -71,7 +71,7 @@ func TestSwitchLetsRunningCheckFinish(t *testing.T) {
 			if len(h.specs) != 1 {
 				t.Fatalf("harness launches = %d, want only the first turn", len(h.specs))
 			}
-			report, err := os.ReadFile(filepath.Join(f.s.ws.IssueDir(7), lastCheckName))
+			report, err := os.ReadFile(filepath.Join(f.s.ws.IssueDir(7), "last-check.md"))
 			if err != nil || !strings.Contains(string(report), "check finished") {
 				t.Fatalf("check report = %q, err = %v", report, err)
 			}

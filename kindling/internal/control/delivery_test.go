@@ -353,7 +353,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.ImplementBrief(ctx, o.Snapshot, &issue.Fix{Head: base})
+		brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, &issue.Fix{Head: base})
 		if err != nil {
 			t.Fatal(err)
 		}
