@@ -523,7 +523,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			f.edit(func(st *githubtest.State) {
 				st.PRTitle = priorTitle
 				if verdict == ledger.OutcomeDesign {
-					st.PRBody = deliveryPRBody(7, "The replacement scope is delivered.")
+					st.PRBody = issue.DeliveryPRBody(7, "The replacement scope is delivered.")
 				}
 				if tc.failEdit {
 					st.FailOn = "PATCH pulls/70"

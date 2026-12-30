@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -127,4 +128,12 @@ func FindMarker[T any](comments []github.Comment, trusted func(login string) boo
 		result = &v
 	})
 	return result, resultErr
+}
+
+// HoldsReplacement reports whether the issue already carries the decision's
+// replacement, including the controller markers that ReplacementBody keeps.
+// Replay and remainder delivery must accept the same form.
+func HoldsReplacement(ghIssue github.Issue, decision *ledger.Attempt) bool {
+	return ClosureScope(ghIssue) == decision.TriageTarget.ReplacementScope &&
+		ReplacementBody(ghIssue, decision.Triage.ReplacementBody) == ghIssue.Body
 }

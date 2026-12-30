@@ -1,6 +1,7 @@
 package issue
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -98,4 +99,20 @@ func (r Ready) Key() string {
 		key += ":" + r.Change
 	}
 	return key
+}
+
+// Trailer names the issue that a kindling commit or pull request works on.
+// "Kindling-Refs" names the source without a GitHub closing keyword. Kindling
+// closes the issue after filing the drafts. Changes made by hand use their own
+// issue references.
+func Trailer(n int) string {
+	return fmt.Sprintf("Kindling-Refs: #%d", n)
+}
+
+// DeliveryPRBody is the body of kindling's pull request for issue n. The
+// trailer and boilerplate refer to the issue without a GitHub closing keyword.
+// Kindling closes the issue after filing the drafts. The rules compare an
+// observed body with this text, so what writes it must use it.
+func DeliveryPRBody(n int, summary string) string {
+	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", Neutralise(summary), Trailer(n))
 }

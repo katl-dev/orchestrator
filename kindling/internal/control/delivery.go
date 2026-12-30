@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -108,14 +107,6 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 	})
 }
 
-// deliveryPRBody is the body of kindling's pull request for issue n. The
-// trailer and boilerplate refer to the issue without a GitHub closing keyword.
-// Kindling closes the issue after filing the drafts. phase.go compares an
-// observed body with this text, so both must use it.
-func deliveryPRBody(n int, summary string) string {
-	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", issue.Neutralise(summary), author.IssueTrailer(n))
-}
-
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it. When
 // applying a plan to a kept PR, the checked head and PR number must still
@@ -123,7 +114,7 @@ func deliveryPRBody(n int, summary string) string {
 // review or merge the checked head.
 func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, summary string, kept issue.KeptPR) error {
 	defer j.ShowStep(updatingGitHub)()
-	body := deliveryPRBody(n, summary)
+	body := issue.DeliveryPRBody(n, summary)
 	pr, err := s.gh.PRForBranch(ctx, issue.BranchName(n))
 	if err != nil {
 		return err

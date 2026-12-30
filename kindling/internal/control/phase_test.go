@@ -61,7 +61,7 @@ func TestPendingKeptUpdateWithLegacyRecord(t *testing.T) {
 	pr := githubtest.OpenPR("h1", true)
 	summary := "Applied the plan"
 	pr.Title = "Existing title"
-	pr.Body = deliveryPRBody(7, summary)
+	pr.Body = issue.DeliveryPRBody(7, summary)
 	o := observed{
 		Snapshot: issue.Snapshot{
 			Issue:  openIssue(),

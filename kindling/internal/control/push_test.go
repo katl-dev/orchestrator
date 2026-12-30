@@ -94,7 +94,7 @@ func TestPendingPushWithoutPRText(t *testing.T) {
 	f.s.jobs.Wait()
 
 	st := f.state()
-	if st.PR == nil || st.PR.Head.SHA != head || st.PRTitle != "Checked change" || st.PRBody != deliveryPRBody(7, "") {
+	if st.PR == nil || st.PR.Head.SHA != head || st.PRTitle != "Checked change" || st.PRBody != issue.DeliveryPRBody(7, "") {
 		t.Fatalf("pull request = %+v titled %q with body %q, want one at %s titled from the commit with no summary", st.PR, st.PRTitle, st.PRBody, head)
 	}
 }

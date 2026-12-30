@@ -384,7 +384,7 @@ func (c cascade) remainderAction(o observed, act action, completion *ledger.Atte
 		return ceilingHold(o, fmt.Sprintf("Ceiling split part #%d is missing or did not close completed.", completion.Replan.SplitPart))
 	}
 	if o.Replan == nil || !o.Replan.Started.Equal(completion.Replan.TriageStarted) ||
-		!holdsReplacement(o.Issue, o.Replan) {
+		!issue.HoldsReplacement(o.Issue, o.Replan) {
 		return ceilingHold(o, "The recorded remainder scope changed.")
 	}
 	if len(o.blockedBy) > 0 {

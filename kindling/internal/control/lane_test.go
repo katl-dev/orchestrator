@@ -136,7 +136,7 @@ func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
 // request waits for as long as better-ranked ones keep arriving.
 func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
 	older := func(o *observed) { o.PR.Number = 60 }
-	s := &Kindling{ranks: &ranking{keys: map[int]backlog.Key{3: {Number: 3, Priority: backlog.P1}, 5: {Number: 5}}}}
+	s := &Kindling{ranks: new(backlog.Ranking).Next(map[int]backlog.Key{3: {Number: 3, Priority: backlog.P1}, 5: {Number: 5}})}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5, older)); act.kind != actRebase {
 		t.Errorf("the older PR of the lower-ranked issue: %v (%s), want rebase", act.kind, act.reason)
@@ -148,7 +148,7 @@ func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
 
 // Reject making a p0 wait its turn behind older pull requests.
 func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
-	s := &Kindling{ranks: &ranking{keys: map[int]backlog.Key{5: {Number: 5, Priority: backlog.P0}}}}
+	s := &Kindling{ranks: new(backlog.Ranking).Next(map[int]backlog.Key{5: {Number: 5, Priority: backlog.P0}})}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5)); act.kind != actRebase {
 		t.Errorf("the p0's PR: %v (%s), want rebase", act.kind, act.reason)
@@ -203,7 +203,7 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 // Reject rebasing whichever pull request reconciles first after a start, before
 // kindling has seen the better-ranked ones.
 func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
-	s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}})}
+	s := &Kindling{sched: sched.New(sched.Options{Order: &backlog.Ranking{}})}
 	s.mu.Lock()
 	s.awaitFirstSyncLocked([]github.Issue{{Number: 3}, {Number: 5}})
 	s.mu.Unlock()
@@ -417,7 +417,7 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 	s := &Kindling{
 		lane:                 map[int]laneEntry{10: {owned: true}},
 		readyImplementations: map[int]bool{11: true, 12: true},
-		ranks:                &ranking{keys: backlog.Keys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}})},
+		ranks:                new(backlog.Ranking).Next(backlog.Keys(issues, nil, map[int]bool{11: true}, map[int][]int{13: {11}, 14: {7}})),
 	}
 	for _, tt := range []struct {
 		name  string
@@ -1258,7 +1258,7 @@ func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 		"closes":                  func(o *observed) { o.PR.State = "closed" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), capped: map[int]bool{7: true, 8: false}}
+			s := &Kindling{sched: sched.New(sched.Options{Order: &backlog.Ranking{}}), capped: map[int]bool{7: true, 8: false}}
 			o := lanePR(11)
 			s.noteLane(&o)
 			edit(&o)

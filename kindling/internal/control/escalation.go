@@ -189,7 +189,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 			}
 			hold := d.Ledger.Last()
 			// A repeat finds the PR already covered by the stored hold.
-			if !issues.ShouldCoverHoldPR(coveredPRs(hold), pr) {
+			if !issues.ShouldCoverHoldPR(hold.CoveredHoldPRs(), pr) {
 				return false
 			}
 			hold.AdditionalHoldPRs = append(hold.AdditionalHoldPRs, pr)
@@ -215,7 +215,7 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l l
 	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
 		return false, nil
 	}
-	return issues.CoveredHoldPRHeld(coveredPRs(l.Last()), func(n int) (bool, error) {
+	return issues.CoveredHoldPRHeld(l.Last().CoveredHoldPRs(), func(n int) (bool, error) {
 		pr := v.PR
 		if pr == nil || pr.Number != n {
 			var err error
@@ -226,12 +226,6 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l l
 		}
 		return pr.HasLabel(issue.LabelActionNeeded), nil
 	}, github.IsNotFound)
-}
-
-// coveredPRs returns the pull requests recorded for the hold, starting with PR
-// and including records written before AdditionalHoldPRs was added.
-func coveredPRs(hold *ledger.Attempt) []int {
-	return issues.CoveredHoldPRs(hold.PR, hold.AdditionalHoldPRs)
 }
 
 // release records that the label is gone from the issue, its open PR and all

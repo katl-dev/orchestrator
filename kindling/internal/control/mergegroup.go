@@ -173,7 +173,7 @@ func needsInterruption(jobs map[string]workflowJob, id string, interrupted, seen
 const mergeInterruptionKey = "merge-interrupted-"
 
 func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, jobs []github.Job) (int, error) {
-	filed, err := s.repositoryDrafts(ctx)
+	filed, err := s.filer.RepositoryDrafts(ctx)
 	if err != nil {
 		return 0, err
 	}

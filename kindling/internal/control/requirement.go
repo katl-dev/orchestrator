@@ -249,7 +249,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l ledger
 		numbers = append(numbers, o.PR.Number)
 	}
 	// Covered PRs kept the hold in force even after closing.
-	covered := coveredPRs(hold)
+	covered := hold.CoveredHoldPRs()
 	for _, n := range covered {
 		if !slices.Contains(numbers, n) {
 			numbers = append(numbers, n)

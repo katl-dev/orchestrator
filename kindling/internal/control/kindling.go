@@ -45,6 +45,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
@@ -96,12 +97,7 @@ type Kindling struct {
 	trusted       []string // configured trusted logins
 	authors       []string // self and trusted logins, for admission and own markers
 	defaultBranch string
-	// mainHandled is the default-branch head whose failure has an issue. Only
-	// the resync loop reads or writes it.
-	mainHandled string
-	// mainSeen is the default-branch head the resync loop last read. Only that
-	// loop reads or writes it.
-	mainSeen string
+	main          *mainci.Watcher // used by the resync loop only
 	// failures counts each issue's consecutive failed reconciles, guarded by mu.
 	failures   map[int]int
 	windowBusy bool // repository review job in flight, guarded by mu
@@ -184,7 +180,7 @@ type Kindling struct {
 
 	resyncMu sync.Mutex // serializes graph reads through publication
 
-	ranks *ranking // the order issues take slots in, as last resynced
+	ranks *backlog.Ranking // the order issues take slots in, as last resynced
 
 	facts  *facts.Facts
 	briefs *author.Briefs
@@ -246,7 +242,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
 		awaitingBuild: map[int]bool{},
-		ranks:         &ranking{},
+		ranks:         &backlog.Ranking{},
 	}
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
@@ -262,6 +258,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
+	s.main = mainci.New(s.gh, s.filer, func() string { return s.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects,

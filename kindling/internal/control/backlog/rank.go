@@ -1,6 +1,7 @@
 // Package backlog owns what the open issues of one complete poll say of each
 // other: the blockers each inherits, the order they rank in, the chains they
-// wait in and where selected work stalls. It reads nothing and keeps nothing.
+// wait in and where selected work stalls. It reads nothing and keeps nothing but
+// the order a Ranking holds for its caller.
 // Which issues are selected and why a blocker cannot be worked are the
 // caller's, which passes them in. It imports issue, leaf packages and the
 // GitHub types, and never control or a job package.
