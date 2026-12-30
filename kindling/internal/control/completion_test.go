@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -31,7 +32,7 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				a := metAttempt()
 				a.Met.Account += "\n\n" + prose
 				f.record(a)
-				body, c.Decision = metClosingBody(&a), a.Started
+				body, c.Decision = publish.MetClosingBody(&a), a.Started
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
 				f.replanStep(actTriage)
@@ -85,7 +86,7 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 					f = newFiling(t)
 					a := metAttempt()
 					f.record(a)
-					body, c.Decision = metClosingBody(&a), a.Started
+					body, c.Decision = publish.MetClosingBody(&a), a.Started
 				case "obsolete":
 					f, _ = closureFixture(t, moveQueueRequirements(), false)
 					f.replanStep(actTriage)
@@ -435,7 +436,7 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				f = newFiling(t)
 				a := metAttempt()
 				f.record(a)
-				c.Decision, body = a.Started, metClosingBody(&a)
+				c.Decision, body = a.Started, publish.MetClosingBody(&a)
 			default:
 				f = newFiling(t)
 				mergedDesign(f)
@@ -467,7 +468,7 @@ func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
 	prior.Started = prior.Started.Add(-time.Minute)
 	prior.Met.Closed = true
 	f.record(prior)
-	account := issue.Display{Destination: 7, Marker: legacyMarker(issue.KindClosing, "{}"), Body: metClosingBody(&prior)}
+	account := issue.Display{Destination: 7, Marker: legacyMarker(issue.KindClosing, "{}"), Body: publish.MetClosingBody(&prior)}
 	f.edit(func(st *githubtest.State) {
 		st.SetIssueState(7, "closed", "completed")
 		account.SetAddress(st.AddComment(7, "me", account.Text()))

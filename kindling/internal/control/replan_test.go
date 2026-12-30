@@ -84,7 +84,7 @@ func (f *fixture) seedReplan(priorVerdict string, stop ledger.Attempt) string {
 	}
 	p := planned()
 	value := issue.Plan{Started: p.Started, Text: priorPlanText}
-	if err := f.s.recordDisplay(context.Background(), 7, func(d *issue.Document) {
+	if err := f.s.publisher.Record(context.Background(), 7, func(d *issue.Document) {
 		issue.AddRecord(&d.Plans, value, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(p.Started)), renderPlan(value))
 	}); err != nil {
 		f.t.Fatal(err)

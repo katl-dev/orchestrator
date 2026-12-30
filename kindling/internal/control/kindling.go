@@ -46,6 +46,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
@@ -58,6 +59,7 @@ import (
 )
 
 type Kindling struct {
+	publisher     *publish.Publisher
 	judges        judges.Chooser
 	review        *reviewjob.Job
 	recheck       *recheck.Job
@@ -252,17 +254,21 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Trusts: s.trusts, DefaultRef: s.defaultRef, Git: s.ws, Waits: s.publishedWaits,
 	}
 	told := loopText{s, s.facts}
+	s.publisher = &publish.Publisher{
+		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
+		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
+	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.facts.Render,
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
-		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
+		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
 	s.main = mainci.New(s.gh, s.filer, func() string { return s.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects,
-		Record: s.recordDisplay, Publish: s.publishPending,
+		Record: s.publisher.Record, Publish: s.publisher.Pending,
 	})
 	s.display = stage.New(s.config, s.log, s.gh)
 	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
@@ -459,7 +465,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	cfg := s.config()
 	s.trusted = cfg.GitHub.Trusted
 	s.authors = admittedAuthors(s.self, s.trusted)
-	s.publishInterruptedLedgers(ctx, pending)
+	s.publisher.Interrupted(ctx, pending)
 	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
 		return err
 	}

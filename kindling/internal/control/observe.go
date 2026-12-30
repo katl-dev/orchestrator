@@ -781,7 +781,7 @@ func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc
 		doc.Completing != nil && doc.Completing.PR == pr.Number {
 		return true, nil
 	}
-	if legacy, _ := legacyCompletion(doc, pr, s.config().Repo, s.defaultBranch); legacy != nil && legacy.PR == pr.Number {
+	if s.publisher.LegacyPR(doc, pr) == pr.Number {
 		return true, nil
 	}
 	if last, _ := doc.Ledger.LastCompletion(); last != nil || doc.Closing != nil {

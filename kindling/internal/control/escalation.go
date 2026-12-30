@@ -68,13 +68,13 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 		return err
 	}
 	// Publication recovers the statement's URL by its marker after a lost POST.
-	if err := s.publishPending(ctx, n); err != nil {
+	if err := s.publisher.Pending(ctx, n); err != nil {
 		return err
 	}
 	hold := doc.Ledger.Last()
 	if hold.PR != 0 {
 		// The raise's marker deduplicates the pointer in the store and on GitHub.
-		if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
+		if err := s.publisher.Record(ctx, n, func(d *issue.Document) {
 			st := d.Statement(hold.Statement.Raised)
 			d.EditPR(hold.PR, func(p *issue.PullRequestRecords) {
 				issue.AddRecord(&p.HoldPointers, st.Raised, hold.PR, issue.KeyMarker(issue.KindPointer, ledger.TimeKey(st.Raised)), renderHoldPointer(n, *st))
@@ -128,7 +128,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	}
 	st := hold.Statement
 	s.log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
-	return s.publishPending(ctx, n)
+	return s.publisher.Pending(ctx, n)
 }
 
 // holdLabelRemoved checks each unlabelled item for a removal during the raise.

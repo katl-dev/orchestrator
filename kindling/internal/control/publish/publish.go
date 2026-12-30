@@ -1,8 +1,13 @@
-package control
+// Package publish owns how what the store records about an issue reaches
+// GitHub: its displays, its closing account and the completion that account
+// announces. A write whose response was lost is recognised on the next call. It
+// leaves what to record, and when to close an issue, to its callers.
+package publish
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,34 +19,67 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (s *Kindling) publishInterruptedLedgers(ctx context.Context, pending []int) {
+// Store is the recorded documents publication reads and writes.
+type Store interface {
+	// Lock takes one issue's document lock, under which Read and Save are called.
+	Lock(n int) func()
+	Read(n int) (issue.Document, error)
+	Save(n int, d *issue.Document) error
+	Load(n int) (issue.Document, error)
+	Edit(n int, edit func(*issue.Document)) error
+	Update(n int, edit func(*issue.Document) bool) (bool, error)
+}
+
+// GitHub is the issue and comment calls publication makes.
+type GitHub interface {
+	Issue(ctx context.Context, n int) (github.Issue, error)
+	IssueEvents(ctx context.Context, n int) ([]github.IssueEvent, error)
+	Comments(ctx context.Context, n int) ([]github.Comment, error)
+	CreateComment(ctx context.Context, n int, body string) (github.Comment, error)
+	UpdateComment(ctx context.Context, id int64, body string) error
+	CloseIssue(ctx context.Context, n int) error
+}
+
+// Publisher publishes recorded displays. All its fields are required.
+type Publisher struct {
+	Store  Store
+	GitHub GitHub
+	Log    *slog.Logger
+	// Trusts reports whether a comment by the login may be taken for kindling's.
+	Trusts func(login string) bool
+	// Repo and DefaultBranch name what a legacy closing account links to.
+	Repo          func() string
+	DefaultBranch func() string
+}
+
+func (p *Publisher) Interrupted(ctx context.Context, pending []int) {
 	for _, n := range pending {
-		if err := s.publishDisplays(ctx, n, func(doc *issue.Document, visit func(*issue.Display)) {
+		if err := p.displays(ctx, n, func(doc *issue.Document, visit func(*issue.Display)) {
 			if d := doc.LedgerDisplay; d != nil && d.Pending {
 				visit(d)
 			}
 		}); err != nil {
-			s.log.Warn("publish interrupted attempts", "issue", n, "err", err)
+			p.Log.Warn("publish interrupted attempts", "issue", n, "err", err)
 		}
 	}
 }
 
-func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issue.Document)) error {
-	if err := s.store.Edit(n, edit); err != nil {
+func (p *Publisher) Record(ctx context.Context, n int, edit func(*issue.Document)) error {
+	if err := p.Store.Edit(n, edit); err != nil {
 		return err
 	}
-	return s.publishPending(ctx, n)
+	return p.Pending(ctx, n)
 }
 
-func (s *Kindling) publishPending(ctx context.Context, n int) error {
-	return s.publishDisplays(ctx, n, (*issue.Document).Displays)
+func (p *Publisher) Pending(ctx context.Context, n int) error {
+	return p.displays(ctx, n, (*issue.Document).Displays)
 }
 
 // Hold the issue lock through publication and address recording. A write that
 // reached GitHub without recording its address is found by its exact key.
-func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays func(*issue.Document, func(*issue.Display))) error {
-	defer s.store.Lock(n)()
-	doc, err := s.store.Read(n)
+func (p *Publisher) displays(ctx context.Context, n int, selectDisplays func(*issue.Document, func(*issue.Display))) error {
+	defer p.Store.Lock(n)()
+	doc, err := p.Store.Read(n)
 	if err != nil {
 		return err
 	}
@@ -63,11 +101,11 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 		if waiting[d] || err != nil || (!d.Pending && (d.ID != 0 || duplicate)) {
 			return
 		}
-		err = s.publish(ctx, d)
+		err = p.comment(ctx, d)
 		if duplicate && github.IsNotFound(err) {
 			// Optional publication on a deleted match must not prevent filing
 			// from rechecking the pin. Confirm the issue itself is missing.
-			if _, lookupErr := s.gh.Issue(ctx, d.Destination); github.IsNotFound(lookupErr) {
+			if _, lookupErr := p.GitHub.Issue(ctx, d.Destination); github.IsNotFound(lookupErr) {
 				d.Pending = false
 				err = nil
 			} else if lookupErr != nil {
@@ -75,30 +113,30 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 			}
 		}
 		if err == nil {
-			err = s.store.Save(n, &doc)
+			err = p.Store.Save(n, &doc)
 		}
 	})
 	return err
 }
 
-func (s *Kindling) publish(ctx context.Context, d *issue.Display) error {
+func (p *Publisher) comment(ctx context.Context, d *issue.Display) error {
 	body := d.Text()
 	if d.ID != 0 {
-		return s.updateDisplay(ctx, d, body)
+		return p.update(ctx, d, body)
 	}
 
-	comments, err := s.gh.Comments(ctx, d.Destination)
+	comments, err := p.GitHub.Comments(ctx, d.Destination)
 	if err != nil {
 		return err
 	}
 	i := slices.IndexFunc(comments, func(c github.Comment) bool {
-		return s.trusts(c.User.Login) && strings.Contains(c.Body, d.Marker)
+		return p.Trusts(c.User.Login) && strings.Contains(c.Body, d.Marker)
 	})
 	var posted github.Comment
 	if i >= 0 {
 		posted = comments[i]
 	} else {
-		posted, err = s.gh.CreateComment(ctx, d.Destination, body)
+		posted, err = p.GitHub.CreateComment(ctx, d.Destination, body)
 		if err != nil {
 			return err
 		}
@@ -109,14 +147,14 @@ func (s *Kindling) publish(ctx context.Context, d *issue.Display) error {
 	d.SetAddress(posted)
 	if i >= 0 && posted.Body != body {
 		// A singleton may have a newer desired body than the recovered POST.
-		return s.updateDisplay(ctx, d, body)
+		return p.update(ctx, d, body)
 	}
 	d.Pending = false
 	return nil
 }
 
-func (s *Kindling) updateDisplay(ctx context.Context, d *issue.Display, body string) error {
-	if err := s.gh.UpdateComment(ctx, d.ID, body); err != nil && !github.IsNotFound(err) {
+func (p *Publisher) update(ctx context.Context, d *issue.Display, body string) error {
+	if err := p.GitHub.UpdateComment(ctx, d.ID, body); err != nil && !github.IsNotFound(err) {
 		return err
 	}
 	d.Pending = false
@@ -125,7 +163,7 @@ func (s *Kindling) updateDisplay(ctx context.Context, d *issue.Display, body str
 
 // The ledger can be committed before its PR display. Recover that display
 // before taking another step, including on heads with a correctness verdict.
-func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issue.Document) error {
+func (p *Publisher) Architectures(ctx context.Context, o issue.Snapshot, doc issue.Document) error {
 	if o.PR == nil || o.DesignReview() || o.Issue.State != "open" {
 		return nil
 	}
@@ -152,21 +190,21 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 		missing = append(missing, *last)
 	}
 	if len(missing) > 0 {
-		return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) { d.AddArchitectures(pr, missing...) })
+		return p.Record(ctx, o.Issue.Number, func(d *issue.Document) { d.AddArchitectures(pr, missing...) })
 	}
 	return nil
 }
 
-func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Display, c ledger.Completion) error {
+func (p *Publisher) rekeyLegacyClosing(ctx context.Context, n int, old issue.Display, c ledger.Completion) error {
 	if old.ID == 0 {
 		// The legacy POST may have landed without recording its address.
-		comments, err := s.gh.Comments(ctx, n)
+		comments, err := p.GitHub.Comments(ctx, n)
 		if err != nil {
 			return err
 		}
 		expected := old.Text()
 		i := slices.IndexFunc(comments, func(comment github.Comment) bool {
-			return s.trusts(comment.User.Login) && comment.Body == expected
+			return p.Trusts(comment.User.Login) && comment.Body == expected
 		})
 		if i >= 0 {
 			old.SetAddress(comments[i])
@@ -175,10 +213,10 @@ func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Disp
 	old.Marker, old.Pending = issue.KeyMarker(issue.KindClosing, c.Key()), true
 	// Save the new key with the old address so publication retries edit the
 	// same comment even across a restart.
-	return s.store.Edit(n, func(d *issue.Document) { d.Closing = &old })
+	return p.Store.Edit(n, func(d *issue.Document) { d.Closing = &old })
 }
 
-func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *issue.Closing, c *ledger.Completion) error {
+func (p *Publisher) Closing(ctx context.Context, n int, body string, moved *issue.Closing, c *ledger.Completion) error {
 	var marker string
 	var pending *issue.PendingCompletion
 	if c == nil {
@@ -188,7 +226,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 			return err
 		}
 	} else {
-		count, err := s.reopenCount(ctx, n)
+		count, err := p.reopenCount(ctx, n)
 		if err != nil {
 			return err
 		}
@@ -201,7 +239,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 		}
 	}
 	var expected string
-	if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
+	if err := p.Record(ctx, n, func(d *issue.Document) {
 		d.MovedRequirements = moved
 		d.Completing = pending
 		if d.Closing != nil && d.Closing.Marker != marker {
@@ -214,9 +252,9 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 	}
 	// Confirm the account is visible before releasing the obsolete issue's
 	// dependants. The display's key recovers a post with a lost response.
-	comments, err := s.gh.Comments(ctx, n)
+	comments, err := p.GitHub.Comments(ctx, n)
 	if err == nil && !slices.ContainsFunc(comments, func(c github.Comment) bool {
-		return s.trusts(c.User.Login) && c.Body == expected
+		return p.Trusts(c.User.Login) && c.Body == expected
 	}) {
 		return fmt.Errorf("closing account for #%d is not visible yet", n)
 	}

@@ -108,7 +108,7 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 		}
 	}
 
-	err = s.recordDisplay(ctx, n, func(d *issue.Document) {
+	err = s.publisher.Record(ctx, n, func(d *issue.Document) {
 		if a := d.Ledger.Last(); a == nil || !a.Started.Equal(last.Started) {
 			return
 		}
@@ -332,7 +332,7 @@ func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc
 	if len(missing) == 0 {
 		return nil
 	}
-	return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) {
+	return s.publisher.Record(ctx, o.Issue.Number, func(d *issue.Document) {
 		d.EditPR(pr, func(p *issue.PullRequestRecords) {
 			for _, notice := range missing {
 				issue.AddRecord(&p.RequirementLinks, notice.Value, pr, issue.KeyMarker(issue.KindRequirementLink, ledger.TimeKey(notice.Value)),

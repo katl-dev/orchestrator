@@ -442,7 +442,7 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *ledger.Attempt
 	if err != nil {
 		return err
 	}
-	if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
+	if err := s.publisher.Record(ctx, n, func(d *issue.Document) {
 		d.EditPR(target.PR, func(p *issue.PullRequestRecords) {
 			issue.AddRecord(&p.ReplanClosures, a.Started, target.PR, marker, explanation)
 		})

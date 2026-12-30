@@ -101,9 +101,9 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.
 	for _, unfiled := range o.spread.Unfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
-	if err := s.publishClosing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
+	if err := s.publisher.Closing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
 		return err
 	}
 	s.log.Info("closing merged issue", "issue", n, "pr", o.PR.Number, "drafts", len(stood))
-	return s.closeCompletedIssue(ctx, n)
+	return s.publisher.CloseCompleted(ctx, n)
 }

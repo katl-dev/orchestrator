@@ -110,7 +110,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		a.Started = planStarted
 		mergedDesign(f, a)
 		d := filingtest.LeaseDraft()
-		if err := f.s.recordDisplay(ctx, 7, func(doc *issue.Document) { doc.AddAttemptDrafts(7, a, []issue.Draft{d}) }); err != nil {
+		if err := f.s.publisher.Record(ctx, 7, func(doc *issue.Document) { doc.AddAttemptDrafts(7, a, []issue.Draft{d}) }); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:drafts key:"); len(got) != 1 || !strings.Contains(got[0], d.Body) {

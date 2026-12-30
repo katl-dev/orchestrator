@@ -112,7 +112,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			f.reopenStore()
 			f.must()
 			f.s.jobs.Wait()
-			if err := f.s.publishPending(t.Context(), 7); err != nil {
+			if err := f.s.publisher.Pending(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
 			if got := f.commentsOn(destination, marker); len(got) != 1 || got[0] != pending.Text() {

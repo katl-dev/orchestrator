@@ -46,7 +46,7 @@ func (s *Kindling) storeUpdate(ctx context.Context, j *attempt.Job, update issue
 		return err
 	}
 	restore := j.ShowStep(updatingGitHub)
-	err := s.publishPending(ctx, j.Issue)
+	err := s.publisher.Pending(ctx, j.Issue)
 	restore()
 	if err != nil {
 		return err
