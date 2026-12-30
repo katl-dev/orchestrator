@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -56,13 +57,13 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 		}
 	}
 	for kind := decide.ActionKind(0); kind < decide.ActCount; kind++ {
-		check(prStage(Observation{}, decide.Action{Kind: kind}))
+		check(prStage(observe.Observation{}, decide.Action{Kind: kind}))
 	}
 	for _, stage := range []string{"Needs approval", "Waiting for build", "Running CI", "Queued", "Waiting for CI", "Waiting to merge"} {
-		check(prStage(Observation{}, decide.Action{Kind: decide.ActWait, WaitStage: stage}))
+		check(prStage(observe.Observation{}, decide.Action{Kind: decide.ActWait, WaitStage: stage}))
 	}
-	check(prStage(Observation{Facts: decide.Facts{Conflict: true}}, decide.Action{Kind: decide.ActRebase}))
-	check(prStage(Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(issue.LabelActionNeeded)}}}, decide.Action{Kind: decide.ActRecordHold}))
+	check(prStage(observe.Observation{Facts: decide.Facts{Conflict: true}}, decide.Action{Kind: decide.ActRebase}))
+	check(prStage(observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(issue.LabelActionNeeded)}}}, decide.Action{Kind: decide.ActRecordHold}))
 	check("Diagnosis")
 }
 

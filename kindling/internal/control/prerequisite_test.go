@@ -191,7 +191,7 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 			f.removeLabel(issue.LabelActionNeeded)
 			f.replanStep(decide.ActRelease)
 
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -400,7 +400,7 @@ func TestRejectedPRPrerequisiteOutsideDefaultBranch(t *testing.T) {
 				merged = strings.Repeat("a", len(merged))
 				f.edit(func(st *githubtest.State) { st.OtherPRs[0].MergeCommitSHA = merged })
 			}
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -433,7 +433,7 @@ func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
 		decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeChanges, head),
 		decidetest.KindlingRow(ledger.OutcomeDeferred, func(a *ledger.Attempt) { a.Blockers = []int{41} }))
 	mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 				f.record(history...)
 			}
 			f.repo.Commit("main", map[string]string{"unrelated.txt": "later\n"}, "unrelated merge")
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}

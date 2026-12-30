@@ -213,7 +213,7 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				if fresh != 1 {
 					t.Errorf("%d author attempts under the plan, ledger %q", fresh, f.outcomes())
 				}
-				o, err := f.s.observe(t.Context(), 7)
+				o, err := f.s.reader.Read(t.Context(), 7)
 				if err != nil {
 					t.Fatal(err)
 				}

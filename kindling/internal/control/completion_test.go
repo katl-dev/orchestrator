@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -39,7 +40,7 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
 				f.replanStep(decide.ActTriage)
 				f.replanStep(decide.ActAssessClosure)
-				decision, _ := (Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
+				decision, _ := (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
 				c.Decision = decision.Started
 				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
 				marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
@@ -93,7 +94,7 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 					f, _ = closureFixture(t, moveQueueRequirements(), false)
 					f.replanStep(decide.ActTriage)
 					f.replanStep(decide.ActAssessClosure)
-					decision, _ := (Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
+					decision, _ := (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: f.document().Ledger}}}).PendingClosure()
 					c.Decision = decision.Started
 					f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
 					marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
@@ -153,7 +154,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
 				f.replanStep(decide.ActTriage)
 				f.replanStep(decide.ActAssessClosure)
-				o, err := f.s.observe(t.Context(), 7)
+				o, err := f.s.reader.Read(t.Context(), 7)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -335,7 +336,7 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	f.postDrafts(started.Add(time.Second), filingtest.LeaseDraft())
 	f.must()
 	f.reopenIssue()
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +399,7 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 					issue.AddRecord(&d.Plans, p, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(p.Started)), renderPlan(p))
 				}
 			})
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -429,7 +430,7 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				f.replanStep(decide.ActTriage)
 				f.replanStep(decide.ActAssessClosure)
 				doc := f.document()
-				decision, _ := (Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: doc.Ledger}}}).PendingClosure()
+				decision, _ := (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: doc.Ledger}}}).PendingClosure()
 				c.Decision = decision.Started
 				f.s.setSlots(0)
 				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })

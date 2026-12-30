@@ -121,7 +121,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			f.repo.Commit("main", map[string]string{"base.txt": "main\n"}, "move base")
 
 			ctx := context.Background()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +219,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges})
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	f.clearReviews()
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
 			ctx := context.Background()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}

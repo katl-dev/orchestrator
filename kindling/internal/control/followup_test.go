@@ -514,7 +514,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			f.repo.Commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
 			ctx := context.Background()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -680,7 +680,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	}
 	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
 
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,7 +749,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

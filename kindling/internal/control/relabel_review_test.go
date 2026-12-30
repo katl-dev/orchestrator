@@ -59,14 +59,14 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 				st.MergeQueueOn = true
 			})
 
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if o.AuthorRole() != config.RoleDesigner || o.ReviewRole() != tt.reviewer {
 				t.Errorf("author = %s, reviewer = %s, want designer and %s", o.AuthorRole(), o.ReviewRole(), tt.reviewer)
 			}
-			if lane, ok := o.laneEntry(); !ok || lane.InLane {
+			if lane, ok := laneEntry(o); !ok || lane.InLane {
 				t.Errorf("lane = %+v, want open PR outside the lane", lane)
 			}
 			if act := deriveUnder(f.s, o, cfg.Limits); act.Kind != tt.next {
@@ -97,7 +97,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 		st.TrackPR = true
 	})
 
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	if rec.Outcome != ledger.OutcomeDone || rec.Head == "" || rec.Head == head || !rec.ContinuesCodeHead {
 		t.Fatalf("designer attempt = %+v, want new head carrying code review", rec)
 	}
-	o, err = f.s.observe(t.Context(), 7)
+	o, err = f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}

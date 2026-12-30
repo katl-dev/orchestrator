@@ -1,6 +1,6 @@
-// Package control is kindling's control loop: it observes each selected issue
-// through GitHub and the store, has package decide choose one next step, takes
-// it and requeues.
+// Package control is kindling's control loop: it has package observe read each
+// selected issue, has package decide choose one next step, takes it and
+// requeues.
 // Models are called only inside jobs.
 package control
 
@@ -51,6 +51,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -74,6 +75,7 @@ type Kindling struct {
 	closer        *obsolete.Closer
 	judges        judges.Chooser
 	consolidation *consolidation.Heads
+	reader        *observe.Reader
 	met           *author.MetChecker
 	jobs          decide.Jobs // the values a decided step's model job is built from
 	mechanic      *author.Mechanic
@@ -279,6 +281,12 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.display = stage.New(s.config, s.log, s.gh)
 	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
+	s.reader = &observe.Reader{
+		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Git: s.ws, Filer: s.filer, Publisher: s.publisher,
+		Consolidation: s.consolidation, Updates: s.updates, Facts: s.facts, Recorded: s.RecordedIssue, Trusts: s.trusts,
+		TrustedLogins: func() []string { return s.trusted }, Self: func() string { return s.self },
+		DefaultBranch: func() string { return s.defaultBranch }, DefaultRef: s.defaultRef,
+	}
 	s.jobs.Review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.consolidation, s.filer, s.gh)
 	s.jobs.Recheck = recheck.New(s.defaultRef, s.judges, s.ws, s.facts)
 	s.jobs.ArchReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.gh, s.trusts, s.unitRows)
@@ -615,4 +623,15 @@ func (s *Kindling) finish(ctx context.Context) error {
 		return nil
 	}
 	return os.RemoveAll(s.attempts.ProfilesDir())
+}
+
+// RecordedIssue is issue n as a record names it. A missing recorded issue is
+// neither open nor completed. It neither blocks the source nor earns split
+// credit.
+func (s *Kindling) RecordedIssue(ctx context.Context, n int) (github.Issue, error) {
+	ghIssue, err := s.gh.Issue(ctx, n)
+	if github.IsNotFound(err) {
+		return github.Issue{}, nil
+	}
+	return ghIssue, err
 }

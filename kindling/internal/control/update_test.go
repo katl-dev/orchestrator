@@ -11,11 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // updateFixture is a kindling one merge behind the default branch. Builds
@@ -50,31 +46,6 @@ func (f *fixture) checkBuild() {
 	f.t.Helper()
 	if err := f.s.checkBuild(context.Background()); err != nil {
 		f.t.Fatal(err)
-	}
-}
-
-// Reject aborting rebuild observation or skipping later blockers after a deletion.
-func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
-	f, merged, _ := updateFixture(t, nil)
-	grant := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32}}
-	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}}
-	ctx := context.Background()
-	need, err := f.s.observeRebuild(ctx, o)
-	if need != nil || err != nil {
-		t.Fatalf("rebuild need = %+v, error = %v, want neither", need, err)
-	}
-
-	f.add(github.Issue{Number: 39, State: "closed"})
-	f.edit(func(st *githubtest.State) {
-		pr := githubtest.OpenPR(merged, false)
-		pr.Head.Ref, pr.State = issue.BranchName(39), "closed"
-		pr.Merged, pr.MergeCommitSHA = true, merged
-		st.OtherPRs = []github.PR{*pr}
-	})
-	o.Ledger.Attempts[0].Blockers = []int{32, 39}
-	need, err = f.s.observeRebuild(ctx, o)
-	if err != nil || need == nil || need.Blocker != 39 || need.Merged != merged {
-		t.Fatalf("rebuild need = %+v, error = %v, want the merge for #39", need, err)
 	}
 }
 

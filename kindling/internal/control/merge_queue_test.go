@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -233,12 +234,12 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	if st := f.state(); st.Enqueued != 1 || st.MergeGroupReads != 2 || len(st.Others) != 1 || len(st.Edges[7]) != 0 {
 		t.Fatalf("waiting read %d groups and made these writes: %q", st.MergeGroupReads, st.Writes)
 	}
-	causeWork := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: ghIssue}}}
+	causeWork := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: ghIssue}}}
 	f.s.noteLane(&causeWork)
 	if causeWork.Place.OpenPRs != 0 || f.entry(7).InLane {
 		t.Error("the waiting pull request still counts against the merge lane or the open-PR limit")
 	}
-	waiting, err := f.s.observe(context.Background(), 7)
+	waiting, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -147,7 +148,7 @@ func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 		t.Fatal("expected interrupted attachment")
 	}
 	f.restartReplan()
-	o, err := f.s.observe(context.Background(), 1000)
+	o, err := f.s.reader.Read(context.Background(), 1000)
 	if err != nil || !slices.Contains(o.BlockedBy, 40) {
 		t.Fatalf("moved member lost its inherited wait: %+v, %v", o.BlockedBy, err)
 	}
@@ -473,7 +474,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	waiting, _ := f.state().Find(8)
 	d := filingtest.TableDraft()
 	d.Parent, d.Distinct = 30, true
-	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}}
+	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}}
 	ctx := context.Background()
 	if err := f.s.fileMerged(ctx, o, func(st ledger.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
 		t.Fatal(err)

@@ -212,7 +212,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	start := func() {
 		t.Helper()
 		s := f.s
-		o, err := s.observe(ctx, 7)
+		o, err := s.reader.Read(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -515,7 +515,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 	start := func(profile string) {
 		t.Helper()
 		s := f.s
-		o, err := s.observe(t.Context(), 7)
+		o, err := s.reader.Read(t.Context(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -595,7 +595,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			start := func() {
 				t.Helper()
 				s := f.s
-				o, err := s.observe(t.Context(), 7)
+				o, err := s.reader.Read(t.Context(), 7)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -713,7 +713,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			start := func() {
 				t.Helper()
 				s := f.s
-				o, err := s.observe(t.Context(), 7)
+				o, err := s.reader.Read(t.Context(), 7)
 				if err != nil {
 					t.Fatal(err)
 				}

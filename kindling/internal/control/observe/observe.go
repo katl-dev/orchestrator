@@ -1,4 +1,4 @@
-package control
+package observe
 
 import (
 	"context"
@@ -14,48 +14,42 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-// observe reads everything derive needs from GitHub and one local issue snapshot.
-func (s *Kindling) observe(ctx context.Context, n int) (Observation, error) {
-	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
+// Read reads everything the rule needs about issue n from GitHub and one
+// snapshot of its document.
+func (rd *Reader) Read(ctx context.Context, n int) (Observation, error) {
+	v, err := rd.GitHub.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
 		return Observation{}, err
 	}
-	doc, err := s.store.Load(n)
+	doc, err := rd.Store.Load(n)
 	if err != nil {
 		return Observation{}, err
 	}
-	return s.observeIssue(ctx, v, doc)
+	return rd.ReadIssue(ctx, v, doc)
 }
 
-// A missing recorded issue is neither open nor completed. It neither blocks
-// the source nor earns split credit.
-func (s *Kindling) RecordedIssue(ctx context.Context, n int) (github.Issue, error) {
-	ghIssue, err := s.gh.Issue(ctx, n)
-	if github.IsNotFound(err) {
-		return github.Issue{}, nil
-	}
-	return ghIssue, err
-}
-
-func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
-	o, err := s.observeIssueState(ctx, v, doc)
+// ReadIssue is Read over an observation of GitHub and a document the caller
+// has already read.
+func (rd *Reader) ReadIssue(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
+	o, err := rd.observeIssueState(ctx, v, doc)
 	if err != nil {
 		return o, err
 	}
 	// The spend class includes label marks even for designs and before a head exists.
-	risk := s.config().Risk.Label
+	risk := rd.Config().Risk.Label
 	risky := o.Risk.Risky() || risk != "" && (o.Issue.HasLabel(risk) || o.PR != nil && o.PR.HasLabel(risk))
 	if !risky && o.PR != nil && o.PR.Merged && !o.Design() {
-		risky, err = s.mergedSpendRisk(ctx, o)
+		risky, err = rd.mergedSpendRisk(ctx, o)
 		if err != nil {
 			return o, err
 		}
 	}
-	o.Spend, err = spend.Observe(s.store, o.Issue.Number, doc, s.config().Limits, risky)
+	o.Spend, err = spend.Observe(rd.Store, o.Issue.Number, doc, rd.Config().Limits, risky)
 	o.SpendRisky = risky
 	if err != nil || o.Issue.State != "open" || o.Held() || o.Ledger.Escalated() || o.PR != nil && o.PR.Merged {
 		return o, err
@@ -64,7 +58,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		if grant, fault := o.LegacyCeilingFault(); grant != nil && grant.CeilingDiagnosis == nil {
 			// Promote the old deferral once. The timestamp identifies the
 			// same completed unblock across observation and restart.
-			_, err = s.store.Update(o.Issue.Number, func(d *issue.Document) bool {
+			_, err = rd.Store.Update(o.Issue.Number, func(d *issue.Document) bool {
 				for i := range d.Ledger.Attempts {
 					a := &d.Ledger.Attempts[i]
 					if a.Started.Equal(grant.Started) && a.CeilingDiagnosis == nil {
@@ -87,7 +81,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	if fault, grants := o.Ledger.CeilingFault(); fault != nil {
 		_, finished, failed := issue.RecoveryResult(grants)
 		if !finished && !failed {
-			o.NeedsBuild, err = s.observeRebuild(ctx, o)
+			o.NeedsBuild, err = rd.observeRebuild(ctx, o)
 			if errors.Is(err, decide.ErrUnverifiedFix) {
 				o.RecoveryProblem = err
 				err = nil
@@ -100,31 +94,32 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 // A merged head no longer goes through reviewer selection. Its recorded
 // review and judge verdict still describe its risk, and its squash commit
 // retains the changed paths even after the branch has been deleted.
-func (s *Kindling) mergedSpendRisk(ctx context.Context, o Observation) (bool, error) {
+func (rd *Reader) mergedSpendRisk(ctx context.Context, o Observation) (bool, error) {
 	head := o.PR.Head.SHA
 	if o.Review != nil && o.Review.Risky && o.Ledger.KeptChange(head, o.Review.Head) {
 		return true, nil
 	}
-	if _, enabled := s.config().Roles[config.RoleRiskJudge]; enabled && !o.Spike() {
+	if _, enabled := rd.Config().Roles[config.RoleRiskJudge]; enabled && !o.Spike() {
 		if mark, _ := o.Ledger.JudgedRisk(head, o.PlanScope()); mark != nil {
 			return true, nil
 		}
 	}
-	paths, merged := s.config().Risk.Paths, o.PR.MergeCommitSHA
+	paths, merged := rd.Config().Risk.Paths, o.PR.MergeCommitSHA
 	if len(paths) == 0 || merged == "" {
 		return false, nil
 	}
-	if !s.ws.HasCommit(ctx, merged) {
-		if err := s.ws.Sync(ctx); err != nil {
+	if !rd.Git.HasCommit(ctx, merged) {
+		if err := rd.Git.Sync(ctx); err != nil {
 			return false, err
 		}
 	}
-	changed, err := s.ws.BranchChanges(ctx, merged+"^", merged, paths)
+	changed, err := rd.Git.BranchChanges(ctx, merged+"^", merged, paths)
 	return len(changed) > 0, err
 }
 
-func (s *Kindling) issueAuthor(i github.Issue) string {
-	labels := s.config().Issues
+// AuthorRole is the role that authors i's change, as its labels say.
+func (rd *Reader) AuthorRole(i github.Issue) string {
+	labels := rd.Config().Issues
 	if i.HasLabel(labels.SpikeLabel) {
 		return config.RoleInvestigator
 	}
@@ -134,19 +129,19 @@ func (s *Kindling) issueAuthor(i github.Issue) string {
 	return config.RoleImplementer
 }
 
-func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
+func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
 	o := Observation{
 		Facts: decide.Facts{
 			Snapshot: issue.Snapshot{
 				Issue:      v.Issue,
 				BranchHead: v.BranchHead,
-				Author:     s.issueAuthor(v.Issue),
+				Author:     rd.AuthorRole(v.Issue),
 			},
 		},
 	}
 	var err error
 	o.Ledger, o.Suspended = doc.Ledger, doc.Suspended
-	if o.RecordedPRHeld, err = s.recordedPRHeld(ctx, v, doc.Ledger); err != nil {
+	if o.RecordedPRHeld, err = rd.RecordedPRHeld(ctx, v, doc.Ledger); err != nil {
 		return o, err
 	}
 	o.EpicSplit = doc.EpicSplit
@@ -162,18 +157,18 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if o.Plan != nil && o.Ledger.SupersededPlan(o.Plan.Started) {
 		o.Plan = nil
 	}
-	risk := s.config().Risk.Label
+	risk := rd.Config().Risk.Label
 	o.NoPlan = o.Issue.HasLabel(issue.LabelNoPlan) && (risk == "" || !o.Issue.HasLabel(risk))
-	o.Spawned = s.trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
+	o.Spawned = rd.Trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
 	if o.Spawned {
 		// An unreadable marker leaves the generation at zero.
-		if mark, err := issue.OriginOf(o.Issue, s.trusts); err == nil && mark != nil {
+		if mark, err := issue.OriginOf(o.Issue, rd.Trusts); err == nil && mark != nil {
 			o.Generation = mark.ChainGeneration()
 		}
 	}
 	pr := o.Ledger.WithoutCompletedPR(o.Issue, v.PR)
 	if pr != nil && pr.Merged && o.Issue.State == "closed" && !o.Spike() {
-		o.ClosingRecorded, err = s.observeClosing(ctx, o.Issue.Number, pr, doc)
+		o.ClosingRecorded, err = rd.observeClosing(ctx, o.Issue.Number, pr, doc)
 		if err != nil {
 			return o, err
 		}
@@ -194,7 +189,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		if ghIssue, ok := recordedIssues[n]; ok {
 			return ghIssue, nil
 		}
-		ghIssue, err := s.RecordedIssue(ctx, n)
+		ghIssue, err := rd.Recorded(ctx, n)
 		if err == nil {
 			recordedIssues[n] = ghIssue
 		}
@@ -207,7 +202,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		o.RemainderPart = part
 	}
-	if o.Issue.State == "open" && !o.Held() && o.Generation < decide.MaxTriageGeneration && o.Ledger.Triages() >= s.config().Limits.Triages {
+	if o.Issue.State == "open" && !o.Held() && o.Generation < decide.MaxTriageGeneration && o.Ledger.Triages() >= rd.Config().Limits.Triages {
 		for _, n := range o.Ledger.SplitParts() {
 			part, err := readRecordedIssue(n)
 			if err != nil {
@@ -236,7 +231,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			o.BlockedBy = append(o.BlockedBy, b.Number)
 		}
 		// An open ancestor's blockers hold the issue as its own do.
-		ancestors, err := s.filer.Lineage(ctx, o.Issue.Parent, nil)
+		ancestors, err := rd.Filer.Lineage(ctx, o.Issue.Parent, nil)
 		if err != nil {
 			return o, err
 		}
@@ -264,15 +259,15 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			}
 		}
 		if fault, _ := o.Ledger.CeilingFault(); fault == nil && o.Issue.State == "open" && !o.Held() {
-			if o.NeedsBuild, err = s.observeRebuild(ctx, o); err != nil {
-				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.Issue.Number, "err", err)
+			if o.NeedsBuild, err = rd.observeRebuild(ctx, o); err != nil {
+				rd.Log.Warn("check whether the blocker needs a rebuild", "issue", o.Issue.Number, "err", err)
 			}
 		}
 	}
 	if stop := o.ReleasedPrerequisite(); stop != nil {
 		// A model wrote the numbers, so one that does not exist is not open.
 		for _, n := range stop.Need.NamedIssues(o.Issue.Number) {
-			b, err := s.RecordedIssue(ctx, n)
+			b, err := rd.Recorded(ctx, n)
 			if err != nil {
 				return o, fmt.Errorf("observe named prerequisite #%d: %w", n, err)
 			}
@@ -282,7 +277,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 	}
 	if issue.IsParent(o.Issue) {
-		if err := s.observeSubIssues(ctx, &o); err != nil {
+		if err := rd.ReadSubIssues(ctx, &o); err != nil {
 			return o, err
 		}
 	}
@@ -305,7 +300,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	}
 	if pr.Merged {
 		if o.Issue.State == "open" && !o.Design() {
-			o.ArchFollowUps, err = s.consolidation.Drafts(ctx, &o.Snapshot, &o.Spread)
+			o.ArchFollowUps, err = rd.Consolidation.Drafts(ctx, &o.Snapshot, &o.Spread)
 			if err != nil {
 				return o, fmt.Errorf("observe architectural follow-ups: %w", err)
 			}
@@ -315,35 +310,35 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 
 	o.Conflict = pr.Conflicts()
 	if pr.State == "open" {
-		if o.Behind, err = s.gh.Behind(ctx, s.defaultBranch, pr.Head.SHA); err != nil {
+		if o.Behind, err = rd.GitHub.Behind(ctx, rd.DefaultBranch(), pr.Head.SHA); err != nil {
 			return o, err
 		}
 		// Fetched first: against a stale default branch, a change that undoes
 		// newer work would not show. An error here stops the merge.
-		if err := s.ws.Sync(ctx); err != nil {
+		if err := rd.Git.Sync(ctx); err != nil {
 			return o, err
 		}
-		base := s.defaultRef()
+		base := rd.DefaultRef()
 		if !o.Spike() {
 			for _, n := range o.Ledger.RecordedPrerequisites() {
 				if slices.Contains(o.BlockedBy, n) {
 					continue
 				}
-				commit, err := s.mergedBlockerCommit(ctx, n)
+				commit, err := rd.mergedBlockerCommit(ctx, n)
 				if err != nil {
 					return o, err
 				}
-				if commit == "" || !s.ws.HasCommit(ctx, commit) {
+				if commit == "" || !rd.Git.HasCommit(ctx, commit) {
 					continue
 				}
-				onDefault, err := s.ws.Contains(ctx, s.ws.Mirror(), base, commit)
+				onDefault, err := rd.Git.Contains(ctx, rd.Git.Mirror(), base, commit)
 				if err != nil {
 					return o, err
 				}
 				if !onDefault {
 					continue
 				}
-				inHead, err := s.ws.Contains(ctx, s.ws.Mirror(), pr.Head.SHA, commit)
+				inHead, err := rd.Git.Contains(ctx, rd.Git.Mirror(), pr.Head.SHA, commit)
 				if err != nil {
 					return o, err
 				}
@@ -351,42 +346,42 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			}
 		}
 		// Without paths, git diff would list every changed file.
-		if len(s.config().Self.Paths) > 0 {
-			if o.Own, err = s.ws.BranchChanges(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
+		if len(rd.Config().Self.Paths) > 0 {
+			if o.Own, err = rd.Git.BranchChanges(ctx, base, pr.Head.SHA, rd.Config().Self.Paths); err != nil {
 				return o, err
 			}
 		}
 		if len(o.Own) > 0 {
-			if err := s.observeApproval(ctx, &o, base); err != nil {
+			if err := rd.observeApproval(ctx, &o, base); err != nil {
 				return o, err
 			}
 		}
 		if !o.DesignReview() {
 			o.Risk.Label = risk != "" && (o.Issue.HasLabel(risk) || pr.HasLabel(risk))
-			if len(s.config().Risk.Paths) > 0 {
-				if o.Risk.Paths, err = s.ws.BranchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
+			if len(rd.Config().Risk.Paths) > 0 {
+				if o.Risk.Paths, err = rd.Git.BranchChanges(ctx, base, pr.Head.SHA, rd.Config().Risk.Paths); err != nil {
 					return o, err
 				}
 			}
-			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.Risk.Risky() && !o.Spike() {
+			if _, ok := rd.Config().Roles[config.RoleRiskJudge]; ok && !o.Risk.Risky() && !o.Spike() {
 				o.Risk.Judged, o.RiskUnjudged = o.Ledger.JudgedRisk(pr.Head.SHA, o.PlanScope())
 			}
 		}
 		o.selectReview()
 	}
 	if !o.DesignReview() {
-		if err := s.observeArchitecture(ctx, &o, records); err != nil {
+		if err := rd.ReadArchitecture(ctx, &o, records); err != nil {
 			return o, err
 		}
 	}
 	if pr.State == "open" {
 		facts := o.SpreadHead
 		if o.DesignReview() || o.Spike() {
-			facts, err = s.consolidation.Measure(ctx, o.Snapshot)
+			facts, err = rd.Consolidation.Measure(ctx, o.Snapshot)
 			if err != nil {
 				// These roles do not owe a spread review. Missing
 				// movement facts grant no ordering preference.
-				s.log.Warn("observe movement", "pr", pr.Number, "err", err)
+				rd.Log.Warn("observe movement", "pr", pr.Number, "err", err)
 			}
 		}
 		o.Overlap = spread.OverlapHead{
@@ -398,88 +393,26 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			Behind:   o.Behind,
 		}
 	}
-	s.observeReady(&o, records.MergeRequests, v.PRComments)
-	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
+	rd.observeReady(&o, records.MergeRequests, v.PRComments)
+	runs, err := rd.GitHub.Jobs(ctx, pr.Head.SHA)
 	if err != nil {
 		return o, err
 	}
 	o.CI, o.CIFailed = issue.SummariseCI(runs)
 	if pr.State == "open" {
-		mq, err := s.gh.MergeQueue(ctx, s.defaultBranch, pr.Number)
+		mq, err := rd.GitHub.MergeQueue(ctx, rd.DefaultBranch(), pr.Number)
 		if err != nil {
 			return o, err
 		}
 		o.MergeQueue = mq
 		o.Overlap.Queued = mq.Queued
-		if o.CI == issue.CISuccess && !o.Conflict && s.config().Merge.Queue && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
-			if err := s.observeMergeGroup(ctx, &o, records.Interruptions); err != nil {
+		if o.CI == issue.CISuccess && !o.Conflict && rd.Config().Merge.Queue && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
+			if err := rd.observeMergeGroup(ctx, &o, records.Interruptions); err != nil {
 				return o, err
 			}
 		}
 	}
 	return o, nil
-}
-
-func (s *Kindling) observeMergeGroup(ctx context.Context, o *Observation, records []issue.MergeInterruption) error {
-	pr, head := o.PR.Number, o.PR.Head.SHA
-	first, ownCause := true, false
-	recorded := false
-	for _, r := range records {
-		if r.Matches(head, o.MergeQueue.Added) {
-			if first {
-				return nil
-			}
-			if r.Cause == o.Issue.Number {
-				ownCause, recorded = true, true
-				break
-			}
-			cause, err := s.RecordedIssue(ctx, r.Cause)
-			if err != nil {
-				return err
-			}
-			if cause.State == "open" {
-				o.WaitForInterruption = cause.Number
-			}
-			return nil
-		}
-		if r.Head == head {
-			first = false
-			ownCause = ownCause || r.Cause == o.Issue.Number
-		}
-	}
-
-	runs, sha, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr, o.MergeQueue.Added)
-	if err != nil {
-		return err
-	}
-	group, err := s.classifyMergeGroup(ctx, runs)
-	if err != nil {
-		return err
-	}
-	if len(group.failed) == 0 && len(group.interrupted) == 0 {
-		return nil
-	}
-	// A later base move does not change the routing of a recorded interruption.
-	if sha != "" && !recorded {
-		behind, err := s.gh.Behind(ctx, s.defaultBranch, sha)
-		if err != nil {
-			return err
-		}
-		if behind {
-			// A stale group may have failed because of its base. Let the
-			// normal queue path try again on the current base.
-			s.log.Info("re-queueing on the moved default branch", "issue", o.Issue.Number, "pr", pr, "head", issue.ShortSHA(head), "group", sha)
-			return nil
-		}
-	}
-	o.GroupInterrupted = group.interrupted
-	if group.realFailure || ownCause {
-		o.GroupFailed = group.failed
-		o.GroupOwnCause = ownCause
-		return nil
-	}
-	o.InterruptedGroup = sha
-	return nil
 }
 
 // A diagnosis-backed deferral may grant a fresh review from the review before
@@ -505,7 +438,7 @@ func (o *Observation) selectReview() {
 	}
 }
 
-func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.RebuildNeed, error) {
+func (rd *Reader) observeRebuild(ctx context.Context, o Observation) (*decide.RebuildNeed, error) {
 	grant := o.Ledger.LastGrant()
 	fault, grants := o.Ledger.CeilingFault()
 	_, finished, failed := issue.RecoveryResult(grants)
@@ -516,7 +449,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 			return nil, nil
 		}
 	}
-	self := s.config().Self
+	self := rd.Config().Self
 	if len(self.Sources) == 0 || grant == nil {
 		if strict {
 			return nil, decide.ErrRecoveryInstallation
@@ -532,7 +465,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 		}
 		return nil, nil
 	}
-	built, err := s.updates.SyncBuild(ctx)
+	built, err := rd.Updates.SyncBuild(ctx)
 	if err != nil || built == "" {
 		if err == nil && strict {
 			return nil, decide.ErrRecoveryInstallation
@@ -540,7 +473,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 		return nil, err
 	}
 	for _, blocker := range blockers {
-		v, err := s.gh.Observe(ctx, blocker, issue.BranchName(blocker))
+		v, err := rd.GitHub.Observe(ctx, blocker, issue.BranchName(blocker))
 		if github.IsNotFound(err) {
 			if strict {
 				return nil, fmt.Errorf("%w: missing blocker #%d", decide.ErrUnverifiedFix, blocker)
@@ -563,7 +496,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 			// A diagnosed fix can land in a maintainer's pull request.
 			// Observe only finds Kindling's branch, so use GitHub's closing
 			// references for the completed issue when that branch has no merge.
-			merges, err = s.closingFixMerges(ctx, blocker)
+			merges, err = rd.closingFixMerges(ctx, blocker)
 			if err != nil {
 				return nil, err
 			}
@@ -573,7 +506,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 		}
 		changed := false
 		for _, merged := range merges {
-			touches, err := s.ws.Touches(ctx, merged, self.Sources)
+			touches, err := rd.Git.Touches(ctx, merged, self.Sources)
 			if err != nil {
 				return nil, err
 			}
@@ -581,7 +514,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 				continue
 			}
 			changed = true
-			contains, err := s.ws.Contains(ctx, s.ws.Mirror(), built, merged)
+			contains, err := rd.Git.Contains(ctx, rd.Git.Mirror(), built, merged)
 			if err != nil {
 				return nil, err
 			}
@@ -589,14 +522,14 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 				if strict {
 					switch {
 					case self.Update:
-						onDefault, err := s.ws.Contains(ctx, s.ws.Mirror(), s.defaultRef(), merged)
+						onDefault, err := rd.Git.Contains(ctx, rd.Git.Mirror(), rd.DefaultRef(), merged)
 						if err != nil {
 							return nil, err
 						}
 						if !onDefault {
 							return nil, fmt.Errorf("%w for #%d", decide.ErrRecoveryOffDefault, blocker)
 						}
-						message, err := s.updates.FailureSince(ctx, merged)
+						message, err := rd.Updates.FailureSince(ctx, merged)
 						if err != nil {
 							return nil, err
 						}
@@ -617,8 +550,8 @@ func (s *Kindling) observeRebuild(ctx context.Context, o Observation) (*decide.R
 	return nil, nil
 }
 
-func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string, error) {
-	prs, err := s.gh.MergedClosingPRs(ctx, blocker)
+func (rd *Reader) closingFixMerges(ctx context.Context, blocker int) ([]string, error) {
+	prs, err := rd.GitHub.MergedClosingPRs(ctx, blocker)
 	var merges []string
 	for _, pr := range prs {
 		merges = append(merges, pr.MergeCommitSHA)
@@ -628,8 +561,8 @@ func (s *Kindling) closingFixMerges(ctx context.Context, blocker int) ([]string,
 
 // mergedBlockerCommit identifies a closed prerequisite's merge through its
 // kindling branch.
-func (s *Kindling) mergedBlockerCommit(ctx context.Context, n int) (string, error) {
-	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
+func (rd *Reader) mergedBlockerCommit(ctx context.Context, n int) (string, error) {
+	v, err := rd.GitHub.Observe(ctx, n, issue.BranchName(n))
 	if github.IsNotFound(err) {
 		return "", nil
 	}
@@ -642,12 +575,14 @@ func (s *Kindling) mergedBlockerCommit(ctx context.Context, n int) (string, erro
 	return v.PR.MergeCommitSHA, nil
 }
 
-func (s *Kindling) observeArchitecture(ctx context.Context, o *Observation, records issue.PullRequestRecords) error {
+// ReadArchitecture reads into o what the architectural review's steps read
+// about its pull request's head.
+func (rd *Reader) ReadArchitecture(ctx context.Context, o *Observation, records issue.PullRequestRecords) error {
 	head := o.PR.Head.SHA
-	cfg := s.config().Architecture
+	cfg := rd.Config().Architecture
 	if !o.Spike() && len(cfg.Code)+len(cfg.Tests) > 0 {
 		var err error
-		if o.SpreadHead, err = s.consolidation.Pending(ctx, o.Snapshot); err != nil {
+		if o.SpreadHead, err = rd.Consolidation.Pending(ctx, o.Snapshot); err != nil {
 			return err
 		}
 	}
@@ -687,9 +622,9 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *Observation, reco
 			}
 		}
 	}
-	base := s.defaultRef()
+	base := rd.DefaultRef()
 	if o.SizeGated(cfg.RerunLines, head) {
-		prLines, err := s.ws.Changed(ctx, base, head)
+		prLines, err := rd.Git.Changed(ctx, base, head)
 		if err != nil {
 			return err
 		}
@@ -699,7 +634,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *Observation, reco
 	if o.Scout != nil {
 		kept = o.Ledger.KeptChange(head, o.Scout.Head)
 		if !kept {
-			ancestor, err := s.ws.Ancestor(ctx, s.ws.Mirror(), o.Scout.Head, head)
+			ancestor, err := rd.Git.Ancestor(ctx, rd.Git.Mirror(), o.Scout.Head, head)
 			if err != nil {
 				return err
 			}
@@ -710,7 +645,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *Observation, reco
 	}
 	var err error
 	if !kept {
-		o.AddedSince, err = s.ws.Added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
+		o.AddedSince, err = rd.Git.Added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
 		if err != nil {
 			return err
 		}
@@ -726,7 +661,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *Observation, reco
 			}
 			delete(pending, key)
 			if r.Head != head {
-				r, err = s.consolidation.CarryScout(ctx, r, head)
+				r, err = rd.Consolidation.CarryScout(ctx, r, head)
 				if err != nil {
 					return err
 				}
@@ -751,35 +686,35 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *Observation, reco
 	return nil
 }
 
-// observeSubIssues reads the complete direct membership of a parent.
-func (s *Kindling) observeSubIssues(ctx context.Context, o *Observation) error {
+// ReadSubIssues reads the complete direct membership of a parent.
+func (rd *Reader) ReadSubIssues(ctx context.Context, o *Observation) error {
 	var err error
-	if o.SubIssues, err = s.gh.SubIssues(ctx, o.Issue.Number); err != nil {
+	if o.SubIssues, err = rd.GitHub.SubIssues(ctx, o.Issue.Number); err != nil {
 		return err
 	}
-	o.PendingMembership, err = s.store.PendingFiling(o.Issue.Number)
+	o.PendingMembership, err = rd.Store.PendingFiling(o.Issue.Number)
 	return err
 }
 
-func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc issue.Document) (bool, error) {
+func (rd *Reader) observeClosing(ctx context.Context, n int, pr *github.PR, doc issue.Document) (bool, error) {
 	if doc.Ledger.CompletedPR(pr.Number) ||
 		doc.Completing != nil && doc.Completing.PR == pr.Number {
 		return true, nil
 	}
-	if s.publisher.LegacyPR(doc, pr) == pr.Number {
+	if rd.Publisher.LegacyPR(doc, pr) == pr.Number {
 		return true, nil
 	}
 	if last, _ := doc.Ledger.LastCompletion(); last != nil || doc.Closing != nil {
 		return false, nil
 	}
-	legacy, err := s.legacyClosing(ctx, n, s.trusts)
+	legacy, err := rd.legacyClosing(ctx, n, rd.Trusts)
 	if err != nil || legacy == nil {
 		return false, err
 	}
 	// Preserve the legacy filing confirmation under its PR identity so a
 	// later observation does not need the closing comment.
 	var recorded bool
-	_, err = s.store.Update(n, func(d *issue.Document) bool {
+	_, err = rd.Store.Update(n, func(d *issue.Document) bool {
 		if last, _ := d.Ledger.LastCompletion(); last != nil || d.Closing != nil {
 			recorded = d.Ledger.CompletedPR(pr.Number)
 			return false
@@ -791,106 +726,22 @@ func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc
 }
 
 // legacyClosing reads closing markers from authors trusted by the caller.
-func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login string) bool) (*issue.Closing, error) {
-	comments, err := s.gh.Comments(ctx, n)
+func (rd *Reader) legacyClosing(ctx context.Context, n int, trusted func(login string) bool) (*issue.Closing, error) {
+	comments, err := rd.GitHub.Comments(ctx, n)
 	if err != nil {
 		return nil, err
 	}
 	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-		published := s.store.Published(c.ID)
+		published := rd.Store.Published(c.ID)
 		return published
 	})
 	return issue.FindMarker[issue.Closing](comments, trusted, issue.KindClosing)
 }
 
-// observeApproval reads the trusted logins' reviews of a pull request that
-// changes kindling's own paths. Nothing it reads is stored: each pass asks
-// GitHub again, so a review that is dismissed or followed by a request for
-// changes withdraws the approval at once. A request for changes submitted after
-// the author attempt began is one the author has not answered, whatever a
-// rebase or a resolver has since done to the diff: only a later author attempt
-// answers it. It still withholds the approval until the maintainer reviews again.
-func (s *Kindling) observeApproval(ctx context.Context, o *Observation, base string) error {
-	head := o.PR.Head.SHA
-	var err error
-	if o.Change, err = s.ws.ChangeID(ctx, base, head); err != nil {
-		return err
-	}
-	reviews, err := s.gh.Reviews(ctx, o.PR.Number)
-	if err != nil {
-		return err
-	}
-	v := reviewVerdicts(reviews, s.trusted, s.self)
-	o.Requested = v.requests
-	author := o.Ledger.AuthorStarted(head, o.AuthorRole())
-	for _, r := range v.requests {
-		if r.SubmittedAt.After(author) {
-			o.Asked = true
-		}
-	}
-	if len(v.requests) > 0 {
-		return nil
-	}
-	for _, r := range v.approvals {
-		if s.sameChange(ctx, base, r.CommitID, head, o.Change) {
-			o.MaintainerApproved = true
-			break
-		}
-	}
-	return nil
-}
-
-// sameChange says whether commit is the head or makes the head's change. A
-// commit the mirror lacks, or one whose diff cannot be read, is not the same:
-// the approval it carries then does not hold and the maintainer is asked again.
-func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change string) bool {
-	if commit == "" {
-		return false
-	}
-	if commit == head {
-		return true
-	}
-	other, err := s.ws.ChangeID(ctx, base, commit)
-	if err != nil {
-		s.log.Warn("compare a review's commit with the head", "commit", commit, "err", err)
-		return false
-	}
-	return other == change
-}
-
-// observeReady reads whether the maintainer was asked to approve the head's
-// change, and whether they have commented on the PR since. Only a request for
-// this change counts as asking, so a changed diff is asked about again. A
-// comment answers any request for the same author attempt and plan, whatever
-// change it named, so a reply to an earlier request still reaches the author.
-func (s *Kindling) observeReady(o *Observation, requests []issue.DisplayRecord[issue.Ready], prComments []github.Comment) {
-	author := o.Ledger.AuthorStarted(o.PR.Head.SHA, o.AuthorRole())
-	for _, r := range requests {
-		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.PlanScope()) {
-			continue
-		}
-		if r.Value.Change == o.Change {
-			o.Ready = true
-		}
-		if slices.ContainsFunc(prComments, func(later github.Comment) bool {
-			return s.facts.Admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
-		}) {
-			o.Asked = true
-		}
-	}
-}
-
-func prNumber(pr *github.PR) int {
-	if pr == nil {
-		return 0
-	}
-	return pr.Number
-}
-
-// recordedPRHeld checks whether any covered PR still carries the label, even
+// RecordedPRHeld checks whether any covered PR still carries the label, even
 // if it is closed or merged. Skip the reads when the issue or open PR already
 // holds the issue.
-func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l ledger.Ledger) (bool, error) {
+func (rd *Reader) RecordedPRHeld(ctx context.Context, v github.Observation, l ledger.Ledger) (bool, error) {
 	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
 		return false, nil
 	}
@@ -898,11 +749,39 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l l
 		pr := v.PR
 		if pr == nil || pr.Number != n {
 			var err error
-			pr, err = s.gh.PR(ctx, n)
+			pr, err = rd.GitHub.PR(ctx, n)
 			if err != nil {
 				return false, err
 			}
 		}
 		return pr.HasLabel(issue.LabelActionNeeded), nil
 	}, github.IsNotFound)
+}
+
+func architectureStats(doc issue.Document) status.ArchitectureStats {
+	var stats status.ArchitectureStats
+	more := map[string]bool{}
+	for _, a := range doc.Ledger.Attempts {
+		if a.Role == config.RoleArchitecture && a.Outcome == ledger.OutcomeMore {
+			more[ledger.TimeKey(a.Started)] = true
+		}
+	}
+	for _, pr := range doc.PullRequests {
+		if len(pr.Scouts) == 0 {
+			continue
+		}
+		stats.ScoutedPRs++
+		stats.ScoutRuns += len(pr.Scouts)
+		for _, r := range pr.Scouts {
+			if len(r.Value.Candidates) == 0 {
+				stats.EmptyScoutRuns++
+			}
+		}
+		for _, r := range pr.Architectures {
+			if more[ledger.TimeKey(r.Value)] {
+				stats.More++
+			}
+		}
+	}
+	return stats
 }

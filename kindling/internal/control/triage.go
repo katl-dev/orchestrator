@@ -6,11 +6,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/unblock"
 )
 
 // applyUnblock carries out an unblock and records a refusal of it.
-func (s *Kindling) applyUnblock(ctx context.Context, o Observation, limits config.Limits) error {
+func (s *Kindling) applyUnblock(ctx context.Context, o observe.Observation, limits config.Limits) error {
 	err := s.unblocker.Apply(ctx, o.Facts, limits)
 	var refused unblock.Refusal
 	if !errors.As(err, &refused) {

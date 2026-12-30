@@ -78,7 +78,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		f.s.config().Roles[config.RolePlanner] = f.s.config().Roles[config.RoleDesigner]
 		f.removeLabel("kind/design")
 		f.initStore()
-		o, err := f.s.observe(ctx, 7)
+		o, err := f.s.reader.Read(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		f.reopenStore()
 
 		requireNext(t, f, decide.ActImplement)
-		o, err = f.s.observe(ctx, 7)
+		o, err = f.s.reader.Read(ctx, 7)
 		if err != nil || o.Plan == nil || o.Plan.Text != "Keep the saved plan." || h.calls != 1 {
 			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.Plan, h.calls, err)
 		}
@@ -149,7 +149,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		requireNext(t, f, decide.ActWait)
 		f.edit(func(st *githubtest.State) { st.AddComment(70, "me", "Please rename it.") })
 		requireNext(t, f, decide.ActImplement)
-		o, err := f.s.observe(ctx, 7)
+		o, err := f.s.reader.Read(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
 		}

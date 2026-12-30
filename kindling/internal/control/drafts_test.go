@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -106,7 +107,7 @@ func setupDesign(f *fixture, results ...string) (*fixture, *designerHarness) {
 
 // runAuthor runs one author attempt on issue 7, as reconcile does.
 func (f *fixture) runAuthor() error {
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		return err
 	}
@@ -593,7 +594,7 @@ func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
 // its result replaces, which drops them, or one that shows them on every issue.
 func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	f := newFiling(t)
-	design := Observation{
+	design := observe.Observation{
 		Facts: decide.Facts{
 			Snapshot: issue.Snapshot{
 				Author: config.RoleDesigner,
@@ -615,7 +616,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 		}
 	}
 
-	ordinary := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR("h1", false)}}}
+	ordinary := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR("h1", false)}}}
 	if brief, err := f.s.briefs.ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
@@ -714,7 +715,7 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 
 			task := named(filingtest.LeaseDraft(), "renew-leases", "Renew leases")
 			task.BlockedBy = tt.blockedBy
-			o := Observation{
+			o := observe.Observation{
 				Facts: decide.Facts{
 					Snapshot: issue.Snapshot{
 						Author: config.RoleDesigner,

@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -680,7 +681,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	allowFailure := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(allowFailure) })
 	t.Cleanup(finish)
-	if err := f.s.startFree(ctx, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}}, decide.Action{Kind: decide.ActRebase}, "rebase", func(context.Context, *attempt.Job) error {
+	if err := f.s.startFree(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}}, decide.Action{Kind: decide.ActRebase}, "rebase", func(context.Context, *attempt.Job) error {
 		<-allowFailure
 		return errors.New("rebase failed")
 	}); err != nil {

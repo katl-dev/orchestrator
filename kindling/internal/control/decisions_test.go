@@ -72,7 +72,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 	rebase := func(file string) string {
 		t.Helper()
 		f.repo.Commit("main", map[string]string{file: "base change\n"}, "Move base")
-		o, err := f.s.observe(t.Context(), 7)
+		o, err := f.s.reader.Read(t.Context(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 	rebased := rebase("base-one.txt")
 	requireAccount(rebased, account)
 
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}

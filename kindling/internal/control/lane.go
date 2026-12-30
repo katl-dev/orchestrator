@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
@@ -17,7 +18,7 @@ import (
 // The lane holds the owned pull requests that are approved, do not conflict
 // and whose CI has not failed, pending included. It leaves out pull requests
 // waiting on their issue's open prerequisites or a merge-group interruption.
-func (o Observation) laneEntry() (lane.Entry, bool) {
+func laneEntry(o observe.Observation) (lane.Entry, bool) {
 	if o.PR == nil || o.PR.State != "open" || o.PR.Merged {
 		return lane.Entry{}, false
 	}
@@ -55,8 +56,8 @@ func (s *Kindling) wakeLocked(issues []int) {
 
 // noteLane records o's place in the merge order and reads o's place for the
 // rule.
-func (s *Kindling) noteLane(o *Observation) {
-	entry, open := o.laneEntry()
+func (s *Kindling) noteLane(o *observe.Observation) {
+	entry, open := laneEntry(*o)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,7 +85,7 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 // preferReadyOverlap finds peers in the lane or the last resync listing. Only
 // a fresh observation of an older ready overlap can defer a write. Resync
 // revisits waiting PRs, and direct merges requeue them.
-func (s *Kindling) preferReadyOverlap(ctx context.Context, o Observation, act decide.Action) decide.Action {
+func (s *Kindling) preferReadyOverlap(ctx context.Context, o observe.Observation, act decide.Action) decide.Action {
 	if !decide.MergeReady(act) {
 		return act
 	}
@@ -101,7 +102,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o Observation, act de
 	var peers []spread.OverlapHead
 	issuesByPR := map[int]int{}
 	for _, n := range candidates {
-		peer, err := s.observe(ctx, n)
+		peer, err := s.reader.Read(ctx, n)
 		if err != nil {
 			s.log.Warn("observe ready overlap", "issue", n, "err", err)
 			continue

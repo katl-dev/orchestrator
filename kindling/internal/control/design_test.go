@@ -10,14 +10,15 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // designPR is a design issue's open PR head h1, with the given CI state and
 // ledger, and an approving review.
-func designPR(ci issue.CIState, history ...ledger.Attempt) Observation {
-	return Observation{
+func designPR(ci issue.CIState, history ...ledger.Attempt) observe.Observation {
+	return observe.Observation{
 		Facts: decide.Facts{
 			Snapshot: issue.Snapshot{
 				Author:   config.RoleDesigner,
@@ -63,7 +64,7 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 		{name: "replacement plan", replan: new(decidetest.AttemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}}
+			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}}
 			if tt.fix != nil {
 				o.PR = githubtest.OpenPR(tt.fix.Head, false)
 			}
@@ -112,7 +113,7 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	if err := f.s.keepEpics(ctx, nil); err == nil {
 		t.Fatal("expected the first epic read to fail")
 	}
-	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}}
+	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}}
 	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestDesignReviewGatesMerge(t *testing.T) {
 				o.Review.Verdict = tc.verdict
 				o.Ledger.Attempts = append(o.Ledger.Attempts, decidetest.ReviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
 			}
-			if entry, ok := o.laneEntry(); !ok || entry.InLane != tc.inLane {
+			if entry, ok := laneEntry(o); !ok || entry.InLane != tc.inLane {
 				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
 			}
 			if act := deriveQueued(o, decidetest.Limits); act.Kind != tc.want {

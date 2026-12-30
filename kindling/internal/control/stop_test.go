@@ -162,7 +162,7 @@ func TestRecheckDistinguishesCancelledDiffFromMissingHead(t *testing.T) {
 	current := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = current })
 	f.repo.Fetch()
-	o, err := s.observe(t.Context(), 7)
+	o, err := s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}

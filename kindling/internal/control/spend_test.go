@@ -91,7 +91,7 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Risk.Label = "risk"
 	f.record(decidetest.DoneRow(config.RolePlanner, decidetest.WithCost(3)), decidetest.DoneRow(config.RoleReviewer, decidetest.WithCost(18)))
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
 		t.Fatalf("legacy spend = %+v, %v", o.Spend, err)
 	}
@@ -101,12 +101,12 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 		d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.EndedRow(config.RoleTriager, ledger.OutcomeDeferred), decidetest.EndedRow(ledger.RoleKindling, ledger.OutcomeReplanned))
 	})
 	f.reopenStore()
-	o, err = f.s.observe(context.Background(), 7)
+	o, err = f.s.reader.Read(context.Background(), 7)
 	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
 		t.Fatalf("legacy spend after settings change and replan = %+v, %v", o.Spend, err)
 	}
 	f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
-	o, err = f.s.observe(context.Background(), 7)
+	o, err = f.s.reader.Read(context.Background(), 7)
 	if err != nil || o.Spend.Outcome != issues.BelowLimits || o.Spend.Cap != 40 || o.Spend.Ceiling != 200 || o.Spend.Total != 21 {
 		t.Fatalf("changed risk spend = %+v, %v", o.Spend, err)
 	}
@@ -127,14 +127,14 @@ func TestIssueSpendAfterLandedSplit(t *testing.T) {
 	f.s.config().Limits.Triages = 1
 	f.s.config().Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 	part := applySplit(f)
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil || o.Spend.Total != 8 || o.Spend.Ceiling != 5 || o.Spend.Outcome != issues.AtCeiling || o.LandedSplits != 0 {
 		t.Fatalf("spend while blocked = %+v, landed splits %d, %v", o.Spend, o.LandedSplits, err)
 	}
 	closeSplitPart(f, part, "completed")
 	f.s.config().Limits.RescopeAt.Ordinary = 15
 	f.reopenStore()
-	o, err = f.s.observe(t.Context(), 7)
+	o, err = f.s.reader.Read(t.Context(), 7)
 	if err != nil || o.Spend.Total != 8 || o.Spend.Ceiling != 5 || o.Spend.Outcome != issues.AtCeiling || o.LandedSplits != 1 || o.Replan == nil {
 		t.Fatalf("spend after split = %+v, landed splits %d, replan %+v, %v", o.Spend, o.LandedSplits, o.Replan, err)
 	}
@@ -146,12 +146,12 @@ func TestIssueSpendHeadRiskMark(t *testing.T) {
 	f.s.config().Limits.RescopeAt = issues.DefaultIssueLimits().RescopeAt
 	f.s.config().Limits.SpendCap = issues.DefaultIssueLimits().SpendCap
 	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithCost(7)))
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil || o.Spend.Outcome != issues.AtCeiling || o.Spend.Ceiling != 5 {
 		t.Fatalf("ordinary head spend = %+v, %v", o.Spend, err)
 	}
 	f.s.config().Risk.Paths = []string{"a.go"}
-	o, err = f.s.observe(t.Context(), 7)
+	o, err = f.s.reader.Read(t.Context(), 7)
 	if err != nil || !o.Risk.Risky() || o.Spend.Outcome != issues.BelowLimits || o.Spend.Ceiling != 10 || o.Spend.Cap != 40 {
 		t.Fatalf("risky head spend = %+v, risk %+v, %v", o.Spend, o.Risk, err)
 	}
@@ -180,7 +180,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	}
 	check := func(total, ceiling float64, risky bool, outcome issues.SpendOutcome) {
 		t.Helper()
-		o, err := f.s.observe(t.Context(), 7)
+		o, err := f.s.reader.Read(t.Context(), 7)
 		if err != nil || o.Spend.Total != total || o.Spend.Ceiling != ceiling || o.SpendRisky != risky || o.Spend.Outcome != outcome {
 			t.Fatalf("spend = %+v, %v, want total %v, ceiling %v, risky %t, outcome %v", o.Spend, err, total, ceiling, risky, outcome)
 		}
@@ -236,7 +236,7 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 				f.s.config().Risk.Paths = []string{"a.go"}
 				f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Risky: true})
 			}
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil || o.Spend.Cap != 40 {
 				t.Fatalf("open head spend = %+v, %v", o.Spend, err)
 			}
@@ -251,7 +251,7 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 				st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 			})
 			f.reopenStore()
-			o, err = f.s.observe(t.Context(), 7)
+			o, err = f.s.reader.Read(t.Context(), 7)
 			if err != nil || !o.SpendRisky || o.Spend.Cap != 40 || o.Spend.Total != 21 {
 				t.Fatalf("merged head spend = %+v, %v", o.Spend, err)
 			}
@@ -281,7 +281,7 @@ func TestIssueSpendFirstGrantAfterFailedPreparation(t *testing.T) {
 	if got := d.Ledger.Attempts[0].Purpose; got != "ordinary" {
 		t.Fatalf("preparation failure purpose = %q, want ordinary", got)
 	}
-	if _, err := f.s.observe(t.Context(), 7); err != nil {
+	if _, err := f.s.reader.Read(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
 	if ceiling := f.document().Ledger.Ceiling; ceiling != nil {
@@ -399,7 +399,7 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
 	})
 	f.record(decidetest.DoneRow(config.RoleDesigner, decidetest.WithHead(head), decidetest.WithCost(21)))
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestIssueSpendStopsCheckerGrant(t *testing.T) {
 	f.s.config().Limits.RescopeAt.Ordinary = 2
 	f.s.config().Limits.SpendCap.Ordinary = 3
 	f.s.setSlots(1)
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 	f := newFixture(t, issue.LabelActionNeeded)
 	f.s.config().Limits = decidetest.SpendLimits()
 	f.record(decidetest.DoneRow(config.RoleReviewer, decidetest.WithCost(4)))
-	if _, err := f.s.observe(t.Context(), 7); err != nil {
+	if _, err := f.s.reader.Read(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
 	f.must()

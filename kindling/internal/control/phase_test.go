@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -22,14 +23,14 @@ import (
 
 // rejected is a green PR head whose review is the ledger's latest review of
 // a head.
-func rejected(plan *issue.Plan, history ...ledger.Attempt) Observation {
+func rejected(plan *issue.Plan, history ...ledger.Attempt) observe.Observation {
 	var verdict string
 	for _, a := range history {
 		if a.Role == config.RoleReviewer && !a.Plan {
 			verdict = a.Outcome
 		}
 	}
-	return Observation{
+	return observe.Observation{
 		Facts: decide.Facts{
 			Snapshot: issue.Snapshot{
 				Issue:  decidetest.OpenIssue(),
@@ -138,7 +139,7 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 		t.Errorf("after repeated harness failures = %s (%s), want the harness failure limit", next.Kind, next.Reason)
 	}
 	f.record(deferred...)
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	if f.state().Issue.HasLabel(issue.LabelActionNeeded) || len(f.statements()) != 0 {
 		t.Error("recovery required a maintainer release")
 	}
-	o, err = f.s.observe(context.Background(), 7)
+	o, err = f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +250,7 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
 	for _, outcome := range []string{ledger.OutcomeHolds, ledger.OutcomeStale, ledger.OutcomeFailed, ledger.OutcomeTimeout, ledger.OutcomeAbandoned} {
 		f.record(append(slices.Clone(deferred), ledger.Attempt{Role: config.RoleRechecker, Head: head, Outcome: outcome})...)
-		o, err := f.s.observe(context.Background(), 7)
+		o, err := f.s.reader.Read(context.Background(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}

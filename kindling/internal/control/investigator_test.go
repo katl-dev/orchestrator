@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -67,7 +68,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}}},
+			if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}}},
 				work, author.Delivery{Profile: "two/c/low", Dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
@@ -122,7 +123,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		Body: "Follow-up 1 must also block #11.",
 	}}})
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -391,7 +391,7 @@ func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
 		{"closed", decide.ActPlan, 2},
 	} {
 		f.edit(func(st *githubtest.State) { st.Update(32, func(i *github.Issue) { i.State = tc.state }) })
-		o, err := f.s.observe(context.Background(), 7)
+		o, err := f.s.reader.Read(context.Background(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,7 +412,7 @@ func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
 	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{32, 39}})
 	f.edit(func(st *githubtest.State) { delete(st.Others, 32) })
 
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestRecordedBlockerReadFailure(t *testing.T) {
 	f.record(ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: 32})
 	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/32" })
 
-	_, err := f.s.observe(context.Background(), 7)
+	_, err := f.s.reader.Read(context.Background(), 7)
 	if err == nil || !strings.Contains(err.Error(), "observe recorded blocker #32") {
 		t.Fatalf("observe error = %v, want the recorded blocker read failure", err)
 	}
@@ -1078,7 +1078,7 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 			}
 
 			for _, want := range [][]int{{part}, nil} {
-				o, err := f.s.observe(context.Background(), 8)
+				o, err := f.s.reader.Read(context.Background(), 8)
 				if err != nil {
 					t.Fatal(err)
 				}

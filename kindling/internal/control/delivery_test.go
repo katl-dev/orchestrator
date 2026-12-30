@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
@@ -95,7 +96,7 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // the write, only on create, or without restoring the previous activity.
 func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	const reviewPost = "POST /repos/o/r/issues/70/comments"
-	ensurePR := func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
+	ensurePR := func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 		return s.ensurePR(ctx, j, o.Issue.Number, "Deliver change", "Delivery summary", issue.KeptPR{})
 	}
 	for _, tc := range []struct {
@@ -103,7 +104,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		request    string
 		createPR   bool
 		seedReview bool
-		publish    func(context.Context, *Kindling, *attempt.Job, Observation) error
+		publish    func(context.Context, *Kindling, *attempt.Job, observe.Observation) error
 	}{
 		{
 			name: "create PR", request: "POST /repos/o/r/pulls", createPR: true,
@@ -115,34 +116,34 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		},
 		{
 			name: "record review", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, decidetest.WithStarted(time.Now()))
 				return s.storeUpdate(ctx, j, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
 				return s.storeUpdate(ctx, j, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
 			name: "record scout", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(o.PR.Head.SHA), decidetest.WithStarted(time.Now()))
 				return s.storeUpdate(ctx, j, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{
 			name: "record architecture", request: reviewPost,
-			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.PR.Number, rec: ledger.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
 			},
 		},
 		{
 			name: "drop nits", seedReview: true,
-			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o Observation) error {
+			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				// An interrupted attempt drops the nits before the job asks for anything.
 				o.Ledger.Attempts = append(o.Ledger.Attempts, ledger.Attempt{Nit: true, From: o.PR.Head.SHA, Outcome: ledger.OutcomeAbandoned})
 				update, err := s.jobs.Nits.Run(ctx, nil, o.Snapshot)
@@ -157,7 +158,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			f := newFixture(t)
 			s, ctx := f.s, t.Context()
 			s.setSlots(1)
-			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
+			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
 			n := o.Issue.Number
 			if !tc.createPR {
 				o.PR = githubtest.OpenPR("original", true)
@@ -257,7 +258,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}, work, author.Delivery{Profile: "two/c/low"}); err != nil {
+				if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}, work, author.Delivery{Profile: "two/c/low"}); err != nil {
 					t.Fatal(err)
 				}
 				if len(h.specs) != i+1 {
@@ -295,7 +296,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	f.s.config().Commands.Check = []string{"bash", "-ec", "touch checked"}
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +348,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	ctx := context.Background()
 	const ref = "refs/kindling/kept/issue-7"
 	for i := range 2 {
-		o, err := f.s.observe(ctx, 7)
+		o, err := f.s.reader.Read(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
 		}

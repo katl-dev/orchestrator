@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
@@ -62,7 +63,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	laterLine := planHistoryLine(later, "Land after first delivery", "a.txt")
 	fix := func() {
 		t.Helper()
-		o, err := f.s.observe(t.Context(), 7)
+		o, err := f.s.reader.Read(t.Context(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +82,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	briefHas(t, h.specs[3].Brief, []string{laterLine + "\n" + duringLine}, []string{issue.ShortSHA(other)})
 
 	for _, risky := range []bool{false, true} {
-		o, err := f.s.observe(t.Context(), 7)
+		o, err := f.s.reader.Read(t.Context(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,10 +112,10 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 	r.Fetch()
 
 	for _, planBase := range []string{"", base} {
-		o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: githubtest.OpenPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}}
+		o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: githubtest.OpenPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}}
 		// The review reads the history itself, so its baseline is a text that
 		// has none.
-		all := func(text reviewText, o Observation) []string {
+		all := func(text reviewText, o observe.Observation) []string {
 			implement, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -138,7 +139,7 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 	var logs bytes.Buffer
 	f.logs.capture(&logs, slog.LevelInfo)
 	missing := strings.Repeat("f", 40)
-	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}}}
+	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}}}
 	if err := runImplement(f.s, t.Context(), jobOf(o), o, decide.Action{}); err != nil {
 		t.Fatal(err)
 	}

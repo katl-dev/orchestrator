@@ -12,12 +12,13 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 )
 
 // mergedFilingRefusal uses the ordinary hold path once. After its release a
 // second refusal records the terminal outcome for this merged head, leaving
 // the source open for manual resolution.
-func (s *Kindling) mergedFilingRefusal(ctx context.Context, o Observation, r filing.Refusal, hold func(ledger.Statement) error) error {
+func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observe.Observation, r filing.Refusal, hold func(ledger.Statement) error) error {
 	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
 		return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
 			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Head: o.PR.Head.SHA,
@@ -34,7 +35,7 @@ func (s *Kindling) mergedFilingRefusal(ctx context.Context, o Observation, r fil
 // own earlier effect: filing finds the issues by key and the parents and
 // links by reading GitHub, the closing comment is found by its marker, and a
 // recorded completion ends filing for this merge.
-func (s *Kindling) fileMerged(ctx context.Context, o Observation, hold func(ledger.Statement) error) error {
+func (s *Kindling) fileMerged(ctx context.Context, o observe.Observation, hold func(ledger.Statement) error) error {
 	n := o.Issue.Number
 	source, drafts := o.PR.Number, o.MergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"

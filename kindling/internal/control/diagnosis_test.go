@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -180,29 +181,29 @@ func TestDiagnosable(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		cause string
-		edit  func(*Observation)
+		edit  func(*observe.Observation)
 		want  bool
 	}{
 		{"a broken harness", ledger.CauseHarness, nil, true},
-		{"a broken harness at the ceiling", ledger.CauseHarness, func(o *Observation) { o.Spend.Outcome = issues.AtCeiling }, false},
+		{"a broken harness at the ceiling", ledger.CauseHarness, func(o *observe.Observation) { o.Spend.Outcome = issues.AtCeiling }, false},
 		{"a triager's question", ledger.CauseTriage, nil, true},
 		{"an attempt's maintainer need", ledger.CauseNeed, nil, false},
 		{"a sub-issue dropped", ledger.CauseParent, nil, false},
 		{"drafts without an author", ledger.CauseUnassignedDrafts, nil, false},
 		{"a spend cap", ledger.CauseSpend, nil, false},
 		{"a ceiling hold", ledger.CauseCeiling, nil, false},
-		{"a second stop", ledger.CauseBudget, func(o *Observation) {
+		{"a second stop", ledger.CauseBudget, func(o *observe.Observation) {
 			o.Ledger.Attempts = []ledger.Attempt{diagnosis, decidetest.EndedRow("", ledger.OutcomeDeferred)}
 		}, false},
-		{"a stop after a release", ledger.CauseBudget, func(o *Observation) { o.Ledger.Attempts = []ledger.Attempt{diagnosis, released} }, true},
-		{"a diagnosis the operator stopped", ledger.CauseBudget, func(o *Observation) { o.Ledger.Attempts = []ledger.Attempt{stopped} }, true},
-		{"the end of a chain of filings", ledger.CauseBudget, func(o *Observation) { o.Generation = decide.MaxTriageGeneration }, false},
-		{"a closed issue", ledger.CauseDrafts, func(o *Observation) { o.Issue.State = "closed" }, false},
-		{"a closure under way", ledger.CauseTriage, func(o *Observation) {
+		{"a stop after a release", ledger.CauseBudget, func(o *observe.Observation) { o.Ledger.Attempts = []ledger.Attempt{diagnosis, released} }, true},
+		{"a diagnosis the operator stopped", ledger.CauseBudget, func(o *observe.Observation) { o.Ledger.Attempts = []ledger.Attempt{stopped} }, true},
+		{"the end of a chain of filings", ledger.CauseBudget, func(o *observe.Observation) { o.Generation = decide.MaxTriageGeneration }, false},
+		{"a closed issue", ledger.CauseDrafts, func(o *observe.Observation) { o.Issue.State = "closed" }, false},
+		{"a closure under way", ledger.CauseTriage, func(o *observe.Observation) {
 			o.Ledger.Attempts = []ledger.Attempt{decidetest.TriageRow(ledger.Triage{Action: ledger.TriageClose})}
 		}, false},
 	} {
-		o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
+		o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
 		if tt.edit != nil {
 			tt.edit(&o)
 		}
@@ -212,7 +213,7 @@ func TestDiagnosable(t *testing.T) {
 	}
 
 	delete(f.s.config().Roles, config.RoleDiagnoser)
-	if f.s.diagnosable(Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}, ledger.CauseHarness) {
+	if f.s.diagnosable(observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}, ledger.CauseHarness) {
 		t.Error("diagnosed without a configured role")
 	}
 }

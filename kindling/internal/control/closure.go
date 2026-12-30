@@ -9,12 +9,13 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
 )
 
 // applyClosure closes the issue as its assessment decided and settles a
 // refusal of it.
-func (s *Kindling) applyClosure(ctx context.Context, o Observation) error {
+func (s *Kindling) applyClosure(ctx context.Context, o observe.Observation) error {
 	decision, assessment := o.PendingClosure()
 	var rejected filing.Refusal
 	err := s.closer.Close(ctx, o.Snapshot, decision, assessment)

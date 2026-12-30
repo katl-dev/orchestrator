@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -236,7 +237,7 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 func (f *fixture) runReview() error {
 	f.t.Helper()
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(func() { cancel(); s.inflight.Wait() })
-	o, err := s.observe(ctx, 7)
+	o, err := s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +345,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 		_, err := os.Stat(repairStarted)
 		return err == nil
 	})
-	urgent := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}}
+	urgent := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}}
 	releaseP0 := make(chan struct{})
 	runP0 := func(ctx context.Context, _ *attempt.Job) error {
 		select {
@@ -458,7 +459,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

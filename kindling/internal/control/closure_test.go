@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -179,8 +180,8 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 					return strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing))
 				})
 			})
-			parentObservation := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.View(20)}}}
-			if err := f.s.observeSubIssues(context.Background(), &parentObservation); err != nil {
+			parentObservation := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.View(20)}}}
+			if err := f.s.reader.ReadSubIssues(context.Background(), &parentObservation); err != nil {
 				t.Fatal(err)
 			}
 			if action := decide.Parent(parentObservation.Facts); action.Kind != decide.ActCloseParent {

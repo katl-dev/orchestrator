@@ -39,7 +39,7 @@ func riskFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) 
 func (f *fixture) judgeRisk() {
 	f.t.Helper()
 	requireNext(f.t, f, decide.ActJudgeRisk)
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err == nil {
 		err = f.s.perform(f.s.jobs.Risk, o)(context.Background(), jobOf(o))
 	}
@@ -114,7 +114,7 @@ func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
 	f, h := riskFixture(t, ordinaryVerdict)
 	f.judgeRisk()
 	requireNext(t, f, decide.ActReview)
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 			tt.setup(f)
 
 			requireNext(t, f, decide.ActReview)
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}

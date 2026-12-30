@@ -4,6 +4,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 )
 
 // rules is the configuration in force, as the rule reads it.
@@ -27,7 +28,7 @@ func (s *Kindling) cascade() decide.Cascade {
 
 // jobName is what status shows for a step's job, and what a suspended run
 // records it as.
-func jobName(o Observation, k decide.ActionKind) string {
+func jobName(o observe.Observation, k decide.ActionKind) string {
 	switch k {
 	case decide.ActReview:
 		if o.ReviewRole() == config.RoleRiskyReviewer {

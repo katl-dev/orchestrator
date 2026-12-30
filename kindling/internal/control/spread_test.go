@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -54,9 +55,9 @@ func spreadFixture(t *testing.T, h *scriptedReviewer, tests bool, minAdded int) 
 	return f, head, old
 }
 
-func spreadObserve(t *testing.T, f *fixture) Observation {
+func spreadObserve(t *testing.T, f *fixture) observe.Observation {
 	t.Helper()
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
