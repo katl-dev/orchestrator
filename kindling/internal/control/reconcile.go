@@ -320,7 +320,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actEscalate:
 		return hold(*act.statement)
 	case actJudgeRequirement:
-		return start("requirement judge", func(ctx context.Context, j *job) error { return s.judgeRequirement(ctx, j, o) })
+		return start("requirement judge", s.perform(s.requirement, o))
 	case actApplyRequirement:
 		return s.applyRequirement(ctx, o)
 	case actDiagnose:
@@ -328,13 +328,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actUnblock:
 		return s.unblock(ctx, o, limits)
 	case actAssessEpicSplit:
-		return start("epic split designer", func(ctx context.Context, j *job) error { return s.assessEpicSplit(ctx, j, o) })
+		return start("epic split designer", s.perform(s.grouping, o))
 	case actAssessClosure:
 		return start("closure designer", func(ctx context.Context, j *job) error { return s.assessClosure(ctx, j, o) })
 	case actApplyClosure:
 		return s.applyClosure(ctx, o)
 	case actTriage:
-		return start("triage", func(ctx context.Context, j *job) error { return s.triageJob(ctx, j, o, act) })
+		order := triageOrder{reason: act.reason, final: act.final, restricted: act.restricted, allowFiling: act.allowFiling, followClosure: act.followClosure}
+		return start("triage", s.perform(s.triage.with(order), o))
 	case actMerge:
 		// The step lock serializes merges. Each merge needs an observation
 		// begun after the previous merge call, which may have landed even if

@@ -29,17 +29,20 @@ import (
 )
 
 type Kindling struct {
-	judges     judges
-	review     *reviewJob
-	recheck    *recheckJob
-	archReview *archReviewJob
-	plan       *planJob
-	met        *metChecker
-	scout      *scoutJob
-	risk       *riskJob
-	mechanic   *mechanic
-	fix        *fixJob
-	nits       *nitsJob
+	judges      judges
+	review      *reviewJob
+	recheck     *recheckJob
+	archReview  *archReviewJob
+	plan        *planJob
+	met         *metChecker
+	triage      *triageJob
+	requirement *requirementJob
+	grouping    *epicSplitJob
+	scout       *scoutJob
+	risk        *riskJob
+	mechanic    *mechanic
+	fix         *fixJob
+	nits        *nitsJob
 	// restoreNits asks no agent and runs without a slot.
 	restoreNits *restoreNitsJob
 	author      *author
@@ -225,6 +228,9 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.review = &reviewJob{cfg: s.config, base: s.defaultRef, log: s.log, judges: s.judges, git: s.ws, text: s, filing: s}
 	s.recheck = &recheckJob{base: s.defaultRef, judges: s.judges, git: s.ws, text: s}
 	s.archReview = &archReviewJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, text: s, spread: s}
+	s.triage = &triageJob{cfg: s.config, base: s.defaultRef, text: s}
+	s.requirement = &requirementJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, live: s.gh, facts: s}
+	s.grouping = &epicSplitJob{cfg: s.config, base: s.defaultRef}
 	s.plan = &planJob{cfg: s.config, base: s.defaultRef, met: s.met, git: s.ws, text: s}
 	s.scout = &scoutJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
 	s.mechanic = &mechanic{cfg: s.config, canResume: s.canResume, halt: s.switchHalt, text: s}

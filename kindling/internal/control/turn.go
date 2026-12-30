@@ -20,10 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
-	"github.com/katl-dev/orchestrator/roles"
 )
-
-var errRequirementCompactions = errors.New("requirement judge exceeded the compaction limit")
 
 // agentRun is one harness process, already classified.
 type agentRun struct {
@@ -46,6 +43,9 @@ type agentRun struct {
 // the latest session, while its usage and cost include every run on the line.
 func (a *Attempt) addRun(run agentRun) {
 	a.Turns = append(a.Turns, run.turns...)
+	if a.Requirement != nil {
+		a.Requirement.Compactions += run.compactions
+	}
 	a.Session, a.SessionUsage = run.session, run.sessionUsage
 	if a.Session == "" {
 		a.Session = run.resume
@@ -68,12 +68,24 @@ func (a *Attempt) addRun(run agentRun) {
 	}
 }
 
+// compacted is how often the attempt's earlier turns compacted, which only a
+// requirement judgment records.
+func (a *Attempt) compacted() int {
+	if a.Requirement == nil {
+		return 0
+	}
+	return a.Requirement.Compactions
+}
+
 // agentTurn carries the full brief for a fresh session when text relies on
 // context from a resumed session.
 type agentTurn struct {
 	text, resume, freshBrief string
 	timeout                  time.Duration
 	progress                 *roundProgress
+	once                     bool
+	compactions              *compactionLimit
+	instructions             *turnInstructions
 }
 
 // runAgent continues a launch interrupted for a slot or a switch in the same
@@ -117,8 +129,9 @@ func (s *Kindling) runAgent(ctx context.Context, j *job, rec *Attempt, env sandb
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, j, rec, env, work, turn, baseline, files, readOnlySchema...)
-		if (n == windowJob || rec.Role == config.RoleRequirementJudge) && interruptedCause(err) {
-			// A window or requirement judgment spends its grant even when interrupted.
+		if (n == windowJob || turn.once) && interruptedCause(err) {
+			// A window, like any turn asked once, spends its grant even when
+			// interrupted.
 			return run, err
 		}
 		if !interruptedCause(err) {
@@ -239,11 +252,6 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	schema := resultSchemas[config.Declared(role).Schema]
 	if template := cfg.Templates[role]; template != nil {
 		schema = template.Schema()
-		if role == config.RoleRequirementJudge {
-			if limit := template.Limits.TurnRuntime; cfg.Limits.AttemptTimeout.Duration <= 0 || limit < cfg.Limits.AttemptTimeout.Duration {
-				turn.timeout = limit
-			}
-		}
 	}
 	writable := writes(role)
 
@@ -258,18 +266,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 		schema = extended
 	}
 	instructions, web := cfg.Instructions[role], cfg.Roles[role].Web
+	if turn.instructions != nil {
+		instructions, web = turn.instructions.text, turn.instructions.web
+	}
 	if n == windowJob {
 		instructions, web = windowInstructions, false
-	}
-	if rec.Purpose == purposeEpicSplit {
-		template, err := roles.Load("designer-split")
-		if err != nil {
-			return agentRun{}, err
-		}
-		instructions, web = template.CommonBody+"\n\n"+template.Body, template.Web
-		if limit := template.Limits.TurnRuntime; limit > 0 && (cfg.Limits.AttemptTimeout.Duration <= 0 || limit < cfg.Limits.AttemptTimeout.Duration) {
-			turn.timeout = limit
-		}
 	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -370,11 +371,19 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	if err := s.store.grantRunning(n, checkpoint, s.config().Limits, j.risky); err != nil {
 		s.endTurn(n)
 		j.noteAttempt(nil)
+		// A write that reports an error may still have reached the disk. A
+		// launch that cannot be ruled out counts as recorded.
+		if n != windowJob {
+			if doc, readErr := s.store.load(n); readErr != nil || doc.hasRunning(rec.Started) {
+				j.noteRecorded(rec.Started)
+			}
+		}
 		if !errors.Is(err, errSpendCap) {
 			s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
 		}
 		return agentRun{}, err
 	}
+	j.noteRecorded(rec.Started)
 	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
 	type decodedTurn struct {
 		run       agentRun
@@ -388,19 +397,21 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	}
 	var live chan decodedTurn
 	var events *io.PipeWriter
-	if rec.Requirement != nil {
+	compacted := rec.compacted()
+	if turn.compactions != nil {
 		// Keep the normal stream report while observing compactions on the
 		// running process. A reported crossing stops the process itself.
 		reader, writer := io.Pipe()
 		events = writer
 		cmd.Stdout = io.MultiWriter(stream, writer)
 		live = make(chan decodedTurn, 1)
-		left := cfg.Templates[role].Limits.Compactions - rec.Requirement.Compactions
+		limit := turn.compactions
+		left := limit.max - compacted
 		go func() {
 			defer func() { _ = reader.Close() }()
 			report := decode(reader, func(count int) {
 				if count > left {
-					interrupt(errRequirementCompactions)
+					interrupt(limit.exceeded)
 				}
 			})
 			// A decoder may return before the stream ends. Drain so the
@@ -435,9 +446,6 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 	run, completed, message, decodeErr := decoded.run, decoded.completed, decoded.message, decoded.err
 	run.turns = turns
 	rec.addRun(run)
-	if rec.Requirement != nil {
-		rec.Requirement.Compactions += run.compactions
-	}
 	if errors.Is(cause, errSwitchInterrupted) && !completed {
 		rec.SwitchInterrupted = true
 	}
@@ -465,9 +473,8 @@ func (s *Kindling) runAgentTurn(ctx context.Context, j *job, rec *Attempt, env s
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
 		run.outcome, run.detail = outcomeTimeout, "runtime limit "+timeout.String()
-	case errors.Is(cause, errRequirementCompactions) ||
-		rec.Requirement != nil && rec.Requirement.Compactions > cfg.Templates[role].Limits.Compactions:
-		run.outcome, run.detail = outcomeFailed, errRequirementCompactions.Error()
+	case turn.compactions != nil && (errors.Is(cause, turn.compactions.exceeded) || compacted+run.compactions > turn.compactions.max):
+		run.outcome, run.detail = outcomeFailed, turn.compactions.exceeded.Error()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:

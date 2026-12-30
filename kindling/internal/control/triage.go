@@ -15,27 +15,47 @@ import (
 )
 
 // triageJob records whether a stopped issue still holds and the decision
-// about what happens next.
-func (s *Kindling) triageJob(ctx context.Context, j *job, o observed, act action) error {
-	n := o.issue.Number
-	profile := escalate(o.ledger, config.RoleTriager, s.config().Roles[config.RoleTriager].Profiles, 0)
+// about what happens next. The loop carries the decision out.
+type triageJob struct {
+	cfg  func() *config.Config
+	base func() string
+	text interface {
+		triageBrief(ctx context.Context, o observed, order triageOrder) (string, error)
+	}
+}
+
+// triageOrder is what the loop decided about the triage it wants.
+type triageOrder struct {
+	reason        string // why the issue stopped
+	final         bool   // the ordinary allowance is spent
+	restricted    bool   // one decision at the spend ceiling
+	allowFiling   bool
+	followClosure bool // the issue was just found to stand, so it may not be closed
+}
+
+func (j *triageJob) with(o triageOrder) modelJob { return triageWork{j, o} }
+
+type triageWork struct {
+	*triageJob
+	order triageOrder
+}
+
+func (j triageWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	order := j.order
+	profile := escalate(o.ledger, config.RoleTriager, j.cfg().Roles[config.RoleTriager].Profiles, 0)
 	started := time.Now()
-	work, err := s.jobCheckout(ctx, j, s.defaultRef())
+	work, err := c.open(ctx, j.base())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	env, _, err := s.loadEnv(ctx, j, work, false)
+	brief, err := j.text.triageBrief(ctx, o, order)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	brief, err := s.triageBrief(ctx, o, act)
-	if err != nil {
-		return err
-	}
-	rec := Attempt{Role: config.RoleTriager, Profile: profile, EnvID: env.ID, Started: started, Final: act.final}
-	if act.restricted {
+	rec := Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.envID(), Started: started, Final: order.final}
+	if order.restricted {
 		rec.Purpose = purposeCeilingTriage
-		rec.TriageTarget = &triageTarget{SourceScope: closureScope(o.issue), Stop: act.reason, AllowFiling: act.allowFiling}
+		rec.TriageTarget = &triageTarget{SourceScope: closureScope(o.issue), Stop: order.reason, AllowFiling: order.allowFiling}
 		if o.pr != nil && o.pr.State == "open" {
 			rec.TriageTarget.PR, rec.TriageTarget.Head = o.pr.Number, o.pr.Head.SHA
 		}
@@ -43,24 +63,28 @@ func (s *Kindling) triageJob(ctx context.Context, j *job, o observed, act action
 			rec.TriageTarget.PlanStarted = o.plan.Started
 		}
 	}
-	if act.final {
+	if order.final {
 		// Keep the reason the triager saw, including any refusal or closure
 		// assessment, so a failed final triage can report it after restart.
-		rec.TriageTarget = &triageTarget{Stop: act.reason}
+		rec.TriageTarget = &triageTarget{Stop: order.reason}
 	}
-	var schema []json.RawMessage
-	if act.restricted {
+	turn := jobTurn{text: brief}
+	if order.restricted {
 		actions := `"close_issue", "maintainer"`
-		if act.allowFiling && o.authorRole() == config.RoleImplementer {
+		if order.allowFiling && o.authorRole() == config.RoleImplementer {
 			actions += `, "split"`
 		}
-		schema = append(schema, json.RawMessage(strings.Replace(string(triagerSchema),
-			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1)))
+		turn.schema = json.RawMessage(strings.Replace(string(triagerSchema),
+			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1))
 	}
-	run, err := s.runAgent(ctx, j, &rec, env, work, agentTurn{text: brief}, nil, nil, schema...)
+	var run jobReply
+	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
+		run, err = slot.ask(ctx, work, &rec, turn)
+		return err
+	})
 	if err != nil {
-		if !act.final && !act.restricted || stopping(ctx, err) {
-			return err
+		if !order.final && !order.restricted || stopping(ctx, err) {
+			return nil, err
 		}
 		run.outcome, run.detail = outcomeFailed, err.Error()
 	}
@@ -73,7 +97,7 @@ func (s *Kindling) triageJob(ctx context.Context, j *job, o observed, act action
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = outcomeDone, t.Action+": "+t.Reason, &t
 			switch {
-			case act.restricted:
+			case order.restricted:
 				if err := validateCeilingChoice(o, &rec); err != nil {
 					rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, err.Error(), nil
 				} else if t.Action == triageSplit {
@@ -81,13 +105,13 @@ func (s *Kindling) triageJob(ctx context.Context, j *job, o observed, act action
 					replacement.Body = replacementBody(o.issue, t.ReplacementBody)
 					rec.TriageTarget.ReplacementScope = closureScope(replacement)
 				}
-			case !act.final && t.Action == triageClose && act.followClosure:
+			case !order.final && t.Action == triageClose && order.followClosure:
 				rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
-			case !act.final && (t.replans() || t.Action == triageClose):
+			case !order.final && (t.replans() || t.Action == triageClose):
 				rec.TriageTarget = &triageTarget{}
 				if t.Action == triageClose {
 					rec.TriageTarget.SourceScope = closureScope(o.issue)
-					rec.TriageTarget.Stop = act.reason
+					rec.TriageTarget.Stop = order.reason
 				}
 				if o.readablePlan() {
 					rec.TriageTarget.PlanStarted = o.plan.Started
@@ -98,10 +122,10 @@ func (s *Kindling) triageJob(ctx context.Context, j *job, o observed, act action
 			}
 		}
 	}
-	return s.appendAttempt(ctx, j, n, rec)
+	return completed{rec}, nil
 }
 
-func (s *Kindling) triageBrief(ctx context.Context, o observed, act action) (string, error) {
+func (s *Kindling) triageBrief(ctx context.Context, o observed, order triageOrder) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -111,25 +135,25 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, act action) (str
 	if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, act.reason)
+	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, order.reason)
 	s.writeStop(&b, o)
 	if o.pr != nil && o.pr.State == "open" {
-		if act.restricted {
+		if order.restricted {
 			b.WriteString("A split must close the recorded PR.\n")
-		} else if !act.final && o.authorRole() == config.RoleImplementer {
+		} else if !order.final && o.authorRole() == config.RoleImplementer {
 			b.WriteString("For a replan, choose keep or close.\n")
 		}
 	} else {
 		b.WriteString("Leave pr_disposition empty.\n")
 	}
 	b.WriteString("\n## Allowed actions\n\n")
-	if act.restricted {
+	if order.restricted {
 		fmt.Fprintf(&b, "One ceiling decision. Spend $%.2f, ceiling $%.2f, cap $%.2f, remaining $%.2f.\n", o.spend.total, o.spend.ceiling, o.spend.cap, o.spend.cap-o.spend.total)
 		b.WriteString("Choose close_issue or maintainer.")
-		if act.allowFiling && o.authorRole() == config.RoleImplementer {
+		if order.allowFiling && o.authorRole() == config.RoleImplementer {
 			b.WriteString(" You may also choose split, quoting moved_outcome verbatim from the original Done when. The remainder gets one fresh plan, two author grants and one normal review cycle.")
 		}
-		if !act.allowFiling {
+		if !order.allowFiling {
 			b.WriteString(" Closure may file no new drafts.")
 		}
 		b.WriteString("\nEvery other action is unavailable.\n")
@@ -159,7 +183,7 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, act action) (str
 				fmt.Fprintf(&b, "\nPrior split part #%d: %s.\n", a.Replan.SplitPart, state)
 			}
 		}
-	} else if act.final {
+	} else if order.final {
 		if o.generation >= maxTriageGeneration {
 			b.WriteString("This issue ends a chain of issues that triage filed, so it is ineligible for ordinary triage. ")
 		} else {
@@ -179,7 +203,7 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, act action) (str
 			}
 			b.WriteString("\n")
 		}
-		if !act.followClosure {
+		if !order.followClosure {
 			b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
 		} else {
 			b.WriteString("\nThe designer found that the issue still stands. close_issue is unavailable.\n")

@@ -18,7 +18,6 @@ import (
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 // The diagnoser's result is the part of a Triage that its actions use, so
@@ -298,23 +297,6 @@ func (j diagnoseWork) decide(ctx context.Context, c jobContext, o observed, rec 
 		return nil, fmt.Errorf("the diagnosis returned the unknown action %q", t.Action)
 	}
 	return &t, nil
-}
-
-// requirementCheckout supplies the default branch read-only and leaves the
-// author's worktree and kept state alone.
-func (s *Kindling) requirementCheckout(ctx context.Context, j *job) (string, sandbox.Env, error) {
-	if err := s.ws.Sync(ctx); err != nil {
-		return "", sandbox.Env{}, err
-	}
-	work, err := s.ws.CheckoutBase(ctx, j.issue, s.defaultRef())
-	if err != nil {
-		return "", sandbox.Env{}, err
-	}
-	env, report, err := s.loadEnv(ctx, j, work, false)
-	if err == nil && report != "" {
-		err = fmt.Errorf("judge development shell: %s", report)
-	}
-	return work, env, err
 }
 
 // stopStreams returns the ends of the issue's latest attempt streams with

@@ -239,30 +239,29 @@ func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, draf
 	return errEpicSplitPending
 }
 
-func (s *Kindling) assessEpicSplit(ctx context.Context, j *job, o observed) error {
-	n := o.issue.Number
-	doc, err := s.store.load(n)
-	if err != nil || doc.EpicSplit == nil {
-		return err
-	}
-	p := doc.EpicSplit
-	if p.Groups != nil || p.Failure != "" {
-		return nil
+// epicSplitJob groups the children of a full epic for the request that filing
+// staged. Filing moves them.
+type epicSplitJob struct {
+	cfg  func() *config.Config
+	base func() string
+}
+
+func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+	p := o.epicSplit
+	if p == nil || p.Groups != nil || p.Failure != "" {
+		return nil, nil
 	}
 	template, err := roles.Load("designer-split")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	work, err := s.jobCheckout(ctx, j, s.defaultRef())
+	work, err := c.open(ctx, j.base())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	env, _, err := s.loadEnv(ctx, j, work, false)
-	if err != nil {
-		return err
-	}
+	cfg := j.cfg()
 	role := config.RoleDesigner
-	rec := Attempt{Role: role, Profile: escalate(o.ledger, role, s.config().Roles[role].Profiles, 0), Started: time.Now(), EnvID: env.ID, Purpose: purposeEpicSplit}
+	rec := Attempt{Role: role, Profile: escalate(o.ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.envID(), Purpose: purposeEpicSplit}
 	var groups []issues.SplitGroup
 	var plan issues.SplitPlan
 	read := func(run jobReply) ([]string, error) {
@@ -293,28 +292,47 @@ func (s *Kindling) assessEpicSplit(ctx context.Context, j *job, o observed) erro
 		rec.Outcome, rec.Detail = outcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
 		return nil, nil
 	}
-	err = s.runWithRepair(ctx, j, &rec, env, work, p.Brief, nil, read, template.Schema())
+	turn := jobTurn{
+		text: p.Brief, schema: template.Schema(),
+		instructions: &turnInstructions{text: template.CommonBody + "\n\n" + template.Body, web: template.Web},
+		timeout:      boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
+	}
+	err = c.withSlot(ctx, func(slot jobSlot) error {
+		return askChecked(ctx, slot, work, &rec, turn, read)
+	})
 	if err != nil {
 		if stopping(ctx, err) {
-			return err
+			return nil, err
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
 	rec.Detail = oneLine(rec.Detail, 800)
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		d.completeAttempt(n, rec)
-		// The home may have closed and resync archived the request while
-		// the Designer ran.
-		active := d.EpicSplit
-		if !active.belongsTo(filingBatch{source: p.Source, key: p.Batch}) || active.Key != p.Key {
-			return
-		}
-		if rec.Outcome == outcomeDone && len(groups) > 0 {
-			active.Groups, active.Plan = groups, plan
-		} else {
-			active.Failure = "Epic grouping refused: " + rec.Detail
-		}
-	})
+	return groupedEpic{request: *p, rec: rec, groups: groups, plan: plan}, nil
+}
+
+// groupedEpic stores a grouping, or why there is none, on the request it
+// answers if that is still the active one.
+type groupedEpic struct {
+	request epicSplit
+	rec     Attempt
+	groups  []issues.SplitGroup
+	plan    issues.SplitPlan
+}
+
+func (r groupedEpic) apply(n int, d *issueDocument) error {
+	d.completeAttempt(n, r.rec)
+	// The home may have closed and resync archived the request while the
+	// Designer ran.
+	active := d.EpicSplit
+	if !active.belongsTo(filingBatch{source: r.request.Source, key: r.request.Batch}) || active.Key != r.request.Key {
+		return nil
+	}
+	if r.rec.Outcome == outcomeDone && len(r.groups) > 0 {
+		active.Groups, active.Plan = r.groups, r.plan
+	} else {
+		active.Failure = "Epic grouping refused: " + r.rec.Detail
+	}
+	return nil
 }
 
 func (p *epicSplit) groupKey(group string) string {
