@@ -160,6 +160,9 @@ Kindling's planner and designer load the shared templates. -->
   for the same reasons. Separate when no package owns the decision, its interface
   would hide more than it exposes and ordinary edits would stay on one side of
   it. Size only prompts the question, and a lone helper does not need a package.
+  Where the language nests packages, put one that serves only one other below it,
+  and the implementations of a contract below the package that defines it. Imports
+  between a package and those below it run one way.
   When the choice affects several callers, compare extending the existing owner
   with a separate one. Write the shortest correct call for each, list what the
   caller must know, and trace one likely next change through both. Prefer the one
