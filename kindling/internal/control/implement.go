@@ -24,7 +24,7 @@ type implementJob struct {
 	}
 	text interface {
 		implementBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix) (string, error)
-		investigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
+		InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
 		PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
 	}
 }
@@ -79,7 +79,7 @@ func (j implementWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot
 
 func (j implementWork) brief(ctx context.Context, o issue.Snapshot, d *author.Delivery) (err error) {
 	if o.Spike() {
-		d.Brief, d.Dependants, err = j.text.investigateBrief(ctx, o, j.fix, d.Profile)
+		d.Brief, d.Dependants, err = j.text.InvestigateBrief(ctx, o, j.fix, d.Profile)
 		return err
 	}
 	if o.Plan != nil && o.Plan.Base != "" {

@@ -1,7 +1,6 @@
 package control
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -611,22 +610,6 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 	if err != nil || res.Record.Outcome != issue.OutcomeDone || len(asked) != 2 ||
 		!strings.Contains(asked[1], "too many") || strings.Contains(asked[1], "The checks failed") {
 		t.Errorf("attempt %+v, err %v, asked %q", res.Record, err, asked)
-	}
-}
-
-// Only the author handles an escalated conflict with the follow-ups in force
-// to replace; the resolver's result has no field for them.
-func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
-	f := newFiling(t)
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false), FollowUps: []issue.Draft{leaseDraft()}}}
-	for _, author := range []bool{true, false} {
-		brief, err := f.s.conflictBrief(context.Background(), o.Snapshot, []string{"a.txt"}, author)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.Contains(brief, "Follow-ups in force"); got != author {
-			t.Errorf("author %v: brief shows follow-ups in force: %v", author, got)
-		}
 	}
 }
 

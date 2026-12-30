@@ -75,7 +75,7 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := jobOf(o)
-	j.Adopt(&issue.SuspendedJob{Work: work, State: map[string]json.RawMessage{rebaseKey: []byte(`{"escalated":true}`)}})
+	j.Adopt(&issue.SuspendedJob{Work: work, State: map[string]json.RawMessage{"rebase": []byte(`{"escalated":true}`)}})
 
 	err = runDelivery(f.s, t.Context(), j, o, work, author.Delivery{Profile: "two/c/low", Brief: "resolve the conflict"})
 	if err != nil {

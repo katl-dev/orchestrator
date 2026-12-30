@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/rebase"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
@@ -26,7 +27,7 @@ type cascade struct{ jobs jobSet }
 type jobSet struct {
 	implement   *implementJob
 	fix         *fix.Job
-	rebase      *rebaseJob
+	rebase      *rebase.Job
 	nits        *nits.Job
 	restoreNits *nits.RestoreJob
 	plan        *plan.Job

@@ -1,0 +1,91 @@
+package rebase
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+)
+
+const addDraftsNote = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
+
+// conflictBrief asks for the replayed change's conflicts to be resolved, by the
+// author once the run is escalated.
+func (r *rebasing) conflictBrief(ctx context.Context) (string, error) {
+	o, escalated := r.o, r.st.Escalated
+	// The replay starts on the default branch, so the author's brief names
+	// prerequisites present in that checkout.
+	if escalated {
+		base := r.base()
+		o.Prerequisites = slices.Clone(o.Prerequisites)
+		for i := range o.Prerequisites {
+			var err error
+			if o.Prerequisites[i].InHead, err = r.git.Contains(ctx, r.git.Mirror(), base, o.Prerequisites[i].Commit); err != nil {
+				return "", err
+			}
+		}
+	}
+	text, err := r.text.IssueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	issue.WriteConflict(&b, o.PR.Number, r.st.Conflicted)
+	// Only the author's result carries the drafts; the resolver's has no field
+	// for them.
+	if escalated {
+		issue.WriteCompletedPrerequisites(&b, o)
+		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != issue.OutcomeApprove {
+			b.WriteString("\n## Review findings\n")
+			issue.WriteReview(&b, o.Review)
+		}
+		answers.WriteAuthorDrafts(&b, o)
+		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
+	}
+	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
+	return b.String(), nil
+}
+
+// spikeBrief replaces d's brief with the investigator's, which also names what
+// waits on the spike.
+func (r *rebasing) spikeBrief(ctx context.Context, d *author.Delivery) (err error) {
+	fix := &issue.Fix{Head: r.o.PR.Head.SHA, Conflict: true, Conflicted: r.st.Conflicted}
+	d.Brief, d.Dependants, err = r.text.InvestigateBrief(ctx, r.o, fix, d.Profile)
+	return err
+}
+
+// fixBrief asks the fixer to make the rebased head pass the checks again.
+func (r *rebasing) fixBrief(ctx context.Context, report string) (string, error) {
+	o := r.o
+	text, err := r.text.IssueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	how := "Its conflicts were resolved mechanically."
+	if r.st.Clean {
+		how = "It applied without conflicts."
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, `
+# Task
+
+Kindling rebased pull request #%d, which implements this issue, onto the
+default branch. %s /work holds the result, and it fails the checks:
+
+%s
+
+Make the smallest change that makes the checks pass while keeping both what
+the default branch changed and what the pull request does.
+`, o.PR.Number, how, report)
+	// A design's drafts are its designer's, so the fixer returns none for it.
+	if !o.Design() {
+		issue.WriteDrafts(&b, o.FollowUps, addDraftsNote)
+	}
+	return b.String(), nil
+}

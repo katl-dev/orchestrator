@@ -404,7 +404,7 @@ func TestInvestigatorBriefListsSubIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	brief, _, err := f.s.investigateBrief(ctx, o.Snapshot, nil, "two/c/low")
+	brief, _, err := f.s.InvestigateBrief(ctx, o.Snapshot, nil, "two/c/low")
 	if err != nil {
 		t.Fatal(err)
 	}

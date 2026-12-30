@@ -35,6 +35,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/rebase"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
@@ -67,7 +68,7 @@ type Kindling struct {
 	restoreNits *nits.RestoreJob
 	author      *author.Author
 	implement   *implementJob
-	rebase      *rebaseJob
+	rebase      *rebase.Job
 	diagnose    *diagnose.Job
 	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh          *github.Client
@@ -261,7 +262,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.restoreNits = nits.NewRestore(s.ws)
 	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, ValidateFollowups: validateFollowups, Git: s.ws, Text: s}
 	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
-	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
+	s.rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, s)
 	s.risk = risk.New(s.config, s.defaultRef, s.ws, s)
 	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s)
 	s.warnConfig(cfg)
