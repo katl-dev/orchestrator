@@ -307,6 +307,19 @@ func TestShellFailingOnTheWorkItemsBranchIsTheRoundsFailure(t *testing.T) {
 	}
 }
 
+// stalledNixTimeout ends a stalled Nix call. The same deadline covers the git
+// commands before the call, so it leaves them ample room on a loaded machine.
+const stalledNixTimeout = 3 * time.Second
+
+// requireStalledNix fails a test whose deadline passed before Nix was called,
+// which says nothing about how the runner treats a stalled call.
+func requireStalledNix(t *testing.T, fake *fakeNix) {
+	t.Helper()
+	if got := fake.count("print-dev-env"); got != 1 {
+		t.Fatalf("print-dev-env called %d times, want the one stalled call", got)
+	}
+}
+
 func TestRealisationIsBoundedByTheCommandTimeout(t *testing.T) {
 	r, fake, repo := prepareFixture(t)
 	fake.hang = true
@@ -314,7 +327,8 @@ func TestRealisationIsBoundedByTheCommandTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.realise(t.Context(), "", tree, "default", 50*time.Millisecond)
+	_, err = r.realise(t.Context(), "", tree, "default", stalledNixTimeout)
+	requireStalledNix(t, fake)
 	var envErr *envError
 	if !errors.As(err, &envErr) || !strings.Contains(envErr.log, "commands.timeout") {
 		t.Fatalf("realisation under a stalled Nix = %v, want an environment error naming commands.timeout", err)
@@ -325,9 +339,10 @@ func TestDefaultBranchTimeoutReportsEnvironmentError(t *testing.T) {
 	r, fake, repo := prepareFixture(t)
 	fake.hang = true
 	lease := testLease("attempt", repo.main)
-	lease.CommandTimeoutMillis = 1000
+	lease.CommandTimeoutMillis = stalledNixTimeout.Milliseconds()
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
 	waitForAttempts(t, r)
+	requireStalledNix(t, fake)
 	uploadOnce(t, r)
 	result := onlyReport(t, r).GetResult()
 	if result.GetOutcome() != string(measures.OutcomeStopped) || !strings.Contains(result.GetEnvironmentError(), "commands.timeout") {
@@ -1362,9 +1377,10 @@ func TestRecheckRetriesAnUnchangedTreeUnderALongerTimeout(t *testing.T) {
 	r.recheckEvery = 0
 	repo := testRepo(t)
 	lease := testLease("attempt", repo.main)
-	lease.CommandTimeoutMillis = 200
+	lease.CommandTimeoutMillis = stalledNixTimeout.Milliseconds()
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
 	waitForAttempts(t, r)
+	requireStalledNix(t, fake)
 	if got := requestOnce(t, r).GetEnvironmentError(); !strings.Contains(got, "commands.timeout") {
 		t.Fatalf("environment error = %q, want the timeout", got)
 	}
