@@ -209,7 +209,7 @@ touch %q
 	seedPlan := func(n int) {
 		t.Helper()
 		plan := issue.Plan{Started: time.Now(), Text: "Make the requested edit."}
-		if err := f.s.recordDisplay(ctx, n, func(d *issue.Document) {
+		if err := f.s.publisher.Record(ctx, n, func(d *issue.Document) {
 			issue.AddRecord(&d.Plans, plan, n, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(plan.Started)), renderPlan(plan))
 		}); err != nil {
 			t.Fatal(err)

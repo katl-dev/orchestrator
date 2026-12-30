@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 )
 
 func grooming(o observed) action {
@@ -60,7 +61,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.State
 	}
 
 	var body strings.Builder
-	body.WriteString(groomClosingHeader(inv, o.PR.Number, s.config().Repo, s.defaultBranch))
+	body.WriteString(publish.GroomClosingHeader(inv, o.PR.Number, s.config().Repo, s.defaultBranch))
 	var filed []int
 	if len(stood) > 0 {
 		body.WriteString("\nFollow-ups\n\n")
@@ -100,20 +101,10 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(ledger.State
 		}
 	}
 	// The closing marker identifies the comment to update on a repeat.
-	if err := s.publishClosing(ctx, n, body.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
+	if err := s.publisher.Closing(ctx, n, body.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {
 		return err
 	}
 	// Closing a closed issue changes nothing. Until this write the spike
 	// still blocks its dependants, including those with new links.
-	return s.closeCompletedIssue(ctx, n)
-}
-
-func groomClosingHeader(inv *ledger.Attempt, pr int, repo, branch string) string {
-	var body strings.Builder
-	fmt.Fprintf(&body, "**Investigation %s.** %s\n\n", inv.Answer, issue.Neutralise(inv.Detail))
-	if inv.Answer == "inconclusive" {
-		body.WriteString("The question stayed open.\n\n")
-	}
-	fmt.Fprintf(&body, "[Report](https://github.com/%s/blob/%s/%s) merged in #%d.\n", repo, branch, inv.Report, pr)
-	return body.String()
+	return s.publisher.CloseCompleted(ctx, n)
 }

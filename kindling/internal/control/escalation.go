@@ -68,13 +68,13 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 		return err
 	}
 	// Publication recovers the statement's URL by its marker after a lost POST.
-	if err := s.publishPending(ctx, n); err != nil {
+	if err := s.publisher.Pending(ctx, n); err != nil {
 		return err
 	}
 	hold := doc.Ledger.Last()
 	if hold.PR != 0 {
 		// The raise's marker deduplicates the pointer in the store and on GitHub.
-		if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
+		if err := s.publisher.Record(ctx, n, func(d *issue.Document) {
 			st := d.Statement(hold.Statement.Raised)
 			d.EditPR(hold.PR, func(p *issue.PullRequestRecords) {
 				issue.AddRecord(&p.HoldPointers, st.Raised, hold.PR, issue.KeyMarker(issue.KindPointer, ledger.TimeKey(st.Raised)), renderHoldPointer(n, *st))
@@ -128,7 +128,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	}
 	st := hold.Statement
 	s.log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
-	return s.publishPending(ctx, n)
+	return s.publisher.Pending(ctx, n)
 }
 
 // holdLabelRemoved checks each unlabelled item for a removal during the raise.
@@ -189,7 +189,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 			}
 			hold := d.Ledger.Last()
 			// A repeat finds the PR already covered by the stored hold.
-			if !issues.ShouldCoverHoldPR(coveredPRs(hold), pr) {
+			if !issues.ShouldCoverHoldPR(hold.CoveredHoldPRs(), pr) {
 				return false
 			}
 			hold.AdditionalHoldPRs = append(hold.AdditionalHoldPRs, pr)
@@ -215,7 +215,7 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l l
 	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
 		return false, nil
 	}
-	return issues.CoveredHoldPRHeld(coveredPRs(l.Last()), func(n int) (bool, error) {
+	return issues.CoveredHoldPRHeld(l.Last().CoveredHoldPRs(), func(n int) (bool, error) {
 		pr := v.PR
 		if pr == nil || pr.Number != n {
 			var err error
@@ -226,12 +226,6 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l l
 		}
 		return pr.HasLabel(issue.LabelActionNeeded), nil
 	}, github.IsNotFound)
-}
-
-// coveredPRs returns the pull requests recorded for the hold, starting with PR
-// and including records written before AdditionalHoldPRs was added.
-func coveredPRs(hold *ledger.Attempt) []int {
-	return issues.CoveredHoldPRs(hold.PR, hold.AdditionalHoldPRs)
 }
 
 // release records that the label is gone from the issue, its open PR and all

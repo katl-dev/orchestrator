@@ -509,6 +509,22 @@ func (f *Filer) FiledFor(source int, known map[int]github.Issue) map[string]gith
 	return found
 }
 
+// RepositoryDrafts returns the issue standing for each draft key filed for the
+// repository as a whole, open or closed.
+func (f *Filer) RepositoryDrafts(ctx context.Context) (map[string]github.Issue, error) {
+	all, err := f.gh.Items(ctx, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	known := map[int]github.Issue{}
+	for _, i := range all {
+		if i.PullRequest == nil {
+			known[i.Number] = i
+		}
+	}
+	return f.FiledFor(0, known), nil
+}
+
 // Create opens the issue for d. A repeat is detected by the next pass,
 // which finds the origin marker in the issue kindling authored.
 func (f *Filer) Create(ctx context.Context, source int, note string, d issue.Draft) (github.Issue, error) {

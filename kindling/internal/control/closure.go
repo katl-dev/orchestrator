@@ -283,7 +283,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *ledger.At
 
 	// The keyed comment and a fresh issue read settle a replay. The close
 	// request is the last write after the account and its transfers are visible.
-	if err := s.publishClosing(ctx, n, b.String(), &closing, &ledger.Completion{Decision: decision.Started}); err != nil {
+	if err := s.publisher.Closing(ctx, n, b.String(), &closing, &ledger.Completion{Decision: decision.Started}); err != nil {
 		return err
 	}
 	if open, err := s.closureSourceOpen(ctx, n, target); err != nil || !open {
@@ -299,7 +299,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *ledger.At
 	if current.State != "closed" || current.StateReason != "not_planned" {
 		return fmt.Errorf("issue #%d is not yet closed as not planned", n)
 	}
-	return s.settleCompletion(n, true, nil)
+	return s.publisher.Completed(n)
 }
 
 func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *ledger.TriageTarget) (bool, error) {

@@ -107,7 +107,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	if err := s.recoverCompletion(ctx, v, &doc); err != nil {
+	if err := s.publisher.Recover(ctx, v, &doc); err != nil {
 		return err
 	}
 	if v.Issue.State != "open" && doc.Suspended != nil {
@@ -123,7 +123,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.mu.Unlock()
 		return s.finishHold(ctx, v.Issue, v.PR)
 	}
-	if err := s.publishPending(ctx, n); err != nil {
+	if err := s.publisher.Pending(ctx, n); err != nil {
 		return err
 	}
 	doc, err = s.store.Load(n)
@@ -140,7 +140,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if selected != nil && !s.Selects(o.Issue) {
 		return nil
 	}
-	if err := s.recoverArchitectureRecords(ctx, o, doc); err != nil {
+	if err := s.publisher.Architectures(ctx, o.Snapshot, doc); err != nil {
 		return err
 	}
 	// Finish an interrupted handoff even when the source has already closed.
@@ -572,7 +572,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		}
 		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, issue.Neutralise(ledger.OneLine(sub.Title, 200)))
 	}
-	if err := s.publishClosing(ctx, n, b.String(), nil, nil); err != nil {
+	if err := s.publisher.Closing(ctx, n, b.String(), nil, nil); err != nil {
 		return err
 	}
 	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))
@@ -777,7 +777,7 @@ To merge it yourself instead, squash-merge it:
 
 %s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: either is taken as a change request and sent to the author.`, approval, strings.Join(paths, ", "), o.PR.Number, s.config().Repo, merge)
 	s.log.Info("ready for the maintainer to approve", "issue", o.Issue.Number, "pr", o.PR.Number)
-	return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) {
+	return s.publisher.Record(ctx, o.Issue.Number, func(d *issue.Document) {
 		d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) {
 			issue.AddRecord(&p.MergeRequests, request, o.PR.Number, issue.KeyMarker(issue.KindReady, request.Key()), body)
 		})
@@ -801,12 +801,12 @@ func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a l
 		return err
 	}
 	defer j.ShowStep(updatingGitHub)()
-	return s.publishPending(ctx, n)
+	return s.publisher.Pending(ctx, n)
 }
 
 // editLedger applies an edit to the latest issue document before displaying it.
 func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*ledger.Ledger)) error {
-	return s.recordDisplay(ctx, n, func(d *issue.Document) {
+	return s.publisher.Record(ctx, n, func(d *issue.Document) {
 		edit(&d.Ledger)
 		d.ShowLedger(n)
 	})
@@ -818,7 +818,7 @@ func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
 	if err != nil {
 		return err
 	}
-	return s.recordDisplay(ctx, n, func(d *issue.Document) {
+	return s.publisher.Record(ctx, n, func(d *issue.Document) {
 		issue.SetDisplay(&d.Blocked, n, marker, text)
 	})
 }

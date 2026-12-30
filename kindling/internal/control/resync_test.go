@@ -797,25 +797,6 @@ func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
 	}
 }
 
-// Reject treating the first read as a move, which would resync twice at
-// start, and comparing with a head other than the last one read.
-func TestDefaultBranchMovedComparesWithTheLastRead(t *testing.T) {
-	f := newFiling(t)
-	ctx := context.Background()
-	f.head(redHead)
-	first := f.s.defaultBranchMoved(ctx)
-	if again := f.s.defaultBranchMoved(ctx); first || again {
-		t.Error("an unchanged head was reported as moved")
-	}
-	f.head(newerHead)
-	if !f.s.defaultBranchMoved(ctx) {
-		t.Error("a new head was not reported as moved")
-	}
-	if f.s.defaultBranchMoved(ctx) {
-		t.Error("the new head was reported as moved twice")
-	}
-}
-
 // Reject retrying without end, which hammers GitHub on a permanent failure,
 // and retrying into a spent rate limit.
 func TestFailedReconcileIsRetriedSoonAFewTimes(t *testing.T) {

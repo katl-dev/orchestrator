@@ -101,3 +101,18 @@ func ValidateNeed(role string, n ledger.Need) []string {
 	}
 	return problems
 }
+
+// LocalRequirementStop reports whether a is a stop that the Requirement judge
+// may be granted to settle: an author's own, naming a valid local conflict.
+func LocalRequirementStop(a *ledger.Attempt) bool {
+	if !ledger.RequirementStop(a) || !a.Class().Active(ledger.KindAuthor) || a.Need.Scope != ledger.RequirementLocal ||
+		a.Purpose == ledger.PurposeCeilingRecovery || a.Purpose == ledger.PurposeCeilingRemainder {
+		return false
+	}
+	switch a.Role {
+	case config.RolePlanner, ledger.RoleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
+		return len(ValidateNeed(a.Role, *a.Need)) == 0
+	default:
+		return false
+	}
+}

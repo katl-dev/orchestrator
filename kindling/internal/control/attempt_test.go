@@ -130,7 +130,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.s.self = self.Login
-	f.s.publishInterruptedLedgers(ctx, pending)
+	f.s.publisher.Interrupted(ctx, pending)
 	releaseFixtureStoreLock(t, lock)
 	if d := f.readAttemptDocument(8); d.LedgerDisplay == nil || !d.LedgerDisplay.Pending {
 		t.Fatalf("failed publication lost its pending display: %+v", d.LedgerDisplay)
@@ -141,7 +141,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Close() }()
-	f.s.publishInterruptedLedgers(ctx, pending)
+	f.s.publisher.Interrupted(ctx, pending)
 	for n, count := range map[int]int{7: 2, 8: 1} {
 		d := f.readAttemptDocument(n)
 		if len(d.Running) != 0 || len(d.Ledger.Attempts) != count {

@@ -1,4 +1,4 @@
-package control
+package publish
 
 import (
 	"context"
@@ -45,7 +45,7 @@ func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *ledger.Attem
 	switch d.Closing.Marker {
 	case issue.KeyMarker(issue.KindClosing, "obsolete"):
 		if d.MovedRequirements != nil {
-			if decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: d.Ledger}}).PendingClosure(); decision != nil {
+			if decision, _ := (issue.Snapshot{Ledger: d.Ledger}).PendingClosure(); decision != nil {
 				return ledger.Completion{Decision: decision.Started}
 			}
 		}
@@ -58,13 +58,13 @@ func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *ledger.Attem
 		}
 		if pr != nil && pr.Merged {
 			if inv := d.Ledger.MergedInvestigation(pr.Head.SHA); inv != nil &&
-				strings.HasPrefix(body, groomClosingHeader(inv, pr.Number, repo, branch)) {
+				strings.HasPrefix(body, GroomClosingHeader(inv, pr.Number, repo, branch)) {
 				return ledger.Completion{PR: pr.Number}
 			}
 		}
 		a := d.Ledger.Last()
 		if a != nil && a.Outcome == ledger.OutcomeMet && a.Met != nil && !a.CompletedIssue() &&
-			body == metClosingBody(a) && (last == nil || body != metClosingBody(last)) {
+			body == MetClosingBody(a) && (last == nil || body != MetClosingBody(last)) {
 			// An identical account can still belong to a prior closed-met row.
 			return ledger.Completion{Decision: a.Started}
 		}
@@ -72,8 +72,8 @@ func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *ledger.Attem
 	return ledger.Completion{}
 }
 
-func (s *Kindling) reopenCount(ctx context.Context, n int) (int, error) {
-	events, err := s.gh.IssueEvents(ctx, n)
+func (p *Publisher) reopenCount(ctx context.Context, n int) (int, error) {
+	events, err := p.GitHub.IssueEvents(ctx, n)
 	if err != nil {
 		return 0, fmt.Errorf("read reopen events for #%d: %w", n, err)
 	}
@@ -86,10 +86,10 @@ func (s *Kindling) reopenCount(ctx context.Context, n int) (int, error) {
 	return count, nil
 }
 
-func (s *Kindling) recoverCompletion(ctx context.Context, v github.Observation, doc *issue.Document) error {
+func (p *Publisher) Recover(ctx context.Context, v github.Observation, doc *issue.Document) error {
 	pending, legacyDisplay := doc.Completing, false
 	if pending == nil {
-		pending, legacyDisplay = legacyCompletion(*doc, v.PR, s.config().Repo, s.defaultBranch)
+		pending, legacyDisplay = legacyCompletion(*doc, v.PR, p.Repo(), p.DefaultBranch())
 	}
 	if pending == nil {
 		return nil
@@ -97,7 +97,7 @@ func (s *Kindling) recoverCompletion(ctx context.Context, v github.Observation, 
 	n := v.Issue.Number
 	landed := v.Issue.State == "closed"
 	if !landed {
-		count, err := s.reopenCount(ctx, n)
+		count, err := p.reopenCount(ctx, n)
 		if err != nil {
 			return err
 		}
@@ -106,20 +106,34 @@ func (s *Kindling) recoverCompletion(ctx context.Context, v github.Observation, 
 	var err error
 	switch {
 	case !landed && legacyDisplay:
-		err = s.rekeyLegacyClosing(ctx, n, *doc.Closing, pending.Completion)
+		err = p.rekeyLegacyClosing(ctx, n, *doc.Closing, pending.Completion)
 	default:
-		err = s.settleCompletion(n, landed, pending)
+		err = p.settleCompletion(n, landed, pending)
 	}
 	if err == nil {
-		*doc, err = s.store.Load(n)
+		*doc, err = p.Store.Load(n)
 	}
 	return err
 }
 
+// Completed settles the completion recorded for issue n, whose close has landed.
+func (p *Publisher) Completed(n int) error {
+	return p.settleCompletion(n, true, nil)
+}
+
+// LegacyPR is the pull request whose merge a legacy record of the issue names as
+// its completion, or zero.
+func (p *Publisher) LegacyPR(d issue.Document, pr *github.PR) int {
+	if legacy, _ := legacyCompletion(d, pr, p.Repo(), p.DefaultBranch()); legacy != nil {
+		return legacy.PR
+	}
+	return 0
+}
+
 // The intent is consumed in the same transaction as the row. A repeat can
 // only find the same completed PR or decision, so it adds no second row.
-func (s *Kindling) settleCompletion(n int, landed bool, recovered *issue.PendingCompletion) error {
-	_, err := s.store.Update(n, func(d *issue.Document) bool {
+func (p *Publisher) settleCompletion(n int, landed bool, recovered *issue.PendingCompletion) error {
+	_, err := p.Store.Update(n, func(d *issue.Document) bool {
 		pending := d.Completing
 		if pending == nil {
 			pending = recovered
@@ -137,11 +151,11 @@ func (s *Kindling) settleCompletion(n int, landed bool, recovered *issue.Pending
 	return err
 }
 
-func (s *Kindling) closeCompletedIssue(ctx context.Context, n int) error {
+func (p *Publisher) CloseCompleted(ctx context.Context, n int) error {
 	// Reconcile checks the state and reopen events before repeating a close
 	// whose response was lost. The close is the last GitHub write.
-	if err := s.gh.CloseIssue(ctx, n); err != nil {
+	if err := p.GitHub.CloseIssue(ctx, n); err != nil {
 		return err
 	}
-	return s.settleCompletion(n, true, nil)
+	return p.Completed(n)
 }

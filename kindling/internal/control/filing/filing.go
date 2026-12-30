@@ -1,8 +1,9 @@
 // Package filing files issues from drafts: what makes a draft fileable, which
 // issue already stands for one, placing the issues under epics within their
-// capacity, recording what blocks what, the epics an issue inherits blockers
-// from, and the filing half of splitting a full epic (finding it full, staging
-// the request and applying the grouping).
+// capacity, finding what was filed for the repository as a whole, recording what
+// blocks what, the epics an issue inherits blockers from, and the filing half of
+// splitting a full epic (finding it full, staging the request and applying the
+// grouping).
 //
 // It does not decide when to file or what a source does with the result, it
 // does not group the children of an epic, which the split designer does, and it

@@ -112,7 +112,7 @@ func TestJobAndItsSlotChangeTogether(t *testing.T) {
 func TestStartedMarkSurvivesAConcurrentResync(t *testing.T) {
 	s := slotFixture(1)
 	s.mu.Lock()
-	next := s.ranks.next(map[int]backlog.Key{6: {Number: 6}, 7: {Number: 7}})
+	next := s.ranks.Next(map[int]backlog.Key{6: {Number: 6}, 7: {Number: 7}})
 	marked := make(chan struct{})
 	go func() {
 		s.markStarted(7)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
@@ -37,16 +38,8 @@ func commitMessage(ctx context.Context, subject, body string, n int) (string, er
 		}
 		b.WriteString(strings.TrimSpace(string(wrapped)) + "\n\n")
 	}
-	b.WriteString(IssueTrailer(n) + "\n")
+	b.WriteString(issue.Trailer(n) + "\n")
 	return b.String(), nil
-}
-
-// IssueTrailer names the issue that a kindling commit or pull request works on.
-// "Kindling-Refs" names the source without a GitHub closing keyword. Kindling
-// closes the issue after filing the drafts. Changes made by hand use their own
-// issue references.
-func IssueTrailer(n int) string {
-	return fmt.Sprintf("Kindling-Refs: #%d", n)
 }
 
 func splitCommitMessage(message string) (subject, body string) {
@@ -68,7 +61,7 @@ func PRTitle(message string) string {
 // the trailer replaces that line too.
 func SquashMessage(head string, number, pr int) (title, message string) {
 	subject, body := splitCommitMessage(head)
-	ref := IssueTrailer(number)
+	ref := issue.Trailer(number)
 	body = strings.TrimSpace(strings.TrimSuffix(body, ref))
 	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", number)))
 	if body == "" {

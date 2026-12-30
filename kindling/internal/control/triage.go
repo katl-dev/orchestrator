@@ -327,7 +327,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *ledger.
 			if problem := answers.ValidateCeilingChoice(o.Snapshot, a); problem != "" {
 				return filing.Refusal(problem)
 			}
-		} else if !holdsReplacement(o.Issue, a) {
+		} else if !issue.HoldsReplacement(o.Issue, a) {
 			return filing.Refusal("The source scope changed after ceiling triage.")
 		}
 	}
@@ -404,14 +404,6 @@ func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
 	return nil
 }
 
-// holdsReplacement reports whether the issue already carries the decision's
-// replacement, including the controller markers that replacementBody keeps.
-// Replay and remainder delivery must accept the same form.
-func holdsReplacement(ghIssue github.Issue, decision *ledger.Attempt) bool {
-	return issue.ClosureScope(ghIssue) == decision.TriageTarget.ReplacementScope &&
-		issue.ReplacementBody(ghIssue, decision.Triage.ReplacementBody) == ghIssue.Body
-}
-
 // clearSplitMarker removes only the scheduling marker, after the ledger
 // records completion or refusal. A repeated cleanup finds no marker.
 func (s *Kindling) clearSplitMarker(ctx context.Context, n int) error {
@@ -450,7 +442,7 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *ledger.Attempt
 	if err != nil {
 		return err
 	}
-	if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
+	if err := s.publisher.Record(ctx, n, func(d *issue.Document) {
 		d.EditPR(target.PR, func(p *issue.PullRequestRecords) {
 			issue.AddRecord(&p.ReplanClosures, a.Started, target.PR, marker, explanation)
 		})

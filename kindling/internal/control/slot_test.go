@@ -73,12 +73,12 @@ func (s *Kindling) resetScheduler() {
 	s.attempts.Slots = s.sched
 }
 
-// rankBy replaces the ranks as a resync does, without its other effects.
+// rankBy ranks the given issues where the scheduler reads them, without a
+// resync's other effects.
 func (s *Kindling) rankBy(keys map[int]backlog.Key) {
-	next := s.ranks.next(keys)
-	s.ranks.mu.Lock()
-	defer s.ranks.mu.Unlock()
-	s.ranks.keys = next.keys
+	for _, k := range keys {
+		s.ranks.Set(k)
+	}
 }
 
 func (s *Kindling) countSlots(match func(sched.Slot) bool) int {

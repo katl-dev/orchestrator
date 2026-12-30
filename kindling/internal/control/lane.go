@@ -175,7 +175,7 @@ func (s *Kindling) removeReadyImplementationLocked(n int) {
 func (s *Kindling) countReadyImplementationsLocked(n int, subject backlog.Priority) int {
 	count := 0
 	for m := range s.readyImplementations {
-		if p := s.ranks.of(m).Priority; m != n && p != backlog.P0 && p >= subject {
+		if p := s.ranks.Of(m).Priority; m != n && p != backlog.P0 && p >= subject {
 			count++
 		}
 	}
@@ -187,7 +187,7 @@ func (s *Kindling) noteCapacityLocked(n int, explicit backlog.Priority, o *obser
 	// pull request or a ready implementation may be missing.
 	o.laneUnsettled = s.awaiting != nil && !s.synced
 	o.openPRs = s.countLaneLocked(n)
-	p := max(explicit, s.ranks.of(n).Priority)
+	p := max(explicit, s.ranks.Of(n).Priority)
 	o.p0 = p == backlog.P0
 	o.readyImplementations = s.countReadyImplementationsLocked(n, p)
 }

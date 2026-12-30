@@ -45,8 +45,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -56,6 +59,7 @@ import (
 )
 
 type Kindling struct {
+	publisher     *publish.Publisher
 	judges        judges.Chooser
 	review        *reviewjob.Job
 	recheck       *recheck.Job
@@ -95,12 +99,7 @@ type Kindling struct {
 	trusted       []string // configured trusted logins
 	authors       []string // self and trusted logins, for admission and own markers
 	defaultBranch string
-	// mainHandled is the default-branch head whose failure has an issue. Only
-	// the resync loop reads or writes it.
-	mainHandled string
-	// mainSeen is the default-branch head the resync loop last read. Only that
-	// loop reads or writes it.
-	mainSeen string
+	main          *mainci.Watcher // used by the resync loop only
 	// failures counts each issue's consecutive failed reconciles, guarded by mu.
 	failures   map[int]int
 	windowBusy bool // repository review job in flight, guarded by mu
@@ -183,7 +182,7 @@ type Kindling struct {
 
 	resyncMu sync.Mutex // serializes graph reads through publication
 
-	ranks *ranking // the order issues take slots in, as last resynced
+	ranks *backlog.Ranking // the order issues take slots in, as last resynced
 
 	facts  *facts.Facts
 	briefs *author.Briefs
@@ -245,7 +244,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
 		awaitingBuild: map[int]bool{},
-		ranks:         &ranking{},
+		ranks:         &backlog.Ranking{},
 	}
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
@@ -255,16 +254,21 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Trusts: s.trusts, DefaultRef: s.defaultRef, Git: s.ws, Waits: s.publishedWaits,
 	}
 	told := loopText{s, s.facts}
+	s.publisher = &publish.Publisher{
+		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
+		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
+	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects, Render: s.facts.Render,
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
-		Display: s.recordDisplay, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
+		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
+	s.main = mainci.New(s.gh, s.filer, func() string { return s.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
 		Self: func() string { return s.self }, Trusts: s.trusts, Selects: s.Selects,
-		Record: s.recordDisplay, Publish: s.publishPending,
+		Record: s.publisher.Record, Publish: s.publisher.Pending,
 	})
 	s.display = stage.New(s.config, s.log, s.gh)
 	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
@@ -280,7 +284,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.scout = scout.New(s.config, s.defaultRef, s.ws, s.facts)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
-		Launches:     func(n int) attempt.Ledger { return issueLaunches{store: s.store, n: n} },
+		Launches:     func(n int) attempt.Ledger { return spend.For(s.store, n) },
 		ResultSchema: resultSchema,
 		Tracker: func() *agent.MCPServer {
 			return &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()}
@@ -461,7 +465,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	cfg := s.config()
 	s.trusted = cfg.GitHub.Trusted
 	s.authors = admittedAuthors(s.self, s.trusted)
-	s.publishInterruptedLedgers(ctx, pending)
+	s.publisher.Interrupted(ctx, pending)
 	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
 		return err
 	}

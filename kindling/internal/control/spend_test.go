@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -38,7 +39,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	limits := spendLimits()
 	start := time.Now()
 	a := ledger.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
-	if err := (issueLaunches{store: s, n: 7}).Grant(a, limits, false); err != nil {
+	if err := spend.For(s, 7).Grant(a, limits, false); err != nil {
 		t.Fatal(err)
 	}
 	check := func(total, ceiling float64, risky bool) {
@@ -63,7 +64,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	check(3, 5, false)
 	a.Cost = 7
 	limits.RescopeAt.Ordinary = 100
-	if err := (issueLaunches{store: s, n: 7}).Grant(a, limits, true); err != nil {
+	if err := spend.For(s, 7).Grant(a, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	check(7, 10, true)
@@ -75,7 +76,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	}
 	check(7, 10, true)
 	b := ledger.Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
-	if err := (issueLaunches{store: s, n: 7}).Grant(b, limits, true); err != nil {
+	if err := spend.For(s, 7).Grant(b, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	check(9, 10, true)
@@ -114,10 +115,10 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if err != nil || o.Spend.Outcome != issues.BelowLimits || o.Spend.Cap != 40 || o.Spend.Ceiling != 200 || o.Spend.Total != 21 {
 		t.Fatalf("changed risk spend = %+v, %v", o.Spend, err)
 	}
-	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(ledger.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
+	if err := spend.For(f.s.store, 7).Grant(ledger.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(ledger.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
+	if err := spend.For(f.s.store, 7).Grant(ledger.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, jobs.ErrSpendCap) {
 		t.Fatalf("grant above ordinary cap = %v", err)
 	}
 }
@@ -175,7 +176,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 
 	a := ledger.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
-	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, cfg.Limits, false); err != nil {
+	if err := spend.For(f.s.store, 7).Grant(a, cfg.Limits, false); err != nil {
 		t.Fatal(err)
 	}
 	a.Outcome = ledger.OutcomeAbandoned
@@ -217,23 +218,6 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	check(10, 10, true, issues.AtCeiling)
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 10 {
 		t.Fatalf("ceiling after repeated risk marks and replan = %+v", ceiling)
-	}
-}
-
-// Even a risky setting below the bound ordinary ceiling uses up the raise.
-func TestIssueSpendRiskMarkCannotLowerCeiling(t *testing.T) {
-	f := newFixture(t)
-	limits := spendLimits()
-	a := ledger.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
-	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, limits, false); err != nil {
-		t.Fatal(err)
-	}
-	limits.RescopeAt.Risky = 4
-	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, limits, true); err != nil {
-		t.Fatal(err)
-	}
-	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 5 {
-		t.Fatalf("ceiling after mark with lower risky setting = %+v", ceiling)
 	}
 }
 
@@ -519,7 +503,7 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	started := time.Now()
 	a := ledger.Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
-	if err := (issueLaunches{store: f.s.store, n: 7}).Grant(a, f.s.config().Limits, false); err != nil {
+	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := suspendAttempts(f.s.store, 7, []time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {

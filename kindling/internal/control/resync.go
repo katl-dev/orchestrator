@@ -24,7 +24,7 @@ func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 	defer head.Stop()
 	for {
 		// Before the resync, so that the issue it files is queued by it.
-		if err := s.watchDefaultBranch(ctx); err != nil && ctx.Err() == nil {
+		if err := s.main.Watch(ctx); err != nil && ctx.Err() == nil {
 			s.log.Error("watch the default branch", "err", err)
 		}
 		s.resync(ctx)
@@ -39,7 +39,7 @@ func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 			case <-t.C:
 				break wait
 			case <-head.C:
-				if s.defaultBranchMoved(ctx) {
+				if s.main.Moved(ctx) {
 					break wait
 				}
 			}
@@ -51,20 +51,6 @@ func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 // headInterval is how often the default branch's head is read between
 // resyncs. The read is conditional, so an unchanged head costs no rate limit.
 const headInterval = 15 * time.Second
-
-// defaultBranchMoved reports whether the default branch's head differs from
-// the one the last pass read: a pull request has landed, whoever merged it, so
-// the resync that queues its issue need not wait for the poll. A failed read
-// reports no move, and the poll still comes.
-func (s *Kindling) defaultBranchMoved(ctx context.Context) bool {
-	sha, err := s.gh.Head(ctx, s.defaultBranch)
-	if err != nil {
-		return false
-	}
-	moved := s.mainSeen != "" && sha != s.mainSeen
-	s.mainSeen = sha
-	return moved
-}
 
 // resync queues every selected issue. The queue deduplicates, so a resync
 // during a burst of job completions adds no work.
@@ -419,7 +405,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
-	s.ranks = s.ranks.next(keys)
+	s.ranks = s.ranks.Next(keys)
 	s.selected = selected
 	s.listedPRs = openPR
 	s.epicOf = epicOf

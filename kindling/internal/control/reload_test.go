@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
@@ -61,7 +62,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	logHandler := newSwapHandler(slog.NewTextHandler(io.Discard, nil))
 	s := &Kindling{
 		cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler),
-		sched: sched.New(sched.Options{Slots: cfg.Slots, Order: &ranking{}}),
+		sched: sched.New(sched.Options{Slots: cfg.Slots, Order: &backlog.Ranking{}}),
 	}
 	s.updates = selfupdate.New(s.config, s.log, s.ws, s.defaultRef)
 
