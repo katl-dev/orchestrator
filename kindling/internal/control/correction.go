@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -15,43 +17,14 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-const (
-	correctionOpen            = "open"
-	correctionAwaitingHistory = "waiting for default-branch history"
-	correctionFilling         = "filling"
-	correctionMissing         = "missing evidence"
-	correctionUnmatched       = "closed without correction"
-	correctionCompared        = "compared"
-)
-
-// SpreadCorrection is the persisted observation of one standing issue and
-// original finding. A terminal comparison is written once for that binding.
-type SpreadCorrection struct {
-	Issue, SourcePR     int
-	Finding             spread.Finding
-	State, Detail       string
-	Tasks, PullRequests []int
-	First, Last         string
-	Have, Want          int
-	Result              *spread.Comparison
-	UnseenMerges        []string `json:",omitempty"`
-	DesignPR            int      `json:",omitempty"`
-	OpenTasks           []int    `json:",omitempty"`
-	UnfiledTasks        int      `json:",omitempty"`
-}
-
-func (c SpreadCorrection) settled() bool {
-	return c.State == correctionCompared || c.State == correctionMissing || c.State == correctionUnmatched
-}
-
 // headCorrections reads only rows with spread cohorts. The filing record joins
 // each original head finding to the actual issue, including intake matches.
-func headCorrections(st *store.Store) (map[string]SpreadCorrection, error) {
+func headCorrections(st *store.Store) (map[string]window.Correction, error) {
 	documents, err := st.FiledMerges()
 	if err != nil {
 		return nil, err
 	}
-	head := map[string]SpreadCorrection{}
+	head := map[string]window.Correction{}
 	for _, document := range documents {
 		filed := document.Filed
 		for pr, merge := range document.Merges {
@@ -62,7 +35,7 @@ func headCorrections(st *store.Store) (map[string]SpreadCorrection, error) {
 				}
 				for _, identity := range cohort {
 					id := fmt.Sprintf("head:%d:%s:%s", pr, key, identity.ID)
-					head[id] = SpreadCorrection{Issue: number, SourcePR: pr, Finding: spread.Finding{
+					head[id] = window.Correction{Issue: number, SourcePR: pr, Finding: spread.Finding{
 						Revision: merge.Revision, Key: identity.Key, Head: identity.Kind,
 					}}
 				}
@@ -83,11 +56,11 @@ type correctionRange struct {
 }
 
 func (r *correctionRange) closedIncomplete(detail string) {
-	r.state, r.detail = correctionUnmatched, detail
+	r.state, r.detail = window.CorrectionUnmatched, detail
 	if len(r.unseenMerges) > 0 {
 		slices.Sort(r.unseenMerges)
 		r.unseenMerges = slices.Compact(r.unseenMerges)
-		r.state, r.detail = correctionAwaitingHistory, ""
+		r.state, r.detail = window.CorrectionAwaitingHistory, ""
 	}
 }
 
@@ -201,7 +174,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 		return result, err
 	}
 	if i.Number == 0 {
-		result.state, result.detail = correctionMissing, "standing issue unavailable"
+		result.state, result.detail = window.CorrectionMissing, "standing issue unavailable"
 		return result, nil
 	}
 	doc, err := scan.s.store.Load(n)
@@ -210,7 +183,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 	}
 	design := doc.Ledger.LastDesigned() != nil || i.HasLabel(scan.s.config().Issues.DesignLabel)
 	if i.State != "closed" {
-		result.state = correctionOpen
+		result.state = window.CorrectionOpen
 		if !design {
 			return result, nil
 		}
@@ -290,7 +263,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 			continue
 		}
 		if ghIssue.State != "closed" {
-			result.state, result.detail = correctionOpen, "implementation tasks still open"
+			result.state, result.detail = window.CorrectionOpen, "implementation tasks still open"
 			result.openTasks = append(result.openTasks, task)
 		}
 		prs, err := scan.mergedWork(ctx, task)
@@ -314,15 +287,15 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 	return result, nil
 }
 
-func windowCorrectionID(end, key string) string { return "window:" + end + ":" + key }
-
-func (s *Kindling) scanCorrections(ctx context.Context, doc *spreadDocument, history []string, end string, settings spread.Settings, paths config.Architecture) error {
+// ScanCorrections brings the corrections of doc up to the history that ends at
+// end. The window review calls it and saves the result.
+func (s *Kindling) ScanCorrections(ctx context.Context, doc *window.Document, history []string, end string, settings spread.Settings, paths config.Architecture) error {
 	head, err := headCorrections(s.store)
 	if err != nil {
 		return err
 	}
 	if doc.Corrections == nil {
-		doc.Corrections = map[string]SpreadCorrection{}
+		doc.Corrections = map[string]window.Correction{}
 	}
 	for id, record := range head {
 		if _, exists := doc.Corrections[id]; !exists {
@@ -338,7 +311,7 @@ func (s *Kindling) scanCorrections(ctx context.Context, doc *spreadDocument, his
 	return s.observeCorrections(ctx, doc, history, end, settings, paths)
 }
 
-func (s *Kindling) importWindowCorrections(ctx context.Context, doc *spreadDocument, history []string, paths config.Architecture) error {
+func (s *Kindling) importWindowCorrections(ctx context.Context, doc *window.Document, history []string, paths config.Architecture) error {
 	// Older rows already hold the original summary, answers and binding keys.
 	// Recover their pinned identities on reconciliation, never on status reads.
 	legacy := map[int][]string{}
@@ -349,15 +322,15 @@ func (s *Kindling) importWindowCorrections(ctx context.Context, doc *spreadDocum
 				continue
 			}
 			for _, citation := range answer.Candidates {
-				id := windowCorrectionID(end, citation.Candidate)
+				id := window.CorrectionID(end, citation.Candidate)
 				if _, ok := doc.Corrections[id]; !ok {
 					for _, signal := range summary.Selected {
-						if windowKey(signal.Key) == citation.Candidate {
+						if window.ID(signal.Key) == citation.Candidate {
 							f, ok := summary.Findings[citation.Candidate]
 							if !ok {
 								f = spread.Finding{Revision: end, Key: signal.Key}
 							}
-							doc.Corrections[id] = SpreadCorrection{Issue: n, Finding: f}
+							doc.Corrections[id] = window.Correction{Issue: n, Finding: f}
 							legacy[n] = append(legacy[n], id)
 							break
 						}
@@ -379,7 +352,7 @@ func (s *Kindling) importWindowCorrections(ctx context.Context, doc *spreadDocum
 			if f.Key.Measure != k.Key.Measure || f.Key.Class != k.Key.Class {
 				continue
 			}
-			key, err := spread.TranslateFindingKey(s.historyGit(ctx), paths.Classify, history, f, doc.Cursor)
+			key, err := spread.TranslateFindingKey(s.HistoryGit(ctx), paths.Classify, history, f, doc.Cursor)
 			if err != nil {
 				return err
 			}
@@ -393,8 +366,8 @@ func (s *Kindling) importWindowCorrections(ctx context.Context, doc *spreadDocum
 	return nil
 }
 
-func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, history []string, end string, settings spread.Settings, paths config.Architecture) error {
-	active := slices.DeleteFunc(slices.Sorted(maps.Keys(doc.Corrections)), func(id string) bool { return doc.Corrections[id].settled() })
+func (s *Kindling) observeCorrections(ctx context.Context, doc *window.Document, history []string, end string, settings spread.Settings, paths config.Architecture) error {
+	active := slices.DeleteFunc(slices.Sorted(maps.Keys(doc.Corrections)), func(id string) bool { return doc.Corrections[id].Settled() })
 	if len(active) == 0 {
 		return nil
 	}
@@ -408,7 +381,7 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 	}
 	ranges := map[rangeKey]correctionRange{}
 	windows := map[string]spread.Window{}
-	window := func(revision string) (spread.Window, error) {
+	measure := func(revision string) (spread.Window, error) {
 		if w, ok := windows[revision]; ok {
 			return w, nil
 		}
@@ -432,18 +405,18 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 			}
 			ranges[key] = r
 		}
-		if (r.state == correctionUnmatched || r.state == correctionAwaitingHistory) &&
+		if (r.state == window.CorrectionUnmatched || r.state == window.CorrectionAwaitingHistory) &&
 			c.First != "" && (!slices.Contains(history, c.First) || !slices.Contains(history, c.Last)) {
-			c.State, c.Detail = correctionMissing, "history gap at a recorded correction commit"
+			c.State, c.Detail = window.CorrectionMissing, "history gap at a recorded correction commit"
 			c.Have, c.Want = 0, 0
 			doc.Corrections[id] = c
 			continue
 		}
-		if r.state == correctionAwaitingHistory {
+		if r.state == window.CorrectionAwaitingHistory {
 			// GitHub is read after the fetch. Retry with a fetch made after
 			// observing these merges before declaring their history missing.
 			if slices.Equal(c.UnseenMerges, r.unseenMerges) {
-				r.state, r.detail = correctionMissing, "default-branch merge missing from first-parent history"
+				r.state, r.detail = window.CorrectionMissing, "default-branch merge missing from first-parent history"
 			}
 			c.UnseenMerges = r.unseenMerges
 		} else {
@@ -456,17 +429,17 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 			c.First, c.Last = history[r.first], history[r.last]
 			switch have := min(settings.Window, max(0, r.last-scan.positions[end])); {
 			case r.first+1+settings.Window >= len(history):
-				c.State, c.Detail = correctionMissing, "insufficient first-parent history before correction"
+				c.State, c.Detail = window.CorrectionMissing, "insufficient first-parent history before correction"
 			case have < settings.Window:
-				c.State = correctionFilling
+				c.State = window.CorrectionFilling
 				c.Have, c.Want = have, settings.Window
 			default:
 				c.Have, c.Want = have, settings.Window
-				b, err := window(history[r.first+1])
+				b, err := measure(history[r.first+1])
 				if err != nil {
 					return err
 				}
-				a, err := window(history[r.last-settings.Window])
+				a, err := measure(history[r.last-settings.Window])
 				if err != nil {
 					return err
 				}
@@ -476,7 +449,7 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 					// pinned configuration, even below today's selection floors.
 					origin := doc.Summaries[f.Revision]
 					if at, ok := scan.positions[f.Revision]; ok && origin.Settings.Window > 0 && at+origin.Settings.Window < len(history) {
-						changes, err := spread.ReadWindow(s.historyGit(ctx), f.Revision, origin.Settings.Window, origin.Paths.Classify)
+						changes, err := spread.ReadWindow(s.HistoryGit(ctx), f.Revision, origin.Settings.Window, origin.Paths.Classify)
 						if err != nil {
 							return err
 						}
@@ -488,38 +461,14 @@ func (s *Kindling) observeCorrections(ctx context.Context, doc *spreadDocument, 
 						c.Finding = f
 					}
 				}
-				result, err := spread.CompareCorrection(s.historyGit(ctx), paths.Classify, history, b, a, f)
+				result, err := spread.CompareCorrection(s.HistoryGit(ctx), paths.Classify, history, b, a, f)
 				if err != nil {
 					return err
 				}
-				c.State, c.Result = correctionCompared, &result
+				c.State, c.Result = window.CorrectionCompared, &result
 			}
 		}
 		doc.Corrections[id] = c
 	}
 	return nil
-}
-
-// A comparison or a terminal evidence gap releases the key for the next
-// evaluation. An unmatched close can apply its revisit level immediately.
-func (d *spreadDocument) settleCorrections(afterSelection bool) {
-	for id, k := range d.Dispositions {
-		if k.Issue == 0 || !k.Key.Active() {
-			continue
-		}
-		c, ok := d.Corrections[k.Correction]
-		if !ok || !c.settled() {
-			continue
-		}
-		if !afterSelection && c.State != correctionUnmatched {
-			continue
-		}
-		if c.State == correctionUnmatched {
-			k.Judge(k.Judged, d.Settings, c.Detail)
-		} else {
-			k.Disposition = spread.Disposition{}
-		}
-		k.Correction = ""
-		d.Dispositions[id] = k
-	}
 }

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -301,8 +303,8 @@ type SpreadStatus struct {
 	Files                   map[spread.Class][2]int
 	Coverage                *spread.CohortCost
 	Qualifying              map[spread.Measure]int
-	Measurements            []SpreadMeasurement
-	Omissions               SpreadOmissions
+	Measurements            []window.Measurement
+	Omissions               window.Omissions
 	Movement                []spread.Movement
 	Review, Detail          string
 	Answers                 []roles.SpreadAnswer
@@ -310,55 +312,7 @@ type SpreadStatus struct {
 	Decisions               []SpreadDecision
 	Reviews, InexactReviews int
 	ReviewSpend             float64
-	Corrections             []SpreadCorrection
-}
-
-type SpreadMeasurement struct {
-	ID           string
-	Signal       spread.Signal
-	Support      int
-	Cost         spread.CostComparison
-	GroupSupport *[3]int `json:",omitempty"`
-}
-
-func spreadMeasurementRow(w spread.Window, signal spread.Signal) SpreadMeasurement {
-	row := SpreadMeasurement{ID: windowKey(signal.Key), Support: len(signal.Support), Cost: w.CompareCost(signal)}
-	if signal.Groups != nil {
-		counts := signal.Groups.SupportCounts()
-		row.GroupSupport = &counts
-	}
-	signal.Support, signal.Groups = nil, nil
-	row.Signal = signal
-	return row
-}
-
-type SpreadOmissions struct {
-	Members, Changes, Paths, Hunks, Lines, Unavailable int
-}
-
-func spreadOmissions(excerpts []spread.WindowEvidence) SpreadOmissions {
-	var o SpreadOmissions
-	for _, e := range excerpts {
-		o.Members += e.OmittedMembers
-		if e.Groups != nil {
-			o.Members += e.Groups.First.OmittedMembers + e.Groups.Second.OmittedMembers
-		}
-		o.Changes += e.OmittedChanges
-		for _, ch := range e.Changes {
-			o.Paths += ch.OmittedPaths
-			for _, p := range ch.Paths {
-				o.Hunks += p.OmittedHunks
-				o.Lines += p.OmittedLines
-				if p.LastHunk != nil {
-					o.Lines += p.LastHunk.OmittedLines
-				}
-				if p.Unavailable {
-					o.Unavailable++
-				}
-			}
-		}
-	}
-	return o
+	Corrections             []window.Correction
 }
 
 type SpreadDecision struct {
@@ -386,26 +340,26 @@ func (s *Kindling) spreadStatus() *SpreadStatus {
 	}
 	if len(status.Measurements) == 0 {
 		for _, signal := range w.Selected {
-			status.Measurements = append(status.Measurements, SpreadMeasurement{ID: windowKey(signal.Key), Signal: signal})
+			status.Measurements = append(status.Measurements, window.Measurement{ID: window.ID(signal.Key), Signal: signal})
 		}
 	}
 	if w.Attempt != nil {
-		status.Review, status.Detail = w.Attempt.Outcome, windowReason(w.Attempt.Detail)
+		status.Review, status.Detail = w.Attempt.Outcome, window.Reason(w.Attempt.Detail)
 	}
 	if p := doc.Pending; p != nil && p.End == doc.Cursor {
 		status.Review = "pending review"
-		status.Detail = windowReason(p.UndispatchedErr)
+		status.Detail = window.Reason(p.UndispatchedErr)
 		if p.Validated {
 			status.Review, status.Answers = "pending filing", p.Answers
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(w.Unfiled)) {
-		status.Unfiled = append(status.Unfiled, windowReason(w.Unfiled[key]))
+		status.Unfiled = append(status.Unfiled, window.Reason(w.Unfiled[key]))
 	}
 	for _, key := range slices.Sorted(maps.Keys(doc.Dispositions)) {
 		d := doc.Dispositions[key]
 		if d.Issue != 0 || d.Reason != "" {
-			d.Reason = windowReason(d.Reason)
+			d.Reason = window.Reason(d.Reason)
 			status.Decisions = append(status.Decisions, SpreadDecision{Key: d.Key, Disposition: d.Disposition})
 		}
 	}

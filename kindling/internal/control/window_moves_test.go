@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -51,7 +52,7 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	doc := f.windowDoc()
 	filing := issue.SpreadReviewKey(windowAnswer(hotKey("b.go"), "issue"), end)
 	number := doc.Filed[filing]
-	if doc.Cursor != end || doc.Pending != nil || number == 0 || doc.Dispositions[windowKey(hotKey("b.go"))].Issue != number {
+	if doc.Cursor != end || doc.Pending != nil || number == 0 || doc.Dispositions[window.ID(hotKey("b.go"))].Issue != number {
 		t.Fatalf("delayed result did not settle at its own end: %+v", doc)
 	}
 
@@ -60,11 +61,11 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 		f.reopenStore()
 		f.windowPass()
 		doc := f.windowDoc()
-		left, right := doc.Dispositions[windowKey(hotKey("m.go"))], doc.Dispositions[windowKey(hotKey("n.go"))]
+		left, right := doc.Dispositions[window.ID(hotKey("m.go"))], doc.Dispositions[window.ID(hotKey("n.go"))]
 		if left.Judged != (spread.Level{Count: 2, Denominator: 4}) || left.Reason == "" || right.Issue != number {
 			t.Fatalf("dispositions lost at %s: %+v", doc.Cursor, doc.Dispositions)
 		}
-		if _, stale := doc.Dispositions[windowKey(hotKey("a.go"))]; stale || doc.Filed[filing] != number {
+		if _, stale := doc.Dispositions[window.ID(hotKey("a.go"))]; stale || doc.Filed[filing] != number {
 			t.Fatalf("old key kept or filing rekeyed: %+v", doc)
 		}
 		if len(h.specs) != 1 || len(f.created()) != 1 {
@@ -117,7 +118,7 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 		}
 		return files
 	}
-	reserve := func(deferred int, paths ...string) spreadDocument {
+	reserve := func(deferred int, paths ...string) window.Document {
 		t.Helper()
 		f.reserveSpread()
 		f.reopenStore()
@@ -135,7 +136,7 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 		}
 		return doc
 	}
-	settle := func(doc spreadDocument) {
+	settle := func(doc window.Document) {
 		t.Helper()
 		answers := map[string]string{}
 		for _, signal := range doc.Pending.Selected {
@@ -157,7 +158,7 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 	f.repo.Commit("main", groupEdits(3, "b", "x.go"), "step 3")
 	f.repo.Commit("main", groupEdits(4, "b"), "step 4")
 	doc := reserve(6, "a0.go", "a1.go", "a2.go", "a3.go", "a4.go")
-	x := windowKey(hotKey("x.go"))
+	x := window.ID(hotKey("x.go"))
 	first := doc.Dispositions[x].EligibleSince
 	if first == 0 || first != doc.Sequence {
 		t.Fatalf("x.go eligible since %d, want first window sequence %d", first, doc.Sequence)
@@ -169,7 +170,7 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 	f.repo.Run(f.repo.Origin, "mv", "x.go", "y.go")
 	f.repo.Commit("main", nil, "step 6")
 	doc = reserve(1, "b0.go", "b1.go", "b2.go", "b3.go", "b4.go")
-	y := windowKey(hotKey("y.go"))
+	y := window.ID(hotKey("y.go"))
 	if got := doc.Dispositions[y].EligibleSince; got != first || doc.Sequence <= first {
 		t.Fatalf("y.go eligible since %d at window %d, want %d from an earlier window", got, doc.Sequence, first)
 	}
@@ -185,10 +186,10 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 	f.repo.Run(f.repo.Origin, "mv", "y.go", "z.go")
 	f.repo.Commit("main", groupEdits(8, "n"), "step 8")
 	doc = reserve(1, "z.go", "n0.go", "n1.go", "n2.go", "n3.go")
-	if got := doc.Dispositions[windowKey(hotKey("z.go"))].EligibleSince; got != first {
+	if got := doc.Dispositions[window.ID(hotKey("z.go"))].EligibleSince; got != first {
 		t.Fatalf("z.go eligible since %d, want %d", got, first)
 	}
-	if got := doc.Dispositions[windowKey(hotKey("n4.go"))].EligibleSince; got != doc.Sequence {
+	if got := doc.Dispositions[window.ID(hotKey("n4.go"))].EligibleSince; got != doc.Sequence {
 		t.Fatalf("n4.go eligible since %d, want current window sequence %d", got, doc.Sequence)
 	}
 	if _, stale := doc.Dispositions[y]; stale {
@@ -215,7 +216,7 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 			}
 			h.results = []string{hotAnswers(map[string]string{"s.go": first})}
 			f.windowPass()
-			number := f.windowDoc().Dispositions[windowKey(hotKey("s.go"))].Issue
+			number := f.windowDoc().Dispositions[window.ID(hotKey("s.go"))].Issue
 
 			if split {
 				write(map[string]string{"s.go": "kept 2\n", "p.go": part})
@@ -225,7 +226,7 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 			}
 			f.windowPass()
 			doc := f.windowDoc()
-			var ended windowDisposition
+			var ended window.Tracked
 			for _, d := range doc.Dispositions {
 				if d.Key.Path == "s.go" && !d.Key.Active() {
 					ended = d
@@ -252,73 +253,12 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 			}
 			if split {
 				if !strings.Contains(h.specs[1].Brief, fmt.Sprintf("Possible coverage #%d:", number)) || len(f.created()) != 1 ||
-					f.windowDoc().Dispositions[windowKey(hotKey("s.go"))].Issue != number {
+					f.windowDoc().Dispositions[window.ID(hotKey("s.go"))].Issue != number {
 					t.Fatalf("split source's issue was not offered as a match: %+v", f.windowDoc().Dispositions)
 				}
 			}
 		})
 	}
-}
-
-// Reject losing a deferred age or a failed crossing, retiring only some of
-// the keys holding an ended name, and guessing continuity across a gap.
-func TestSpreadDocumentAdvance(t *testing.T) {
-	pair := spread.Key{Measure: spread.Together, Path: "a", Companion: "s"}
-	unit := spread.Key{Measure: spread.UnitShare, Path: "old", Unit: true}
-	wide := spread.Key{Measure: spread.Wide, Class: spread.Total}
-	doc := spreadDocument{Cursor: "1", Sequence: 10, Dispositions: map[string]windowDisposition{}}
-	put := func(key spread.Key, d spread.Disposition) {
-		doc.Dispositions[windowKey(key)] = windowDisposition{Key: key, Disposition: d}
-	}
-	deferred := spread.Disposition{EligibleSince: 7}
-	failed := spread.Disposition{Judged: spread.Level{Count: 3}, Next: spread.Level{Count: 3}, RetryAfter: 14, Reason: "timeout"}
-	put(hotKey("a"), deferred)
-	put(unit, failed)
-	put(wide, failed)
-	put(pair, spread.Disposition{Issue: 4})
-	put(hotKey("s"), spread.Disposition{Issue: 5})
-	put(hotKey("gone"), spread.Disposition{Issue: 6})
-	doc.advance("2", 1, spread.NewTranslation("2", []spread.Change{{Commit: "2", Parent: "1", Structure: spread.Structure{
-		Moves:       []spread.Move{{From: "a", To: "b"}},
-		Directories: []spread.DirectoryMove{{From: "old", To: "new"}},
-		Splits:      []spread.Split{{Source: "s", Destinations: []string{"p"}, Retained: true}},
-		Deletions:   []string{"gone"},
-	}}}))
-	moved := unit
-	moved.Path = "new"
-	for key, want := range map[spread.Key]spread.Disposition{hotKey("b"): deferred, moved: failed, wide: failed} {
-		if got := doc.Dispositions[windowKey(key)]; got.Key != key || got.Disposition != want {
-			t.Errorf("%+v = %+v, want %+v", key, got, want)
-		}
-	}
-	if doc.Cursor != "2" || doc.Sequence != 11 || len(doc.Dispositions) != 6 {
-		t.Fatalf("document = %+v", doc)
-	}
-	doc.advance("3", 1, spread.NewTranslation("3", []spread.Change{{Commit: "3", Parent: "2", Structure: spread.Structure{
-		Moves: []spread.Move{{From: "p", To: "q"}},
-	}}}))
-	related := func(path string, want ...int) {
-		t.Helper()
-		if got := doc.relatedIssues(hotKey(path), doc.Cursor); !slices.Equal(got, want) {
-			t.Errorf("related to %s = %v, want %v", path, got, want)
-		}
-	}
-	related("q", 4, 5)
-	related("s", 4, 5)
-	related("b")
-	related("p")
-	related("gone")
-	put(hotKey("c"), spread.Disposition{Issue: 8})
-	related("c")
-	doc.advance("other", 1, spread.NewTranslation("other", nil))
-	for _, d := range doc.Dispositions {
-		if d.Key.Active() != (d.Key == wide) {
-			t.Errorf("key after gap = %+v", d.Key)
-		}
-	}
-	related("c", 8)
-	related("q", 4, 5)
-	related("gone")
 }
 
 // Reject following an absent format-8 key through a fresh file or choosing
@@ -338,12 +278,12 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 			cfg := f.s.config()
 			stale := spread.Disposition{Issue: 91, Reason: "old path", Next: spread.Level{Count: 4, Denominator: 4}}
 			live := spread.Disposition{Issue: 92, Reason: "live path"}
-			if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
+			if err := f.s.spreadRow().Edit(func(d *window.Document) {
 				d.Cursor, d.Sequence = cursor, 4
-				d.Settings, d.Paths = cfg.Spread, windowPaths(cfg.Architecture)
-				d.Dispositions = map[string]windowDisposition{windowKey(hotKey("a.go")): {Key: hotKey("a.go"), Disposition: stale}}
+				d.Settings, d.Paths = cfg.Spread, cfg.Architecture
+				d.Dispositions = map[string]window.Tracked{window.ID(hotKey("a.go")): {Key: hotKey("a.go"), Disposition: stale}}
 				if existing {
-					d.Dispositions[windowKey(hotKey("x.go"))] = windowDisposition{Key: hotKey("x.go"), Disposition: live}
+					d.Dispositions[window.ID(hotKey("x.go"))] = window.Tracked{Key: hotKey("x.go"), Disposition: live}
 				}
 			}); err != nil {
 				t.Fatal(err)
@@ -374,10 +314,10 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 			}
 			retired := hotKey("a.go")
 			retired.PathHistory = string(spread.Retired) + ":" + cursor
-			if d := doc.Dispositions[windowKey(retired)]; d.Disposition != stale {
+			if d := doc.Dispositions[window.ID(retired)]; d.Disposition != stale {
 				t.Fatalf("absent key's evidence was lost: %+v", d)
 			}
-			got := doc.Dispositions[windowKey(hotKey("b.go"))]
+			got := doc.Dispositions[window.ID(hotKey("b.go"))]
 			if existing {
 				if got.Disposition != live || doc.Pending != nil {
 					t.Fatalf("live file lost its own disposition: %+v, pending %+v", got, doc.Pending)
@@ -387,52 +327,6 @@ func TestWindowUpgradeRetiresAbsentPaths(t *testing.T) {
 				t.Fatalf("new file did not qualify afresh: %+v, pending %+v", got, doc.Pending)
 			}
 		})
-	}
-}
-
-// Reject offering an ordinarily retired pair's issue merely because the
-// other file survived, which could fill every place ahead of an exact match.
-func TestWindowRelatedMatchesRequireSplitOrGap(t *testing.T) {
-	doc := spreadDocument{Cursor: "old", Dispositions: map[string]windowDisposition{}}
-	corpus := map[int]issues.Text{}
-	var removed []string
-	for i := range 5 {
-		path := fmt.Sprintf("deleted%d.go", i)
-		key := spread.Key{Measure: spread.Together, Path: "a.go", Companion: path}
-		doc.Dispositions[windowKey(key)] = windowDisposition{Key: key, Disposition: spread.Disposition{Issue: i + 1}}
-		corpus[i+1] = issues.Text{Title: "Unrelated configuration work", Body: path}
-		removed = append(removed, path)
-	}
-	doc.advance("end", 1, spread.NewTranslation("end", []spread.Change{{
-		Parent: "old", Commit: "end", Structure: spread.Structure{Deletions: removed},
-	}}))
-	query := issues.Text{Title: "hot spread", Body: "a.go"}
-	corpus[6] = query
-	got := spread.CoverageMatches(issues.NewScorer(corpus), corpus, query, doc.relatedIssues(hotKey("a.go"), doc.Cursor), issues.MatchFloor)
-	if !slices.Equal(got, []int{6}) {
-		t.Fatalf("offered matches = %v, want only the exact match", got)
-	}
-}
-
-// Reject assuming that the measured window always covers the steps since the
-// cursor, which an enlarged window can exceed.
-func TestWindowTranslationReadsMissingSteps(t *testing.T) {
-	f := windowFixture(t, &scriptedReviewer{})
-	cursor := f.windowStep("a.go", 1)
-	f.repo.Run(f.repo.Origin, "mv", "a.go", "m.go")
-	f.repo.Commit("main", nil, "rename")
-	f.windowStep("unclassified", 1)
-	end := f.windowStep("unclassified", 2)
-	ctx := context.Background()
-	if err := f.s.ws.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	names, err := f.s.windowTranslation(ctx, spreadDocument{Cursor: cursor}, end, 3, false, f.s.config().Architecture, make([]spread.Change, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if key, _ := names.TranslateKey(hotKey("a.go"), cursor); key != hotKey("m.go") {
-		t.Fatalf("translated key = %+v", key)
 	}
 }
 
@@ -466,14 +360,14 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
 			if !tc.missingWindow {
-				paths := windowPaths(f.s.config().Architecture)
+				paths := f.s.config().Architecture
 				if tc.incompatible {
 					paths.Code = []string{"other/**"}
 				}
-				if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
+				if err := f.s.spreadRow().Edit(func(d *window.Document) {
 					d.Cursor = "window-end"
-					d.Summaries = map[string]windowSummary{"window-end": {Paths: paths, Units: []spread.Signal{{Key: key, Count: 90, Denominator: 300, Threshold: 25}}}}
-					d.Dispositions = map[string]windowDisposition{windowKey(key): {Key: key, Disposition: spread.Disposition{Issue: 41}}}
+					d.Summaries = map[string]window.Summary{"window-end": {Paths: paths, Units: []spread.Signal{{Key: key, Count: 90, Denominator: 300, Threshold: 25}}}}
+					d.Dispositions = map[string]window.Tracked{window.ID(key): {Key: key, Disposition: spread.Disposition{Issue: 41}}}
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -525,10 +419,10 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 			f.record(implemented(head, 0))
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
-			if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
+			if err := f.s.spreadRow().Edit(func(d *window.Document) {
 				d.Cursor = "window-end"
-				d.Summaries = map[string]windowSummary{d.Cursor: {
-					Paths: windowPaths(f.s.config().Architecture),
+				d.Summaries = map[string]window.Summary{d.Cursor: {
+					Paths: f.s.config().Architecture,
 					Units: []spread.Signal{{Key: key, Count: 90, Denominator: 300, Threshold: 25}},
 				}}
 			}); err != nil {

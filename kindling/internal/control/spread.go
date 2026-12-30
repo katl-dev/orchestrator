@@ -9,16 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spreadissue"
+
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -65,7 +62,7 @@ func (s *Kindling) SpreadBrief(ctx context.Context, o issue.Snapshot) (string, [
 	if err != nil {
 		return "", nil, err
 	}
-	corpus := s.spreadCorpus(all, o.Issue.Number)
+	corpus := spreadissue.Corpus(all, o.Issue.Number, s.trusts)
 	scorer := issues.NewScorer(corpus)
 	fmt.Fprintf(&b, "\n## Repeated edits and author decisions (thresholds %d and %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, s.config().Spread.DecisionFiles, o.SpreadHead.OmittedCandidates)
 	issue.WriteDiscardedSites(&b, o.SpreadHead.Discarded)
@@ -124,7 +121,7 @@ func (s *Kindling) SpreadBrief(ctx context.Context, o issue.Snapshot) (string, [
 		start := b.Len()
 		candidateBudget := allowance - minimumMatchBytes*len(space.numbers)
 		e := writeSpreadCandidate(&b, c, candidateBudget)
-		writeSpreadMatches(&b, corpus, space.numbers, &e, allowance-(b.Len()-start))
+		spreadissue.WriteMatches(&b, corpus, space.numbers, &e, allowance-(b.Len()-start))
 		evidence = append(evidence, e)
 	}
 	return b.String(), evidence, nil
@@ -191,35 +188,6 @@ func clipSpreadContext(context string) string {
 	return issue.TruncateBytes(context, limit-len(notice)-len("…")) + notice
 }
 
-func (s *Kindling) spreadCorpus(all []github.Issue, exclude int) map[int]issues.Text {
-	corpus := map[int]issues.Text{}
-	for _, i := range all {
-		if i.State == "open" && i.PullRequest == nil && i.Number != exclude && s.trusts(i.User.Login) && !issue.IsEpic(i) {
-			corpus[i.Number] = filing.Text(i)
-		}
-	}
-	return corpus
-}
-
-// A negative allowance leaves the existing excerpt limit in force.
-func writeSpreadMatches(b *strings.Builder, corpus map[int]issues.Text, numbers []int, e *spread.Evidence, allowance int) {
-	e.Matches = make(map[int]bool)
-	for i, number := range numbers {
-		t := corpus[number]
-		label := fmt.Sprintf("Possible coverage #%d: ", number)
-		excerpt := t.Title + "\n" + issue.TruncateBytes(t.Body, 2000)
-		if allowance >= 0 {
-			room := allowance/(len(numbers)-i) - len(label) - 1
-			if len(excerpt) > room {
-				excerpt = issue.TruncateBytes(excerpt, room-len("…"))
-			}
-			allowance -= len(label) + len(excerpt) + 1
-		}
-		e.Matches[number] = true
-		fmt.Fprintf(b, "%s%s\n", label, excerpt)
-	}
-}
-
 const unitContextText = "\n## Units gaining code files\n\nThis change adds code files to units that already qualified in the latest default-branch window. Consider whether each new file extends the same obligation. The rows are context for the candidates above. They are not candidates, need no answer and cannot be cited. An issue number is the one recorded for the row at that window.\n"
 
 // UnitContext annotates a review that is already due. Whatever makes the
@@ -233,13 +201,11 @@ func (s *Kindling) UnitContext(o issue.Snapshot, rendered int) string {
 		s.log.Warn("read unit context", "pr", o.PR.Number, "err", err)
 		return ""
 	}
-	summary, found := doc.Summaries[doc.Cursor]
-	if !found || !samePathClasses(summary.Paths, windowPaths(s.config().Architecture)) {
+	units, issueOf, found := doc.UnitRows(s.config().Architecture)
+	if !found {
 		return ""
 	}
-	note, ok := spread.NewUnitNote(doc.Cursor, summary.Units, o.SpreadHead, func(key spread.Key) int {
-		return doc.Dispositions[windowKey(key)].Issue
-	}, rendered, len(unitContextText)+1)
+	note, ok := spread.NewUnitNote(doc.Cursor, units, o.SpreadHead, issueOf, rendered, len(unitContextText)+1)
 	if !ok {
 		return ""
 	}
@@ -282,71 +248,7 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (i
 			}
 		}
 	}
-	return renderSpreadDraft(a, issue.SpreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
-}
-
-func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...string) (issue.Draft, error) {
-	c := a.Correction
-	details := fmt.Sprintf("\n\nObligation: %s\n\nNext edit: %s\n\nCost: %s\n\nReason: %s\n\n%s",
-		a.Obligation, a.NextEdit, a.Cost, a.Reason, c.Change)
-	if c.PlanningReason != "" {
-		details += "\n\nPlanning: " + c.PlanningReason
-	}
-	evidence = field.Neutralise(evidence)
-	details = field.Neutralise(details) + "\n\n"
-	acceptance := issue.DoneWhenHeading + " " + field.Neutralise(c.Acceptance)
-	room := field.ProseCap - utf8.RuneCountInString(evidence+details+acceptance)
-	prefix := evidence + spreadDraftPathLine(paths, room) + details
-	body := prefix + acceptance
-	sectionPrefix, _, ok := issues.SectionWithPrefix(body, issue.DoneWhenName)
-	title := field.Neutralise(c.Title)
-	_, titleErr := field.NewLine(title, field.LineCap)
-	_, bodyErr := field.NewProse(body, field.ProseCap)
-	if len(body) > issue.MaxDraftBody || titleErr != nil || bodyErr != nil || !ok || sectionPrefix != prefix {
-		return issue.Draft{}, fmt.Errorf("rendered correction exceeds the draft bounds or lacks the acceptance section")
-	}
-	kindlingChange := answers.MentionsKindling(title, body) || slices.ContainsFunc(paths, func(path string) bool {
-		return answers.MentionsKindling("", path)
-	})
-	return issue.Draft{
-		Key: key, Title: title, Body: body, Kind: c.Kind,
-		KindlingChange: kindlingChange, NoPlan: c.Planning == "direct",
-	}, nil
-}
-
-// The path list is supplemental to the cited sites and uses only the space
-// left after the evidence and correction. Keep whole paths and mark omissions.
-func spreadDraftPathLine(paths []string, room int) string {
-	const label, separator = "\nAffected paths: ", ", "
-	if len(paths) == 0 || room <= len(label) {
-		return ""
-	}
-	line := label + field.Neutralise(strings.Join(paths, separator))
-	if utf8.RuneCountInString(line) <= room {
-		return line
-	}
-	remaining := room - len(label) - len(fmt.Sprintf(" (%d more paths omitted)", len(paths)))
-	var kept []string
-	for _, path := range paths {
-		path = field.Neutralise(path)
-		cost := utf8.RuneCountInString(path)
-		if len(kept) > 0 {
-			cost += len(separator)
-		}
-		if cost > remaining {
-			break
-		}
-		kept = append(kept, path)
-		remaining -= cost
-	}
-	if len(kept) > 0 {
-		return fmt.Sprintf("%s%s (%d more paths omitted)", label, strings.Join(kept, separator), len(paths)-len(kept))
-	}
-	line = fmt.Sprintf("%s%d paths omitted", label, len(paths))
-	if len(line) <= room {
-		return line
-	}
-	return ""
+	return spreadissue.Draft(a, issue.SpreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
 }
 
 type spreadBinding struct {

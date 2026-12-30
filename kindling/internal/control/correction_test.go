@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -34,7 +36,7 @@ func TestWindowCorrectionStatus(t *testing.T) {
 	h.results = []string{hotAnswers(map[string]string{"a.go": "issue"})}
 	f.windowPass()
 	doc := f.windowDoc()
-	id := doc.Dispositions[windowKey(hotKey("a.go"))].Correction
+	id := doc.Dispositions[window.ID(hotKey("a.go"))].Correction
 	number := doc.Corrections[id].Issue
 	if number == 0 {
 		t.Fatal("finding did not bind to its filed issue")
@@ -69,7 +71,7 @@ func TestWindowCorrectionStatus(t *testing.T) {
 		t.Fatalf("correction absent from restarted status: %+v", status)
 	}
 	c := status.Corrections[0]
-	if c.State != correctionFilling || c.Have != 3 || c.Want != 4 || c.Result != nil || c.First != correction {
+	if c.State != window.CorrectionFilling || c.Have != 3 || c.Want != 4 || c.Result != nil || c.First != correction {
 		t.Fatalf("premature comparison: %+v", c)
 	}
 	if len(h.specs) != 1 {
@@ -85,7 +87,7 @@ func TestWindowCorrectionStatus(t *testing.T) {
 		status.Coverage.Dollars.Known != 0 || status.Coverage.Dollars.Total != 4 {
 		t.Fatalf("empty latest evaluation lost on restart: %+v", status)
 	}
-	if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != immediatelyBefore ||
+	if c.State != window.CorrectionCompared || c.Result == nil || c.Result.Before.End != immediatelyBefore ||
 		c.Result.After.End != afterEnd || c.Result.Before.Measure.Count != 3 ||
 		c.Result.After.Measure.Key != hotKey("renamed.go") || c.Result.After.Measure.Count != 2 || c.Result.After.Measure.Denominator != 4 ||
 		f.windowDoc().Pending != nil {
@@ -112,22 +114,25 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 	f.windowStep("a.go", 1)
 	end := f.windowStep("a.go", 2)
 	f.reserveSpread()
-	id := windowKey(hotKey("a.go"))
-	binding := windowCorrectionID(end, id)
+	id := window.ID(hotKey("a.go"))
+	binding := window.CorrectionID(end, id)
 	f.add(github.Issue{Number: 90, State: "closed"})
 	f.edit(func(st *ghState) {
 		pr := correctionPR(91, "off-default", issue.BranchName(90))
 		pr.Base.Ref = "release"
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *window.Document) {
 		d.Pending = nil
 		k := d.Dispositions[id]
 		k.Judge(d.Summaries[end].Selected[0].Level(), d.Settings, "filed")
 		k.Issue = 90
 		d.Dispositions[id] = k
 		answer := windowAnswer(hotKey("a.go"), "issue")
-		d.bind(issue.SpreadReviewKey(answer, end), 90)
+		if d.Filed == nil {
+			d.Filed = map[string]int{}
+		}
+		d.Filed[issue.SpreadReviewKey(answer, end)] = 90
 		summary := d.Summaries[end]
 		summary.Findings = nil
 		summary.Answers = []roles.SpreadAnswer{answer}
@@ -140,7 +145,7 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 	f.reserveSpread()
 	doc := f.windowDoc()
 	k, c := doc.Dispositions[id], doc.Corrections[binding]
-	if doc.Pending != nil || k.Issue != 0 || k.Next.Percent != 150 || c.State != correctionUnmatched || c.Result != nil {
+	if doc.Pending != nil || k.Issue != 0 || k.Next.Percent != 150 || c.State != window.CorrectionUnmatched || c.Result != nil {
 		t.Fatalf("unmatched close did not retain revisit threshold: %+v %+v", k, c)
 	}
 }
@@ -174,15 +179,15 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 		}
 		return r
 	}
-	check(correctionOpen, 2, 2)
+	check(window.CorrectionOpen, 2, 2)
 	f.edit(func(st *ghState) { st.update(92, func(i *github.Issue) { i.State = "closed" }) })
-	if r := check(correctionUnmatched, 2, 2); r.detail != "partial implementation" {
+	if r := check(window.CorrectionUnmatched, 2, 2); r.detail != "partial implementation" {
 		t.Fatalf("partial range %+v", r)
 	}
 	f.edit(func(st *ghState) {
 		st.OtherPRs = append(st.OtherPRs, correctionPR(103, "last", issue.BranchName(92)))
 	})
-	check(correctionAwaitingHistory, 2, 2)
+	check(window.CorrectionAwaitingHistory, 2, 2)
 	positions["last"] = 0
 	if r := check("", 2, 0); !slices.Equal(r.prs, []int{102, 103}) {
 		t.Fatalf("wrong correction PRs: %+v", r)
@@ -227,7 +232,7 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			f.reserveSpread()
 			f.reopenStore()
 			c := f.s.snapshot().Spread.Corrections[0]
-			if c.State != correctionOpen || c.DesignPR != 101 || c.First != "" ||
+			if c.State != window.CorrectionOpen || c.DesignPR != 101 || c.First != "" ||
 				!slices.Equal(c.OpenTasks, []int{firstTask, matchedTask}) {
 				t.Fatalf("documentation merge started comparison: %+v", c)
 			}
@@ -253,12 +258,12 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			f.reopenStore()
 			c = f.s.snapshot().Spread.Corrections[0]
 			if !complete {
-				if c.State != correctionUnmatched || c.Detail != "partial implementation" || c.First != "" || c.Result != nil {
+				if c.State != window.CorrectionUnmatched || c.Detail != "partial implementation" || c.First != "" || c.Result != nil {
 					t.Fatalf("documentation or old work counted toward a closed task: %+v", c)
 				}
 				return
 			}
-			if c.State != correctionFilling || c.Have != 0 || c.Want != 4 || c.First != matched || c.Last != last ||
+			if c.State != window.CorrectionFilling || c.Have != 0 || c.Want != 4 || c.First != matched || c.Last != last ||
 				!slices.Equal(c.Tasks, []int{firstTask, matchedTask}) || !slices.Equal(c.PullRequests, []int{104, 102, 103}) {
 				t.Fatalf("wrong implementation boundaries: %+v", c)
 			}
@@ -269,8 +274,8 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			}
 			f.reopenStore()
 			c = f.s.snapshot().Spread.Corrections[0]
-			if c.State != correctionCompared || c.Result == nil || c.Result.Before.End != revision || c.Result.After.End != after ||
-				f.windowDoc().Dispositions[windowKey(hotKey("a.go"))].Correction == id {
+			if c.State != window.CorrectionCompared || c.Result == nil || c.Result.Before.End != revision || c.Result.After.End != after ||
+				f.windowDoc().Dispositions[window.ID(hotKey("a.go"))].Correction == id {
 				t.Fatalf("wrong persisted comparison: %+v", c)
 			}
 		})
@@ -303,6 +308,10 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 	f.reserveSpread()
 	for i := range 4 {
 		f.windowStep("unclassified", i+10)
+		// The source file qualifies for a review, which would hold the cursor.
+		if err := f.s.spreadRow().Edit(func(d *window.Document) { d.Pending = nil }); err != nil {
+			t.Fatal(err)
+		}
 		f.reserveSpread()
 	}
 	status := f.s.snapshot().Spread
@@ -310,7 +319,7 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 		t.Fatalf("head correction absent from status: %+v", status)
 	}
 	c := status.Corrections[0]
-	if c.Issue != 92 || c.SourcePR != 91 || c.State != correctionCompared || c.Result == nil ||
+	if c.Issue != 92 || c.SourcePR != 91 || c.State != window.CorrectionCompared || c.Result == nil ||
 		c.Result.Before.End != original || c.Result.After.Measure == nil || c.Result.After.Measure.Key.Measure != spread.HeadRepeatSupport {
 		t.Fatalf("incorrect head comparison: %+v", c)
 	}
@@ -324,7 +333,7 @@ func filedHotWindow(t *testing.T) (*fixture, string, int) {
 	}
 	f.windowPass()
 	doc := f.windowDoc()
-	id := doc.Dispositions[windowKey(hotKey("a.go"))].Correction
+	id := doc.Dispositions[window.ID(hotKey("a.go"))].Correction
 	number := doc.Corrections[id].Issue
 	if number == 0 {
 		t.Fatal("finding did not bind to its filed issue")
@@ -343,13 +352,13 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, issue.BranchName(number)))
 	})
 	f.reserveSpread()
-	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != first {
+	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionFilling || c.First != first {
 		t.Fatalf("first merge did not begin filling: %+v", c)
 	}
 	f.edit(func(st *ghState) { st.update(number, func(i *github.Issue) { i.State = "open" }) })
 	f.windowStep("unclassified", 2)
 	f.reserveSpread()
-	if c := f.windowDoc().Corrections[id]; c.State != correctionOpen {
+	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionOpen {
 		t.Fatalf("reopened task did not pause comparison: %+v", c)
 	}
 	last := f.windowStep("a.go", 11)
@@ -362,13 +371,13 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 		f.windowStep("unclassified", 3+i)
 		f.reserveSpread()
 	}
-	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.Have != 3 || c.Result != nil {
+	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionFilling || c.Have != 3 || c.Result != nil {
 		t.Fatalf("after window counted changes at or before the last merge: %+v", c)
 	}
 	after := f.windowStep("unclassified", 6)
 	f.reserveSpread()
 	c := f.s.snapshot().Spread.Corrections[0]
-	if c.State != correctionCompared || c.First != first || c.Last != last || len(c.Tasks) != 0 ||
+	if c.State != window.CorrectionCompared || c.First != first || c.Last != last || len(c.Tasks) != 0 ||
 		!slices.Equal(c.PullRequests, []int{91, 92}) || c.Result == nil ||
 		c.Result.Before.End != before || c.Result.After.End != after {
 		t.Fatalf("wrong standing issue comparison: %+v, result %+v", c, c.Result)
@@ -382,8 +391,8 @@ func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
 	first := f.windowStep("a.go", 10)
 	revision := f.windowStep("unclassified", 1)
 	last := f.windowStep("a.go", 11)
-	laterID := windowCorrectionID(revision, windowKey(hotKey("a.go")))
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
+	laterID := window.CorrectionID(revision, window.ID(hotKey("a.go")))
+	if err := f.s.spreadRow().Edit(func(d *window.Document) {
 		later := d.Corrections[id]
 		later.Finding.Revision = revision
 		d.Corrections[laterID] = later
@@ -416,7 +425,7 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 		f.reserveSpread()
 	}
 	doc := f.windowDoc()
-	raw, err := f.s.historyGit(t.Context())("rev-list", "--first-parent", doc.Cursor)
+	raw, err := f.s.HistoryGit(t.Context())("rev-list", "--first-parent", doc.Cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,22 +441,22 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	if err := f.s.observeCorrections(t.Context(), &doc, history, doc.Cursor, doc.Settings, doc.Paths); err != nil {
 		t.Fatal(err)
 	}
-	if c := doc.Corrections[id]; c.State != correctionAwaitingHistory || c.Result != nil {
+	if c := doc.Corrections[id]; c.State != window.CorrectionAwaitingHistory || c.Result != nil {
 		t.Fatalf("stale snapshot settled the correction: %+v", c)
 	}
-	if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Corrections = doc.Corrections }); err != nil {
+	if err := f.s.spreadRow().Edit(func(d *window.Document) { d.Corrections = doc.Corrections }); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()
 	f.reserveSpread()
-	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != first || c.Last != merge {
+	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionFilling || c.First != first || c.Last != merge {
 		t.Fatalf("fresh mirror did not match the correction: %+v", c)
 	}
 	for i := range 4 {
 		f.windowStep("unclassified", 10+i)
 		f.reserveSpread()
 	}
-	if c := f.windowDoc().Corrections[id]; c.State != correctionCompared || c.Result == nil {
+	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionCompared || c.Result == nil {
 		t.Fatalf("correction was never compared: %+v", c)
 	}
 }
@@ -466,8 +475,8 @@ func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
 
 	doc := f.windowDoc()
 	c := doc.Corrections[id]
-	disposition := doc.Dispositions[windowKey(hotKey("a.go"))]
-	if c.State != correctionMissing || c.Detail != "insufficient first-parent history before correction" ||
+	disposition := doc.Dispositions[window.ID(hotKey("a.go"))]
+	if c.State != window.CorrectionMissing || c.Detail != "insufficient first-parent history before correction" ||
 		c.Want != 0 || c.Result != nil || disposition.Issue != 0 || disposition.Correction != "" {
 		t.Fatalf("missing comparison kept coverage or progress: %+v %+v", c, disposition)
 	}
@@ -476,7 +485,7 @@ func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
 	f.reserveSpread()
 	doc = f.windowDoc()
 	if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("a.go") ||
-		doc.Corrections[id].State != correctionMissing {
+		doc.Corrections[id].State != window.CorrectionMissing {
 		t.Fatalf("missing evidence disappeared or kept the key suppressed: %+v", doc)
 	}
 }
@@ -491,14 +500,14 @@ func TestWindowCorrectionMergeMissingFromHistory(t *testing.T) {
 	})
 	f.windowStep("a.go", 4)
 	f.reserveSpread()
-	if doc := f.windowDoc(); doc.Corrections[id].State != correctionAwaitingHistory || doc.Pending != nil {
+	if doc := f.windowDoc(); doc.Corrections[id].State != window.CorrectionAwaitingHistory || doc.Pending != nil {
 		t.Fatalf("missing commit settled before another fetch: %+v", doc.Corrections[id])
 	}
 	f.windowStep("a.go", 5)
 	f.reserveSpread()
 	doc := f.windowDoc()
-	k, c := doc.Dispositions[windowKey(hotKey("a.go"))], doc.Corrections[id]
-	if c.State != correctionMissing || k.Issue != 0 || k.Correction != "" {
+	k, c := doc.Dispositions[window.ID(hotKey("a.go"))], doc.Corrections[id]
+	if c.State != window.CorrectionMissing || k.Issue != 0 || k.Correction != "" {
 		t.Fatalf("missing commit kept coverage: %+v %+v", c, k)
 	}
 }
@@ -519,7 +528,7 @@ func TestWindowCorrectionResetKeepsLinkOnly(t *testing.T) {
 			f.windowStep("a.go", 4)
 			f.reserveSpread()
 			doc := f.windowDoc()
-			k := doc.Dispositions[windowKey(hotKey("a.go"))]
+			k := doc.Dispositions[window.ID(hotKey("a.go"))]
 			if doc.Pending != nil || k.Issue != number || k.Correction != id || k.Judged != (spread.Level{}) ||
 				k.Next != (spread.Level{}) {
 				t.Fatalf("reset did not preserve only the link: %+v", k)
@@ -529,7 +538,7 @@ func TestWindowCorrectionResetKeepsLinkOnly(t *testing.T) {
 			f.reserveSpread()
 			doc = f.windowDoc()
 			if doc.Pending == nil || len(doc.Pending.Selected) != 1 || doc.Pending.Selected[0].Key != hotKey("a.go") ||
-				doc.Corrections[id].State != correctionUnmatched {
+				doc.Corrections[id].State != window.CorrectionUnmatched {
 				t.Fatalf("unmatched close reused an old level: %+v", doc)
 			}
 		})
