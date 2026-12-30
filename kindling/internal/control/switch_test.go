@@ -234,9 +234,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	if held := f.s.heldSlots(); held != f.s.config().Slots {
 		t.Fatalf("held slots = %d, want all slots held", held)
 	}
-	f.s.mu.Lock()
-	f.s.behindSince = time.Now().Add(-updateDelay)
-	f.s.mu.Unlock()
+	behindFor(t, f.s, 30*time.Minute)
 	f.checkBuild()
 	done := make(chan struct{})
 	go func() { f.s.jobs.Wait(); close(done) }()

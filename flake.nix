@@ -59,7 +59,7 @@
             subPackages = [ "kindling" ];
             ldflags = [
               "-X github.com/katl-dev/orchestrator/kindling/internal/agent.runtimeManifest=${kindlingRuntime}"
-              "-X github.com/katl-dev/orchestrator/kindling/internal/control.sourceTreeFile=${kindlingSourceTree}"
+              "-X github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate.sourceTreeFile=${kindlingSourceTree}"
             ];
           };
           seter-control-plane-image =

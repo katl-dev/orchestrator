@@ -426,9 +426,11 @@ func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := Status{Repo: cfg.Repo, Behind: s.behind, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.draining, Synced: s.synced, Spread: spread}
+	st := Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.draining, Synced: s.synced, Spread: spread}
+	identity, behind := s.updates.Status()
+	st.Behind = behind
 	if len(cfg.Self.Sources) != 0 {
-		st.Build = s.buildWarning
+		st.Build = identity
 	}
 	// A job starts and ends in running and in the scheduler under one hold of
 	// mu, so every held slot below has its job.

@@ -22,7 +22,7 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot, files map[string]s
 	if err != nil {
 		return nil, err
 	}
-	built, err := j.facts.SyncBuild(ctx)
+	built, err := j.builds.SyncBuild(ctx)
 	if err != nil {
 		return nil, err
 	}

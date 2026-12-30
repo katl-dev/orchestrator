@@ -29,6 +29,7 @@ type Job struct {
 	family func(profile string) string
 	dirs   issueDirs
 	facts  facts
+	builds builds
 }
 
 // issueDirs locates the directory that holds an issue's attempt streams.
@@ -42,6 +43,10 @@ type facts interface {
 	WriteLinkedWork(ctx context.Context, b *brief.Brief, n int) error
 	WriteStop(b *brief.Brief, o issue.Snapshot)
 	WriteOpenIssues(ctx context.Context, b *brief.Brief, except int) error
+}
+
+// builds identifies the running kindling.
+type builds interface {
 	// SyncBuild returns the commit the running kindling was built from, or ""
 	// when its build cannot be identified.
 	SyncBuild(ctx context.Context) (string, error)
@@ -49,8 +54,8 @@ type facts interface {
 
 // New returns the diagnoser. base names the default branch and family the model
 // family of a profile.
-func New(cfg func() *config.Config, base func() string, family func(string) string, dirs issueDirs, told facts) *Job {
-	return &Job{cfg: cfg, base: base, family: family, dirs: dirs, facts: told}
+func New(cfg func() *config.Config, base func() string, family func(string) string, dirs issueDirs, running builds, told facts) *Job {
+	return &Job{cfg: cfg, base: base, family: family, dirs: dirs, builds: running, facts: told}
 }
 
 // Order is the stop the loop would otherwise raise.

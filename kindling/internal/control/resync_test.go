@@ -23,9 +23,7 @@ import (
 )
 
 func (s *Kindling) setBuildCommit(commit string) {
-	s.buildMu.Lock()
-	defer s.buildMu.Unlock()
-	s.built = commit
+	s.updates.Identify(commit, "")
 }
 
 func (f *fixture) closeBeforeFiling() {
@@ -185,8 +183,7 @@ func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
 			f.repo.Run(f.repo.Origin, "commit", "--allow-empty", "-qm", "same build tree")
 			built := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			if identity == "tree" {
-				f.s.setBuildCommit("")
-				f.s.builtTree = f.repo.Run(f.repo.Origin, "rev-parse", "main^{tree}")
+				f.s.updates.Identify("", f.repo.Run(f.repo.Origin, "rev-parse", "main^{tree}"))
 			} else {
 				f.s.setBuildCommit(built)
 			}
@@ -251,11 +248,9 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			case "revision":
 				f.s.setBuildCommit(built)
 			case "tree":
-				f.s.setBuildCommit("")
-				f.s.builtTree = f.repo.Run(f.repo.Origin, "rev-parse", "main^{tree}")
+				f.s.updates.Identify("", f.repo.Run(f.repo.Origin, "rev-parse", "main^{tree}"))
 			case "unmatched":
-				f.s.setBuildCommit("")
-				f.s.builtTree = absent
+				f.s.updates.Identify("", absent)
 			case "missing":
 				f.s.setBuildCommit(absent)
 			default:

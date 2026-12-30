@@ -1,16 +1,35 @@
-package control
+package selfupdate
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
+
+// newUpdater returns an updater of a repository that watches kindling/.
+func newUpdater(t *testing.T) (*Updater, *gitwstest.Repo) {
+	t.Helper()
+	r := gitwstest.NewRepo(t)
+	cfg := &config.Config{}
+	cfg.Self.Sources, cfg.Self.Update = []string{"kindling/"}, true
+	u := New(func() *config.Config { return cfg }, slog.New(slog.DiscardHandler), r.WS, func() string { return "origin/main" })
+	return u, r
+}
+
+func check(t *testing.T, u *Updater) {
+	t.Helper()
+	if _, err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Reject a hash of the raw source directory, a tree in the wrong object
 // format, and a build identity reader that only uses VCS metadata.
@@ -40,7 +59,7 @@ func TestPackagedSourceTree(t *testing.T) {
 		}
 	}
 	t.Setenv("GIT_DEFAULT_HASH", "sha1")
-	cmd := exec.CommandContext(t.Context(), "../../source-tree", source, format)
+	cmd := exec.CommandContext(t.Context(), "../../../source-tree", source, format)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("source-tree: %v\n%s", err, out)
@@ -63,29 +82,45 @@ func TestPackagedSourceTree(t *testing.T) {
 // Reject a match from a merged side branch and a failed lookup cached across
 // syncs. Once the same tree reaches first-parent history, the warning clears.
 func TestResolveBuildRetriesOnDefaultBranch(t *testing.T) {
-	f := priorityFixture(t, issue.LabelTask)
-	f.s.config().Self.Sources = []string{"kindling/"}
-	f.s.setBuildCommit("")
+	u, r := newUpdater(t)
 	const topic = "build-source"
-	f.repo.Commit(topic, map[string]string{"kindling/x.go": "package main\n"}, "build source")
-	f.s.builtTree = f.repo.Run(f.repo.Origin, "rev-parse", topic+"^{tree}")
-	f.repo.Commit("main", map[string]string{"docs/x.md": "Notes\n"}, "independent change")
-	f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-qm", "merge build source", topic)
+	r.Commit(topic, map[string]string{"kindling/x.go": "package main\n"}, "build source")
+	u.Identify("", r.Run(r.Origin, "rev-parse", topic+"^{tree}"))
+	r.Commit("main", map[string]string{"docs/x.md": "Notes\n"}, "independent change")
+	r.Run(r.Origin, "merge", "--no-ff", "-qm", "merge build source", topic)
 
-	ctx := context.Background()
-	if err := f.s.checkBuild(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.s.snapshot().Build; !strings.Contains(got, "the rebuild rule is off") {
+	check(t, u)
+	if got, _ := u.Status(); !strings.Contains(got, "the rebuild rule is off") {
 		t.Fatalf("side branch tree gave build status %q, want a warning", got)
 	}
 
-	f.repo.Run(f.repo.Origin, "restore", "--source="+topic, "--staged", "--worktree", ".")
-	f.repo.Run(f.repo.Origin, "commit", "-qm", "match the build tree")
-	if err := f.s.checkBuild(ctx); err != nil {
-		t.Fatal(err)
+	r.Run(r.Origin, "restore", "--source="+topic, "--staged", "--worktree", ".")
+	r.Run(r.Origin, "commit", "-qm", "match the build tree")
+	check(t, u)
+	if identity, behind := u.Status(); identity != "" || behind != "" {
+		t.Errorf("matching build still reports build = %q, behind = %q", identity, behind)
 	}
-	if st := f.s.snapshot(); st.Build != "" || st.Behind != "" {
-		t.Errorf("matching build still reports build = %q, behind = %q", st.Build, st.Behind)
+}
+
+// Reject using the deadline of a reverted source change for a later change.
+func TestUpdateClearsDelayWhenSourcesMatch(t *testing.T) {
+	u, r := newUpdater(t)
+	now := time.Now()
+	u.Now = func() time.Time { return now }
+	u.Identify(r.Run(r.Origin, "rev-parse", "main"), "")
+	head := r.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
+	check(t, u)
+
+	now = now.Add(updateDelay)
+	r.Run(r.Origin, "revert", "--no-edit", head)
+	check(t, u)
+	if u.Due(false) {
+		t.Fatal("matching sources kept the old update deadline")
+	}
+
+	r.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "update kindling again")
+	check(t, u)
+	if u.Due(false) {
+		t.Fatal("new source change used the previous update deadline")
 	}
 }

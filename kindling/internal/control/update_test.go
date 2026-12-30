@@ -29,7 +29,7 @@ func setupUpdateFixture(f *fixture, onBuild func(context.Context, string) error)
 	f.s.setBuildCommit(f.repo.Run(f.repo.Origin, "rev-parse", "main"))
 	head := f.repo.Commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
 	built := new([]string)
-	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
+	f.s.updates.Builder = func(ctx context.Context, commit string) (string, error) {
 		*built = append(*built, commit)
 		if onBuild != nil {
 			if err := onBuild(ctx, commit); err != nil {
@@ -85,8 +85,11 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 	waiting := func(s *Kindling) { s.awaitingBuild[9] = true }
 	admit := func(s *Kindling) { s.running[8] = &attempt.Job{Kind: "implement"} }
 	admitWhileWaiting := func(s *Kindling) { admit(s); waiting(s) }
-	recentlyBehind := func(s *Kindling) { s.behindSince = time.Now().Add(-updateDelay / 2) }
-	delayPassed := func(s *Kindling) { s.behindSince = time.Now().Add(-updateDelay) }
+	recentlyBehind := func(s *Kindling) { behindFor(t, s, 15*time.Minute) }
+	longBehind := func(s *Kindling) { behindFor(t, s, 30*time.Minute) }
+	delayPassed := func(s *Kindling) {
+		s.updates.Now = func() time.Time { return time.Now().Add(30 * time.Minute) }
+	}
 	for _, tc := range []struct {
 		name      string
 		before    func(*Kindling)
@@ -101,7 +104,7 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 		{"a job starts during the build", idle, admit, true, false},
 		{"a job starts while an issue waits", func(s *Kindling) { idle(s); waiting(s) }, admit, true, true},
 		{"a job starts and an issue begins waiting", idle, admitWhileWaiting, true, true},
-		{"the delay has passed", delayPassed, nil, true, true},
+		{"the delay has passed", longBehind, nil, true, true},
 		{"a job starts and the delay passes", idle, func(s *Kindling) { admit(s); delayPassed(s) }, true, true},
 		{"updates are off", func(s *Kindling) { s.config().Self.Update = false; idle(s) }, nil, false, false},
 	} {
@@ -133,8 +136,8 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 			if !slices.Equal(*built, want) {
 				t.Errorf("built %q, want %q", *built, want)
 			}
-			if !f.s.updateFailed.IsZero() || f.s.updateError != "" {
-				t.Errorf("update recorded a failure: %s", f.s.updateError)
+			if f.s.updates.Failing() {
+				t.Errorf("update recorded a failure: %q", f.s.snapshot().Behind)
 			}
 		})
 	}
@@ -145,6 +148,8 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	f, _, built := updateFixture(t, nil)
 	s := f.s
+	now := time.Now()
+	s.updates.Now = func() time.Time { return now }
 	s.running[8] = &attempt.Job{Kind: "implement"}
 	takeSlot(t, s, 8) // the fixture has one slot
 	var logs bytes.Buffer
@@ -159,23 +164,17 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 		}
 	}
 	checkBeforeDue()
-	if s.behindSince.IsZero() {
-		t.Fatal("first source change did not start the update clock")
-	}
 
 	var head string
 	for _, file := range []string{"kindling/y.go", "kindling/z.go"} {
 		// Age the observation without waiting for a real merge window.
-		first := s.behindSince.Add(-updateDelay / 4)
-		s.behindSince = first
+		now = now.Add(10 * time.Minute)
 		head = f.repo.Commit("main", map[string]string{file: "package main\n"}, "update kindling")
 		checkBeforeDue()
-		if !s.behindSince.Equal(first) {
-			t.Fatalf("a later merge moved the first observation from %v to %v", first, s.behindSince)
-		}
 	}
 
-	s.behindSince = time.Now().Add(-30 * time.Minute)
+	// Due only when the clock still runs from the first observation.
+	now = now.Add(10 * time.Minute)
 	f.checkBuild()
 	s.jobs.Wait()
 	s.rebuildAfterDrain(t.Context())
@@ -184,27 +183,6 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), "kindling draining;"); got != 1 {
 		t.Errorf("drained %d times, want once", got)
-	}
-}
-
-// Reject using the deadline of a reverted source change for a later change.
-func TestUpdateClearsDelayWhenSourcesMatch(t *testing.T) {
-	f, head, built := updateFixture(t, nil)
-	f.s.running[8] = &attempt.Job{Kind: "implement"}
-	f.checkBuild()
-	f.s.jobs.Wait()
-	f.s.behindSince = time.Now().Add(-updateDelay)
-	f.repo.Run(f.repo.Origin, "revert", "--no-edit", head)
-	f.checkBuild()
-	if !f.s.behindSince.IsZero() {
-		t.Fatal("matching sources kept the old update deadline")
-	}
-
-	f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "update kindling again")
-	f.checkBuild()
-	f.s.jobs.Wait()
-	if len(*built) != 0 || f.s.snapshot().Draining {
-		t.Fatal("new source change used the previous update deadline")
 	}
 }
 
@@ -228,7 +206,7 @@ func TestFailedUpdateKeepsRunning(t *testing.T) {
 		t.Errorf("status hides the failure: %q", st.Behind)
 	}
 
-	f.s.updateFailed = time.Now().Add(-updateRetry)
+	f.s.updates.Now = func() time.Time { return time.Now().Add(30 * time.Minute) }
 	f.checkBuild()
 	f.s.jobs.Wait()
 	if len(*built) != 2 {
@@ -245,6 +223,8 @@ func TestSuccessfulUpdateClearsFailuresBeforeSwitch(t *testing.T) {
 		if fail {
 			return errors.New("start-up check: unknown settings")
 		}
+		// The retry delay has passed, the update delay has not.
+		f.s.updates.Now = time.Now
 		f.s.mu.Lock()
 		f.s.running[8] = &attempt.Job{Kind: "implement"}
 		f.s.mu.Unlock()
@@ -253,19 +233,19 @@ func TestSuccessfulUpdateClearsFailuresBeforeSwitch(t *testing.T) {
 
 	f.checkBuild()
 	f.s.jobs.Wait()
-	if got := len(f.s.updateFailures); got != 1 {
-		t.Fatalf("failures = %d, want one", got)
+	if !f.s.updates.Failing() {
+		t.Fatal("the failed build was not recorded")
 	}
 
 	fail = false
-	f.s.updateFailed = time.Now().Add(-updateRetry)
+	f.s.updates.Now = func() time.Time { return time.Now().Add(30 * time.Minute) }
 	f.checkBuild()
 	f.s.jobs.Wait()
 	if len(*built) != 2 || f.s.Next() != "" || f.s.snapshot().Draining {
 		t.Fatal("the successful build should defer the switch")
 	}
-	if got := len(f.s.updateFailures); got != 0 {
-		t.Errorf("failures = %d after a successful build, want none", got)
+	if f.s.updates.Failing() {
+		t.Error("the run of failures outlived a successful build")
 	}
 }
 
@@ -330,48 +310,6 @@ func TestRebuildAfterDrain(t *testing.T) {
 	}
 }
 
-// Reject dropping the lifecycle signal, timeout, parent, or caller cancellation.
-func TestUpdateContext(t *testing.T) {
-	assertCanceled := func(t *testing.T, ctx context.Context) {
-		t.Helper()
-		select {
-		case <-ctx.Done():
-			if err := ctx.Err(); err != context.Canceled {
-				t.Fatalf("context error = %v, want %v", err, context.Canceled)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("context was not canceled")
-		}
-	}
-
-	t.Run("lifecycle signal", func(t *testing.T) {
-		done := make(chan struct{})
-		ctx, cancel := updateContext(context.Background(), done)
-		defer cancel()
-		close(done)
-		assertCanceled(t, ctx)
-	})
-
-	t.Run("timeout and parent", func(t *testing.T) {
-		parent, cancelParent := context.WithCancel(context.Background())
-		defer cancelParent()
-		ctx, cancel := updateContext(parent, make(chan struct{}))
-		defer cancel()
-		latest := time.Now().Add(updateTimeout)
-		if deadline, ok := ctx.Deadline(); !ok || deadline.After(latest) {
-			t.Fatalf("deadline = %v (present %t), want a deadline by %v", deadline, ok, latest)
-		}
-		cancelParent()
-		assertCanceled(t, ctx)
-	})
-
-	t.Run("caller cancellation", func(t *testing.T) {
-		ctx, cancel := updateContext(context.Background(), make(chan struct{}))
-		cancel()
-		assertCanceled(t, ctx)
-	})
-}
-
 // Reject a stop that comes back up on the newer build, before or during its
 // drain, and one that waits for a build to finish.
 func TestStopAbandonsUpdate(t *testing.T) {
@@ -388,7 +326,7 @@ func TestStopAbandonsUpdate(t *testing.T) {
 	t.Run("during build", func(t *testing.T) {
 		f, _, _ := updateFixture(t, nil)
 		building := make(chan struct{})
-		f.s.buildUpdate = func(ctx context.Context, _ string) (string, error) {
+		f.s.updates.Builder = func(ctx context.Context, _ string) (string, error) {
 			close(building)
 			<-ctx.Done()
 			return "", ctx.Err()
@@ -413,7 +351,7 @@ func TestStopAbandonsUpdate(t *testing.T) {
 func TestDrainAbandonsInitialUpdate(t *testing.T) {
 	f, _, _ := updateFixture(t, nil)
 	building := make(chan struct{})
-	f.s.buildUpdate = func(ctx context.Context, _ string) (string, error) {
+	f.s.updates.Builder = func(ctx context.Context, _ string) (string, error) {
 		close(building)
 		<-ctx.Done()
 		return "", ctx.Err()
@@ -442,7 +380,7 @@ func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
 	f.s.jobs.Wait()
 	head2 := f.repo.Commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
 	building := make(chan context.Context, 1)
-	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
+	f.s.updates.Builder = func(ctx context.Context, commit string) (string, error) {
 		if commit != head2 {
 			t.Errorf("building %s, want %s", commit, head2)
 		}
@@ -516,5 +454,16 @@ func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
 	}
 	if next := f.s.Next(); next != "" {
 		t.Errorf("a stop during the refresh switches to %s", next)
+	}
+}
+
+// behindFor has the updater observe source changes that it first saw d ago.
+func behindFor(t *testing.T, s *Kindling, d time.Duration) {
+	t.Helper()
+	now := s.updates.Now
+	s.updates.Now = func() time.Time { return time.Now().Add(-d) }
+	defer func() { s.updates.Now = now }()
+	if _, err := s.updates.Check(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
