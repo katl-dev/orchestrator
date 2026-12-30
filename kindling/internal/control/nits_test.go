@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
@@ -233,7 +232,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			f.record(f.lastAttempt(config.RoleImplementer), scout,
 				decidetest.ReviewRow(config.RoleArchitecture, ledger.OutcomeStructured, start),
 				decidetest.ReviewRow(config.RoleRiskJudge, ledger.OutcomeOrdinary, start))
-			if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: start, Started: scout.Started}, rec: scout}); err != nil {
+			if err := f.s.delivery.Apply(t.Context(), 7, nil, scouted{pr: 70, report: issue.ScoutReport{Head: start, Started: scout.Started}, rec: scout}); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.runReview(); err != nil {

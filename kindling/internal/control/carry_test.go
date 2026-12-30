@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
@@ -154,7 +153,7 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	}
 
 	rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
-	if err := f.s.storeUpdate(context.Background(), &attempt.Job{Issue: 7}, carried{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
+	if err := f.s.delivery.Apply(context.Background(), 7, nil, carried{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
 		t.Fatal(err)
 	}
 

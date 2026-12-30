@@ -36,6 +36,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief/facts"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/delivery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
@@ -77,6 +78,7 @@ import (
 
 type Kindling struct {
 	publisher *publish.Publisher
+	delivery  *delivery.Deliverer
 	holds     *hold.Holder
 	judgments *judgment.Judgments
 	unblocker *unblock.Unblocker
@@ -215,6 +217,10 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.publisher = &publish.Publisher{
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.id.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
+	}
+	s.delivery = &delivery.Deliverer{
+		Store: s.store, Git: s.ws, GitHub: s.gh, Publisher: s.publisher, Log: s.log,
+		DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.judgments = &judgment.Judgments{
 		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.Selects, Wake: s.sched.Add,

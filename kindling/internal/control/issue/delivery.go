@@ -44,6 +44,41 @@ func (t Delivery) Apply(n int, d *Document) error {
 	return nil
 }
 
+// SettlePush records on issue n whether the staged push reached the branch and
+// removes it. A repeat finds no staged push.
+func (d *Document) SettlePush(n int, landed bool) {
+	p := d.Push
+	if p == nil {
+		return
+	}
+	a := &d.Ledger.Attempts[p.Attempt]
+	if landed {
+		a.Outcome = p.Outcome
+		p.Open.Record(a)
+		if p.Carry != nil {
+			d.CarryReview(*p.Carry, a.Head, KeyMarker(KindReview, ledger.TimeKey(a.Started)))
+		}
+	} else {
+		diagnostic := p.Error
+		if diagnostic == "" {
+			diagnostic = "no push error was recorded"
+		}
+		a.Outcome = ledger.OutcomePushFailed
+		a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, BranchName(n), p.Expected, diagnostic)
+		if a.Class().Is(ledger.KindNit) && p.Carry != nil {
+			d.DropNits(p.Carry.PR, p.Carry.Source, a.Detail)
+		}
+		for i := p.Start; i < p.End; i++ {
+			if i != p.Attempt {
+				// No other row in this batch records a delivered head.
+				d.Ledger.Attempts[i].Head = ""
+			}
+		}
+	}
+	d.Push = nil
+	d.ShowLedger(n)
+}
+
 // Record puts the pull request's text on the delivered row, from which a
 // later pass can open or edit the pull request.
 func (t *PullRequestText) Record(a *ledger.Attempt) {

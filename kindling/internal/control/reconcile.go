@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/delivery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
@@ -91,7 +91,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
 		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !issue.Held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
-			err := s.pushPending(pushCtx, nil, n)
+			err := s.delivery.Push(pushCtx, n, nil)
 			cancel()
 			if err != nil {
 				return err
@@ -101,7 +101,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			need = sched.Undecided
 			return nil
 		}
-		if err := s.settlePush(ctx, n, landed); err != nil {
+		if err := s.delivery.Settle(ctx, n, landed); err != nil {
 			return err
 		}
 		doc, err = s.store.Load(n)
@@ -315,18 +315,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// The step lock serializes merges. Each merge needs an observation
 		// begun after the previous merge call, which may have landed even if
 		// its response was lost. A fresh pass sees that the PR already merged.
-		if o.PR.Draft {
-			if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
-				return err
-			}
+		requested, err := s.delivery.Merge(ctx, n, o.PR)
+		if requested {
+			s.merges.Add(1)
 		}
-		msg, err := s.gh.CommitMessage(ctx, o.PR.Head.SHA)
-		if err != nil {
-			return err
-		}
-		title, body := author.SquashMessage(msg, n, o.PR.Number)
-		err = s.gh.Merge(ctx, o.PR.Number, o.PR.Head.SHA, title, body)
-		s.merges.Add(1)
 		if err != nil {
 			return err
 		}
@@ -334,15 +326,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.requeueAfterMerge(n)
 		return nil
 	case decide.ActQueue:
-		if o.PR.Draft {
-			if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
-				return err
-			}
-		}
 		// Enqueue inline like a merge so GitHub receives PRs in reconcile order.
-		// This pass read isInMergeQueue as false. After a lost response the
-		// next pass reads it as true, and GitHub refuses a duplicate entry.
-		if err := s.gh.Enqueue(ctx, o.PR.Number, o.PR.Head.SHA); err != nil {
+		if err := s.delivery.Enqueue(ctx, o.PR); err != nil {
 			return err
 		}
 		s.log.Info("queued", "issue", n, "pr", o.PR.Number, "head", issue.ShortSHA(o.PR.Head.SHA))
@@ -354,27 +339,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case decide.ActCloseMet:
 		return s.closeMet(ctx, o)
 	case decide.ActOpenPR:
-		head := o.BranchHead
-		var title, summary string
-		var kept issue.KeptPR
-		a := o.PendingKeptUpdate()
-		if a != nil {
-			head, kept = a.Head, issue.KeptPR{Number: o.PR.Number, Head: a.Head}
-		} else {
-			a = o.Ledger.LastAuthor(o.AuthorRole()) // the delivery that holds the branch
-		}
-		if a != nil && a.KeptPRSummary != nil {
-			title, summary = a.KeptPRTitle, *a.KeptPRSummary
-		}
-		// Older records hold no text, so the commit supplies the title.
-		if title == "" {
-			msg, err := s.gh.CommitMessage(ctx, head)
-			if err != nil {
-				return err
-			}
-			title = author.PRTitle(msg)
-		}
-		return s.ensurePR(ctx, nil, n, title, summary, kept)
+		return s.delivery.Open(ctx, n, o.Facts)
 	case decide.ActGroom:
 		return s.groom(ctx, o, hold)
 	case decide.ActFileDrafts:
@@ -770,7 +735,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a l
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer j.ShowStep(updatingGitHub)()
+	defer j.ShowStep(delivery.UpdatingGitHub)()
 	return s.publisher.Pending(ctx, n)
 }
 

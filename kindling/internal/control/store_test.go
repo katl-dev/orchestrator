@@ -19,7 +19,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
@@ -135,7 +134,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		requireNext(t, f, decide.ActAskMerge)
 		f.must()
 		rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, head, decidetest.WithStarted(time.Now()))
-		if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, publishedReview{pr: 70, review: issue.Review{Head: head, Verdict: ledger.OutcomeApprove}, rec: rec}); err != nil {
+		if err := f.s.delivery.Apply(ctx, 7, nil, publishedReview{pr: 70, review: issue.Review{Head: head, Verdict: ledger.OutcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, decide.ActWait)

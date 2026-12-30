@@ -96,8 +96,8 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // the write, only on create, or without restoring the previous activity.
 func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	const reviewPost = "POST /repos/o/r/issues/70/comments"
-	ensurePR := func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
-		return s.ensurePR(ctx, j, o.Issue.Number, "Deliver change", "Delivery summary", issue.KeptPR{})
+	openPR := func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
+		return s.delivery.Apply(ctx, o.Issue.Number, j.ShowStep, openedPR{})
 	}
 	for _, tc := range []struct {
 		name       string
@@ -108,37 +108,37 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	}{
 		{
 			name: "create PR", request: "POST /repos/o/r/pulls", createPR: true,
-			publish: ensurePR,
+			publish: openPR,
 		},
 		{
 			name: "edit PR", request: "PATCH /repos/o/r/pulls/70",
-			publish: ensurePR,
+			publish: openPR,
 		},
 		{
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, decidetest.WithStarted(time.Now()))
-				return s.storeUpdate(ctx, j, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
+				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
-				return s.storeUpdate(ctx, j, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
+				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
 			name: "record scout", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(o.PR.Head.SHA), decidetest.WithStarted(time.Now()))
-				return s.storeUpdate(ctx, j, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
+				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{
 			name: "record architecture", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
-				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.PR.Number, rec: ledger.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
+				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, recordedJudgment{pr: o.PR.Number, rec: ledger.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
 			},
 		},
 		{
@@ -150,7 +150,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return s.storeUpdate(ctx, j, update)
+				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, update)
 			},
 		},
 	} {
@@ -170,7 +170,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			if tc.seedReview {
 				o.Review.Nits.Status = issue.NitPending
 				rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, decidetest.WithStarted(time.Now()))
-				if err := s.storeUpdate(ctx, &attempt.Job{Issue: n}, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
+				if err := s.delivery.Apply(ctx, n, nil, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
 				review := f.document().PullRequests[o.PR.Number].Reviews[0]
@@ -385,6 +385,15 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	if got := f.document().Ledger.Last(); got == nil || got.Outcome != ledger.OutcomeDone || got.Role != config.RoleImplementer {
 		t.Errorf("last attempt = %+v", got)
 	}
+}
+
+// openedPR stores nothing and leaves a pull request to open or update.
+type openedPR struct{}
+
+func (openedPR) Apply(int, *issue.Document) error { return nil }
+
+func (openedPR) PullRequest() (issue.PullRequest, bool) {
+	return issue.PullRequest{Text: issue.PullRequestText{Title: "Deliver change", Summary: "Delivery summary"}}, true
 }
 
 // recordedJudgment stores a judgment as the architectural review's update does.

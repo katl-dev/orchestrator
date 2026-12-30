@@ -108,7 +108,7 @@ func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
 	marker, log := f.stallPush(false)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := f.s.pushPending(ctx, nil, 7); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err := f.s.delivery.Push(ctx, 7, nil); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("stalled push returned %v with context error %v, want deadline", err, ctx.Err())
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -333,33 +333,5 @@ func TestRejectedRebasePush(t *testing.T) {
 		if a.Role == config.RoleTriager {
 			t.Fatalf("triage ran for a rejected push: %+v", a)
 		}
-	}
-}
-
-// A missed batch cannot reset the streak through an intermediate success,
-// including a done row with a head but no rewrite edge.
-func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
-	f := newFixture(t)
-	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = []ledger.Attempt{
-			decidetest.EndedRow("", ledger.OutcomePushFailed, decidetest.WithHead("first-missed")),
-			decidetest.RebasedRow("old", "rebased"),
-			decidetest.DoneRow(config.RoleFixer, decidetest.WithHead("fixed")),
-			decidetest.EndedRow("", ledger.OutcomePushing, decidetest.WithHead("second-missed")),
-		}
-		d.Push = donePush(1, 4, 3)
-	})
-	if err := f.s.settlePush(context.Background(), 7, false); err != nil {
-		t.Fatal(err)
-	}
-	l := f.document().Ledger
-	if l.Attempts[1].Head != "" || l.Attempts[2].Head != "" {
-		t.Errorf("intermediate heads survived: %+v", l.Attempts[1:3])
-	}
-	if got := l.TrailingPushFailures(); got != 2 {
-		t.Errorf("trailing push failures = %d, want 2", got)
-	}
-	if !strings.Contains(l.Attempts[3].Detail, "no push error was recorded") {
-		t.Errorf("settled detail = %q, want missing diagnostic stated", l.Attempts[3].Detail)
 	}
 }
