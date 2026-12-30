@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/implement"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/rebase"
@@ -25,7 +26,7 @@ import (
 type cascade struct{ jobs jobSet }
 
 type jobSet struct {
-	implement   *implementJob
+	implement   *implement.Job
 	fix         *fix.Job
 	rebase      *rebase.Job
 	nits        *nits.Job
@@ -64,7 +65,7 @@ const (
 // implementStep has the author write the change, on an open pull request to
 // answer fix.
 func (c cascade) implementStep(reason string, fix *issue.Fix, freshAuthor bool) action {
-	act := action{kind: actImplement, reason: reason, job: c.jobs.implement.with(implementOrder{fix: fix, freshAuthor: freshAuthor})}
+	act := action{kind: actImplement, reason: reason, job: c.jobs.implement.With(implement.Order{Fix: fix, FreshAuthor: freshAuthor})}
 	switch {
 	case fix == nil:
 	case len(fix.CI) > 0 || fix.Group:

@@ -54,11 +54,11 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 			}
 			o.Ledger.Attempts = append(o.Ledger.Attempts, operatorStoppedRow(role))
 			limits := config.Limits{Attempts: base}
-			if act := implement(o, limits, nil, "try again"); act.kind != actImplement {
+			if act := authorStep(o, limits, nil, "try again"); act.kind != actImplement {
 				t.Fatalf("after %d author attempts, got %s (%s), want another attempt", tc.want-1, act.kind, act.reason)
 			}
 			o.Ledger.Attempts = append(o.Ledger.Attempts, failed)
-			if act := implement(o, limits, nil, "try again"); act.kind != actEscalate || act.statement.Cause != issue.CauseBudget {
+			if act := authorStep(o, limits, nil, "try again"); act.kind != actEscalate || act.statement.Cause != issue.CauseBudget {
 				t.Errorf("after %d author attempts, got %s (%s), want a budget escalation", tc.want, act.kind, act.reason)
 			}
 			o.Ledger.Attempts = append(o.Ledger.Attempts, kindlingRow(issue.OutcomeReleased))

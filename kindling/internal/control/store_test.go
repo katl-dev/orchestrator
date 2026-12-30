@@ -153,7 +153,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.implementBrief(ctx, o.Snapshot, fixOf(f.next()))
+		brief, err := f.s.ImplementBrief(ctx, o.Snapshot, fixOf(f.next()))
 		if err != nil || !strings.Contains(brief, "Please rename it.") || strings.Contains(brief, "edited display") {
 			t.Errorf("brief = %q, err = %v", brief, err)
 		}

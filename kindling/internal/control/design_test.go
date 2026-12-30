@@ -78,7 +78,7 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 			if tt.replan != nil {
 				o.Plan = inForce
 			}
-			brief, err := f.s.implementBrief(ctx, o.Snapshot, tt.fix)
+			brief, err := f.s.ImplementBrief(ctx, o.Snapshot, tt.fix)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 		})
 	}
 
-	brief, err := f.s.implementBrief(ctx, issue.Snapshot{Issue: f.state().Issue}, nil)
+	brief, err := f.s.ImplementBrief(ctx, issue.Snapshot{Issue: f.state().Issue}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
 	f.keepEpics(nil)
 
 	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7)}}
-	brief, err := f.s.implementBrief(context.Background(), o.Snapshot, nil)
+	brief, err := f.s.ImplementBrief(context.Background(), o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 		t.Fatal("expected the first epic read to fail")
 	}
 	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7)}}
-	brief, err := f.s.implementBrief(ctx, o.Snapshot, nil)
+	brief, err := f.s.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	}, []string{"There are no open epics."})
 
 	f.keepEpics(nil)
-	brief, err = f.s.implementBrief(ctx, o.Snapshot, nil)
+	brief, err = f.s.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

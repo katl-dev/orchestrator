@@ -6,6 +6,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/implement"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -13,7 +14,7 @@ import (
 
 // runImplement runs the author as the loop would for act, without admission.
 func runImplement(s *Kindling, ctx context.Context, j *attempt.Job, o observed, act action) error {
-	return s.perform(s.implement.with(implementOrder{fix: fixOf(act), freshAuthor: freshAuthorOf(act)}), o)(ctx, j)
+	return s.perform(s.implement.With(implement.Order{Fix: fixOf(act), FreshAuthor: freshAuthorOf(act)}), o)(ctx, j)
 }
 
 // runRebase runs the rebase as the loop would, without admission. It reads
