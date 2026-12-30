@@ -78,6 +78,11 @@ func (d *Disposition) Fail(level Level, sequence int, settings Settings, reason 
 // SelectCrossings updates overflow ages and picks at most five uncovered
 // qualifying keys. Sequence is a positive first-parent step counter. A
 // pending selection must be settled before calling this for a later end.
+//
+// Unit keys go first. Far more files than units qualify, so in one order a
+// package that has lost its scope would not be judged for many windows. A judged
+// unit leaves the queue until its revisit level, so units cannot hold every
+// review.
 func SelectCrossings(signals []Signal, dispositions map[Key]Disposition, open func(int) bool, sequence int) (selected []Signal, deferred int) {
 	eligible := map[Key]bool{}
 	for _, s := range signals {
@@ -100,6 +105,12 @@ func SelectCrossings(signals []Signal, dispositions map[Key]Disposition, open fu
 		}
 	}
 	slices.SortFunc(selected, func(a, b Signal) int {
+		if a.Key.Unit != b.Key.Unit {
+			if a.Key.Unit {
+				return -1
+			}
+			return 1
+		}
 		if age := cmp.Compare(dispositions[a.Key].EligibleSince, dispositions[b.Key].EligibleSince); age != 0 {
 			return age
 		}

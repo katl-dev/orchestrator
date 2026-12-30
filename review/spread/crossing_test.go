@@ -67,3 +67,32 @@ func TestRevisitLevelsAreExact(t *testing.T) {
 		t.Fatalf("share revisit = %s, want exactly one half", next.ratio())
 	}
 }
+
+// Reject an ordering that puts units first only among keys of the same age, or
+// that lets a judged unit hold its place.
+func TestSelectCrossingsUnitsFirst(t *testing.T) {
+	var files []Signal
+	for i := range 6 {
+		files = append(files, Signal{Key: Key{Measure: Hot, Path: fmt.Sprint(i)}, Count: 90, Denominator: 100, Threshold: 10})
+	}
+	state := map[Key]Disposition{}
+	open := func(int) bool { return false }
+	SelectCrossings(files, state, open, 1) // the files are now the older keys
+
+	unit := Signal{Key: Key{Measure: UnitShare, Path: "pkg", Unit: true}, Count: 30, Denominator: 100, Threshold: 25}
+	signals := append(files, unit)
+	got, deferred := SelectCrossings(signals, state, open, 51)
+	if len(got) != 5 || deferred != 2 || got[0].Key != unit.Key {
+		t.Fatalf("selection %v, deferred %d", got, deferred)
+	}
+
+	d := state[unit.Key]
+	d.Judge(unit.Level(), Defaults(), "leave")
+	state[unit.Key] = d
+	got, _ = SelectCrossings(signals, state, open, 101)
+	for _, s := range got {
+		if s.Key == unit.Key {
+			t.Fatalf("a judged unit was selected below its revisit level: %v", got)
+		}
+	}
+}
