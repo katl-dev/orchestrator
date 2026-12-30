@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -37,8 +38,7 @@ type asked struct {
 // lend the job the same and write the same results. Join them if a second
 // package needs to run this job.
 type reviewRun struct {
-	jobs.Context
-	jobs.Work
+	*jobstest.Context
 
 	cfg     *config.Config
 	replies []string
@@ -53,7 +53,7 @@ type reviewRun struct {
 
 func newRun(t *testing.T, replies ...string) *reviewRun {
 	t.Helper()
-	return &reviewRun{replies: replies, cfg: &config.Config{
+	r := &reviewRun{replies: replies, Context: &jobstest.Context{}, cfg: &config.Config{
 		Models: map[string]config.Model{
 			"one/a": {Family: "x"}, "one/b": {Family: "y"},
 			"two/c": {Family: "x"}, "two/d": {Family: "y"},
@@ -69,22 +69,15 @@ func newRun(t *testing.T, replies ...string) *reviewRun {
 			config.RoleChecker:       loadTemplate(t, "checker"),
 		},
 	}}
-}
-
-func (r *reviewRun) Open(context.Context, string) (jobs.Work, error) { return r, nil }
-
-func (r *reviewRun) WithSlot(_ context.Context, fn func(jobs.Slot) error) error { return fn(r) }
-
-func (r *reviewRun) Ask(_ context.Context, _ jobs.Work, rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
-	r.asked = append(r.asked, asked{rec.Role, t})
-	if len(r.asked) > len(r.replies) {
-		return jobs.Reply{}, fmt.Errorf("turn %d is not scripted", len(r.asked))
+	r.Answer = func(rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
+		r.asked = append(r.asked, asked{rec.Role, t})
+		if len(r.asked) > len(r.replies) {
+			return jobs.Reply{}, fmt.Errorf("turn %d is not scripted", len(r.asked))
+		}
+		return jobs.Reply{Result: []byte(r.replies[len(r.asked)-1]), Session: "s1"}, nil
 	}
-	return jobs.Reply{Result: []byte(r.replies[len(r.asked)-1]), Session: "s1"}, nil
+	return r
 }
-
-func (*reviewRun) Dir() string   { return "" }
-func (*reviewRun) EnvID() string { return "" }
 
 func (*reviewRun) Diff(context.Context, string, string) (string, error) { return "", nil }
 
@@ -131,7 +124,7 @@ func (r *reviewRun) run(t *testing.T, o issue.Snapshot) (*issue.Review, []ledger
 	t.Helper()
 	get := func() *config.Config { return r.cfg }
 	job := New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), r, r, r, r)
-	update, err := job.Run(t.Context(), r, o)
+	update, err := job.Run(t.Context(), r.Context, o)
 	if err != nil {
 		t.Fatal(err)
 	}

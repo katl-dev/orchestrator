@@ -864,35 +864,6 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 	}
 }
 
-// Reject deciding whether to resume a session using the newly chosen profile.
-func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
-	const original, chosen = "two/c/low", "one/a/low"
-	var turns int
-	r := author.Rounds{
-		Max:       2,
-		CanResume: func(profile string) bool { return profile == chosen },
-		Attempt: func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
-			turns++
-			if turns == 1 {
-				rec.Profile = original // adopt the suspended attempt
-			} else if rec.Profile != original || turn.Session != "" || !strings.HasPrefix(turn.Text, "brief") || !strings.Contains(turn.Text, "failed check") {
-				t.Fatalf("next turn did not use the adopted profile with a fresh brief: %+v, profile %s", turn, rec.Profile)
-			}
-			return jobs.Reply{Session: "s1", Result: []byte(`{"status":"done"}`)}, nil
-		},
-		Check: func() (bool, string, error) {
-			if turns == 1 {
-				return false, "failed check", nil
-			}
-			return true, "", nil
-		},
-	}
-	res, err := r.Run(attemptRow("", withProfile(chosen)), "brief", "")
-	if err != nil || turns != 2 || res.Record.Outcome != ledger.OutcomeDone {
-		t.Fatalf("rounds made %d turns and ended with %+v, err %v", turns, res.Record, err)
-	}
-}
-
 // The repaired plan must be keyed to the original attempt after replay.
 func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 	f, h := replanFixture(t, []string{`{"status":"stopped","need":{}}`, planResult(t)}, holdChild)

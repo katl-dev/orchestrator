@@ -6,8 +6,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
-// Deliberate duplication: kindling/internal/control/builders_test.go builds
-// these same ledger rows. A test support package is worth it if a third package
+// Deliberate duplication: kindling/internal/control/builders_test.go and
+// author/builders_test.go build these same ledger rows. A test support package is worth it if a third package
 // needs them.
 
 func impl(outcome, head string, cost float64) Attempt {

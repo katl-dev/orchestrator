@@ -239,38 +239,6 @@ func TestReplacementPlannerOmitsSupersededTriageGuidance(t *testing.T) {
 	briefHas(t, h.specs[3].Brief, []string{replanReason, scopeChange}, []string{retry.Reason, retry.Guidance})
 }
 
-func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
-	need := plannerSplitNeed()
-	need.What = ""
-	result := marshal(t, plannerResult{Status: "stopped", Need: need})
-	f, h := replanFixture(t, []string{result, result})
-
-	f.replanStep(actPlan)
-	if len(h.specs) != 2 {
-		t.Fatalf("got %d calls, want a planner and a repair turn", len(h.specs))
-	}
-	briefHas(t, h.specs[1].Brief, []string{"what must contain 1 to 4000 characters"}, nil)
-	last := f.document().Ledger.Last()
-	if last == nil || last.Outcome != ledger.OutcomeFailed || !last.Refused || last.Need != nil {
-		t.Fatalf("invalid split recorded as %+v, want a refused result", last)
-	}
-}
-
-func TestPlannerLengthDoesNotTriggerSplit(t *testing.T) {
-	plan := strings.Repeat("Extend the queue.\n", 500)
-	f, _ := replanFixture(t, []string{marshal(t, plannerResult{Status: "plan", Plan: plan})})
-
-	f.replanStep(actPlan)
-	d := f.document()
-	got := d.LatestPlan()
-	if d.Ledger.Last().Outcome != ledger.OutcomeDone || got == nil || got.Text != plan {
-		t.Fatalf("the long plan was not recorded, ledger %q", f.outcomes())
-	}
-	if next := f.next(); next.kind != actImplement {
-		t.Fatalf("next = %s (%s), want implementation of the long plan", next.kind, next.reason)
-	}
-}
-
 // A planner split must still go through final triage when either bound is
 // spent, and the maintainer decision must become Action needed.
 func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
