@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -730,7 +731,7 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 	}
 	for i, o := range observations {
 		act := actions[i]
-		if err := f.s.start(ctx, o, act, act.kind.String(), func(ctx context.Context, j *job) error {
+		if err := f.s.start(ctx, o, act, act.kind.String(), func(ctx context.Context, j *attempt.Job) error {
 			return runImplement(f.s, ctx, j, o, act)
 		}); err != nil {
 			t.Fatal(err)

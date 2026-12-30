@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -28,7 +29,7 @@ var _ pullRequestUpdate = issue.Delivery{}
 // saved error means Git or GitHub answered, and the next pass settles from a
 // fresh observation instead of repeating. The push is made from the mirror,
 // which holds the commits of every worktree and outlives them.
-func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
+func (s *Kindling) pushPending(ctx context.Context, j *attempt.Job, n int) error {
 	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
@@ -37,7 +38,7 @@ func (s *Kindling) pushPending(ctx context.Context, j *job, n int) error {
 	if !pending || doc.Push.Error != "" {
 		return nil
 	}
-	restore := j.showStep("pushing")
+	restore := j.ShowStep("pushing")
 	err = s.ws.Push(ctx, s.ws.Mirror(), branchName(n), doc.Push.Expected, head)
 	restore()
 	if err != nil {
@@ -120,8 +121,8 @@ func deliveryPRBody(n int, summary string) string {
 // applying a plan to a kept PR, the checked head and PR number must still
 // match. Its title and body are observed again before a future reconcile can
 // review or merge the checked head.
-func (s *Kindling) ensurePR(ctx context.Context, j *job, n int, title, summary string, kept issue.KeptPR) error {
-	defer j.showStep(updatingGitHub)()
+func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, summary string, kept issue.KeptPR) error {
+	defer j.ShowStep(updatingGitHub)()
 	body := deliveryPRBody(n, summary)
 	pr, err := s.gh.PRForBranch(ctx, branchName(n))
 	if err != nil {
@@ -180,18 +181,6 @@ func openPRByIssue(prs []github.PR, repo string) map[int]*github.PR {
 		}
 	}
 	return byIssue
-}
-
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	out := strings.Join(lines, "\n")
-	if len(out) > 4000 {
-		out = "…" + out[len(out)-4000:]
-	}
-	return out
 }
 
 // outsidePaths fails a change that touches a path outside the patterns of

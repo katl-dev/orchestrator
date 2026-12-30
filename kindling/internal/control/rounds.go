@@ -10,9 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 // rounds is the inner loop of one author attempt: the agent works, the
@@ -286,97 +284,6 @@ func reloadEnvironment(ctx context.Context, w jobs.Work, tools []string) (string
 		b.WriteString("\n" + report)
 	}
 	return b.String(), nil
-}
-
-// prepare loads the worktree's environment and runs the prepare command in it,
-// with network, so the checks that follow can run without it. A non-empty
-// report says why the worktree's shell does not load; the prepare command is
-// then not run. No model may have run on a failure the caller returns as the
-// job's: the issue then retries at the next resync.
-func (s *Kindling) prepare(ctx context.Context, j *job, work string) (env sandbox.Env, report string, err error) {
-	env, report, err = s.loadEnv(ctx, j, work, false)
-	if err != nil || report != "" || len(s.config().Commands.Prepare) == 0 {
-		return env, report, err
-	}
-	ok, out, err := s.runCommand(ctx, j, "prepare", s.config().Commands.Prepare, env, work, true)
-	if err == nil && !ok {
-		err = fmt.Errorf("prepare failed: %s", lastLines(out, 3))
-	}
-	return env, "", err
-}
-
-// refresh selects and prepares the tree the next command will see. When a
-// refresh changes the tree, repeat for the changed source before checking.
-// Retain each usable shell as soon as it loads so a repair can use its tools
-// even when dependency preparation fails.
-func (s *Kindling) refresh(ctx context.Context, j *job, env *sandbox.Env, work string, force bool) (string, error) {
-	reload, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
-	defer cancel()
-	name, argv := "refresh", s.config().Commands.Refresh
-	if len(argv) == 0 {
-		name, argv = "prepare", s.config().Commands.Prepare
-	}
-	checkDeadline := func(report string, err error) (string, error) {
-		if ctx.Err() == nil && errors.Is(reload.Err(), context.DeadlineExceeded) {
-			return "Preparing the worktree's development shell exceeded the runtime limit.", nil
-		}
-		return report, err
-	}
-	for {
-		next, report, err := s.loadEnv(reload, j, work, true)
-		if err != nil || report != "" {
-			return checkDeadline(report, err)
-		}
-		changed := env.Tree != next.Tree
-		*env = next
-		if len(argv) == 0 || (!force && !changed) {
-			return "", nil
-		}
-		_, report, err = s.runCommand(reload, j, name, argv, next, work, true)
-		if err != nil {
-			return checkDeadline(report, err)
-		}
-		if report != "" {
-			return report, nil
-		}
-		force = false
-	}
-}
-
-// checkReloaded loads the shell work declares now, which a fixer may have
-// repaired or broken, and checks work in it. env is left at the last shell that
-// loaded.
-func (s *Kindling) checkReloaded(ctx context.Context, j *job, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
-	report, err := s.refresh(ctx, j, env, work, true)
-	if err != nil || report != "" {
-		return false, report, err
-	}
-	return s.checkWork(ctx, j, env, work, conflicted)
-}
-
-// checkWork fails on any conflict marker left in conflicted, then runs the fix
-// commands and the check on work.
-func (s *Kindling) checkWork(ctx context.Context, j *job, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
-	markers, err := gitws.ConflictMarkers(work, conflicted)
-	if err != nil {
-		return false, "", err
-	}
-	if len(markers) > 0 {
-		return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
-	}
-	for _, fix := range s.config().Commands.Fix {
-		ok, report, err := s.runCommand(ctx, j, "fix", fix, *env, work, false)
-		if err != nil {
-			return false, "", err
-		}
-		if !ok {
-			s.log.Info("fix command failed; the check reports it", "issue", j.issue, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
-		}
-	}
-	if report, err := s.refresh(ctx, j, env, work, false); err != nil || report != "" {
-		return false, report, err
-	}
-	return s.runCommand(ctx, j, "check", s.config().Commands.Check, *env, work, false)
 }
 
 const handoverBrief = "Stop work here. Return stopped with a handover need. Record what you tried and how each approach failed, what you concluded, what works in the worktree and what command demonstrates it, and whether to retry, design or split. Make no further changes."

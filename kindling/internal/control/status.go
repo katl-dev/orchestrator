@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -249,26 +250,26 @@ func roleActivity(role, profile string) string {
 	return role + " (" + profile + ")"
 }
 
-func describeActivity(a jobActivity, st sched.Slot) string {
+func describeActivity(a attempt.Activity, st sched.Slot) string {
 	switch {
 	case st.Claims:
 		if !st.Held && st.Yields != "" {
 			return "waiting for a slot after " + st.Yields
 		}
 		return "waiting for a slot"
-	case a.role != "":
-		return roleActivity(a.role, a.profile)
-	case a.step != "":
-		return a.step
+	case a.Role != "":
+		return roleActivity(a.Role, a.Profile)
+	case a.Step != "":
+		return a.Step
 	default:
 		return "preparing the job"
 	}
 }
 
-func (s *Kindling) jobStateLocked(n int, j *job, st sched.Slot) JobState {
-	var a jobActivity
+func (s *Kindling) jobStateLocked(n int, j *attempt.Job, st sched.Slot) JobState {
+	var a attempt.Activity
 	if j != nil {
-		a = j.activity()
+		a = j.Activity()
 	}
 	row := JobState{Activity: describeActivity(a, st)}
 	if n != windowJob {
@@ -276,7 +277,7 @@ func (s *Kindling) jobStateLocked(n int, j *job, st sched.Slot) JobState {
 		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
 	}
 	if j != nil {
-		row.Kind, row.Role, row.Profile, row.Started = j.Kind, a.role, a.profile, j.Started
+		row.Kind, row.Role, row.Profile, row.Started = j.Kind, a.Role, a.Profile, j.Started
 	}
 	return row
 }

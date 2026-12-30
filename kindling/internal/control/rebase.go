@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -80,7 +81,7 @@ func (st *rebaseState) purpose(o issue.Snapshot) string {
 	case o.Ledger.CeilingRemainder() != nil:
 		return issue.PurposeCeilingRemainder
 	}
-	return attemptPurpose(issue.Attempt{Role: config.RoleFixer})
+	return issue.GrantPurpose(issue.Attempt{Role: config.RoleFixer})
 }
 
 // rebasing is one run of a rebaseJob.
@@ -270,7 +271,7 @@ func prepareResolution(ctx context.Context, work jobs.Work) error {
 	}
 	failure, err := work.Install(ctx)
 	if err == nil && failure != "" {
-		err = fmt.Errorf("prepare failed: %s", lastLines(failure, 3))
+		err = fmt.Errorf("prepare failed: %s", proc.LastLines(failure, 3))
 	}
 	return err
 }

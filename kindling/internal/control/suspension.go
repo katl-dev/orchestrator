@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
@@ -64,8 +65,8 @@ func takeSuspended(st *store.Store, n int, resume bool) (*issue.SuspendedJob, er
 	return sj, err
 }
 
-func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
-	sj, attempts, runs, err := j.handover()
+func (s *Kindling) suspendJob(ctx context.Context, j *attempt.Job) error {
+	sj, attempts, runs, err := j.Handover()
 	if err != nil {
 		return err
 	}
@@ -77,14 +78,14 @@ func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
 		return err
 	}
 	sj.Head = head
-	return suspendAttempts(s.store, j.issue, attempts, sj, runs)
+	return suspendAttempts(s.store, j.Issue, attempts, sj, runs)
 }
 
-func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *issue.SuspendedJob) error {
+func (s *Kindling) restoreSuspended(ctx context.Context, j *attempt.Job, sj *issue.SuspendedJob) error {
 	if sj == nil {
 		return nil
 	}
-	resume := j.continues(sj)
+	resume := !predatesState(*sj) && j.Continues(sj)
 	if resume {
 		head, err := s.ws.Head(ctx, sj.Work)
 		if ctx.Err() != nil {
@@ -92,11 +93,11 @@ func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *issue.Suspe
 		}
 		resume = err == nil && head == sj.Head
 	}
-	sj, err := takeSuspended(s.store, j.issue, resume)
+	sj, err := takeSuspended(s.store, j.Issue, resume)
 	if err != nil {
 		return err
 	}
-	if j.atCeiling && !resume {
+	if j.AtCeiling && !resume {
 		// The retired checkpoint may consume the one diagnosis or recovery.
 		// Observe its settlement before proceeding with another grant.
 		return errCeilingReobserve
@@ -104,22 +105,6 @@ func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *issue.Suspe
 	if !resume || sj == nil {
 		return nil
 	}
-	j.adopt(sj)
+	j.Adopt(sj)
 	return nil
-}
-
-// jobCheckout leaves the retained worktree untouched when a job resumes.
-func (s *Kindling) jobCheckout(ctx context.Context, j *job, rev string) (string, error) {
-	if sj, ok := j.resumedWork(); ok {
-		return sj.Work, nil
-	}
-	defer j.showStep("checking out the worktree")()
-	if err := s.ws.Sync(ctx); err != nil {
-		return "", err
-	}
-	work, err := s.ws.Checkout(ctx, j.issue, rev)
-	if err == nil {
-		j.noteWork(work)
-	}
-	return work, err
 }

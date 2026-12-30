@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -36,7 +37,7 @@ func TestOlderSuspendedAuthorJobIsSettled(t *testing.T) {
 			}
 			old.Attempts = []issue.SuspendedAttempt{{Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3))}}
 			f.seed(func(d *issue.Document) { d.Suspended = &old })
-			j := &job{issue: 7, Kind: old.Kind, snapshot: issue.SuspendedJob{Kind: old.Kind, Expected: head}}
+			j := &attempt.Job{Issue: 7, Kind: old.Kind, Suspension: issue.SuspendedJob{Kind: old.Kind, Expected: head}}
 
 			for range 2 {
 				if err := f.s.restoreSuspended(t.Context(), j, &old); err != nil {
@@ -44,7 +45,7 @@ func TestOlderSuspendedAuthorJobIsSettled(t *testing.T) {
 				}
 			}
 
-			if _, resumed := j.resumedWork(); resumed {
+			if _, resumed := j.ResumedWork(); resumed {
 				t.Errorf("%s was resumed", old.Kind)
 			}
 			doc := f.document()
@@ -73,7 +74,7 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := jobOf(o)
-	j.adopt(&issue.SuspendedJob{Work: work, State: map[string]json.RawMessage{rebaseKey: []byte(`{"escalated":true}`)}})
+	j.Adopt(&issue.SuspendedJob{Work: work, State: map[string]json.RawMessage{rebaseKey: []byte(`{"escalated":true}`)}})
 
 	err = runDelivery(f.s, t.Context(), j, o, work, delivery{profile: "two/c/low", brief: "resolve the conflict"})
 	if err != nil {

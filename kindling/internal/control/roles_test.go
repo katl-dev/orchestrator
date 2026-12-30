@@ -36,7 +36,6 @@ func TestRolePredicates(t *testing.T) {
 		want    []string
 	}{
 		{"writes", issue.Writes, []string{config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator, config.RoleResolver, config.RoleFixer}},
-		{"readsReferences", readsReferences, []string{config.RolePlanner, config.RoleDesigner}},
 		{"mechanical", issue.MechanicalRole, []string{config.RoleResolver, config.RoleFixer}},
 		{"reviews", issue.Reviews, []string{config.RoleReviewer, config.RoleDesignReviewer, config.RoleRiskyReviewer}},
 		{"judges", func(role string) bool { return config.Declared(role).Judges }, []string{

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -26,7 +27,7 @@ func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
 	t.Helper()
 	gate, started := make(chan struct{}), make(chan struct{})
 	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
-	err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *job) error {
+	err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *attempt.Job) error {
 		close(started)
 		<-gate
 		return nil
@@ -38,7 +39,7 @@ func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
 	return func() { close(gate) }
 }
 
-func startSlotless(t *testing.T, ctx context.Context, s *Kindling, n int, run func(context.Context, *job) error) {
+func startSlotless(t *testing.T, ctx context.Context, s *Kindling, n int, run func(context.Context, *attempt.Job) error) {
 	t.Helper()
 	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
 	if err := s.startFree(ctx, o, action{kind: actRebase}, "rebase", run); err != nil {
@@ -66,6 +67,7 @@ func (s *Kindling) setSlots(n int) {
 func (s *Kindling) resetScheduler() {
 	cfg := s.config()
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
+	s.attempts.Slots = s.sched
 }
 
 // rankBy replaces the ranks as a resync does, without its other effects.
@@ -143,7 +145,7 @@ func TestSlotlessJobRunsWithEverySlotHeldAndIsNotCounted(t *testing.T) {
 	holdSlot(t, s, 2)
 
 	release, ran := make(chan struct{}), make(chan struct{})
-	startSlotless(t, context.Background(), s, 3, func(context.Context, *job) error {
+	startSlotless(t, context.Background(), s, 3, func(context.Context, *attempt.Job) error {
 		close(ran)
 		<-release
 		return nil
@@ -169,7 +171,7 @@ func TestSlotlessJobRunsWithEverySlotHeldAndIsNotCounted(t *testing.T) {
 func TestSlotsUsedExcludesSlotlessJob(t *testing.T) {
 	s := slotFixture(2)
 	release, ran := make(chan struct{}), make(chan struct{})
-	startSlotless(t, context.Background(), s, 1, func(context.Context, *job) error {
+	startSlotless(t, context.Background(), s, 1, func(context.Context, *attempt.Job) error {
 		close(ran)
 		<-release
 		return nil
@@ -195,15 +197,16 @@ func TestSnapshotSeparatesSlotsAndSlotlessJobs(t *testing.T) {
 	}
 	claimSlot(t, s, 12)
 	s.mu.Lock()
-	s.running[7] = &job{Kind: "implement", Started: start}
-	s.running[9] = &job{Kind: "implement", Started: start}
-	s.running[12] = &job{Kind: "rebase", Started: start, step: "rebasing"}
-	s.window = &job{Kind: "window-review", Started: start}
+	s.running[7] = &attempt.Job{Kind: "implement", Started: start}
+	s.running[9] = &attempt.Job{Kind: "implement", Started: start}
+	s.running[12] = &attempt.Job{Kind: "rebase", Started: start}
+	s.window = &attempt.Job{Kind: "window-review", Started: start}
 	s.mu.Unlock()
 
-	s.running[7].noteAttempt(&issue.Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
-	s.window.noteAttempt(&issue.Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
-	defer s.running[9].showStep("running checks")()
+	s.running[7].NoteAttempt(&issue.Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Started: start})
+	s.window.NoteAttempt(&issue.Attempt{Role: config.RoleArchitecture, Profile: "two/c/low", Started: start})
+	defer s.running[9].ShowStep("running checks")()
+	defer s.running[12].ShowStep("rebasing")()
 	s.setStatus(observed{
 		Snapshot: issue.Snapshot{
 			Issue: github.Issue{Number: 7},
@@ -244,8 +247,8 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 				3: {number: 3, priority: p0},
 			})
 			s.mu.Lock()
-			s.running[1] = &job{Kind: "implement"}
-			s.running[2] = &job{Kind: "implement"}
+			s.running[1] = &attempt.Job{Kind: "implement"}
+			s.running[2] = &attempt.Job{Kind: "implement"}
 			s.mu.Unlock()
 			takeSlot(t, s, 1)
 			takeSlot(t, s, 2)
@@ -259,7 +262,7 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 				s.setSlots(1)
 			} else {
 				s.mu.Lock()
-				s.running[3] = &job{Kind: "implement"}
+				s.running[3] = &attempt.Job{Kind: "implement"}
 				s.mu.Unlock()
 				claimSlot(t, s, 3)
 			}
@@ -298,7 +301,7 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 func ask(t *testing.T, s *Kindling, n int, finish <-chan struct{}) bool {
 	t.Helper()
 	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
-	err := s.start(context.Background(), o, action{kind: actPlan}, "plan", func(context.Context, *job) error {
+	err := s.start(context.Background(), o, action{kind: actPlan}, "plan", func(context.Context, *attempt.Job) error {
 		<-finish
 		return nil
 	})

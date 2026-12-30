@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -349,17 +350,17 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 // entire cost of the change. The applied fallback price remains an estimate.
 func TestSpreadCostCoverage(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	attempt := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
-	addRun(&attempt, agentRun{
-		cost:  4,
-		usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
+	row := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
+	attempt.AddRun(&row, attempt.Result{
+		Cost:  4,
+		Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 100}, FallbackModel: "profile"}},
 	})
-	c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{attempt}}, func(time.Time) bool { return true })
+	c := mergeCost(issue.Ledger{Attempts: []issue.Attempt{row}}, func(time.Time) bool { return true })
 	if c.Dollars == nil || *c.Dollars != 4 || c.InexactAttempts != 1 || c.FixRounds == nil || *c.FixRounds != 0 {
 		t.Fatalf("fallback-priced observation = %+v", c)
 	}
-	addRun(&attempt, agentRun{cost: 2, usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, costIncomplete: true})
-	c = mergeCost(issue.Ledger{Attempts: []issue.Attempt{attempt}}, func(time.Time) bool { return true })
+	attempt.AddRun(&row, attempt.Result{Cost: 2, Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "other", Input: 50}}}, CostIncomplete: true})
+	c = mergeCost(issue.Ledger{Attempts: []issue.Attempt{row}}, func(time.Time) bool { return true })
 	if c.Dollars != nil || c.RecordedDollars != 6 || c.InexactAttempts != 1 {
 		t.Fatalf("partial observation = %+v", c)
 	}
@@ -423,7 +424,7 @@ func TestSpreadLegacyCostCoverage(t *testing.T) {
 func TestSpreadCompleteCostCoverageAfterRewrite(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	a := issue.Attempt{Role: config.RoleImplementer, Started: start, Outcome: issue.OutcomeDone, Rounds: 1}
-	addRun(&a, agentRun{cost: 4, usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
+	attempt.AddRun(&a, attempt.Result{Cost: 4, Usage: []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}})
 	data, err := json.Marshal(a)
 	if err != nil {
 		t.Fatal(err)

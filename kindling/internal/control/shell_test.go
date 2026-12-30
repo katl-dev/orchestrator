@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -111,11 +112,11 @@ func TestCheckPreparesTheShellDeclaredAfterFix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
-	if err != nil || report != "" {
-		t.Fatalf("load initial shell: %s %v", report, err)
+	tree := f.s.attempts.Tree(&attempt.Job{Issue: 7}, work)
+	if _, err := tree.Shell(ctx, false); err != nil {
+		t.Fatal(err)
 	}
-	if ok, report, err := f.s.checkWork(ctx, &job{issue: 7}, &env, work, nil); !ok || err != nil {
+	if ok, report, err := tree.Check(ctx, nil, false); !ok || err != nil {
 		t.Fatalf("check of fixed tree: %s %v", report, err)
 	}
 }
@@ -133,18 +134,18 @@ func TestRefreshFailureKeepsTheNewShellForRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, report, err := f.s.loadEnv(ctx, &job{issue: 7}, work, false)
-	if err != nil || report != "" {
+	tree := f.s.attempts.Tree(&attempt.Job{Issue: 7}, work)
+	if report, err := tree.Shell(ctx, false); err != nil || report != "" {
 		t.Fatalf("load initial shell: %s %v", report, err)
 	}
 	write(t, "updated-shell")(work)
-	if ok, report, err := f.s.checkReloaded(ctx, &job{issue: 7}, &env, work, nil); ok || err != nil || !strings.Contains(report, "exit 1") {
+	if ok, report, err := tree.Check(ctx, nil, true); ok || err != nil || !strings.Contains(report, "exit 1") {
 		t.Fatalf("check after failed refresh = %v, %q, %v", ok, report, err)
 	}
 	if _, err := os.Stat(filepath.Join(work, "ran-check")); !os.IsNotExist(err) {
 		t.Fatalf("offline check marker stat = %v, want absent", err)
 	}
-	if got := env.Vars["SHELL_SETTING"]; got != "new" {
+	if got := tree.Env().Vars["SHELL_SETTING"]; got != "new" {
 		t.Errorf("repair shell setting = %q, want new", got)
 	}
 }

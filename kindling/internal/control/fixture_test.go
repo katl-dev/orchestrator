@@ -19,6 +19,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
@@ -480,6 +481,6 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 }
 
 // jobOf is a job for o's issue that no scheduler launched.
-func jobOf(o observed) *job {
-	return &job{issue: o.Issue.Number, slotted: true}
+func jobOf(o observed) *attempt.Job {
+	return &attempt.Job{Issue: o.Issue.Number, Slotted: true}
 }

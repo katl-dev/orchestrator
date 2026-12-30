@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -19,9 +20,9 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 	s := slotFixture(3)
 	start := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	s.synced = true
-	s.running[7] = &job{Kind: "implement", Role: "implementer", Profile: "one/a/low", Started: start}
-	s.running[9] = &job{Kind: "rebase", Started: start}
-	s.window = &job{Kind: "window-review", Started: start}
+	s.running[7] = &attempt.Job{Kind: "implement", Role: "implementer", Profile: "one/a/low", Started: start}
+	s.running[9] = &attempt.Job{Kind: "rebase", Started: start}
+	s.window = &attempt.Job{Kind: "window-review", Started: start}
 	s.status[7] = IssueState{Number: 7, Spend: 1.50}
 	s.status[9] = IssueState{Number: 9}
 	s.status[12] = IssueState{Number: 12}
@@ -90,17 +91,17 @@ func TestSnapshotReadsRunningJobConsistently(t *testing.T) {
 		{Role: config.RoleFixer, Profile: "two/c/low", Started: time.Unix(2, 0)},
 	}
 	stop := make(chan struct{})
-	startJob(t, s, t.Context(), 7, func(_ context.Context, j *job) error {
+	startJob(t, s, t.Context(), 7, func(_ context.Context, j *attempt.Job) error {
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
 				return nil
 			default:
 			}
-			restore := j.showStep("running checks")
-			j.noteAttempt(&attempts[i%2])
+			restore := j.ShowStep("running checks")
+			j.NoteAttempt(&attempts[i%2])
 			if i%3 == 0 {
-				j.noteAttempt(nil)
+				j.NoteAttempt(nil)
 			}
 			restore()
 		}

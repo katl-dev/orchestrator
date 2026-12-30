@@ -1,4 +1,4 @@
-package control
+package attempt
 
 import (
 	"encoding/json"
@@ -11,59 +11,57 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-const updatingGitHub = "updating GitHub"
-
-// job is one running job: what status shows of it and what it must carry
+// Job is one running job: what status shows of it and what it must carry
 // across turns, a suspension and a restart. The scheduler creates it and reads
 // it; the job function and the attempt runner write it.
-type job struct {
+type Job struct {
 	// Fixed before the job is visible to anything but its creator.
-	issue     int  // windowJob for the window review
-	slotted   bool // admitted holding a slot, which it keeps to its end
-	remainder bool
-	atCeiling bool
-	risky     bool         // risk class observed when this job was admitted
-	stage     string       // shared PR stage for the running job
-	record    launchRecord // nil for the issue's own document
+	Issue     int  // a number no issue has for the window review
+	Slotted   bool // admitted holding a slot, which it keeps to its end
+	Remainder bool
+	AtCeiling bool
+	Recovery  bool   // the grant is the ceiling's recovery
+	Risky     bool   // risk class observed when this job was admitted
+	Stage     string // shared PR stage for the running job
+	Record    Ledger // nil for the issue's own document
 	Kind      string
 	Started   time.Time
 
-	// mu guards the fields below. It is taken after Kindling.mu, never before:
-	// no method of job calls into Kindling. It is never held across I/O, a store
-	// write, a channel operation or a callback.
-	mu       sync.Mutex
-	recovery bool
+	// mu guards the fields below. It is taken after the loop's own lock, never
+	// before: no method of Job calls back into the loop. It is never held across
+	// I/O, a store write, a channel operation or a callback.
+	mu sync.Mutex
 	// Role and Profile name the agent attempt in progress, empty between
 	// attempts.
-	Role     string
-	Profile  string
-	step     string
-	attempts []time.Time
-	snapshot issue.SuspendedJob
-	runs     map[time.Time]*issue.StoredRun
-	saved    map[string]any
-	resume   *issue.SuspendedJob
-	adopted  map[time.Time]bool
-	launched []time.Time // attempts with a recorded launch
+	Role       string
+	Profile    string
+	step       string
+	attempts   []time.Time
+	Suspension issue.SuspendedJob
+	runs       map[time.Time]*issue.StoredRun
+	saved      map[string]any
+	resume     *issue.SuspendedJob
+	adopted    map[time.Time]bool
+	launched   []time.Time // attempts with a recorded launch
 }
 
 // noteRecorded remembers that the store holds a launch of an attempt.
-func (j *job) noteRecorded(started time.Time) {
+func (j *Job) noteRecorded(started time.Time) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.launched = append(j.launched, started)
 }
 
-func (j *job) recorded(started time.Time) bool {
+func (j *Job) recorded(started time.Time) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return slices.ContainsFunc(j.launched, started.Equal)
 }
 
-// showStep reports a mechanical step until its caller restores the previous
+// ShowStep reports a mechanical step until its caller restores the previous
 // one. A reconcile pass publishes through the same functions as a job but has
 // no job to report on, so its nil job shows nothing.
-func (j *job) showStep(text string) (restore func()) {
+func (j *Job) ShowStep(text string) (restore func()) {
 	if j == nil {
 		return func() {}
 	}
@@ -78,21 +76,21 @@ func (j *job) showStep(text string) (restore func()) {
 	}
 }
 
-// jobActivity is what status shows of a job's own progress.
-type jobActivity struct {
-	role, profile string // empty between attempts
-	step          string
+// Activity is what status shows of a job's own progress.
+type Activity struct {
+	Role, Profile string // empty between attempts
+	Step          string
 }
 
-func (j *job) activity() jobActivity {
+func (j *Job) Activity() Activity {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return jobActivity{role: j.Role, profile: j.Profile, step: j.step}
+	return Activity{Role: j.Role, Profile: j.Profile, Step: j.step}
 }
 
-// noteAttempt records the current role for status and remembers the job's
+// NoteAttempt records the current role for status and remembers the job's
 // checkpoint identities. A nil attempt marks the return to mechanical work.
-func (j *job) noteAttempt(a *issue.Attempt) {
+func (j *Job) NoteAttempt(a *issue.Attempt) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if a == nil {
@@ -106,40 +104,37 @@ func (j *job) noteAttempt(a *issue.Attempt) {
 	}
 }
 
-// checkpoints returns the start times of the attempts this job owns.
-func (j *job) checkpoints() []time.Time {
+// Checkpoints returns the start times of the attempts this job owns.
+func (j *Job) Checkpoints() []time.Time {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return slices.Clone(j.attempts)
 }
 
-// stampPurpose records the job's replacement even if preparation fails before
+// StampPurpose records the job's replacement even if preparation fails before
 // a model turn. An explicit purpose belongs to the attempt itself.
-func (j *job) stampPurpose(rec *issue.Attempt) {
+func (j *Job) StampPurpose(rec *issue.Attempt) {
 	if rec.Purpose != "" {
 		return
 	}
-	j.mu.Lock()
-	recovery := j.recovery
-	j.mu.Unlock()
 	switch {
-	case recovery:
+	case j.Recovery:
 		rec.Purpose = issue.PurposeCeilingRecovery
-	case j.remainder:
+	case j.Remainder:
 		rec.Purpose = issue.PurposeCeilingRemainder
 	default:
-		rec.Purpose = attemptPurpose(*rec)
+		rec.Purpose = issue.GrantPurpose(*rec)
 	}
 }
 
-func (j *job) noteWork(work string) {
+func (j *Job) noteWork(work string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.snapshot.Work = work
+	j.Suspension.Work = work
 }
 
 // save keeps state for a successor. handover reads it.
-func (j *job) save(key string, state any) {
+func (j *Job) save(key string, state any) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.saved == nil {
@@ -148,7 +143,7 @@ func (j *job) save(key string, state any) {
 	j.saved[key] = state
 }
 
-func (j *job) noteRun(started time.Time, run *issue.StoredRun) {
+func (j *Job) noteRun(started time.Time, run *issue.StoredRun) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.runs == nil {
@@ -157,19 +152,19 @@ func (j *job) noteRun(started time.Time, run *issue.StoredRun) {
 	j.runs[started.UTC()] = run
 }
 
-// continues reports whether this job, before it has begun, is the one sj was
+// Continues reports whether this job, before it has begun, is the one sj was
 // suspended from.
-func (j *job) continues(sj *issue.SuspendedJob) bool {
+func (j *Job) Continues(sj *issue.SuspendedJob) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != "" && !predatesState(*sj)
+	return sj.Kind == j.Kind && sj.Expected == j.Suspension.Expected && sj.Work != ""
 }
 
-// adopt makes the job the owner of what a suspended predecessor left.
-func (j *job) adopt(sj *issue.SuspendedJob) {
+// Adopt makes the job the owner of what a suspended predecessor left.
+func (j *Job) Adopt(sj *issue.SuspendedJob) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.resume, j.snapshot = sj, *sj
+	j.resume, j.Suspension = sj, *sj
 	j.runs = make(map[time.Time]*issue.StoredRun, len(sj.Attempts))
 	j.adopted = make(map[time.Time]bool, len(sj.Attempts))
 	for _, entry := range sj.Attempts {
@@ -180,9 +175,9 @@ func (j *job) adopt(sj *issue.SuspendedJob) {
 	}
 }
 
-// resumedWork returns what a suspended predecessor left, if this job continues
+// ResumedWork returns what a suspended predecessor left, if this job continues
 // one.
-func (j *job) resumedWork() (issue.SuspendedJob, bool) {
+func (j *Job) ResumedWork() (issue.SuspendedJob, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.resume == nil {
@@ -193,7 +188,7 @@ func (j *job) resumedWork() (issue.SuspendedJob, bool) {
 
 // adoptRun selects the first unadopted checkpoint for the role. Its stored
 // profile wins over the profile the current job chose.
-func (j *job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
+func (j *Job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.resume == nil {
@@ -206,7 +201,7 @@ func (j *job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
 		}
 		j.adopted[a.Started] = true
 		if a.Purpose == "" {
-			a.Purpose = attemptPurpose(a)
+			a.Purpose = issue.GrantPurpose(a)
 		}
 		*rec = a
 		return entry.Run, true
@@ -214,12 +209,12 @@ func (j *job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
 	return nil, false
 }
 
-// handover returns what the job leaves for its successor. Call it only after
+// Handover returns what the job leaves for its successor. Call it only after
 // the job function has returned, because save shares its state.
-func (j *job) handover() (sj issue.SuspendedJob, attempts []time.Time, runs map[time.Time]*issue.StoredRun, err error) {
+func (j *Job) Handover() (sj issue.SuspendedJob, attempts []time.Time, runs map[time.Time]*issue.StoredRun, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	sj = j.snapshot
+	sj = j.Suspension
 	sj.State = maps.Clone(sj.State)
 	for key, state := range j.saved {
 		raw, err := json.Marshal(state)

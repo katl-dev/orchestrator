@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -32,7 +33,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if j := s.running[n]; j != nil {
 		s.mu.Unlock()
 		if selected == nil || selected[n] {
-			s.showRunningIssueStage(ctx, n, j.stage)
+			s.showRunningIssueStage(ctx, n, j.Stage)
 		}
 		return nil
 	}
@@ -297,7 +298,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.log.Log(ctx, level, "next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
 	}
 
-	start := func(kind string, run func(context.Context, *job) error) error {
+	start := func(kind string, run func(context.Context, *attempt.Job) error) error {
 		need = sched.JobSlot
 		return s.start(ctx, o, act, kind, run)
 	}
@@ -412,17 +413,17 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 // start runs a job once it can take a slot. Until then the issue waits: when
 // a free slot is meant for it the queue hands it out next, and it is observed
 // again before admission.
-func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context, *job) error) error {
+func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context, *attempt.Job) error) error {
 	return s.launch(ctx, o, act, kind, true, run)
 }
 
 // startFree runs a job that holds no slot; it takes one only around the agent
 // attempts it makes, through WithSlot.
-func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context, *job) error) error {
+func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context, *attempt.Job) error) error {
 	return s.launch(ctx, o, act, kind, false, run)
 }
 
-func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context, *job) error) error {
+func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context, *attempt.Job) error) error {
 	n := o.Issue.Number
 
 	// mu is held from the check of the cap until the lane and running record the
@@ -461,7 +462,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		head = o.PR.Head.SHA
 	}
 	remainder := o.Ledger.CeilingRemainder() != nil
-	j := &job{issue: n, slotted: slot, recovery: act.recovery, remainder: remainder, atCeiling: o.Spend.Outcome == issues.AtCeiling || act.atCeiling || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spendRisky, snapshot: issue.SuspendedJob{Kind: kind, Expected: head}}
+	j := &attempt.Job{Issue: n, Slotted: slot, Recovery: act.recovery, Remainder: remainder, AtCeiling: o.Spend.Outcome == issues.AtCeiling || act.atCeiling || act.recovery || act.restricted || remainder, Stage: prStage(o, act), Kind: kind, Started: time.Now(), Risky: o.spendRisky, Suspension: issue.SuspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
@@ -479,8 +480,8 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		// Reconcile skips this issue until all local attempt writes finish.
 		// A job can settle only the checkpoints it wrote. If a previous job
 		// could not write its settlement, startup will recover its record.
-		attempts := j.checkpoints()
-		_, resumed := j.resumedWork()
+		attempts := j.Checkpoints()
+		_, resumed := j.ResumedWork()
 		if len(attempts) > 0 && (err != nil || ctx.Err() != nil || resumed) {
 			settle := true
 			outcome, detail := issue.OutcomeStopped, "operator stopped kindling"
@@ -782,7 +783,7 @@ To merge it yourself instead, squash-merge it:
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 // A reconcile pass has no job and passes nil for j.
-func (s *Kindling) appendAttempt(ctx context.Context, j *job, n int, a issue.Attempt) error {
+func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a issue.Attempt) error {
 	added, err := s.store.Update(n, func(d *issue.Document) bool {
 		return d.CompleteAttempt(n, a)
 	})
@@ -795,7 +796,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, j *job, n int, a issue.Att
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer j.showStep(updatingGitHub)()
+	defer j.ShowStep(updatingGitHub)()
 	return s.publishPending(ctx, n)
 }
 

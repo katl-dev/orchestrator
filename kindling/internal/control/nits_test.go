@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -296,7 +297,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			f.record(f.lastAttempt(config.RoleImplementer), scout,
 				reviewRow(config.RoleArchitecture, issue.OutcomeStructured, start),
 				reviewRow(config.RoleRiskJudge, issue.OutcomeOrdinary, start))
-			if err := f.s.storeUpdate(t.Context(), &job{issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: start, Started: scout.Started}, rec: scout}); err != nil {
+			if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, scouted{pr: 70, report: issue.ScoutReport{Head: start, Started: scout.Started}, rec: scout}); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.runReview(); err != nil {
@@ -542,7 +543,7 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 	profiles := f.s.config().Roles[config.RoleImplementer].Profiles
 	before := f.document().Ledger
 	wantSpent := before.SpentAttempts(config.RoleImplementer)
-	wantProfile, wantResume := chooseAuthor(before, config.RoleImplementer, profiles, f.s.canResume)
+	wantProfile, wantResume := chooseAuthor(before, config.RoleImplementer, profiles, f.s.attempts.CanResume)
 	if wantSpent != f.s.config().Limits.Attempts || wantProfile == profiles[0] {
 		t.Fatal("fixture must spend the whole allowance and advance the ordinary author profile")
 	}
@@ -551,7 +552,7 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 	f.s.jobs.Wait()
 	requireNext(t, f, actMerge)
 	after := f.document().Ledger
-	profile, resume := chooseAuthor(after, config.RoleImplementer, profiles, f.s.canResume)
+	profile, resume := chooseAuthor(after, config.RoleImplementer, profiles, f.s.attempts.CanResume)
 	if spent := after.SpentAttempts(config.RoleImplementer); spent != wantSpent || profile != wantProfile || resume != wantResume {
 		t.Fatalf("author spent %d attempts, next profile and session %q and %q, want %d, %q and %q", spent, profile, resume, wantSpent, wantProfile, wantResume)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -80,7 +81,7 @@ func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 	idle := func(s *Kindling) { delete(s.running, 8) }
 	waiting := func(s *Kindling) { s.awaitingBuild[9] = true }
-	admit := func(s *Kindling) { s.running[8] = &job{Kind: "implement"} }
+	admit := func(s *Kindling) { s.running[8] = &attempt.Job{Kind: "implement"} }
 	admitWhileWaiting := func(s *Kindling) { admit(s); waiting(s) }
 	recentlyBehind := func(s *Kindling) { s.behindSince = time.Now().Add(-updateDelay / 2) }
 	delayPassed := func(s *Kindling) { s.behindSince = time.Now().Add(-updateDelay) }
@@ -142,7 +143,7 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 	f, _, built := updateFixture(t, nil)
 	s := f.s
-	s.running[8] = &job{Kind: "implement"}
+	s.running[8] = &attempt.Job{Kind: "implement"}
 	takeSlot(t, s, 8) // the fixture has one slot
 	var logs bytes.Buffer
 	f.logs.capture(&logs, slog.LevelInfo)
@@ -187,7 +188,7 @@ func TestUpdateBatchesMergesWhileBusy(t *testing.T) {
 // Reject using the deadline of a reverted source change for a later change.
 func TestUpdateClearsDelayWhenSourcesMatch(t *testing.T) {
 	f, head, built := updateFixture(t, nil)
-	f.s.running[8] = &job{Kind: "implement"}
+	f.s.running[8] = &attempt.Job{Kind: "implement"}
 	f.checkBuild()
 	f.s.jobs.Wait()
 	f.s.behindSince = time.Now().Add(-updateDelay)
@@ -243,7 +244,7 @@ func TestSuccessfulUpdateClearsFailuresBeforeSwitch(t *testing.T) {
 			return errors.New("start-up check: unknown settings")
 		}
 		f.s.mu.Lock()
-		f.s.running[8] = &job{Kind: "implement"}
+		f.s.running[8] = &attempt.Job{Kind: "implement"}
 		f.s.mu.Unlock()
 		return nil
 	})

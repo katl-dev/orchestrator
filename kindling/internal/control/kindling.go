@@ -23,6 +23,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -59,8 +60,8 @@ type Kindling struct {
 	ws          *gitws.Workspace
 	harnesses   map[string]agent.Harness
 	log         *slog.Logger
-	CA          string   // pinned certificate bundle from the installation
-	shells      sync.Map // Git tree to *shellRealization
+	CA          string // pinned certificate bundle from the installation
+	attempts    *attempt.Runner
 
 	self          string   // the gh user kindling acts as
 	trusted       []string // configured trusted logins
@@ -97,8 +98,8 @@ type Kindling struct {
 	mu        sync.Mutex
 	draining  bool                 // set by Drain
 	switching bool                 // set only by a switch drain, never by Stop
-	running   map[int]*job         // runtime state: jobs in flight, lost on restart
-	window    *job                 // the window review, which is not an issue job
+	running   map[int]*attempt.Job // runtime state: jobs in flight, lost on restart
+	window    *attempt.Job         // the window review, which is not an issue job
 	status    map[int]IssueState   // the last decision per issue, for the API
 	merged    map[int]issue.Ledger // issues observed merged during this process
 	selected  map[int]bool         // the last successful resync
@@ -175,7 +176,7 @@ type Kindling struct {
 // hardStopGrace bounds how long Run waits for jobs after the hard stop.
 const hardStopGrace = 10 * time.Second
 
-func (s *Kindling) statusJobLocked(n int) *job {
+func (s *Kindling) statusJobLocked(n int) *attempt.Job {
 	if n == windowJob {
 		return s.window
 	}
@@ -209,7 +210,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		log:           log,
 		drained:       make(chan struct{}),
 		stop:          make(chan struct{}),
-		running:       map[int]*job{},
+		running:       map[int]*attempt.Job{},
 		status:        map[int]IssueState{},
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
@@ -229,13 +230,23 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.closure = &closureJob{cfg: s.config, base: s.defaultRef, text: s}
 	s.plan = &planJob{cfg: s.config, base: s.defaultRef, met: s.met, git: s.ws, text: s}
 	s.scout = &scoutJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
-	s.mechanic = &mechanic{cfg: s.config, canResume: s.canResume, halt: s.switchHalt, text: s}
+	s.attempts = &attempt.Runner{
+		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
+		Launches:     func(n int) attempt.Ledger { return issueLaunches{store: s.store, n: n} },
+		ResultSchema: resultSchema,
+		Tracker: func() *agent.MCPServer {
+			return &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()}
+		},
+		CA:         func() string { return s.CA },
+		DefaultRef: s.defaultRef,
+	}
+	s.mechanic = &mechanic{cfg: s.config, canResume: s.attempts.CanResume, halt: s.switchHalt, text: s}
 	s.fix = &fixJob{mechanic: s.mechanic, git: s.ws, text: s}
 	s.nits = &nitsJob{cfg: s.config, base: s.defaultRef, mechanic: s.mechanic, git: s.ws}
 	s.restoreNits = &restoreNitsJob{git: s.ws}
-	s.author = &author{cfg: s.config, base: s.defaultRef, canResume: s.canResume, halt: s.switchHalt, log: s.log, mechanic: s.mechanic, met: s.met, git: s.ws, text: s}
-	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.canResume, log: s.log, author: s.author, git: s.ws, text: s}
-	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.canResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
+	s.author = &author{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, halt: s.switchHalt, log: s.log, mechanic: s.mechanic, met: s.met, git: s.ws, text: s}
+	s.implement = &implementJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, author: s.author, git: s.ws, text: s}
+	s.rebase = &rebaseJob{cfg: s.config, base: s.defaultRef, canResume: s.attempts.CanResume, log: s.log, mechanic: s.mechanic, author: s.author, git: s.ws, text: s}
 	s.risk = &riskJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
 	s.diagnose = &diagnoseJob{cfg: s.config, base: s.defaultRef, family: s.judges.family, facts: s}
 	s.warnConfig(cfg)
@@ -462,7 +473,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	defer func() { _ = lock.Close() }() // releases the flock
 	defer func() { _ = s.store.Close() }()
 	// With the state lock held, all roots from previous daemon runs are stale.
-	if err := os.RemoveAll(s.profilesDir()); err != nil {
+	if err := os.RemoveAll(s.attempts.ProfilesDir()); err != nil {
 		return err
 	}
 
@@ -618,5 +629,5 @@ func (s *Kindling) finish(ctx context.Context) error {
 	if s.config().StateDir == "" {
 		return nil
 	}
-	return os.RemoveAll(s.profilesDir())
+	return os.RemoveAll(s.attempts.ProfilesDir())
 }

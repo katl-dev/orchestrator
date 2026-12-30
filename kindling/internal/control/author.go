@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -223,12 +224,12 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 	// Conflict markers can break the prepare command; the implementer is there
 	// to remove them, and the refresh command fetches afterwards.
 	if len(conflicted) != 0 {
-		r.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(failure, 3))
+		r.log.Info("prepare failed on the conflicted tree", "issue", n, "report", proc.LastLines(failure, 3))
 		return nil, nil
 	}
 	rec := issue.Attempt{
 		Role: r.o.AuthorRole(), Profile: r.d.profile, Outcome: issue.OutcomeFailed,
-		Detail: issue.PrepareFailedPrefix + lastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.resume != "",
+		Detail: issue.PrepareFailedPrefix + proc.LastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.resume != "",
 	}
 	r.c.Stamp(&rec)
 	return issue.Completed{rec}, nil
@@ -381,7 +382,7 @@ func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *str
 		r.embedded = append(r.embedded, rec)
 	}
 	if err == nil && rec.Outcome != issue.OutcomeDone {
-		*failure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
+		*failure = fmt.Sprintf("the fixer could not make the checks pass: %s", proc.LastLines(rec.Detail, 3))
 	}
 	if !errors.Is(err, jobs.ErrSuspended) {
 		r.state.DesignFix = nil

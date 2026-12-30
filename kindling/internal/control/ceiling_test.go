@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -412,7 +413,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 				if !f.s.awaitingBuild[7] {
 					t.Fatal("the recovery wait did not make the update due")
 				}
-				f.s.running[8] = &job{Kind: "implement"}
+				f.s.running[8] = &attempt.Job{Kind: "implement"}
 				f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
 					return updateBinary(commit), nil
 				}
@@ -693,7 +694,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 			f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
 				if tc.deferSwitch {
 					f.s.mu.Lock()
-					f.s.running[8] = &job{Kind: "implement"}
+					f.s.running[8] = &attempt.Job{Kind: "implement"}
 					f.s.mu.Unlock()
 				}
 				return updateBinary(commit), nil
@@ -1433,7 +1434,7 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 				// Observe the job during the pending check.
 				f.s.mu.Lock()
 				job := f.s.running[7]
-				retained := job != nil && job.atCeiling
+				retained := job != nil && job.AtCeiling
 				f.s.mu.Unlock()
 				if err := os.WriteFile(filepath.Join(work, "check-release"), nil, 0o600); err != nil {
 					t.Fatal(err)
