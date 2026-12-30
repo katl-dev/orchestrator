@@ -2,35 +2,38 @@ package requirement
 
 import (
 	"fmt"
-	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // brief asks the judge to settle the stop's conflict against the admitted text
-// and the default branch at judgment's base.
-func (j *Job) brief(o issue.Snapshot, comments []github.Comment, stop *ledger.Attempt, judgment ledger.RequirementJudgment) string {
-	var b strings.Builder
-	j.facts.WriteIssueText(&b, o.Issue, comments)
-	issue.WriteRequirementContext(&b, o.Ledger)
-	fmt.Fprintf(&b, "\n# Task\n\nJudge this requirement conflict. /work is the read-only default branch at %s.\n", judgment.Base)
+// and the default branch at judgment's base. patch is the pull request's diff,
+// if the judgment is of one.
+func (j *Job) brief(o issue.Snapshot, comments []github.Comment, stop *ledger.Attempt, judgment ledger.RequirementJudgment, patch string) (string, map[string]string) {
+	b := brief.New("")
+	j.facts.WriteIssueText(b, o.Issue, comments)
+	b.RequirementContext(o.Ledger)
+	b.Task("Judge this requirement conflict. /work is the read-only default branch at %s.", judgment.Base)
 	if judgment.Inputs.PR != 0 {
-		fmt.Fprintf(&b, "The diff of PR #%d at %s is in /launch/diff.patch.\n", judgment.Inputs.PR, judgment.Inputs.Head)
+		b.File("diff.patch", patch, "holds the diff of PR #%d at %s.", judgment.Inputs.PR, judgment.Inputs.Head)
 		switch o.CI {
 		case issue.CISuccess:
-			b.WriteString("CI passed on that head.\n")
+			b.Task("CI passed on that head.")
 		case issue.CIFailure:
-			b.WriteString("CI failed on that head.\n")
+			failed := "CI failed on that head."
 			for _, job := range o.CIFailed {
-				fmt.Fprintf(&b, "- %s: %s\n", job.Name, job.Conclusion)
+				failed += fmt.Sprintf("\n- %s: %s", job.Name, job.Conclusion)
 			}
+			b.Task("%s", failed)
 		case issue.CIPending:
-			b.WriteString("CI is pending on that head.\n")
+			b.Task("CI is pending on that head.")
 		}
 	}
-	issue.WriteRequirementNeed(&b, *stop.Need)
-	j.facts.WriteStopEvidence(&b, o)
-	return b.String()
+	b.Section("Requirement conflict")
+	b.RequirementNeed(*stop.Need)
+	j.facts.WriteStopEvidence(b, o)
+	return b.Turn()
 }

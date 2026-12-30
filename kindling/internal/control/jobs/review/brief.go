@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
@@ -49,13 +48,13 @@ func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges boo
 			b.Text("%s", o.LatestJudged.Detail)
 			instances = o.LatestJudged.Instances
 		}
-		b.Record(func(s *strings.Builder) { issue.WriteInstances(s, instances) })
+		b.Instances(instances)
 	}
 	if o.Review != nil {
 		b.Section("Earlier review")
 		b.Text("The review of %s recorded the findings below. This is a later round.", issue.ShortSHA(o.Review.Head))
 		b.Text("For an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a finding that would block on a line outside the available diff as a follow-up unless it carries an earlier blocking finding. Return each earlier follow-up that still applies as a finding that carries it.")
-		b.Record(func(s *strings.Builder) { issue.WriteReview(s, o.Review) })
+		b.Review(o.Review)
 		rounds := o.Reviews
 		if o.Risk.Risky() {
 			rounds = slices.DeleteFunc(slices.Clone(rounds), func(r issue.Review) bool { return !r.Risky })
@@ -84,7 +83,7 @@ func (r *reviewing) checkerBrief(ctx context.Context, o issue.Snapshot, findings
 	if o.Review != nil {
 		b.Section("Earlier review")
 		b.Text("Use these numbers only to interpret `carries`.")
-		b.Record(func(s *strings.Builder) { issue.WriteReview(s, o.Review) })
+		b.Review(o.Review)
 	}
 	b.Section("Findings to verify in this review")
 	b.Text("Use the numbers below for `finding` and for numeric `duplicate` citations.")
@@ -101,10 +100,8 @@ func (r *reviewing) checkerBrief(ctx context.Context, o issue.Snapshot, findings
 }
 
 func writePlan(b *brief.Brief, o issue.Snapshot) {
-	b.Record(func(s *strings.Builder) {
-		issue.WritePlan(s, o.Plan)
-		issue.WritePlanHistory(s, o.PlanHistory, false)
-	})
+	b.Plan(o.Plan)
+	b.PlanHistory(o.PlanHistory, false)
 }
 
 // writeReviewSource gives the finder and checker the same source material.
@@ -149,12 +146,10 @@ func (j *Job) writeReviewSource(ctx context.Context, b *brief.Brief, o issue.Sna
 			b.Section("Drafts in force")
 			b.Text("The designer has no drafts in force. Consider whether the design requires any.")
 		}
-		b.Record(func(s *strings.Builder) {
-			issue.WriteDrafts(s, drafts, "These are the designer's drafts. They are part of the design under review.")
-			j.text.WriteOpenBlockerChains(s, drafts)
-		})
+		b.Drafts(drafts, "These are the designer's drafts. They are part of the design under review.")
+		j.text.WriteOpenBlockerChains(b, drafts)
 	} else {
-		b.Record(func(s *strings.Builder) { issue.WriteDrafts(s, o.HeadFollowUps, draftsNote) })
+		b.Drafts(o.HeadFollowUps, draftsNote)
 	}
 	return nil
 }

@@ -13,7 +13,7 @@ import (
 func TestNitBriefKeepsPlainText(t *testing.T) {
 	at := ledger.Location{Path: "a.go", Line: 1}
 	f := issue.Finding{Location: at, Disposition: reviewpolicy.Nit, Edits: []issue.TemplateLineEdit{{At: at, Replace: []string{"\t// a < b && b > c"}}}}
-	list := nitList([]issue.Finding{f})
+	list := nitBrief("head", []string{"a.go"}, []issue.Finding{f})
 	if !strings.Contains(list, `"text":null,"replace":["\t// a < b && b > c"]`) {
 		t.Fatalf("list = %q", list)
 	}

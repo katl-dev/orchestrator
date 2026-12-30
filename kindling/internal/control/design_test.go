@@ -83,17 +83,17 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			beforeTask, _, ok := strings.Cut(brief, "\n# Task\n")
+			_, sections, ok := strings.Cut(brief, "\n# Task\n")
 			if !ok {
 				t.Fatalf("brief missing task heading:\n%s", brief)
 			}
-			briefHas(t, beforeTask, []string{
+			briefHas(t, sections, []string{
 				"## Linked work",
 				"o/r#8 (issue, open; blocker) Open prerequisite",
 				"o/r#9 (issue, open; dependant)",
 				"o/r#10 (issue, closed; outbound reference) Closed predecessor",
 			}, nil)
-			briefHas(t, beforeTask, []string{
+			briefHas(t, sections, []string{
 				"## Open epics\n\n" +
 					"- #20 Releases: top level, 2 direct children (open and closed)\n" +
 					"- #21 Release controller: parent epic #20, 1 direct children (open and closed)\n" +

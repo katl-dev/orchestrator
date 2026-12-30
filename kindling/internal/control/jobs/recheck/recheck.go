@@ -81,11 +81,10 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		// there is nothing for a model to judge.
 		rec.Outcome, rec.Detail = ledger.OutcomeHolds, "No model was asked: the interdiff was empty."
 	} else {
-		brief, err := j.brief(ctx, o)
+		brief, files, err := j.brief(ctx, o, before, current, changes)
 		if err != nil {
 			return nil, err
 		}
-		files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
 		err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 			return ask(ctx, slot, work, &rec, jobs.Turn{Text: brief, Files: files})
 		})

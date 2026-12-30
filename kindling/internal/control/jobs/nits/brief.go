@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -15,15 +16,26 @@ func nitFileBound(patterns []string) string {
 	return "the approved change"
 }
 
-func nitList(findings []issue.Finding) string {
-	var b strings.Builder
-	b.WriteString("## Listed nits\n\nLine numbers refer to the reviewed head.\n")
+// nitBrief asks for the listed nits of the approved head, within the allowed
+// files.
+func nitBrief(head string, allowed []string, findings []issue.Finding) string {
+	b := brief.New("# Nit job")
+	b.Task("/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.", head)
+	files := make([]string, len(allowed))
+	for i, path := range allowed {
+		files[i] = fmt.Sprintf("- %q", path)
+	}
+	b.Task("You may change only these files:\n%s", strings.Join(files, "\n"))
+	b.Section("Listed nits")
+	b.Text("Line numbers refer to the reviewed head.")
 	for _, finding := range findings {
 		if finding.Disposition != reviewpolicy.Nit {
 			continue
 		}
-		fmt.Fprintf(&b, "\n### %s:%d\n\n%s\n", finding.Path, finding.Line, finding.Body)
-		issue.WriteNitEdits(&b, finding.Edits)
+		b.Subsection("%s:%d", finding.Path, finding.Line)
+		b.Text("%s", finding.Body)
+		b.NitEdits(finding.Edits)
 	}
-	return b.String()
+	text, _ := b.Turn()
+	return text
 }

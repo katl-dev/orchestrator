@@ -2,15 +2,19 @@ package risk
 
 import (
 	"context"
-	"fmt"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-func (j *Job) brief(ctx context.Context, o issue.Snapshot) (string, error) {
+func (j *Job) brief(ctx context.Context, o issue.Snapshot, diff string) (string, map[string]string, error) {
 	text, err := j.text.IssueText(ctx, o)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return text + fmt.Sprintf("\n# Task\n\nJudge the change pull request #%d makes for this issue. It is in /launch/diff.patch, and /work holds its head, read-only.\n", o.PR.Number), nil
+	b := brief.New(text)
+	b.Task("Judge the change pull request #%d makes for this issue. /work holds its head, read-only.", o.PR.Number)
+	b.File("diff.patch", diff, "holds that change.")
+	text, files := b.Turn()
+	return text, files, nil
 }

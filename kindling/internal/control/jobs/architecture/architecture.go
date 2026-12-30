@@ -91,7 +91,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	files := map[string]string{"diff.patch": diff}
+	var changes *string
 	added, err := j.git.ChangeAdded(ctx, work.Dir(), j.base())
 	if err != nil {
 		return nil, err
@@ -107,12 +107,12 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 			check.judgedOnHead = o.JudgedOnHead
 		} else {
 			check.earlier = slices.Clone(earlier.Instances)
-			changes, err := j.git.ChangesSince(ctx, work.Dir(), earlier.Head)
+			since, err := j.git.ChangesSince(ctx, work.Dir(), earlier.Head)
 			if err != nil {
 				return nil, err
 			}
-			files["changes.patch"] = changes
-			check.since = gitws.AddedLines(changes)
+			changes = &since
+			check.since = gitws.AddedLines(since)
 
 			paths := map[string]bool{}
 			for _, in := range check.earlier {
@@ -134,13 +134,12 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 			}
 		}
 	}
-	_, haveChanges := files["changes.patch"]
-	brief, err := j.brief(ctx, o, marks, moreAllowed, haveChanges, check.earlier)
+	b, err := j.brief(ctx, o, marks, moreAllowed, diff, changes, check.earlier)
 	if err != nil {
 		return nil, err
 	}
-
-	brief += spreadText + j.spread.UnitContext(o, len(spreadText))
+	b.Text("%s", spreadText+j.spread.UnitContext(o, len(spreadText)))
+	brief, files := b.Turn()
 
 	var answer result
 	var judgedLines []string

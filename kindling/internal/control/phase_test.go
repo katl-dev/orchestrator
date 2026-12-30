@@ -815,22 +815,6 @@ func TestDerivePlan(t *testing.T) {
 	}
 }
 
-// The implementer's brief carries the plan once it is posted. Rejects a brief
-// that omits the plan or invents one when there is none.
-func TestWritePlan(t *testing.T) {
-	var b strings.Builder
-	issue.WritePlan(&b, &issue.Plan{Text: "  Change package x.  "})
-	if !strings.Contains(b.String(), "Change package x.") {
-		t.Errorf("brief lacks the plan: %q", b.String())
-	}
-
-	b.Reset()
-	issue.WritePlan(&b, nil)
-	if b.Len() != 0 {
-		t.Errorf("brief without a plan holds %q", b.String())
-	}
-}
-
 // A one-profile ladder is used as it is: failures never run past its end, and
 // the issue is not failed for it. Rejects an index past the list and a ladder
 // that needs two profiles.

@@ -101,18 +101,13 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if !resuming && report != "" {
 		return j.drop(ctx, o, "The development shell did not load: "+ledger.OneLine(report, 400))
 	}
-	var brief strings.Builder
-	fmt.Fprintf(&brief, "# Nit job\n\n/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.\n\nYou may change only these files:\n", from)
-	for _, path := range allowed {
-		fmt.Fprintf(&brief, "- %q\n", path)
-	}
-	brief.WriteString("\n" + nitList(editable))
+	brief := nitBrief(from, allowed, editable)
 
 	var edit ledger.Attempt
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
 		edit, _, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
-			Role: config.RoleImplementer, From: from, Brief: brief.String(), Nit: true,
+			Role: config.RoleImplementer, From: from, Brief: brief, Nit: true,
 			Check: func() (bool, string, error) { return work.Check(ctx, nil, true) },
 		})
 		return err

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
@@ -206,23 +205,6 @@ func NonNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
-}
-
-// WriteAuthorDrafts shows the drafts in force of o's author, which its result
-// replaces. The implementer's result names follow-ups by key, so it is shown
-// them so.
-func WriteAuthorDrafts(b *strings.Builder, o issue.Snapshot) {
-	drafts := o.AuthorDrafts()
-	if o.AuthorRole() != config.RoleImplementer {
-		issue.WriteDrafts(b, drafts, "Your result's drafts replace these whole. Return each one that still applies, with its key unchanged.")
-		return
-	}
-	if len(drafts) == 0 {
-		return
-	}
-	text, _ := json.MarshalIndent(RenderFollowUps(drafts), "", "  ")
-	// The implementer's result field is follow_ups.
-	fmt.Fprintf(b, "\n## Follow-ups in force\n\n```json\n%s\n```\n\n%s\n", text, "Your result's follow_ups replace these whole. Return each one that still applies, with its key unchanged.")
 }
 
 // RenderFollowUps is TranslateFollowUps reversed: the drafts in the form of the

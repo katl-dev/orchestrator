@@ -10,11 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -39,9 +39,9 @@ type issueDirs interface {
 // facts is what the diagnoser is told of the issue and the running kindling.
 type facts interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
-	WriteLinkedWork(ctx context.Context, b *strings.Builder, n int) error
-	WriteStop(b *strings.Builder, o issue.Snapshot)
-	WriteOpenIssues(ctx context.Context, b *strings.Builder, except int) error
+	WriteLinkedWork(ctx context.Context, b *brief.Brief, n int) error
+	WriteStop(b *brief.Brief, o issue.Snapshot)
+	WriteOpenIssues(ctx context.Context, b *brief.Brief, except int) error
 	// SyncBuild returns the commit the running kindling was built from, or ""
 	// when its build cannot be identified.
 	SyncBuild(ctx context.Context) (string, error)
@@ -113,15 +113,18 @@ func (j ordered) decide(ctx context.Context, c jobs.Context, o issue.Snapshot, r
 		return nil, err
 	}
 	turn := jobs.Turn{Files: files}
-	if turn.Text, err = j.brief(ctx, o, files); err != nil {
+	b, err := j.brief(ctx, o, files)
+	if err != nil {
 		return nil, err
 	}
 	if j.Ceiling != nil {
-		turn.Text += ceilingBrief(o, *j.Ceiling)
+		ceilingBrief(b, o, *j.Ceiling)
 		if turn.Schema, err = ceilingSchema(); err != nil {
 			return nil, err
 		}
 	}
+
+	turn.Text, _ = b.Turn()
 
 	var reply jobs.Reply
 	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {

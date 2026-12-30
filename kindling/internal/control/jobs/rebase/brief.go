@@ -2,12 +2,10 @@ package rebase
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"strings"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
@@ -34,22 +32,22 @@ func (r *rebasing) conflictBrief(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	b.WriteString(text)
-	issue.WriteConflict(&b, o.PR.Number, r.st.Conflicted)
+	b := brief.New(text)
+	b.Conflict(o.PR.Number, r.st.Conflicted)
 	// Only the author's result carries the drafts; the resolver's has no field
 	// for them.
 	if escalated {
-		issue.WriteCompletedPrerequisites(&b, o)
+		b.CompletedPrerequisites(o)
 		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != ledger.OutcomeApprove {
-			b.WriteString("\n## Review findings\n")
-			issue.WriteReview(&b, o.Review)
+			b.Section("Review findings")
+			b.Review(o.Review)
 		}
-		answers.WriteAuthorDrafts(&b, o)
-		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
+		b.AuthorDrafts(o)
+		b.TriageGuidance(o, o.AuthorRole())
 	}
-	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
-	return b.String(), nil
+	b.Handovers(o.Ledger, o.AuthorRole())
+	text, _ = b.Turn()
+	return text, nil
 }
 
 // spikeBrief replaces d's brief with the investigator's, which also names what
@@ -71,22 +69,14 @@ func (r *rebasing) fixBrief(ctx context.Context, report string) (string, error) 
 	if r.st.Clean {
 		how = "It applied without conflicts."
 	}
-	var b strings.Builder
-	b.WriteString(text)
-	fmt.Fprintf(&b, `
-# Task
-
-Kindling rebased pull request #%d, which implements this issue, onto the
-default branch. %s /work holds the result, and it fails the checks:
-
-%s
-
-Make the smallest change that makes the checks pass while keeping both what
-the default branch changed and what the pull request does.
-`, o.PR.Number, how, report)
+	b := brief.New(text)
+	b.Task("Kindling rebased pull request #%d, which implements this issue, onto the\ndefault branch. %s /work holds the result, and it fails the checks:", o.PR.Number, how)
+	b.Task("%s", report)
+	b.Task("Make the smallest change that makes the checks pass while keeping both what\nthe default branch changed and what the pull request does.")
 	// A design's drafts are its designer's, so the fixer returns none for it.
 	if !o.Design() {
-		issue.WriteDrafts(&b, o.FollowUps, addDraftsNote)
+		b.Drafts(o.FollowUps, addDraftsNote)
 	}
-	return b.String(), nil
+	text, _ = b.Turn()
+	return text, nil
 }
