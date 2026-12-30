@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -72,6 +73,7 @@ type ghState struct {
 	SubIssues          map[int][]github.Issue
 	Others             map[int]otherIssue
 	DeletedIssue       int // if nonzero, its comment collection returns 404
+	ChildLimit         int // sub-issues a parent holds, or zero for GitHub's limit
 	Writes             []string
 	IssueStatusID      string
 	StatusSchemaError  bool
@@ -674,7 +676,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if old == parent {
 					continue
 				}
-				if len(st.SubIssues[parent]) >= issues.RelationLimit || (old != 0 && body["replace_parent"] != true) {
+				if len(st.SubIssues[parent]) >= cmp.Or(st.ChildLimit, issues.RelationLimit) || (old != 0 && body["replace_parent"] != true) {
 					st.save(g.file)
 					apiError(http.StatusUnprocessableEntity, "sub-issue capacity or parent conflict")
 					return

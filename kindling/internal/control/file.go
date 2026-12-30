@@ -1095,7 +1095,7 @@ func (s *Kindling) parentCapacity(ctx context.Context, child github.Issue, paren
 	if err != nil {
 		return nil, err
 	}
-	settled, fits := issues.RelationCapacity(s.issueRefs(members), s.issueRef(child))
+	settled, fits := issues.RelationCapacity(s.issueRefs(members), s.issueRef(child), s.childLimit)
 	if settled {
 		return nil, fmt.Errorf("#%d is listed under #%d but its parent is not yet visible", child.Number, parent)
 	}
@@ -1261,7 +1261,7 @@ func (s *Kindling) linkCapacity(l link, blockers, prior []github.Issue) (bool, e
 			relations = append(relations, r)
 		}
 	}
-	settled, fits := issues.RelationCapacity(relations, s.issueRef(l.blocker))
+	settled, fits := issues.RelationCapacity(relations, s.issueRef(l.blocker), issues.RelationLimit)
 	if !fits {
 		return false, refusal(fmt.Sprintf("#%d cannot be recorded as blocked by #%d: %d blockers, limit %d",
 			l.waiting.Number, l.blocker.Number, len(relations), issues.RelationLimit))

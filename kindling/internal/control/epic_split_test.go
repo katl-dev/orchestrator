@@ -39,16 +39,27 @@ func fullEpicFixture(t *testing.T, results ...string) (*fixture, *scriptedReview
 	return f, h, d
 }
 
+// epicLimit stands for GitHub's sub-issue limit in tests of full epics, which
+// behave the same at any size.
+const epicLimit = 5
+
+// lastTask is the last closed task fillEpic files.
+const lastTask = 1000 + epicLimit - 2
+
+// fillEpic lowers how many sub-issues an epic holds to epicLimit and fills epic
+// with issue 7 and closed tasks numbered from 1000.
 func (f *fixture) fillEpic(epic int) {
 	f.t.Helper()
+	f.childLimit, f.s.childLimit = epicLimit, epicLimit
 	f.addEpic(epic)
 	children := []github.Issue{f.state().Issue}
-	for n := 1000; n < 1099; n++ {
+	for n := 1000; n < 1000+epicLimit-1; n++ {
 		i := github.Issue{Number: n, ID: int64(n) * 1000, Title: fmt.Sprintf("Completed task %d", n), State: "closed", User: github.User{Login: "me"}}
 		f.add(i)
 		children = append(children, i)
 	}
 	f.edit(func(st *ghState) {
+		st.ChildLimit = epicLimit
 		st.SubIssues = map[int][]github.Issue{epic: children}
 		st.Parents = map[int]int{}
 		for _, child := range children {
@@ -67,7 +78,7 @@ func (f *fixture) splitPlan() *issue.EpicSplit {
 	return doc.EpicSplit
 }
 
-// Reject attaching a new group while its parent still holds 100 members,
+// Reject attaching a new group while its parent is still full,
 // regrouping after the first move frees a place, or duplicating an issue after
 // its create response is lost.
 func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
@@ -79,7 +90,7 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 					t.Fatalf("first filing: %v", err)
 				}
 				if f.writes("POST issues/30/sub_issues") != 0 {
-					t.Fatal("attempted a 101st attachment")
+					t.Fatal("attempted to attach past the limit")
 				}
 				f.restartReplan()
 				f.replanStep(actAssessEpicSplit)
@@ -99,7 +110,7 @@ func TestFullEpicSplitRecoversEveryWrite(t *testing.T) {
 				got := f.mustFile(d)
 				st := f.state()
 				_, duplicate := st.find(102)
-				if len(st.SubIssues[30]) != 100 || len(st.SubIssues[101]) != 2 || st.parentOf(101) != 30 || st.parentOf(got[0].Issue.Number) != 30 ||
+				if len(st.SubIssues[30]) != epicLimit || len(st.SubIssues[101]) != 2 || st.parentOf(101) != 30 || st.parentOf(got[0].Issue.Number) != 30 ||
 					st.parentOf(1000) != 101 || st.parentOf(1001) != 101 || duplicate {
 					t.Fatalf("wrong converged hierarchy: parent=%v group=%v writes=%v", st.Parents, st.SubIssues[101], st.Writes)
 				}
@@ -260,9 +271,9 @@ func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 func TestFullEpicSplitAfterRacedRefusal(t *testing.T) {
 	f, h, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	f.edit(func(st *ghState) {
-		st.SubIssues[30] = st.SubIssues[30][:99]
-		delete(st.Parents, 1098)
-		st.RefuseParent, st.ChildOnParentRefusal = 30, 1098
+		st.SubIssues[30] = st.SubIssues[30][:epicLimit-1]
+		delete(st.Parents, lastTask)
+		st.RefuseParent, st.ChildOnParentRefusal = 30, lastTask
 	})
 	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
 		t.Fatalf("raced refusal: %v", err)
@@ -270,7 +281,7 @@ func TestFullEpicSplitAfterRacedRefusal(t *testing.T) {
 	f.restartReplan()
 	f.replanStep(actAssessEpicSplit)
 	f.mustFile(d)
-	if len(h.specs) != 1 || len(f.state().SubIssues[30]) != 100 {
+	if len(h.specs) != 1 || len(f.state().SubIssues[30]) != epicLimit {
 		t.Fatal("raced refusal did not converge")
 	}
 }
@@ -318,15 +329,15 @@ func TestFullEpicSplitFinishesMergedFiling(t *testing.T) {
 	}
 }
 
-func TestFullEpicSplitHundredthFits(t *testing.T) {
+func TestFullEpicSplitLastPlaceFits(t *testing.T) {
 	f, h, d := fullEpicFixture(t)
 	f.edit(func(st *ghState) {
-		st.SubIssues[30] = st.SubIssues[30][:99]
-		delete(st.Parents, 1098)
+		st.SubIssues[30] = st.SubIssues[30][:epicLimit-1]
+		delete(st.Parents, lastTask)
 	})
 	f.mustFile(d)
-	if len(h.specs) != 0 || len(f.state().SubIssues[30]) != 100 || f.splitPlan() != nil {
-		t.Fatal("the hundredth child triggered a split")
+	if len(h.specs) != 0 || len(f.state().SubIssues[30]) != epicLimit || f.splitPlan() != nil {
+		t.Fatal("the last place triggered a split")
 	}
 }
 
@@ -380,7 +391,7 @@ func TestFullEpicSplitRechecksPendingChildRepository(t *testing.T) {
 			}
 			f.edit(func(st *ghState) { st.Parents[number] = 30 })
 			f.mustFile(d)
-			if len(h.specs) != 0 || len(f.state().SubIssues[30]) != 100 || f.splitPlan() != nil {
+			if len(h.specs) != 0 || len(f.state().SubIssues[30]) != epicLimit || f.splitPlan() != nil {
 				t.Fatal("the already attached child triggered a split")
 			}
 		})
@@ -400,7 +411,7 @@ func TestFullEpicSplitReservesFreedPlacesForOriginalBatch(t *testing.T) {
 	if _, err := f.s.fileDrafts(context.Background(), 8, 8, note, []issue.Draft{other}); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.specs) != 1 || len(f.state().SubIssues[30]) != 100 || f.writes("POST issues") != 3 {
+	if len(h.specs) != 1 || len(f.state().SubIssues[30]) != epicLimit || f.writes("POST issues") != 3 {
 		t.Fatal("second filing did not use the remaining place")
 	}
 }
@@ -503,8 +514,8 @@ func TestFullEpicSplitHomeCloses(t *testing.T) {
 				// A manual move opens a place that the abandoned reservation
 				// would otherwise keep unavailable.
 				f.edit(func(st *ghState) {
-					st.SubIssues[30] = st.SubIssues[30][:99]
-					delete(st.Parents, 1098)
+					st.SubIssues[30] = st.SubIssues[30][:epicLimit-1]
+					delete(st.Parents, lastTask)
 				})
 			}
 			f.edit(func(st *ghState) {
@@ -642,7 +653,7 @@ func TestFullEpicSplitRetryAfterTakeover(t *testing.T) {
 	doc := f.document()
 	before := f.state()
 	if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || doc.CompletedEpicSplits[0].Refused ||
-		len(before.SubIssues[30]) != 100 || before.parentOf(100) != 0 || len(before.SubIssues[group]) != 2 {
+		len(before.SubIssues[30]) != epicLimit || before.parentOf(100) != 0 || len(before.SubIssues[group]) != 2 {
 		t.Fatalf("takeover did not complete the split and fill the epic: splits %v, parents %v", doc.CompletedEpicSplits, before.Parents)
 	}
 	specs, creates := len(h.specs), f.writes("POST issues")

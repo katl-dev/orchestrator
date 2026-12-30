@@ -44,6 +44,8 @@ type SplitSnapshot struct {
 	PendingChild    IssueRef
 	RequiredSection string
 	BatchCap        int
+	// ChildLimit is how many sub-issues an epic holds, or zero for RelationLimit.
+	ChildLimit int `json:",omitempty"`
 }
 
 // SplitMove identifies an existing child, its old parent and its intended
@@ -136,8 +138,12 @@ func ValidateEpicSplit(snapshot SplitSnapshot, groups []SplitGroup) (SplitPlan, 
 		return SplitPlan{}, fmt.Errorf("pending child #%d already has a direct relation", snapshot.PendingChild.Number)
 	}
 
+	limit := relationLimit(snapshot.ChildLimit)
 	var plan SplitPlan
 	for _, group := range groups {
+		if len(group.Members) > limit {
+			return SplitPlan{}, fmt.Errorf("group %q must have between 2 and %d members", group.Key, limit)
+		}
 		if snapshot.RequiredSection == "" || !HasSection(group.Body, snapshot.RequiredSection) {
 			return SplitPlan{}, fmt.Errorf("group %q needs a nonempty %q section", group.Key, snapshot.RequiredSection)
 		}
@@ -160,7 +166,7 @@ func ValidateEpicSplit(snapshot SplitSnapshot, groups []SplitGroup) (SplitPlan, 
 		}
 	}
 	plan.FreedPlaces = len(plan.Moves) - len(groups)
-	if plan.FreedPlaces < 1 || len(snapshot.Members)-plan.FreedPlaces >= RelationLimit {
+	if plan.FreedPlaces < 1 || len(snapshot.Members)-plan.FreedPlaces >= limit {
 		return SplitPlan{}, fmt.Errorf("split must free a place for the pending child")
 	}
 	return plan, nil
