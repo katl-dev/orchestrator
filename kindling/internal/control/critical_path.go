@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -19,7 +20,7 @@ func (s *Kindling) criticalPathLocked(g *backlog.Graph, target int64) status.Cri
 	result := status.CriticalPath{Cycles: cycles}
 	for _, node := range chain {
 		i, listed := node.Issue, node.Listed
-		row := status.IssueState{Number: i.Number, Action: actNone.String(), Reason: "not looked at yet"}
+		row := status.IssueState{Number: i.Number, Action: decide.ActNone.String(), Reason: "not looked at yet"}
 		onHold := false
 		if listed {
 			if observed, ok := s.status[i.Number]; ok {

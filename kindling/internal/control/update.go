@@ -16,7 +16,7 @@ func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
 	if s.stopped || s.draining || !s.updates.Start(commit, s.updateUrgentLocked()) {
 		return
 	}
-	s.jobs.Go(func() { s.update(ctx, commit) })
+	s.inflight.Go(func() { s.update(ctx, commit) })
 }
 
 // updateUrgentLocked reports whether a switch should not wait to batch later

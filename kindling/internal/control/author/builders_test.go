@@ -5,7 +5,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-// Deliberate duplication: kindling/internal/control/builders_test.go and
+// Deliberate duplication: decide/decidetest and
 // ledger's build these same ledger rows. A test support package is worth it
 // once their callers need one shape of them.
 

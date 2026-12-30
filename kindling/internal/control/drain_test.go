@@ -15,6 +15,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -71,7 +73,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			f.edit(func(st *githubtest.State) {
 				st.Others = map[int]githubtest.OtherIssue{}
 				for n := 8; n < 7+maxPasses; n++ {
-					i := openIssue()
+					i := decidetest.OpenIssue()
 					i.Number = n
 					st.Others[n] = githubtest.OtherIssue{Issue: i}
 				}
@@ -178,7 +180,7 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Others = map[int]githubtest.OtherIssue{}
 		for n := 8; n < 7+count; n++ {
-			i := openIssue()
+			i := decidetest.OpenIssue()
 			i.Number = n
 			st.Others[n] = githubtest.OtherIssue{Issue: i}
 		}
@@ -236,8 +238,8 @@ func drainFixture() *Kindling {
 
 func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(context.Context, *attempt.Job) error) {
 	t.Helper()
-	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
-	if err := s.start(ctx, o, action{kind: actPlan}, "plan", run); err != nil {
+	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}}
+	if err := s.start(ctx, o, decide.Action{Kind: decide.ActPlan}, "plan", run); err != nil {
 		t.Fatal(err)
 	}
 }

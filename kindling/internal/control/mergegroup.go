@@ -223,13 +223,13 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 	return ghIssue.Number, err
 }
 
-func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) error {
+func (s *Kindling) recordMergeInterruption(ctx context.Context, o Observation) error {
 	n, pr := o.Issue.Number, o.PR.Number
 	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
-	head, added := o.PR.Head.SHA, o.mergeQueue.Added
+	head, added := o.PR.Head.SHA, o.MergeQueue.Added
 	// A reconcile may have observed the entry before another recorded it.
 	// Check again under stepMu before writing the cause or the record.
 	for _, r := range doc.PullRequests[pr].Interruptions {
@@ -238,13 +238,13 @@ func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) erro
 			return nil
 		}
 	}
-	cause, err := s.interruptionCause(ctx, pr, o.interruptedGroup, o.groupInterrupted)
+	cause, err := s.interruptionCause(ctx, pr, o.InterruptedGroup, o.GroupInterrupted)
 	if err != nil {
 		return err
 	}
 	if err := s.store.Edit(n, func(d *issue.Document) {
 		d.EditPR(pr, func(p *issue.PullRequestRecords) {
-			p.Interruptions = append(p.Interruptions, issue.MergeInterruption{Head: head, Added: added, Group: o.interruptedGroup, Cause: cause})
+			p.Interruptions = append(p.Interruptions, issue.MergeInterruption{Head: head, Added: added, Group: o.InterruptedGroup, Cause: cause})
 		})
 	}); err != nil {
 		return err

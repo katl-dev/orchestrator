@@ -20,6 +20,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -133,7 +135,7 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	t.Helper()
 	repo := gitwstest.NewRepo(t)
 	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
-	(&githubtest.State{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).Save(f.file)
+	(&githubtest.State{Issue: decidetest.OpenIssue(labels...), Comments: map[int][]github.Comment{}}).Save(f.file)
 	f.transport, f.clientLogs = new(swapTransport), newSwapHandler(slog.DiscardHandler)
 	f.transport.use(f.fake())
 	gh, err := github.New("o/r", githubtest.App(t), f.transport, slog.New(f.clientLogs))
@@ -142,7 +144,7 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	}
 
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: repo.State, Limits: testLimits, Spread: spread.Defaults(),
+		Repo: "o/r", StateDir: repo.State, Limits: decidetest.Limits, Spread: spread.Defaults(),
 		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
 		Self:   config.Self{Paths: []string{"kindling/"}},
 		// The implementer's result schema and decoding derive from its template.
@@ -188,7 +190,7 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 		}
 	})
 	// A resync that a step started must end before the state file goes.
-	t.Cleanup(f.s.jobs.Wait)
+	t.Cleanup(f.s.inflight.Wait)
 	return f
 }
 
@@ -288,13 +290,13 @@ func (f *fixture) must() {
 	}
 }
 
-func (f *fixture) next() action {
+func (f *fixture) next() decide.Action {
 	f.t.Helper()
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return derive(o, f.s.config().Limits)
+	return deriveUnder(f.s, o, f.s.config().Limits)
 }
 
 func (f *fixture) seed(edit func(*issue.Document)) {
@@ -418,7 +420,7 @@ func (f *fixture) approvedPR(edit func(dir string)) string {
 		st.Message = "Change it\n\nKindling-Refs: #7\n"
 	})
 	f.approve(head)
-	f.record(implemented(head, 1))
+	f.record(decidetest.Implemented(head, 1))
 	return head
 }
 
@@ -488,6 +490,6 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 }
 
 // jobOf is a job for o's issue that no scheduler launched.
-func jobOf(o observed) *attempt.Job {
+func jobOf(o Observation) *attempt.Job {
 	return &attempt.Job{Issue: o.Issue.Number, Slotted: true}
 }

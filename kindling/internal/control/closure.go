@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -22,7 +23,7 @@ const (
 	sourceChangedDuringTransfer = filing.Refusal("The source issue scope changed during the transfer.")
 )
 
-func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
+func (s *Kindling) applyClosure(ctx context.Context, o Observation) error {
 	decision, assessment := o.PendingClosure()
 	var rejected filing.Refusal
 	err := s.transferClosure(ctx, o, decision, assessment)
@@ -45,14 +46,14 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 			return nil
 		}
 		if assessment.Purpose == ledger.PurposeCeilingClosure || decision.Purpose == ledger.PurposeCeilingTriage {
-			return s.handOver(ctx, o, *ceilingHold(o, rejected.Error()).statement)
+			return s.handOver(ctx, o, *decide.CeilingHold(o.Facts, rejected.Error()).Statement)
 		}
-		return s.handOver(ctx, o, fixedStatement(ledger.CauseTriage, rejected.Error()))
+		return s.handOver(ctx, o, decide.FixedStatement(ledger.CauseTriage, rejected.Error()))
 	}
 	return err
 }
 
-func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, assessment *ledger.Attempt) error {
+func (s *Kindling) transferClosure(ctx context.Context, o Observation, decision, assessment *ledger.Attempt) error {
 	if assessment.Outcome != issue.ClosureClose {
 		return filing.Refusal("The designer could not establish that the issue should close. " + assessment.Detail)
 	}

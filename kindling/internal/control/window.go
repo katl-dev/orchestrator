@@ -27,10 +27,10 @@ func (s *Kindling) startSpreadWindow(ctx context.Context) {
 		return
 	}
 	s.windowBusy = true
-	s.jobs.Add(1)
+	s.inflight.Add(1)
 	s.mu.Unlock()
 	go func() {
-		defer s.jobs.Done()
+		defer s.inflight.Done()
 		defer func() {
 			s.mu.Lock()
 			s.windowBusy = false

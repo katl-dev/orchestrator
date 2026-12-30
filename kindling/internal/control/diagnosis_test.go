@@ -9,6 +9,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -25,7 +27,7 @@ func diagnosisFixture(t *testing.T, results ...string) (*fixture, *scriptedRevie
 
 func refusedScouts() []ledger.Attempt {
 	at := time.Now().Add(-time.Hour)
-	refusal := failedRow(config.RoleScout, "the site must not overlap", withProfile("two/c/low"), withStarted(at))
+	refusal := decidetest.FailedRow(config.RoleScout, "the site must not overlap", decidetest.WithProfile("two/c/low"), decidetest.WithStarted(at))
 	refusal.Refused = true
 	again := refusal
 	again.Started = at.Add(time.Minute)
@@ -52,7 +54,7 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	}
 
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	if len(h.specs) != 1 {
 		t.Fatalf("got %d model calls, want the diagnosis; ledger %q", len(h.specs), f.outcomes())
@@ -65,21 +67,21 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 		t.Errorf("stream = %q, %v", stream, err)
 	}
 
-	f.replanStep(actUnblock)
+	f.replanStep(decide.ActUnblock)
 	filed := f.created()
 	if len(filed) != 1 || filed[0].Title != "Accept a partly edited range" {
 		t.Fatalf("filed %+v, want the fix", filed)
 	}
 	githubtest.AssertPriority(t, filed[0], "p0")
-	if next := f.next(); next.kind != actWait {
-		t.Errorf("next = %s (%s), want to wait for the fix", next.kind, next.reason)
+	if next := f.next(); next.Kind != decide.ActWait {
+		t.Errorf("next = %s (%s), want to wait for the fix", next.Kind, next.Reason)
 	}
 
 	f.edit(func(st *githubtest.State) {
 		st.Update(filed[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
-	if next := f.next(); next.kind != actPlan {
-		t.Errorf("after the fix next = %s (%s), want the issue's own work", next.kind, next.reason)
+	if next := f.next(); next.Kind != decide.ActPlan {
+		t.Errorf("after the fix next = %s (%s), want the issue's own work", next.Kind, next.Reason)
 	}
 	if _, decision := f.document().Ledger.Deferral(config.RoleImplementer); decision == nil || decision.Triage.Guidance != "Cite the whole function." {
 		t.Errorf("the next author is given %+v, want the diagnosis's guidance", decision)
@@ -113,7 +115,7 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 					f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, refusedScouts()...) })
 				}
 				f.must()
-				f.s.jobs.Wait()
+				f.s.inflight.Wait()
 			}
 
 			if len(h.specs) != 1 {
@@ -143,7 +145,7 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	started := time.Now().Add(-time.Hour)
 	d := filingtest.LeaseDraft()
 	d.BlockedBy = []int{42}
-	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(config.RoleDesigner, decidetest.WithProfile("two/c/low"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.DesignLabel})
 	})
@@ -151,11 +153,11 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 
 	for range 4 {
 		f.must()
-		f.s.jobs.Wait()
+		f.s.inflight.Wait()
 	}
 
-	if next := f.next(); next.kind != actWait || !strings.Contains(next.reason, "#41") {
-		t.Errorf("next = %s (%s), want to wait for #41; ledger %q", next.kind, next.reason, f.outcomes())
+	if next := f.next(); next.Kind != decide.ActWait || !strings.Contains(next.Reason, "#41") {
+		t.Errorf("next = %s (%s), want to wait for #41; ledger %q", next.Kind, next.Reason, f.outcomes())
 	}
 	assertNoStatements(t, f)
 	if len(h.specs) != 1 {
@@ -164,71 +166,43 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
-	if next := f.next(); next.kind != actFileDrafts {
-		t.Errorf("after the fix next = %s (%s), want to file again", next.kind, next.reason)
-	}
-}
-
-// Reject omitting a maintainer-only cause or classifying a harness failure
-// as maintainer-only below the ceiling.
-func TestOwnsPath(t *testing.T) {
-	for _, tt := range []struct {
-		cause string
-		want  bool
-	}{
-		{ledger.CauseNeed, true},
-		{ledger.CauseStopped, false},
-		{ledger.CauseTriage, false},
-		{ledger.CauseHarness, false},
-		{ledger.CauseRefused, false},
-		{ledger.CauseDelivery, false},
-		{ledger.CauseBudget, false},
-		{ledger.CauseSpend, true},
-		{ledger.CauseCeiling, true},
-		{ledger.CauseManual, false},
-		{ledger.CauseParent, true},
-		{ledger.CauseDrafts, false},
-		{ledger.CauseSpike, false},
-		{ledger.CauseUnassignedDrafts, true},
-	} {
-		if got := ownsPath(tt.cause); got != tt.want {
-			t.Errorf("ownsPath(%q) = %v, want %v", tt.cause, got, tt.want)
-		}
+	if next := f.next(); next.Kind != decide.ActFileDrafts {
+		t.Errorf("after the fix next = %s (%s), want to file again", next.Kind, next.Reason)
 	}
 }
 
 func TestDiagnosable(t *testing.T) {
 	f, _ := diagnosisFixture(t)
-	diagnosis := doneRow(config.RoleDiagnoser)
+	diagnosis := decidetest.DoneRow(config.RoleDiagnoser)
 	diagnosis.Triage = &ledger.Triage{Action: ledger.TriageRetry}
-	stopped := operatorStoppedRow(config.RoleDiagnoser)
-	released := kindlingRow(ledger.OutcomeReleased)
+	stopped := decidetest.OperatorStoppedRow(config.RoleDiagnoser)
+	released := decidetest.KindlingRow(ledger.OutcomeReleased)
 	for _, tt := range []struct {
 		name  string
 		cause string
-		edit  func(*observed)
+		edit  func(*Observation)
 		want  bool
 	}{
 		{"a broken harness", ledger.CauseHarness, nil, true},
-		{"a broken harness at the ceiling", ledger.CauseHarness, func(o *observed) { o.Spend.Outcome = issues.AtCeiling }, false},
+		{"a broken harness at the ceiling", ledger.CauseHarness, func(o *Observation) { o.Spend.Outcome = issues.AtCeiling }, false},
 		{"a triager's question", ledger.CauseTriage, nil, true},
 		{"an attempt's maintainer need", ledger.CauseNeed, nil, false},
 		{"a sub-issue dropped", ledger.CauseParent, nil, false},
 		{"drafts without an author", ledger.CauseUnassignedDrafts, nil, false},
 		{"a spend cap", ledger.CauseSpend, nil, false},
 		{"a ceiling hold", ledger.CauseCeiling, nil, false},
-		{"a second stop", ledger.CauseBudget, func(o *observed) {
-			o.Ledger.Attempts = []ledger.Attempt{diagnosis, endedRow("", ledger.OutcomeDeferred)}
+		{"a second stop", ledger.CauseBudget, func(o *Observation) {
+			o.Ledger.Attempts = []ledger.Attempt{diagnosis, decidetest.EndedRow("", ledger.OutcomeDeferred)}
 		}, false},
-		{"a stop after a release", ledger.CauseBudget, func(o *observed) { o.Ledger.Attempts = []ledger.Attempt{diagnosis, released} }, true},
-		{"a diagnosis the operator stopped", ledger.CauseBudget, func(o *observed) { o.Ledger.Attempts = []ledger.Attempt{stopped} }, true},
-		{"the end of a chain of filings", ledger.CauseBudget, func(o *observed) { o.Generation = maxTriageGeneration }, false},
-		{"a closed issue", ledger.CauseDrafts, func(o *observed) { o.Issue.State = "closed" }, false},
-		{"a closure under way", ledger.CauseTriage, func(o *observed) {
-			o.Ledger.Attempts = []ledger.Attempt{triageRow(ledger.Triage{Action: ledger.TriageClose})}
+		{"a stop after a release", ledger.CauseBudget, func(o *Observation) { o.Ledger.Attempts = []ledger.Attempt{diagnosis, released} }, true},
+		{"a diagnosis the operator stopped", ledger.CauseBudget, func(o *Observation) { o.Ledger.Attempts = []ledger.Attempt{stopped} }, true},
+		{"the end of a chain of filings", ledger.CauseBudget, func(o *Observation) { o.Generation = decide.MaxTriageGeneration }, false},
+		{"a closed issue", ledger.CauseDrafts, func(o *Observation) { o.Issue.State = "closed" }, false},
+		{"a closure under way", ledger.CauseTriage, func(o *Observation) {
+			o.Ledger.Attempts = []ledger.Attempt{decidetest.TriageRow(ledger.Triage{Action: ledger.TriageClose})}
 		}, false},
 	} {
-		o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
+		o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}
 		if tt.edit != nil {
 			tt.edit(&o)
 		}
@@ -238,18 +212,7 @@ func TestDiagnosable(t *testing.T) {
 	}
 
 	delete(f.s.config().Roles, config.RoleDiagnoser)
-	if f.s.diagnosable(observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, ledger.CauseHarness) {
+	if f.s.diagnosable(Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}, ledger.CauseHarness) {
 		t.Error("diagnosed without a configured role")
-	}
-}
-
-// The running build still refuses the filing until it contains the fix. Reject
-// filing again on the old build.
-func TestMergedIssueWaitsForTheRebuild(t *testing.T) {
-	merged := githubtest.OpenPR("h1", false)
-	merged.State, merged.Merged = "closed", true
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: merged}, needsBuild: &rebuildNeed{blocker: 41, merged: "new", built: "old"}}
-	if act := derive(o, testLimits); act.kind != actWait || act.statement != nil {
-		t.Errorf("next = %s (%s), want a wait for the newer build", act.kind, act.reason)
 	}
 }

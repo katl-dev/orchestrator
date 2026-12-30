@@ -3,56 +3,57 @@ package control
 import (
 	"context"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 )
 
 // A stage names the selected work even while it waits for a slot.
-func prStage(o observed, act action) string {
-	switch act.kind {
-	case actRecordHold, actNone:
+func prStage(o Observation, act decide.Action) string {
+	switch act.Kind {
+	case decide.ActRecordHold, decide.ActNone:
 		if o.PR != nil && o.PR.HasLabel(issue.LabelActionNeeded) {
 			return ""
 		}
-		if o.held() {
+		if o.Held() {
 			return stage.ActionNeeded
 		}
 		return ""
-	case actWait:
-		if act.waitStage != "" {
-			return act.waitStage
+	case decide.ActWait:
+		if act.WaitStage != "" {
+			return act.WaitStage
 		}
 		return stage.Blocked
-	case actAskMerge:
+	case decide.ActAskMerge:
 		return stage.NeedsApproval
-	case actMerge, actQueue, actRecordInterruption:
+	case decide.ActMerge, decide.ActQueue, decide.ActRecordInterruption:
 		return stage.ReadyToMerge
-	case actRebase:
-		if o.conflict {
+	case decide.ActRebase:
+		if o.Conflict {
 			return stage.ResolvingConflicts
 		}
 		return stage.Rebase
-	case actScout, actArchReview:
+	case decide.ActScout, decide.ActArchReview:
 		return stage.ArchitecturalReview
-	case actJudgeRisk, actReview, actRecheck:
+	case decide.ActJudgeRisk, decide.ActReview, decide.ActRecheck:
 		return stage.Review
-	case actFix, actRestoreNits:
+	case decide.ActFix, decide.ActRestoreNits:
 		return stage.FixingCI
-	case actImplement, actNits, actOpenPR:
+	case decide.ActImplement, decide.ActNits, decide.ActOpenPR:
 		switch {
-		case act.repairs == repairCI:
+		case act.Repairs == decide.RepairCI:
 			return stage.FixingCI
-		case act.repairs == repairFindings || act.kind == actNits:
+		case act.Repairs == decide.RepairFindings || act.Kind == decide.ActNits:
 			return stage.FixingFindings
 		}
 		return stage.UpdatingPR
-	case actJudgeRequirement, actApplyRequirement:
+	case decide.ActJudgeRequirement, decide.ActApplyRequirement:
 		return stage.RequirementJudgment
-	case actDiagnose:
+	case decide.ActDiagnose:
 		return stage.Diagnosis
-	case actTriage, actUnblock, actAssessClosure, actApplyClosure, actAssessEpicSplit:
+	case decide.ActTriage, decide.ActUnblock, decide.ActAssessClosure, decide.ActApplyClosure, decide.ActAssessEpicSplit:
 		return stage.Triage
-	case actPlan, actPlanStop:
+	case decide.ActPlan, decide.ActPlanStop:
 		return stage.Planning
 	default:
 		return ""

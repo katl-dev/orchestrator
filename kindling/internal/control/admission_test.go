@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -25,8 +26,8 @@ func TestConcurrentStartsShareTheLastPlaceUnderTheCap(t *testing.T) {
 		var starts sync.WaitGroup
 		for _, n := range []int{1, 2} {
 			starts.Go(func() {
-				o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
-				if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context, *attempt.Job) error {
+				o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}}
+				if err := s.start(context.Background(), o, decide.Action{Kind: decide.ActImplement}, "implement", func(context.Context, *attempt.Job) error {
 					<-finish
 					return nil
 				}); err != nil {
@@ -47,7 +48,7 @@ func TestConcurrentStartsShareTheLastPlaceUnderTheCap(t *testing.T) {
 			t.Fatalf("%d slots held and #%d waits = %t, want 1 and no wait at the cap", s.heldSlots(), other, s.waitsForSlot(other))
 		}
 		close(finish)
-		s.jobs.Wait()
+		s.inflight.Wait()
 	}
 }
 
@@ -94,7 +95,7 @@ func TestJobAndItsSlotChangeTogether(t *testing.T) {
 			s.sched.Done(n)
 			continue
 		}
-		if err := s.start(ctx, observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}, action{kind: actPlan}, "plan", func(context.Context, *attempt.Job) error { return nil }); err != nil {
+		if err := s.start(ctx, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}}, decide.Action{Kind: decide.ActPlan}, "plan", func(context.Context, *attempt.Job) error { return nil }); err != nil {
 			t.Error(err)
 			break
 		}
@@ -103,7 +104,7 @@ func TestJobAndItsSlotChangeTogether(t *testing.T) {
 	}
 	close(stop)
 	watch.Wait()
-	s.jobs.Wait()
+	s.inflight.Wait()
 }
 
 // A pass can see an issue started while a resync, which holds mu, replaces the

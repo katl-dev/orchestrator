@@ -6,32 +6,28 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
-func designed(outcome, head string) ledger.Attempt {
-	return endedRow(config.RoleDesigner, outcome, withProfile("claude/fable/medium"), withHead(head))
-}
-
-func fixed(outcome, from, head string) ledger.Attempt {
-	return endedRow(config.RoleFixer, outcome, withProfile("claude/sonnet/low"), withFrom(from), withHead(head))
-}
-
 // designPR is a design issue's open PR head h1, with the given CI state and
 // ledger, and an approving review.
-func designPR(ci issue.CIState, history ...ledger.Attempt) observed {
-	return observed{
-		Snapshot: issue.Snapshot{
-			Author:   config.RoleDesigner,
-			Issue:    openIssue(),
-			PR:       githubtest.OpenPR("h1", false),
-			CI:       ci,
-			Review:   &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
-			Ledger:   ledger.Ledger{Attempts: history},
-			CIFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+func designPR(ci issue.CIState, history ...ledger.Attempt) Observation {
+	return Observation{
+		Facts: decide.Facts{
+			Snapshot: issue.Snapshot{
+				Author:   config.RoleDesigner,
+				Issue:    decidetest.OpenIssue(),
+				PR:       githubtest.OpenPR("h1", false),
+				CI:       ci,
+				Review:   &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
+				Ledger:   ledger.Ledger{Attempts: history},
+				CIFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+			},
 		},
 	}
 }
@@ -64,15 +60,15 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	}{
 		{name: "initial"},
 		{name: "fix", fix: &issue.Fix{Head: "h1", Asked: true}},
-		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
+		{name: "replacement plan", replan: new(decidetest.AttemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}
+			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}}
 			if tt.fix != nil {
 				o.PR = githubtest.OpenPR(tt.fix.Head, false)
 			}
 			if tt.replan != nil {
-				o.Plan = inForce
+				o.Plan = decidetest.InForce
 			}
 			brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, tt.fix)
 			if err != nil {
@@ -116,7 +112,7 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	if err := f.s.keepEpics(ctx, nil); err == nil {
 		t.Fatal("expected the first epic read to fail")
 	}
-	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}
+	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}}
 	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -137,164 +133,40 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 		[]string{"The open epics are unknown"})
 }
 
-// A ledger that counts designer attempts as the implementer's, or not at all,
-// leaves a design issue unlimited; counting only entries named designer
-// strands the issues whose designer attempts were recorded as implementer's.
-func TestDesignerAttemptsAreLimited(t *testing.T) {
-	limits := config.Limits{Attempts: 3}
-	for name, role := range map[string]string{"designer": config.RoleDesigner, "legacy implementer": config.RoleImplementer} {
-		t.Run(name, func(t *testing.T) {
-			a := endedRow(role, ledger.OutcomeChecksFailed)
-			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{a, a, a}}}}
-			act := derive(o, limits)
-			if act.kind != actTriage || !triageOf(act).Final || !strings.Contains(act.reason, "3 designer attempts") {
-				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.kind, act.reason)
-			}
-			o.Ledger.Attempts = o.Ledger.Attempts[:2]
-			if act := derive(o, limits); act.kind != actImplement {
-				t.Errorf("after 2 attempts: %v, want another attempt", act.kind)
-			}
-		})
-	}
-
-	// The implementer's attempts on an ordinary issue are not the designer's.
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, "")}}}}
-	if act := derive(o, limits); act.kind != actImplement {
-		t.Errorf("designer entries limited an ordinary issue: %v", act.kind)
-	}
-}
-
 // Reject admitting designs without approval, including designs on own paths.
 func TestDesignReviewGatesMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		verdict string
 		own     bool
-		want    actionKind
+		want    decide.ActionKind
 		inLane  bool
 	}{
-		{name: "unreviewed", want: actReview},
-		{name: "rejected", verdict: ledger.OutcomeChanges, want: actImplement},
-		{name: "decision to settle", verdict: ledger.OutcomeDesign, want: actImplement},
-		{name: "approved", verdict: ledger.OutcomeApprove, want: actQueue, inLane: true},
-		{name: "unreviewed on own paths", own: true, want: actReview},
-		{name: "approved on own paths", own: true, verdict: ledger.OutcomeApprove, want: actAskMerge},
+		{name: "unreviewed", want: decide.ActReview},
+		{name: "rejected", verdict: ledger.OutcomeChanges, want: decide.ActImplement},
+		{name: "decision to settle", verdict: ledger.OutcomeDesign, want: decide.ActImplement},
+		{name: "approved", verdict: ledger.OutcomeApprove, want: decide.ActQueue, inLane: true},
+		{name: "unreviewed on own paths", own: true, want: decide.ActReview},
+		{name: "approved on own paths", own: true, verdict: ledger.OutcomeApprove, want: decide.ActAskMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := designPR(issue.CISuccess, designDone("h1"))
-			o.queueConfigured, o.mergeQueue.On = true, true
+			o := designPR(issue.CISuccess, decidetest.DesignDone("h1"))
+			o.MergeQueue.On = true
 			if tc.own {
-				o.own = []string{"kindling/README.md"}
+				o.Own = []string{"kindling/README.md"}
 			}
 			if tc.verdict == "" {
 				o.Review = nil
 			} else {
 				o.Review.Verdict = tc.verdict
-				o.Ledger.Attempts = append(o.Ledger.Attempts, reviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
+				o.Ledger.Attempts = append(o.Ledger.Attempts, decidetest.ReviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
 			}
 			if entry, ok := o.laneEntry(); !ok || entry.InLane != tc.inLane {
 				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
 			}
-			if act := derive(o, testLimits); act.kind != tc.want {
-				t.Errorf("derive = %v (%s), want %v", act.kind, act.reason, tc.want)
+			if act := deriveQueued(o, decidetest.Limits); act.Kind != tc.want {
+				t.Errorf("derive = %v (%s), want %v", act.Kind, act.Reason, tc.want)
 			}
 		})
-	}
-}
-
-// Exhausted design review must go directly to Action needed, including when
-// CI has also failed. The latest rejection's decision is the designer's to settle.
-func TestDesignReviewExhaustion(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		attempts, rounds int
-		ci               issue.CIState
-	}{
-		{name: "rounds", attempts: 3, rounds: 1, ci: issue.CISuccess},
-		{name: "rounds with failing CI", attempts: 3, rounds: 1, ci: issue.CIFailure},
-		{name: "designer attempts", attempts: 1, rounds: 3, ci: issue.CISuccess},
-		{name: "designer attempts with failing CI", attempts: 1, rounds: 3, ci: issue.CIFailure},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			o := designPR(tc.ci, designDone("h1"), reviewRow(config.RoleDesignReviewer, ledger.OutcomeDesign, "h1"))
-			o.Review.Verdict = ledger.OutcomeDesign
-			limits := withTriage
-			limits.Attempts, limits.ReviewRounds = tc.attempts, tc.rounds
-			act := derive(o, limits)
-			if act.kind != actEscalate || act.statement == nil || act.statement.Cause != ledger.CauseDesignReview || !ownsPath(act.statement.Cause) {
-				t.Fatalf("derive = %+v, want direct design-review hold", act)
-			}
-		})
-	}
-}
-
-func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
-	for _, tt := range []struct {
-		name     string
-		attempts []ledger.Attempt
-	}{
-		{name: "before a fixer attempt"},
-		{name: "after a failed fixer attempt", attempts: []ledger.Attempt{fixed(ledger.OutcomeChecksFailed, "h1", "")}},
-		{name: "after a triage retry", attempts: []ledger.Attempt{
-			fixed(ledger.OutcomeChecksFailed, "h1", ""),
-			triageRow(ledger.Triage{Action: ledger.TriageRetry}),
-			kindlingRow(ledger.OutcomeDeferred),
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			o := designPR(issue.CIFailure, append([]ledger.Attempt{designDone("h1")}, tt.attempts...)...)
-			o.behind = true
-			if act := derive(o, withTriage); act.kind != actRebase {
-				t.Errorf("derive = %v (%s), want rebase", act.kind, act.reason)
-			}
-		})
-	}
-}
-
-// Regression for the rule above being applied to every issue.
-func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
-	o := designPR(issue.CISuccess, implemented("h1", 1))
-	o.Author, o.Review = "", nil
-	if act := derive(o, testLimits); act.kind != actReview {
-		t.Errorf("green unreviewed ordinary PR: %v, want review", act.kind)
-	}
-}
-
-// Wrong implementation: resuming the designer for a failed CI run, as for an
-// ordinary issue, or fixing without bound.
-func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
-	o := designPR(issue.CIFailure, designDone("h1"))
-	act := derive(o, testLimits)
-	if act.kind != actFix || fixOf(act) == nil || fixOf(act).Head != "h1" || len(fixOf(act).CI) != 1 {
-		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
-	}
-
-	// The fixer's pushed fix is a rebase-like rewrite: the designer still
-	// authored the head, and a second failure is fixed once more.
-	o = designPR(issue.CIFailure, designDone("h1"), fixDone("h1", "h2"))
-	o.PR = githubtest.OpenPR("h2", false)
-	if act := derive(o, testLimits); act.kind != actFix {
-		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
-	}
-
-	// A fixer that left the head failing the checks sends it to final triage.
-	o = designPR(issue.CIFailure, designDone("h1"), fixed(ledger.OutcomeChecksFailed, "h1", ""))
-	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
-		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
-	}
-
-	// The loop is bounded by the attempt limit.
-	o = designPR(issue.CIFailure, designDone("h1"),
-		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
-	o.PR = githubtest.OpenPR("h4", false)
-	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
-		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
-	}
-
-	// The maintainer's request for changes still goes to the designer.
-	o = designPR(issue.CISuccess, designDone("h1"))
-	o.asked = true
-	if act := derive(o, testLimits); act.kind != actImplement {
-		t.Errorf("maintainer asked for changes: %v, want the designer", act.kind)
 	}
 }

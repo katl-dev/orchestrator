@@ -6,10 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -62,7 +63,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 					t.Fatal("met created a plan")
 				}
 			} else {
-				if err := runImplement(f.s, ctx, jobOf(o), o, action{kind: actImplement}); err != nil {
+				if err := runImplement(f.s, ctx, jobOf(o), o, decide.Action{Kind: decide.ActImplement}); err != nil {
 					t.Fatal(err)
 				}
 				work := filepath.Join(f.s.ws.IssueDir(7), "src")
@@ -81,7 +82,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				}
 			}
 
-			requireNext(t, f, actCloseMet)
+			requireNext(t, f, decide.ActCloseMet)
 			if tc.failClose {
 				// The first new write publishes the comment. Fail the close.
 				f.edit(func(st *githubtest.State) { st.FailAt = len(st.Writes) + 2 })
@@ -94,7 +95,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				f.reopenStore()
 			}
 			f.must()
-			requireNext(t, f, actNone)
+			requireNext(t, f, decide.ActNone)
 			f.must()
 
 			st := f.state()
@@ -140,7 +141,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 		mustJSON(ledger.Triage{Action: ledger.TriageMaintainer, Summary: "Review the remaining work"}),
 	}
 	f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 4, 2
-	f.seedReplan("", attemptRow(""))
+	f.seedReplan("", decidetest.AttemptRow(""))
 	blockers := []github.Issue{{Number: 9, State: "closed"}, {Number: 10, State: "closed"}}
 	for _, blocker := range blockers {
 		f.add(blocker)
@@ -151,27 +152,27 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 			if i == 5 || i == 7 {
 				blocker := blockers[(i-5)/2].Number
 				d.Ledger.Attempts = append(d.Ledger.Attempts,
-					triageRow(ledger.Triage{
+					decidetest.TriageRow(ledger.Triage{
 						Action: ledger.TriageExisting, Issue: blocker, Guidance: oldGuidance,
 					}),
 					ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blocker: blocker})
 			}
-			d.Ledger.Attempts = append(d.Ledger.Attempts, endedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, withDetail(fmt.Sprintf("check failed on attempt %d", i))))
+			d.Ledger.Attempts = append(d.Ledger.Attempts, decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, decidetest.WithDetail(fmt.Sprintf("check failed on attempt %d", i))))
 		}
 	})
 
-	f.replanStep(actImplement)
-	f.replanStep(actCloseMet)
+	f.replanStep(decide.ActImplement)
+	f.replanStep(decide.ActCloseMet)
 	if last := f.document().Ledger.Last(); f.state().Issue.State != "closed" || last.Outcome != ledger.OutcomeCompleted {
 		t.Fatalf("eighth attempt did not close the issue as met: %+v", last)
 	}
 	f.reopenIssue()
-	f.replanStep(actPlan)
+	f.replanStep(decide.ActPlan)
 	briefHas(t, h.specs[1].Brief, nil, []string{oldGuidance})
-	if next := f.next(); next.kind != actTriage || !triageOf(next).Final {
+	if next := f.next(); next.Kind != decide.ActTriage || !decidetest.TriageOf(next.Job).Final {
 		t.Fatalf("after replanning, next = %+v, want final triage", next)
 	}
-	f.replanStep(actTriage)
+	f.replanStep(decide.ActTriage)
 	if len(h.specs) != 3 {
 		t.Fatalf("got %d harness calls, want the eighth author attempt, planner and triager", len(h.specs))
 	}
@@ -185,8 +186,8 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 		briefHas(t, history, []string{fmt.Sprintf("checks_failed: check failed on attempt %d\n", i)}, nil)
 	}
 	briefHas(t, history, []string{" met: " + claim.Account}, nil)
-	f.replanStep(actEscalate)
-	f.replanStep(actNone)
+	f.replanStep(decide.ActEscalate)
+	f.replanStep(decide.ActNone)
 }
 
 // Object existence alone must not accept a side-branch commit, and invalid
@@ -215,43 +216,17 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claim := author.MetClaim{Account: "The code covers the criterion.", Refs: tc.refs}
-			rec := attemptRow(config.RolePlanner)
+			rec := decidetest.AttemptRow(config.RolePlanner)
 			if err := f.s.met.Check(ctx, work, claim, &rec); err != nil {
 				t.Fatal(err)
 			}
 			if rec.Outcome != ledger.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
 				t.Fatalf("attempt = %+v, evidence = %+v, want unchecked for %q", rec, rec.Met, tc.reason)
 			}
-			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{rec}}}}
-			act := derive(o, withTriage)
-			if act.kind != actTriage || !strings.Contains(act.reason, tc.reason) || !strings.Contains(act.reason, claim.Account) {
-				t.Errorf("next = %s (%s), want triage with evidence", act.kind, act.reason)
-			}
-		})
-	}
-}
-
-// An open PR needs triage and reopening a closed issue needs a new plan,
-// even if the implementer had worked from a saved plan.
-func TestDeriveMet(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		pr     *github.PR
-		closed bool
-		want   actionKind
-	}{
-		{name: "close", want: actCloseMet},
-		{name: "open PR", pr: githubtest.OpenPR("h1", true), want: actTriage},
-		{name: "reopened", closed: true, want: actPlan},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := ledger.Attempt{
-				Role: config.RoleImplementer, Outcome: ledger.OutcomeMet, Started: planStarted.Add(time.Minute),
-				Met: &ledger.MetEvidence{Account: "Evidence for the criterion.", Refs: []string{"a.txt"}, Closed: tc.closed},
-			}
-			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: tc.pr, Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{planned(), a}}}}
-			if act := derive(o, withTriage); act.kind != tc.want {
-				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tc.want)
+			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{rec}}}}}
+			act := derive(o, decidetest.TriageLimits)
+			if act.Kind != decide.ActTriage || !strings.Contains(act.Reason, tc.reason) || !strings.Contains(act.Reason, claim.Account) {
+				t.Errorf("next = %s (%s), want triage with evidence", act.Kind, act.Reason)
 			}
 		})
 	}

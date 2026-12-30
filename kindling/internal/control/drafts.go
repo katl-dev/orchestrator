@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -16,14 +17,14 @@ import (
 // mergedFilingRefusal uses the ordinary hold path once. After its release a
 // second refusal records the terminal outcome for this merged head, leaving
 // the source open for manual resolution.
-func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r filing.Refusal, hold func(ledger.Statement) error) error {
+func (s *Kindling) mergedFilingRefusal(ctx context.Context, o Observation, r filing.Refusal, hold func(ledger.Statement) error) error {
 	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
 		return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
 			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Head: o.PR.Head.SHA,
 			Started: time.Now(), Detail: r.Error(),
 		})
 	}
-	return hold(fixedStatement(ledger.CauseDrafts, r.Error()))
+	return hold(decide.FixedStatement(ledger.CauseDrafts, r.Error()))
 }
 
 // fileMerged files the drafts of a merged pull request, then closes its issue,
@@ -33,9 +34,9 @@ func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r filing
 // own earlier effect: filing finds the issues by key and the parents and
 // links by reading GitHub, the closing comment is found by its marker, and a
 // recorded completion ends filing for this merge.
-func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.Statement) error) error {
+func (s *Kindling) fileMerged(ctx context.Context, o Observation, hold func(ledger.Statement) error) error {
 	n := o.Issue.Number
-	source, drafts := o.PR.Number, o.mergedDrafts()
+	source, drafts := o.PR.Number, o.MergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"
 	if o.Design() {
 		source = n
@@ -63,23 +64,23 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.
 	// Record the squash evidence for the window, and bind spread answers
 	// covered by existing work or duplicate drafts to their standing issues.
 	var spreadCoverage []string
-	if o.spread.Merged != nil {
+	if o.Spread.Merged != nil {
 		if err := s.store.Edit(n, func(doc *issue.Document) {
-			spreadCoverage = o.spread.Record(doc, o.PR.Number, source)
+			spreadCoverage = o.Spread.Record(doc, o.PR.Number, source)
 		}); err != nil {
 			return err
 		}
 	}
 
-	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
+	if len(o.UnassignedDrafts) > 0 && !slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
 		return a.Outcome == ledger.OutcomeReleased && a.Head == o.PR.Head.SHA
 	}) {
 		var facts strings.Builder
 		fmt.Fprintf(&facts, "No recorded author wrote the merged head %s. These drafts may still need filing:\n", issue.ShortSHA(o.PR.Head.SHA))
-		for _, d := range o.unassignedDrafts {
+		for _, d := range o.UnassignedDrafts {
 			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
 		}
-		return hold(fixedStatement(ledger.CauseUnassignedDrafts, facts.String()))
+		return hold(decide.FixedStatement(ledger.CauseUnassignedDrafts, facts.String()))
 	}
 
 	var b strings.Builder
@@ -98,7 +99,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(ledger.
 	for _, coverage := range spreadCoverage {
 		fmt.Fprintf(&b, "\n%s", coverage)
 	}
-	for _, unfiled := range o.spread.Unfiled {
+	for _, unfiled := range o.Spread.Unfiled {
 		fmt.Fprintf(&b, "\n- Spread correction unfiled (%s).", unfiled)
 	}
 	if err := s.publisher.Closing(ctx, n, b.String(), nil, &ledger.Completion{PR: o.PR.Number}); err != nil {

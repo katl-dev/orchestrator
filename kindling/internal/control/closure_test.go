@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -49,7 +51,7 @@ func closureFixture(t *testing.T, result issue.ClosureResult, withPR bool, conti
 	if withPR {
 		priorVerdict = ledger.OutcomeDesign
 	}
-	f.seedReplan(priorVerdict, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
+	f.seedReplan(priorVerdict, decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}))
 	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	return f, h
@@ -79,7 +81,7 @@ func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
 			}},
 		}
 	})
-	f.replanStep(actTriage)
+	f.replanStep(decide.ActTriage)
 	if len(h.specs) != 1 {
 		t.Fatalf("triage calls = %d", len(h.specs))
 	}
@@ -94,9 +96,9 @@ func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
 func TestDesignerDisagreementReturnsToTriage(t *testing.T) {
 	f, h := closureFixture(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The shared queue is only used for reads."}, true,
 		marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "Resolve which queue owns writes."}))
-	f.replanStep(actTriage)
-	f.replanStep(actAssessClosure)
-	f.replanStep(actTriage)
+	f.replanStep(decide.ActTriage)
+	f.replanStep(decide.ActAssessClosure)
+	f.replanStep(decide.ActTriage)
 
 	if len(h.specs) != 3 {
 		t.Fatalf("attempts = %d, ledger = %s", len(h.specs), f.outcomes())
@@ -129,8 +131,8 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 				st.Edges = map[int][]int{7: {8}, 40: {7}}
 				st.SubIssues = map[int][]github.Issue{20: {st.Issue}}
 			})
-			f.replanStep(actTriage)
-			f.replanStep(actAssessClosure)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActAssessClosure)
 			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = failure, true })
 			if err := f.reconcile(); err == nil {
 				t.Fatal("the reconcile did not observe the lost response")
@@ -177,11 +179,11 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 					return strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing))
 				})
 			})
-			parentObservation := observed{Snapshot: issue.Snapshot{Issue: st.View(20)}}
+			parentObservation := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.View(20)}}}
 			if err := f.s.observeSubIssues(context.Background(), &parentObservation); err != nil {
 				t.Fatal(err)
 			}
-			if action := parent(parentObservation); action.kind != actCloseParent {
+			if action := decide.Parent(parentObservation.Facts); action.Kind != decide.ActCloseParent {
 				t.Errorf("the parent did not close after all direct members closed: %+v", action)
 			}
 		})
@@ -209,8 +211,8 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 				again = []string{marshal(t, r), marshal(t, r), marshal(t, r)}
 			}
 			f, h := closureFixture(t, r, true, again...)
-			f.replanStep(actTriage)
-			f.replanStep(actAssessClosure)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActAssessClosure)
 			expected := closureDestination
 			switch name {
 			case "edited body":
@@ -227,13 +229,13 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 				})
 			}
 			if unusable {
-				f.replanStep(actAssessClosure)
-				f.replanStep(actEscalate)
+				f.replanStep(decide.ActAssessClosure)
+				f.replanStep(decide.ActEscalate)
 				if len(h.specs) != 5 {
 					t.Errorf("runs = %d, want triage and two repaired assessments", len(h.specs))
 				}
 			} else {
-				f.replanStep(actApplyClosure)
+				f.replanStep(decide.ActApplyClosure)
 			}
 			st := f.state()
 			assertHeld(t, f)
@@ -264,16 +266,16 @@ func TestClosureVerifiesDependencyTransfer(t *testing.T) {
 					st.HideEdges = 40
 				}
 			})
-			f.replanStep(actTriage)
-			f.replanStep(actAssessClosure)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActAssessClosure)
 			switch name {
 			case "self edge":
-				f.replanStep(actApplyClosure)
+				f.replanStep(decide.ActApplyClosure)
 				if st := f.state(); st.Issue.State != "closed" || slices.Contains(st.Edges[30], 30) {
 					t.Fatalf("closure did not omit the self-edge: %v", st.Edges)
 				}
 			case "cycle":
-				f.replanStep(actApplyClosure)
+				f.replanStep(decide.ActApplyClosure)
 				assertHeld(t, f)
 				if st := f.state(); st.Issue.State != "open" {
 					t.Fatalf("a dependency cycle did not hold the source: %v", st.Edges)
@@ -290,11 +292,11 @@ func TestClosureVerifiesDependencyTransfer(t *testing.T) {
 // A lost publication response must not rerun the designer or duplicate its display.
 func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	f, h := closureFixture(t, moveQueueRequirements(), true)
-	f.replanStep(actTriage)
+	f.replanStep(decide.ActTriage)
 	f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues/7/comments", true })
-	f.replanStep(actAssessClosure)
+	f.replanStep(decide.ActAssessClosure)
 	f.restartReplan()
-	f.replanStep(actApplyClosure)
+	f.replanStep(decide.ActApplyClosure)
 	if len(h.specs) != 2 || f.state().Issue.State != "closed" || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosure))) != 1 {
 		t.Fatalf("the saved result did not settle the interrupted publication: %s", f.outcomes())
 	}

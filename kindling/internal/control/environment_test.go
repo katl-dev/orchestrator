@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
@@ -379,7 +380,7 @@ func (f *environmentFixture) check(name string, env sandbox.Env, work string) {
 
 func (f *environmentFixture) turn(env sandbox.Env, work string) {
 	f.t.Helper()
-	rec := new(attemptRow(config.RoleImplementer, withProfile("two/c/low")))
+	rec := new(decidetest.AttemptRow(config.RoleImplementer, decidetest.WithProfile("two/c/low")))
 	run, err := f.s.attempts.RunAgent(f.t.Context(), &attempt.Job{Issue: 7}, rec, env, work, jobs.Turn{})
 	if err != nil || run.Outcome != "" || len(run.Result) == 0 {
 		f.t.Fatalf("run agent: outcome %q, detail %q, error %v", run.Outcome, run.Detail, err)

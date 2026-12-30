@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -100,7 +102,7 @@ func TestFullEpicSplitHonorsDeliveryPRHold(t *testing.T) {
 			t.Fatalf("snapshot did not record #%d with movable=%t", n, want)
 		}
 	}
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	f.mustFile(d)
 	st := f.state()
 	if st.ParentOf(1000) != 101 || st.ParentOf(1002) != 30 {
@@ -113,7 +115,7 @@ func TestFullEpicSplitRefusesInvalidGrouping(t *testing.T) {
 	if _, err := f.fileDrafts(d); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatal(err)
 	}
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	if len(h.specs) != 2 || h.specs[1].Resume == "" {
 		t.Fatal("invalid result did not receive its single repair")
 	}
@@ -139,15 +141,15 @@ func TestFullEpicSplitInheritsBlockersDuringInterruptedMove(t *testing.T) {
 	if _, err := f.fileDrafts(d); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatal(err)
 	}
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/30/sub_issues" })
 	if _, err := f.fileDrafts(d); err == nil {
 		t.Fatal("expected interrupted attachment")
 	}
 	f.restartReplan()
 	o, err := f.s.observe(context.Background(), 1000)
-	if err != nil || !slices.Contains(o.blockedBy, 40) {
-		t.Fatalf("moved member lost its inherited wait: %+v, %v", o.blockedBy, err)
+	if err != nil || !slices.Contains(o.BlockedBy, 40) {
+		t.Fatalf("moved member lost its inherited wait: %+v, %v", o.BlockedBy, err)
 	}
 	f.mustFile(d)
 }
@@ -162,7 +164,7 @@ func TestFullEpicSplitFinishesMergedFiling(t *testing.T) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.TrackPR = false
 	})
-	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(config.RoleDesigner, decidetest.WithProfile("two/c/low"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, d)
 	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatalf("first merged filing: %v", err)
@@ -171,9 +173,9 @@ func TestFullEpicSplitFinishesMergedFiling(t *testing.T) {
 		t.Fatal("closed source before its draft was placed")
 	}
 	f.restartReplan()
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	f.restartReplan()
-	f.replanStep(actFileDrafts)
+	f.replanStep(decide.ActFileDrafts)
 	if f.state().Issue.State != "closed" || len(h.specs) != 1 || f.writes("POST issues") != 2 {
 		t.Fatalf("filing was not completed once: state=%s, calls=%d, writes=%v", f.state().Issue.State, len(h.specs), f.state().Writes)
 	}
@@ -216,12 +218,12 @@ func TestFullEpicSplitHoldsWhenMatchCloses(t *testing.T) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.TrackPR = false
 	})
-	mergedDesign(f, doneRow(config.RoleDesigner, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(config.RoleDesigner, decidetest.WithProfile("two/c/low"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, d, matched)
 	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatalf("expected a pending split: %v", err)
 	}
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	f.edit(func(st *githubtest.State) { st.SetIssueState(50, "closed", "not_planned") })
 	f.must()
 	assertHeld(t, f)
@@ -249,12 +251,12 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 		}
 		st.TrackPR = false
 	})
-	mergedDesign(f, doneRow(role, withProfile("two/c/low"), withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(role, decidetest.WithProfile("two/c/low"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, d)
 	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatal(err)
 	}
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	f.edit(func(st *githubtest.State) { st.RefuseParent = 101 })
 	f.must()
 	assertHeld(t, f)
@@ -262,7 +264,7 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 	f.must()
 	f.restartReplan()
 	f.must()
-	if next := f.next(); next.kind != actNone || f.document().Ledger.Last().Outcome != ledger.OutcomeFilingRefused ||
+	if next := f.next(); next.Kind != decide.ActNone || f.document().Ledger.Last().Outcome != ledger.OutcomeFilingRefused ||
 		f.state().Issue.State != "open" || len(h.specs) != 1 {
 		t.Fatalf("the second refusal did not terminate filing: %+v, %s", next, f.outcomes())
 	}
@@ -348,7 +350,7 @@ func unfinishedEpicSplit(t *testing.T, applying bool) (*fixture, issue.Draft) {
 		t.Fatal(err)
 	}
 	if applying {
-		f.replanStep(actAssessEpicSplit)
+		f.replanStep(decide.ActAssessEpicSplit)
 		f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/30/sub_issues" })
 		if _, err := f.fileDrafts(d); err == nil || isRefusal(err) {
 			t.Fatalf("expected interrupted attachment, got %v", err)
@@ -364,24 +366,24 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	result.Drafts[0].Parent = epic
 	f, h := closureFixture(t, result, false, splitResult(t, 1000, 1001))
 	f.fillEpic(epic)
-	f.replanStep(actTriage)
-	f.replanStep(actAssessClosure)
+	f.replanStep(decide.ActTriage)
+	f.replanStep(decide.ActAssessClosure)
 	if err := f.reconcile(); !errors.Is(err, filing.ErrSplitPending) {
 		t.Fatalf("first closure filing: %v", err)
 	}
-	f.replanStep(actAssessEpicSplit)
+	f.replanStep(decide.ActAssessEpicSplit)
 	f.edit(func(st *githubtest.State) { st.RefuseParent = 101 })
-	f.replanStep(actApplyClosure)
+	f.replanStep(decide.ActApplyClosure)
 	assertHeld(t, f)
 	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(actRelease)
-	f.replanStep(actApplyClosure)
+	f.replanStep(decide.ActRelease)
+	f.replanStep(decide.ActApplyClosure)
 	history := f.document().Ledger
 	if last := history.Last(); last == nil || last.Outcome != ledger.OutcomeFilingRefused || last.Head != "" {
 		t.Fatalf("expected a terminal closure refusal, got %+v", last)
 	}
 	assertNotHeld(t, f)
-	if next := f.next(); next.kind != actNone {
+	if next := f.next(); next.Kind != decide.ActNone {
 		t.Fatalf("second refusal did not stop closure: %+v", next)
 	}
 
@@ -395,27 +397,27 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	if split := f.splitPlan(); split != nil {
 		t.Fatalf("recovered split was not archived: %+v", split)
 	}
-	if next := f.next(); next.kind != actNone || !strings.Contains(next.reason, "filing refused") {
+	if next := f.next(); next.Kind != decide.ActNone || !strings.Contains(next.Reason, "filing refused") {
 		t.Fatalf("recovery cleared the closure refusal: %+v", next)
 	}
 
 	attempts := len(h.specs)
-	f.replanStep(actNone)
+	f.replanStep(decide.ActNone)
 	if len(h.specs) != attempts {
 		t.Fatalf("reconciliation started another attempt: %s", f.outcomes())
 	}
 	// The ledger alone must also suffice when no archived split is available.
 	f.seed(func(doc *issue.Document) { doc.CompletedEpicSplits = nil })
-	if next := f.next(); next.kind != actNone || !strings.Contains(next.reason, "filing refused") {
+	if next := f.next(); next.Kind != decide.ActNone || !strings.Contains(next.Reason, "filing refused") {
 		t.Fatalf("closure refusal depended on archived splits: %+v", next)
 	}
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
-	f.replanStep(actRecordHold)
+	f.replanStep(decide.ActRecordHold)
 	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(actRelease)
-	if next := f.next(); next.kind == actNone {
+	f.replanStep(decide.ActRelease)
+	if next := f.next(); next.Kind == decide.ActNone {
 		t.Fatalf("maintainer release did not resume the issue: %+v", next)
 	}
 }
@@ -471,7 +473,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	waiting, _ := f.state().Find(8)
 	d := filingtest.TableDraft()
 	d.Parent, d.Distinct = 30, true
-	o := observed{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}
+	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: waiting, PR: &github.PR{Number: 80, State: "closed", Merged: true}, FollowUps: []issue.Draft{d}}}}
 	ctx := context.Background()
 	if err := f.s.fileMerged(ctx, o, func(st ledger.Statement) error { return f.s.handOver(ctx, o, st) }); err != nil {
 		t.Fatal(err)

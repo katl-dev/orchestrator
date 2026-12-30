@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -24,21 +26,21 @@ import (
 func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 	finding := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
 	for _, tc := range []struct {
-		step    actionKind
+		step    decide.ActionKind
 		kind    string
 		role    string
 		outcome string
 		results []string
 	}{
-		{actPlan, issue.KindPlan, config.RolePlanner, ledger.OutcomeDone, []string{planResult(t)}},
-		{actReview, issue.KindReview, config.RoleReviewer, ledger.OutcomeApprove, []string{finding, confirmReview(finding)}},
-		{actScout, issue.KindScout, config.RoleScout, ledger.OutcomeDone, []string{`{"searched":["similar code"],"candidates":[]}`}},
-		{actRecheck, issue.KindReview, config.RoleRechecker, ledger.OutcomeHolds, []string{`{"verdict":"holds","summary":"The rewrite keeps the change."}`}},
+		{decide.ActPlan, issue.KindPlan, config.RolePlanner, ledger.OutcomeDone, []string{planResult(t)}},
+		{decide.ActReview, issue.KindReview, config.RoleReviewer, ledger.OutcomeApprove, []string{finding, confirmReview(finding)}},
+		{decide.ActScout, issue.KindScout, config.RoleScout, ledger.OutcomeDone, []string{`{"searched":["similar code"],"candidates":[]}`}},
+		{decide.ActRecheck, issue.KindReview, config.RoleRechecker, ledger.OutcomeHolds, []string{`{"verdict":"holds","summary":"The rewrite keeps the change."}`}},
 	} {
 		t.Run(tc.step.String(), func(t *testing.T) {
 			results := tc.results
 			var scripts []string
-			if tc.step == actPlan {
+			if tc.step == decide.ActPlan {
 				results = append(results, replanDelivery)
 				scripts = []string{"", "printf delivered > delivery.txt"}
 			}
@@ -46,20 +48,20 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			cfg := f.s.config()
 			cfg.Instructions = map[string]string{tc.role: tc.role, config.RoleChecker: config.RoleChecker}
 			destination := 7
-			if tc.step != actPlan {
+			if tc.step != decide.ActPlan {
 				destination = 70
 				head := f.approvedPR(write(t, "a.go"))
 				switch tc.step {
-				case actReview:
+				case decide.ActReview:
 					f.clearReviews()
-				case actScout:
+				case decide.ActScout:
 					cfg.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
 					cfg.Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-				case actRecheck:
+				case decide.ActRecheck:
 					cfg.Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 					current := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 					f.edit(func(st *githubtest.State) { st.PR.Head.SHA = current })
-					f.record(f.ledger()[0], fixed(ledger.OutcomeDone, head, current))
+					f.record(f.ledger()[0], decidetest.Fixed(ledger.OutcomeDone, head, current))
 				}
 			}
 			f.repo.Fetch()
@@ -84,7 +86,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			if err := f.s.reconcile(ctx, 7); err != nil {
 				t.Fatal(err)
 			}
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if !stopped || len(h.specs) != len(tc.results) {
 				t.Fatalf("publication interrupted = %v, launches = %d, want %d", stopped, len(h.specs), len(tc.results))
 			}
@@ -94,7 +96,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 				attempts[0].Role != tc.role || attempts[0].Outcome != tc.outcome {
 				t.Fatalf("running = %+v, completed = %+v", doc.Running, attempts)
 			}
-			if tc.step == actReview && (attempts[1].Role != config.RoleChecker || attempts[1].Outcome != ledger.OutcomeVerified) {
+			if tc.step == decide.ActReview && (attempts[1].Role != config.RoleChecker || attempts[1].Outcome != ledger.OutcomeVerified) {
 				t.Fatalf("checker did not finish with the review: %+v", attempts)
 			}
 			marker := issue.KeyMarker(tc.kind, ledger.TimeKey(attempts[0].Started))
@@ -111,7 +113,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			restore()
 			f.reopenStore()
 			f.must()
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			if err := f.s.publisher.Pending(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
@@ -136,13 +138,13 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
-	requireNext(t, f, actImplement)
+	requireNext(t, f, decide.ActImplement)
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
 	waitSwitchMarker(t, f.s.ws.IssueWorktree(7), "ready")
 	cancel()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 	doc := f.document()
 	if len(doc.Ledger.Attempts) != 0 || len(doc.Running) != 0 || len(h.specs) != 0 {
 		t.Fatalf("cancelled prepare left attempts: ledger %+v, running %+v, launches %d", doc.Ledger.Attempts, doc.Running, len(h.specs))

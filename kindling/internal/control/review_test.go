@@ -20,6 +20,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -312,16 +314,6 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 	}
 }
 
-// Reject treating a second refused result like any other failed review.
-func TestTwoRefusedReviewsHold(t *testing.T) {
-	refused := ledger.Attempt{Role: config.RoleReviewer, Outcome: ledger.OutcomeFailed, Refused: true, Head: "head"}
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{refused, refused}}}}
-
-	if act := derive(o, testLimits); act.kind != actEscalate || act.statement.Cause != ledger.CauseRefused {
-		t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
-	}
-}
-
 // Replacing an interrupted repair session must supply the original review
 // brief and refused findings as well as the instructions for repairing them.
 func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
@@ -338,12 +330,12 @@ while :; do sleep 0.05; done`, repairStarted)},
 	s.setSlots(1)
 	s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	t.Cleanup(func() { cancel(); s.jobs.Wait() })
+	t.Cleanup(func() { cancel(); s.inflight.Wait() })
 	o, err := s.observe(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context, j *attempt.Job) error {
+	if err := s.start(ctx, o, decide.Action{Kind: decide.ActReview}, "review", func(ctx context.Context, j *attempt.Job) error {
 		return runReviewJob(s, ctx, j, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
@@ -352,7 +344,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 		_, err := os.Stat(repairStarted)
 		return err == nil
 	})
-	urgent := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}
+	urgent := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 8}}}}
 	releaseP0 := make(chan struct{})
 	runP0 := func(ctx context.Context, _ *attempt.Job) error {
 		select {
@@ -362,7 +354,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 			return ctx.Err()
 		}
 	}
-	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
+	if err := s.start(ctx, urgent, decide.Action{Kind: decide.ActImplement}, "implement", runP0); err != nil {
 		t.Fatal(err)
 	}
 	// Let the reviewer claim while issue 8 is still queued. The claim offers
@@ -375,12 +367,12 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if n := nextPriorityIssue(t, ctx, s); n != 8 {
 		t.Fatalf("next issue = %d, want 8", n)
 	}
-	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
+	if err := s.start(ctx, urgent, decide.Action{Kind: decide.ActImplement}, "implement", runP0); err != nil {
 		t.Fatal(err)
 	}
 	s.sched.Done(8)
 	close(releaseP0)
-	s.jobs.Wait()
+	s.inflight.Wait()
 
 	if len(h.specs) != 4 {
 		t.Fatalf("got %d launches, want initial review, resumed repair, fresh continuation and checker", len(h.specs))
@@ -470,7 +462,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 		t.Fatal(err)
 	}
 	branch := issue.BranchName(7)
@@ -597,7 +589,7 @@ func TestRefusedCheckerLeadsToAnotherReview(t *testing.T) {
 	if len(attempts) != 2 || attempts[0].Outcome != ledger.OutcomeFailed || !attempts[1].Refused || len(f.postedReviews()) != 0 {
 		t.Fatalf("attempts = %+v, want both failed and no review", attempts)
 	}
-	requireNext(t, f, actReview)
+	requireNext(t, f, decide.ActReview)
 }
 
 // Startup settles both checkpoints from an interrupted review. Counting them
@@ -607,7 +599,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 	for crash := range 2 {
 		started := time.Now()
 		for i, role := range []string{config.RoleReviewer, config.RoleChecker} {
-			if err := spend.For(f.s.store, 7).Save(attemptRow(role, withHead(head), withStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
+			if err := spend.For(f.s.store, 7).Save(decidetest.AttemptRow(role, decidetest.WithHead(head), decidetest.WithStarted(started.Add(time.Duration(i)*time.Second))), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -616,10 +608,10 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 			t.Fatalf("after %d crashes, counted %d failed reviews", crash+1, n)
 		}
 		if crash == 0 {
-			requireNext(t, f, actReview)
+			requireNext(t, f, decide.ActReview)
 		}
 	}
-	requireNext(t, f, actEscalate)
+	requireNext(t, f, decide.ActEscalate)
 }
 
 // An unchanged plan's draft cannot suppress a finding, and a collision with
@@ -634,8 +626,8 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	started := time.Now()
 	unchanged := started.Add(time.Second)
 	f.record(
-		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
-		doneRow(config.RoleImplementer, withHead(head), withStarted(unchanged), func(a *ledger.Attempt) { a.Unchanged = true }),
+		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(started)),
+		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(unchanged), func(a *ledger.Attempt) { a.Unchanged = true }),
 	)
 	f.postDrafts(started, named(filingtest.LeaseDraft(), "review-finding-1", filingtest.LeaseDraft().Title))
 	f.postDrafts(unchanged, named(filingtest.BudgetDraft(), planOnly, filingtest.BudgetDraft().Title))
@@ -887,7 +879,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 4
-	f.record(doneRow(config.RoleImplementer, withHead(head)))
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head)))
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -929,13 +921,13 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 2
 	started := time.Now()
-	kept := duplicateInstance()
+	kept := decidetest.DuplicateInstance()
 	kept.Added = ledger.Location{Path: "a.go", Line: 3}
 	kept.Decision = ledger.DecisionIssue
 	removed := kept
 	removed.Added.Line = 4
 	f.record(
-		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
+		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(started)),
 		ledger.Attempt{
 			Role: config.RoleArchitecture, Outcome: ledger.OutcomeStructured, Head: head,
 			Started: started.Add(time.Second), Instances: []ledger.Instance{kept, removed},
@@ -954,8 +946,8 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	if notes := f.commentsOn(70, "**Follow-up filing limit.**"); len(notes) != 1 || !strings.Contains(notes[0], "3 drafts; the limit is 2") {
 		t.Fatalf("want a pre-merge notice including the surviving architectural draft, got %q", notes)
 	}
-	if got := f.next(); got.kind != actMerge {
-		t.Fatalf("review warning changed merge readiness to %s (%s)", got.kind, got.reason)
+	if got := f.next(); got.Kind != decide.ActMerge {
+		t.Fatalf("review warning changed merge readiness to %s (%s)", got.Kind, got.Reason)
 	}
 
 	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })

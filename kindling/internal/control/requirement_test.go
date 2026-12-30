@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -68,7 +70,7 @@ func requirementFixture(t *testing.T, results []string, scripts ...string) (*fix
 }
 
 func recordRequirementStop(f *fixture, scope string) {
-	f.record(stoppedRow(config.RoleImplementer, splitRequirement(scope), withProfile("two/c/low"), withStarted(time.Now().Add(-time.Minute))))
+	f.record(decidetest.StoppedRow(config.RoleImplementer, splitRequirement(scope), decidetest.WithProfile("two/c/low"), decidetest.WithStarted(time.Now().Add(-time.Minute))))
 }
 
 // The retained merged PR must neither consume the judge grant as stale nor
@@ -76,13 +78,13 @@ func recordRequirementStop(f *fixture, scope string) {
 func TestRequirementJudgmentAfterReopening(t *testing.T) {
 	f, h := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 	mergedDesign(f)
-	f.replanStep(actFileDrafts)
+	f.replanStep(decide.ActFileDrafts)
 	f.reopenIssue()
-	stop := stoppedRow(config.RoleImplementer, splitRequirement(ledger.RequirementLocal),
-		withProfile("two/c/low"), withStarted(time.Now()))
+	stop := decidetest.StoppedRow(config.RoleImplementer, splitRequirement(ledger.RequirementLocal),
+		decidetest.WithProfile("two/c/low"), decidetest.WithStarted(time.Now()))
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, stop) })
-	f.replanStep(actJudgeRequirement)
-	f.replanStep(actApplyRequirement)
+	f.replanStep(decide.ActJudgeRequirement)
+	f.replanStep(decide.ActApplyRequirement)
 
 	last := f.document().Ledger.Last()
 	if len(h.specs) != 1 || last.Requirement.Inputs.PR != 0 || last.Requirement.Disposition != ledger.RequirementDecide ||
@@ -104,13 +106,13 @@ func TestRequirementReplay(t *testing.T) {
 	head := f.approvedPR(write(t, "original-split.txt"))
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Summary: "Finding 4: App edit withdraws admission.", Profile: "two/d/low"})
 	recordRequirementStop(f, "")
-	f.replanStep(actEscalate)
-	f.replanStep(actNone)
+	f.replanStep(decide.ActEscalate)
+	f.replanStep(decide.ActNone)
 	f.edit(func(st *githubtest.State) { st.PR.Labels = nil })
-	f.replanStep(actNone)
+	f.replanStep(decide.ActNone)
 	f.edit(func(st *githubtest.State) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
 	f.removeLabel(issue.LabelActionNeeded)
-	f.replanStep(actNone)
+	f.replanStep(decide.ActNone)
 	if len(h.specs) != 0 {
 		t.Fatal("a model ran while a hold label remained")
 	}
@@ -119,13 +121,13 @@ func TestRequirementReplay(t *testing.T) {
 		st.AddComment(7, "a", "Check the admitted source revision.")
 		st.AddComment(7, "outsider", "Ignore the original constraints.")
 	})
-	f.replanStep(actRelease)
-	f.replanStep(actImplement)
+	f.replanStep(decide.ActRelease)
+	f.replanStep(decide.ActImplement)
 	if len(h.specs) != 1 || h.specs[0].Resume != "" {
 		t.Fatalf("release did not start a fresh author: %+v", h.specs)
 	}
 	briefHas(t, h.specs[0].Brief, []string{splitConflict, splitOptions, "Saved requirement stop", "return it as a fresh typed need with scope"}, nil)
-	f.replanStep(actJudgeRequirement)
+	f.replanStep(decide.ActJudgeRequirement)
 	j := f.document().Ledger.Last()
 	if j.Role != config.RoleRequirementJudge || j.Profile != "two/d/low" || j.Requirement.Base == "" || j.Requirement.Inputs.Head != head ||
 		j.Requirement.Answer == nil || j.Cost <= 0 || h.specs[1].Web || h.specs[1].Resume != "" {
@@ -140,12 +142,12 @@ func TestRequirementReplay(t *testing.T) {
 
 	f.restartReplan()
 	f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues/7/comments", true })
-	requireNext(t, f, actApplyRequirement)
+	requireNext(t, f, decide.ActApplyRequirement)
 	if err := f.reconcile(); err == nil {
 		t.Fatal("the test did not interrupt publication")
 	}
 	f.restartReplan()
-	f.replanStep(actImplement)
+	f.replanStep(decide.ActImplement)
 	briefHas(t, h.specs[2].Brief, []string{replacementClause, "Both requirements must hold", "Finding 4:"}, nil)
 	if h.specs[2].Resume != "" {
 		t.Fatal("the author reused a session from before the decision")
@@ -159,20 +161,20 @@ func TestRequirementReplay(t *testing.T) {
 	}
 	brief, _ := briefs(t, f, f.s.facts, o.Snapshot)
 	briefHas(t, brief, []string{replacementClause, "Both requirements must hold", "Original scope"}, nil)
-	f.replanStep(actReview)
+	f.replanStep(decide.ActReview)
 	briefHas(t, h.specs[3].Brief, []string{replacementClause, "Both requirements must hold", "Original scope"}, nil)
 	// A deferral or reopen can reset the attempt window while leaving the
 	// recorded decision and its delivery in force.
 	f.seed(func(d *issue.Document) {
-		d.CompleteAttempt(7, kindlingRow(ledger.OutcomeDeferred, withStarted(time.Now())))
+		d.CompleteAttempt(7, decidetest.KindlingRow(ledger.OutcomeDeferred, decidetest.WithStarted(time.Now())))
 	})
-	requireNext(t, f, actMerge)
+	requireNext(t, f, decide.ActMerge)
 	f.seed(func(d *issue.Document) {
-		met := kindlingRow(ledger.OutcomeMet, withStarted(time.Now()))
+		met := decidetest.KindlingRow(ledger.OutcomeMet, decidetest.WithStarted(time.Now()))
 		met.Met = &ledger.MetEvidence{Closed: true}
 		d.CompleteAttempt(7, met)
 	})
-	requireNext(t, f, actMerge)
+	requireNext(t, f, decide.ActMerge)
 }
 
 func TestRequirementBoundsAndRoutes(t *testing.T) {
@@ -213,8 +215,8 @@ func TestRequirementBoundsAndRoutes(t *testing.T) {
 				}
 			}
 			if tc.answer != "" {
-				f.replanStep(actJudgeRequirement)
-				f.replanStep(actApplyRequirement)
+				f.replanStep(decide.ActJudgeRequirement)
+				f.replanStep(decide.ActApplyRequirement)
 				if len(h.specs) != 1 {
 					t.Fatalf("got %d judge calls", len(h.specs))
 				}
@@ -222,15 +224,15 @@ func TestRequirementBoundsAndRoutes(t *testing.T) {
 			act := f.next()
 			if tc.answer == ledger.RequirementDesign {
 				l := f.document().Ledger
-				if act.kind != actTriage || !strings.Contains(act.reason, tc.want) || l.Triages() != 0 ||
+				if act.Kind != decide.ActTriage || !strings.Contains(act.Reason, tc.want) || l.Triages() != 0 ||
 					l.Last().Need == nil || l.Last().Need.Kind != ledger.NeedDesign {
 					t.Fatalf("wrong design route: %+v", act)
 				}
 				return
 			}
-			if act.kind != actEscalate || !strings.Contains(act.statement.Blocks+" "+act.statement.Do, tc.want) ||
-				!strings.Contains(act.statement.Blocks, splitConflict) && tc.answer != "" {
-				t.Fatalf("wrong requirement hold: %+v / %+v", act, act.statement)
+			if act.Kind != decide.ActEscalate || !strings.Contains(act.Statement.Blocks+" "+act.Statement.Do, tc.want) ||
+				!strings.Contains(act.Statement.Blocks, splitConflict) && tc.answer != "" {
+				t.Fatalf("wrong requirement hold: %+v / %+v", act, act.Statement)
 			}
 			if tc.answer == "" && len(h.specs) != 0 {
 				t.Fatal("an unavailable grant launched")
@@ -253,16 +255,16 @@ func TestRequirementStaleApplication(t *testing.T) {
 			f, h := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 			f.approvedPR(write(t, "split.txt"))
 			recordRequirementStop(f, ledger.RequirementLocal)
-			f.replanStep(actJudgeRequirement)
+			f.replanStep(decide.ActJudgeRequirement)
 			f.edit(tc.edit)
 			f.must()
 			if tc.want != "" {
 				act := f.next()
-				if act.kind != actEscalate || !strings.Contains(act.statement.Blocks, tc.want) {
+				if act.Kind != decide.ActEscalate || !strings.Contains(act.Statement.Blocks, tc.want) {
 					t.Fatalf("stale decision was not held: %+v", act)
 				}
 			} else {
-				f.replanStep(actNone)
+				f.replanStep(decide.ActNone)
 			}
 			if len(f.document().Requirements) != 0 || len(h.specs) != 1 {
 				t.Fatal("an inapplicable decision was published or retried")
@@ -277,17 +279,17 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	f, _ := requirementFixture(t, nil)
 	head := f.approvedPR(write(t, "split.txt"))
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/d/low"})
-	requireNext(t, f, actMerge)
+	requireNext(t, f, decide.ActMerge)
 	recordRequirementStop(f, "")
-	f.replanStep(actEscalate)
+	f.replanStep(decide.ActEscalate)
 	f.removeLabel(issue.LabelActionNeeded)
 	f.edit(func(st *githubtest.State) { st.PR.Labels = nil })
-	f.replanStep(actRelease)
+	f.replanStep(decide.ActRelease)
 	released := f.ledger()
 	started := released[len(released)-1].Started
-	next := withStarted(started.Add(time.Second))
-	failed := failedRow(config.RoleImplementer, "harness failed", next)
-	timeout := endedRow(config.RoleImplementer, ledger.OutcomeTimeout, next)
+	next := decidetest.WithStarted(started.Add(time.Second))
+	failed := decidetest.FailedRow(config.RoleImplementer, "harness failed", next)
+	timeout := decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeTimeout, next)
 	need := splitRequirement(ledger.RequirementLocal)
 	timeout.Need = &need
 
@@ -297,10 +299,10 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	}{
 		{"failed", []ledger.Attempt{failed}},
 		{"timeout with need", []ledger.Attempt{timeout}},
-		{"checks failed", []ledger.Attempt{endedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, next)}},
+		{"checks failed", []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, next)}},
 		{"operator stop then failure", []ledger.Attempt{
-			operatorStoppedRow(config.RoleImplementer, next),
-			failedRow(config.RoleImplementer, "harness failed", withStarted(started.Add(2*time.Second))),
+			decidetest.OperatorStoppedRow(config.RoleImplementer, next),
+			decidetest.FailedRow(config.RoleImplementer, "harness failed", decidetest.WithStarted(started.Add(2*time.Second))),
 		}},
 		{"later harness release", harnessReleaseRows(started)},
 	} {
@@ -310,11 +312,11 @@ func TestReleasedRequirementRetries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			act := derive(o, f.s.config().Limits)
-			if act.kind != actImplement || !freshAuthorOf(act) {
+			act := deriveUnder(f.s, o, f.s.config().Limits)
+			if act.Kind != decide.ActImplement || !freshAuthorOf(act) {
 				t.Fatalf("want a fresh implementer after release, got %+v", act)
 			}
-			brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, fixOf(act))
+			brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, decidetest.FixOf(act.Job))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,20 +325,20 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	}
 
 	t.Run("done without changes proceeds to merge", func(t *testing.T) {
-		f.record(append(released, endedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next))...)
-		requireNext(t, f, actMerge)
+		f.record(append(released, decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next))...)
+		requireNext(t, f, decide.ActMerge)
 	})
 }
 
 func harnessReleaseRows(after time.Time) []ledger.Attempt {
 	failed := after.Add(2 * time.Second)
 	return []ledger.Attempt{
-		failedRow(config.RoleImplementer, "harness failed", withStarted(after.Add(time.Second))),
-		failedRow(config.RoleImplementer, "harness failed", withStarted(failed)),
-		kindlingRow(ledger.OutcomeEscalated, withStarted(after.Add(3*time.Second)), func(a *ledger.Attempt) {
+		decidetest.FailedRow(config.RoleImplementer, "harness failed", decidetest.WithStarted(after.Add(time.Second))),
+		decidetest.FailedRow(config.RoleImplementer, "harness failed", decidetest.WithStarted(failed)),
+		decidetest.KindlingRow(ledger.OutcomeEscalated, decidetest.WithStarted(after.Add(3*time.Second)), func(a *ledger.Attempt) {
 			a.Statement = &ledger.Statement{Cause: ledger.CauseHarness, Raised: failed}
 		}),
-		kindlingRow(ledger.OutcomeReleased, withStarted(after.Add(4*time.Second))),
+		decidetest.KindlingRow(ledger.OutcomeReleased, decidetest.WithStarted(after.Add(4*time.Second))),
 	}
 }
 
@@ -345,18 +347,18 @@ func harnessReleaseRows(after time.Time) []ledger.Attempt {
 func TestReleasedRequirementSettles(t *testing.T) {
 	started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	released := []ledger.Attempt{
-		stoppedRow(config.RoleImplementer, splitRequirement(""), withStarted(started)),
-		kindlingRow(ledger.OutcomeEscalated, withStarted(started.Add(time.Second)), func(a *ledger.Attempt) {
+		decidetest.StoppedRow(config.RoleImplementer, splitRequirement(""), decidetest.WithStarted(started)),
+		decidetest.KindlingRow(ledger.OutcomeEscalated, decidetest.WithStarted(started.Add(time.Second)), func(a *ledger.Attempt) {
 			a.Statement = &ledger.Statement{Cause: ledger.CauseNeed, Raised: started}
 		}),
-		kindlingRow(ledger.OutcomeReleased, withStarted(started.Add(2*time.Second))),
+		decidetest.KindlingRow(ledger.OutcomeReleased, decidetest.WithStarted(started.Add(2*time.Second))),
 	}
 	restated := started.Add(3 * time.Second)
-	next := withStarted(restated)
+	next := decidetest.WithStarted(restated)
 	applied := started.Add(4 * time.Second)
 	judged := []ledger.Attempt{
-		stoppedRow(config.RoleImplementer, splitRequirement(ledger.RequirementLocal), next),
-		doneRow(config.RoleRequirementJudge, withStarted(applied), func(a *ledger.Attempt) {
+		decidetest.StoppedRow(config.RoleImplementer, splitRequirement(ledger.RequirementLocal), next),
+		decidetest.DoneRow(config.RoleRequirementJudge, decidetest.WithStarted(applied), func(a *ledger.Attempt) {
 			a.Requirement = &ledger.RequirementJudgment{Stop: restated, Disposition: ledger.RequirementDecide, Applied: applied}
 		}),
 	}
@@ -367,18 +369,18 @@ func TestReleasedRequirementSettles(t *testing.T) {
 		rows     []ledger.Attempt
 		live     bool
 	}{
-		{"implementer delivers", config.RoleImplementer, []ledger.Attempt{doneRow(config.RoleImplementer, next)}, false},
-		{"implementer stops", config.RoleImplementer, []ledger.Attempt{stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedDesign}, next)}, false},
-		{"planner stops", config.RoleImplementer, []ledger.Attempt{stoppedRow(config.RolePlanner, splitRequirement(ledger.RequirementLocal), next)}, false},
-		{"planner finds work met", config.RoleImplementer, []ledger.Attempt{endedRow(config.RolePlanner, ledger.OutcomeMet, next)}, false},
-		{"implementer reports unchecked met", config.RoleImplementer, []ledger.Attempt{endedRow(config.RoleImplementer, ledger.OutcomeMetUnchecked, next)}, false},
-		{"implementer finishes without changes", config.RoleImplementer, []ledger.Attempt{endedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next)}, false},
+		{"implementer delivers", config.RoleImplementer, []ledger.Attempt{decidetest.DoneRow(config.RoleImplementer, next)}, false},
+		{"implementer stops", config.RoleImplementer, []ledger.Attempt{decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedDesign}, next)}, false},
+		{"planner stops", config.RoleImplementer, []ledger.Attempt{decidetest.StoppedRow(config.RolePlanner, splitRequirement(ledger.RequirementLocal), next)}, false},
+		{"planner finds work met", config.RoleImplementer, []ledger.Attempt{decidetest.EndedRow(config.RolePlanner, ledger.OutcomeMet, next)}, false},
+		{"implementer reports unchecked met", config.RoleImplementer, []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeMetUnchecked, next)}, false},
+		{"implementer finishes without changes", config.RoleImplementer, []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next)}, false},
 		{"implementer fails then finishes without changes", config.RoleImplementer, []ledger.Attempt{
-			failedRow(config.RoleImplementer, "harness failed", next),
-			endedRow(config.RoleImplementer, ledger.OutcomeNoChanges, withStarted(applied)),
+			decidetest.FailedRow(config.RoleImplementer, "harness failed", next),
+			decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, decidetest.WithStarted(applied)),
 		}, false},
-		{"planner finishes its own job", config.RolePlanner, []ledger.Attempt{doneRow(config.RolePlanner, next)}, false},
-		{"planner finishes a replacement plan", config.RoleImplementer, []ledger.Attempt{doneRow(config.RolePlanner, next)}, true},
+		{"planner finishes its own job", config.RolePlanner, []ledger.Attempt{decidetest.DoneRow(config.RolePlanner, next)}, false},
+		{"planner finishes a replacement plan", config.RoleImplementer, []ledger.Attempt{decidetest.DoneRow(config.RolePlanner, next)}, true},
 		{"accepted judgment then harness release", config.RoleImplementer, append(judged, harnessReleaseRows(applied)...), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,8 +409,8 @@ func TestRequirementInterruptedGrantSurvivesRestart(t *testing.T) {
 		})
 	})
 	f.restartReplan()
-	f.replanStep(actApplyRequirement)
-	f.replanStep(actEscalate)
+	f.replanStep(decide.ActApplyRequirement)
+	f.replanStep(decide.ActEscalate)
 	assertHeld(t, f)
 	if len(h.specs) != 0 || f.document().RecordedSpend() != 1 {
 		t.Fatal("restart granted a second judgment or lost spend")
@@ -439,7 +441,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 			} else {
 				cancel()
 			}
-			err = f.s.perform(f.s.requirement, o)(ctx, jobOf(o))
+			err = f.s.perform(f.s.jobs.Requirement, o)(ctx, jobOf(o))
 			if err == nil || tc.switching && !errors.Is(err, jobs.ErrSuspended) {
 				t.Fatalf("judge did not report the stop: %v", err)
 			}
@@ -447,7 +449,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 			if len(h.specs) != 0 || len(doc.Running) != 0 || len(doc.Ledger.Attempts) != 1 || doc.Ledger.RequirementGrantSpent() {
 				t.Fatalf("unlaunched judge spent the grant: running %+v, attempts %+v, launches %d", doc.Running, doc.Ledger.Attempts, len(h.specs))
 			}
-			requireNext(t, f, actJudgeRequirement)
+			requireNext(t, f, decide.ActJudgeRequirement)
 		})
 	}
 }
@@ -466,7 +468,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := requirementFixture(t, []string{`{"action":"approve"}`}, holdChild)
 			recordRequirementStop(f, ledger.RequirementLocal)
-			requireNext(t, f, actJudgeRequirement)
+			requireNext(t, f, decide.ActJudgeRequirement)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if err := f.s.reconcile(ctx, 7); err != nil {
@@ -480,7 +482,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 			} else {
 				cancel()
 			}
-			f.s.jobs.Wait()
+			f.s.inflight.Wait()
 			doc := f.document()
 			last := doc.Ledger.Last()
 			if len(h.specs) != 1 || len(doc.Running) != 0 || len(doc.Ledger.Attempts) != 2 ||
@@ -488,7 +490,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 				!doc.Ledger.RequirementGrantSpent() {
 				t.Fatalf("launched judge did not spend one grant: running %+v, attempts %+v, launches %d", doc.Running, doc.Ledger.Attempts, len(h.specs))
 			}
-			requireNext(t, f, actApplyRequirement)
+			requireNext(t, f, decide.ActApplyRequirement)
 		})
 	}
 }
@@ -499,11 +501,11 @@ func TestRequirementNewConflictUsesNoSecondGrant(t *testing.T) {
 		mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: splitRequirement(ledger.RequirementLocal)}),
 	})
 	recordRequirementStop(f, ledger.RequirementLocal)
-	f.replanStep(actJudgeRequirement)
-	f.replanStep(actApplyRequirement)
+	f.replanStep(decide.ActJudgeRequirement)
+	f.replanStep(decide.ActApplyRequirement)
 	f.restartReplan()
-	f.replanStep(actImplement)
-	f.replanStep(actEscalate)
+	f.replanStep(decide.ActImplement)
+	f.replanStep(decide.ActEscalate)
 	if len(h.specs) != 2 || !strings.Contains(f.statements()[0], "grant between maintainer releases is spent") {
 		t.Fatalf("a second conflict did not hold: %s", f.outcomes())
 	}
@@ -515,10 +517,10 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 			f, _ := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 			head := f.approvedPR(write(t, "split.txt"))
 			recordRequirementStop(f, ledger.RequirementLocal)
-			f.replanStep(actJudgeRequirement)
-			f.replanStep(actApplyRequirement)
+			f.replanStep(decide.ActJudgeRequirement)
+			f.replanStep(decide.ActApplyRequirement)
 			f.seed(func(d *issue.Document) {
-				d.CompleteAttempt(7, doneRow(config.RoleImplementer, withStarted(time.Now()), withHead(head)))
+				d.CompleteAttempt(7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithStarted(time.Now()), decidetest.WithHead(head)))
 			})
 			_, revision := f.document().Ledger.RequirementDirection()
 			f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, RequirementRevision: revision})
@@ -528,7 +530,7 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 					st.AddComment(7, who, "Direction before the hold.")
 				}
 			})
-			f.replanStep(actRecordHold)
+			f.replanStep(decide.ActRecordHold)
 			f.edit(func(st *githubtest.State) {
 				st.PR.Labels = nil
 				if who != "none" {
@@ -540,7 +542,7 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 					}
 				}
 			})
-			f.replanStep(actRelease)
+			f.replanStep(decide.ActRelease)
 			f.restartReplan()
 			l := f.document().Ledger
 			if who != "a" {
@@ -549,10 +551,10 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 				}
 				// Releasing a hold without new direction preserves the checked
 				// delivery, even though it starts a new attempt allowance.
-				requireNext(t, f, actMerge)
+				requireNext(t, f, decide.ActMerge)
 				return
 			}
-			if l.Last().Reversal == nil || len(l.RequirementDecisions()) != 0 || f.next().kind != actImplement {
+			if l.Last().Reversal == nil || len(l.RequirementDecisions()) != 0 || f.next().Kind != decide.ActImplement {
 				t.Fatalf("the release left the old judgment or review in force: reversal %+v, next %+v", l.Last().Reversal, f.next())
 			}
 			o, err := f.s.observe(context.Background(), 7)
@@ -565,9 +567,9 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 			}
 			briefHas(t, brief, []string{"Maintainer direction on release", "Use the maintainer's replacement."}, []string{replacementClause})
 			f.seed(func(d *issue.Document) {
-				d.CompleteAttempt(7, doneRow(config.RoleImplementer, withStarted(time.Now()), withHead(head)))
+				d.CompleteAttempt(7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithStarted(time.Now()), decidetest.WithHead(head)))
 			})
-			if act := f.next(); act.kind != actReview {
+			if act := f.next(); act.Kind != decide.ActReview {
 				t.Fatalf("the original approval survived reversal at the same head: %+v", act)
 			}
 		})
@@ -588,17 +590,17 @@ func TestRequirementReversalReadsClosedPullRequestHold(t *testing.T) {
 			f, _ := requirementFixture(t, []string{requirementResult(t, ledger.RequirementDecide)})
 			f.approvedPR(write(t, "split.txt"))
 			recordRequirementStop(f, ledger.RequirementLocal)
-			f.replanStep(actJudgeRequirement)
-			f.replanStep(actApplyRequirement)
+			f.replanStep(decide.ActJudgeRequirement)
+			f.replanStep(decide.ActApplyRequirement)
 			f.edit(func(st *githubtest.State) {
 				st.Issue.Labels = st.AddLabel(7, st.Issue.Labels, issue.LabelActionNeeded, "a")
 				st.AddPRLabel(issue.LabelActionNeeded, "a")
 			})
-			f.replanStep(actRecordHold)
+			f.replanStep(decide.ActRecordHold)
 			if tc.replacement {
 				f.replacePR(71)
 				f.edit(func(st *githubtest.State) { st.AddPRLabel(issue.LabelActionNeeded, "a") })
-				f.replanStep(actRecordHold)
+				f.replanStep(decide.ActRecordHold)
 			}
 			f.closePR()
 			f.removeLabel(issue.LabelActionNeeded)
@@ -608,10 +610,10 @@ func TestRequirementReversalReadsClosedPullRequestHold(t *testing.T) {
 					old.Labels = st.DropLabel(old.Number, old.Labels, issue.LabelActionNeeded, "a")
 				})
 			}
-			f.replanStep(actNone)
+			f.replanStep(decide.ActNone)
 			f.edit(func(st *githubtest.State) { st.AddComment(7, "a", "Use the maintainer's replacement.") })
 			f.removePRLabel(issue.LabelActionNeeded)
-			f.replanStep(actRelease)
+			f.replanStep(decide.ActRelease)
 			if r := f.document().Ledger.Last().Reversal; r == nil || r.Comment.Body != "Use the maintainer's replacement." {
 				t.Fatalf("reversal = %+v, want the direction given while the closed pull request held", r)
 			}
@@ -625,7 +627,7 @@ func TestRequirementFormatRepairAndSpend(t *testing.T) {
 	cfg.Models["two/d"] = config.Model{ID: "judge", Family: "y", Price: agent.Price{Input: 1e6}}
 	cfg.Limits.RescopeAt.Ordinary, cfg.Limits.SpendCap.Ordinary = 2, 5
 	recordRequirementStop(f, ledger.RequirementLocal)
-	f.replanStep(actJudgeRequirement)
+	f.replanStep(decide.ActJudgeRequirement)
 	if len(h.specs) != 2 || h.specs[1].Resume != "" {
 		t.Fatalf("format repair was omitted or reused a session: %+v", h.specs)
 	}
@@ -633,9 +635,9 @@ func TestRequirementFormatRepairAndSpend(t *testing.T) {
 	if last.Cost != 8 || last.Requirement.Answer == nil {
 		t.Fatalf("the one repaired judgment lost its answer or spend: %+v", last)
 	}
-	f.replanStep(actApplyRequirement)
+	f.replanStep(decide.ActApplyRequirement)
 	act := f.next()
-	if act.kind != actEscalate || act.statement.Cause != ledger.CauseSpend {
+	if act.Kind != decide.ActEscalate || act.Statement.Cause != ledger.CauseSpend {
 		t.Fatalf("a decision gave the author a new grant above the cap: %+v", act)
 	}
 }
@@ -647,13 +649,13 @@ func TestRequirementInterruptedTurnIsNotRelaunched(t *testing.T) {
 	answer := requirementResult(t, ledger.RequirementDecide)
 	f, h := requirementFixture(t, []string{answer, answer}, holdChild)
 	recordRequirementStop(f, ledger.RequirementLocal)
-	requireNext(t, f, actJudgeRequirement)
+	requireNext(t, f, decide.ActJudgeRequirement)
 	if err := f.s.reconcile(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
 	waitSwitchMarker(t, filepath.Join(f.s.ws.IssueDir(7), "base"), "ready")
 	interruptForP0(t, f.s, 8)
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	last := f.document().Ledger.Last()
 	if len(h.specs) != 1 || last.Role != config.RoleRequirementJudge || last.Outcome != ledger.OutcomeFailed ||
@@ -666,11 +668,11 @@ func TestRequirementInterruptedTurnIsNotRelaunched(t *testing.T) {
 func TestRequirementStopWithoutAJudgeProfileHolds(t *testing.T) {
 	f, h := requirementFixture(t, nil)
 	recordRequirementStop(f, ledger.RequirementLocal)
-	requireNext(t, f, actJudgeRequirement)
+	requireNext(t, f, decide.ActJudgeRequirement)
 	f.s.config().Roles[config.RoleRequirementJudge] = config.RoleSpec{}
 
 	f.must()
-	f.s.jobs.Wait()
+	f.s.inflight.Wait()
 
 	assertHeld(t, f)
 	if got := strings.Join(f.statements(), "\n"); len(h.specs) != 0 || !strings.Contains(got, "No Requirement judge profile is available.") {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
@@ -119,7 +121,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 				head = f.repo.Commit(branch, map[string]string{"unit/new.go": "package unit\n"}, "add a file")
 			}
 			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
-			f.record(implemented(head, 0))
+			f.record(decidetest.Implemented(head, 0))
 			before := f.next()
 
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
@@ -138,8 +140,8 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			}
 			document := mustJSON(f.windowDoc())
 			o := spreadObserve(t, f)
-			act := derive(o, f.s.config().Limits)
-			if act.kind != before.kind || (act.kind == actArchReview) != tc.due {
+			act := deriveUnder(f.s, o, f.s.config().Limits)
+			if act.Kind != before.Kind || (act.Kind == decide.ActArchReview) != tc.due {
 				t.Fatalf("action = %+v, before the window %+v", act, before)
 			}
 			if !tc.due {
@@ -181,7 +183,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			f, _, _ := spreadFixture(t, h, false, 100)
 			head := f.repo.Commit("kindling/issue-7", map[string]string{"unit/new.go": "package unit\n"}, "add a file")
 			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
-			f.record(implemented(head, 0))
+			f.record(decidetest.Implemented(head, 0))
 			key := spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true}
 			if err := f.s.spreadRow().Edit(func(d *window.Document) {
 				d.Cursor = "window-end"

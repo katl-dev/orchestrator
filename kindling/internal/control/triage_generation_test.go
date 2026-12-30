@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -44,10 +46,10 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 			})})
 			f.add(github.Issue{Number: 30, State: "open", Title: "Add the typed Need"})
 			f.markOrigin(tc.mark)
-			f.record(endedRow(config.RoleImplementer, "blocked", withDetail("The lease parser needs a separate change.")))
+			f.record(decidetest.EndedRow(config.RoleImplementer, "blocked", decidetest.WithDetail("The lease parser needs a separate change.")))
 
-			f.replanStep(actTriage)
-			f.replanStep(actUnblock)
+			f.replanStep(decide.ActTriage)
+			f.replanStep(decide.ActUnblock)
 
 			filed := f.created()
 			if len(h.specs) != 1 || len(filed) != 1 || strings.Contains(h.specs[0].Brief, "Only `maintainer` may be returned") {

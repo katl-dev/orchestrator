@@ -14,6 +14,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -43,7 +45,7 @@ func (f *fixture) lastAttempt(role string) ledger.Attempt {
 		}
 	}
 	f.t.Fatalf("no %s attempt in %q", role, f.outcomes())
-	return attemptRow("")
+	return decidetest.AttemptRow("")
 }
 
 // Wrong implementations: follow-ups that are not recorded, keyed to anything
@@ -109,7 +111,7 @@ func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 		t.Fatal("the delivery must be pushed without a pull request")
 	}
 
-	f.replanStep(actOpenPR)
+	f.replanStep(decide.ActOpenPR)
 	st := f.state()
 	if st.PR == nil || st.PRTitle != "Change the leases" || h.calls != 1 {
 		t.Fatalf("recovered pull request = %+v, title = %q, author calls = %d", st.PR, st.PRTitle, h.calls)
@@ -126,8 +128,8 @@ func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
 	}
-	f.replanStep(actReview)
-	f.replanStep(actImplement)
+	f.replanStep(decide.ActReview)
+	f.replanStep(decide.ActImplement)
 	if st := f.state(); st.PRTitle != subject || f.writes("POST pulls") != 1 || f.writes("PATCH pulls/70") != 1 {
 		t.Fatalf("pull request title = %q, writes = %q", st.PRTitle, st.Writes)
 	}
@@ -171,7 +173,7 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	f.addEpic(40)
 	f.edit(func(st *githubtest.State) { st.Parent = 40 })
-	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead(head), withStarted(started)))
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead(head), decidetest.WithStarted(started)))
 	lease := filingtest.LeaseDraft()
 	lease.Workflow = &roles.OperatorWorkflow{
 		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
@@ -251,7 +253,7 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 func TestMergedPullRequestWithoutFollowUpsClosesItsIssue(t *testing.T) {
 	f := newFiling(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	mergedDesign(f, doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 
 	f.must()
 	f.must()
@@ -269,7 +271,7 @@ func TestMergedPullRequestWithoutFollowUpsClosesItsIssue(t *testing.T) {
 func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	f := newFiling(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, filingtest.LeaseDraft())
 	f.edit(func(st *githubtest.State) {
 		pr := &github.PR{Number: 70, State: "closed"}
@@ -277,8 +279,8 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 		st.PR = pr
 	})
 
-	if got := f.next(); got.kind == actFileDrafts {
-		t.Fatalf("next = %v (%s) for a pull request closed unmerged", got.kind, got.reason)
+	if got := f.next(); got.Kind == decide.ActFileDrafts {
+		t.Fatalf("next = %v (%s) for a pull request closed unmerged", got.Kind, got.Reason)
 	}
 	f.must()
 
@@ -292,10 +294,10 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
 	impl := func(h int, head string) ledger.Attempt {
-		return doneRow(config.RoleImplementer, withHead(head), withStarted(at(h)))
+		return decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(at(h)))
 	}
 	fix := func(h int, head string) ledger.Attempt {
-		return doneRow(config.RoleFixer, withHead(head), withStarted(at(h)))
+		return decidetest.DoneRow(config.RoleFixer, decidetest.WithHead(head), decidetest.WithStarted(at(h)))
 	}
 	a, b, c, d := named(filingtest.LeaseDraft(), "a", "A"), named(filingtest.TableDraft(), "b", "B"), named(filingtest.BudgetDraft(), "c", "C"), named(filingtest.LeaseDraft(), "d", "D")
 	d.After = []int{1}
@@ -309,7 +311,7 @@ func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	}{
 		{"a later implementer replaces the set", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
 		{"a later implementer without a comment leaves nothing", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}}, nil},
-		{"an implementer without a head is not in force", []ledger.Attempt{impl(9, "h0"), endedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, withStarted(at(10)))}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
+		{"an implementer without a head is not in force", []ledger.Attempt{impl(9, "h0"), decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, decidetest.WithStarted(at(10)))}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
 		{"a fixer adds to the set and its indexes are shifted", []ledger.Attempt{impl(9, "h0"), fix(10, "h1")}, map[int][]issue.Draft{9: {a, b}, 10: {c, d}}, []string{"a[]", "b[1]", "c[]", "d[3]"}},
 		{"a fixer without a head is not filed", []ledger.Attempt{impl(9, "h0"), fix(10, "")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
 		{"a fixer before the implementer is dropped with the set it joined", []ledger.Attempt{fix(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
@@ -342,13 +344,13 @@ func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
 	f := newFiling(t)
 	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
 	mergedDesign(f,
-		doneRow(config.RoleImplementer, withHead("authored"), withStarted(at(9))),
-		rebasedRow("authored", "rebased"),
-		doneRow(config.RoleFixer, withFrom("rebased"), withHead("fixed"), withStarted(at(10))),
-		doneRow(config.RoleFixer, withFrom("unrelated"), withHead("other-fix"), withStarted(at(11))),
-		doneRow(config.RoleFixer, withFrom("fixed"), withHead("h1"), withStarted(at(12))),
-		doneRow(config.RoleImplementer, withHead("h1"), withStarted(at(13)), func(a *ledger.Attempt) { a.Unchanged = true }),
-		doneRow(config.RoleImplementer, withHead("newer"), withStarted(at(14))),
+		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("authored"), decidetest.WithStarted(at(9))),
+		decidetest.RebasedRow("authored", "rebased"),
+		decidetest.DoneRow(config.RoleFixer, decidetest.WithFrom("rebased"), decidetest.WithHead("fixed"), decidetest.WithStarted(at(10))),
+		decidetest.DoneRow(config.RoleFixer, decidetest.WithFrom("unrelated"), decidetest.WithHead("other-fix"), decidetest.WithStarted(at(11))),
+		decidetest.DoneRow(config.RoleFixer, decidetest.WithFrom("fixed"), decidetest.WithHead("h1"), decidetest.WithStarted(at(12))),
+		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(at(13)), func(a *ledger.Attempt) { a.Unchanged = true }),
+		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("newer"), decidetest.WithStarted(at(14))),
 	)
 	a, b, c := filingtest.LeaseDraft(), filingtest.TableDraft(), filingtest.BudgetDraft()
 	d := named(filingtest.LeaseDraft(), "renew-leases", "Renew expiring leases")
@@ -391,8 +393,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			f := newFiling(t)
 			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 			mergedDesign(f,
-				doneRow(config.RoleImplementer, withHead("older"), withStarted(started)),
-				triageRow(ledger.Triage{Action: ledger.TriageRedo}),
+				decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("older"), decidetest.WithStarted(started)),
+				decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRedo}),
 				ledger.Attempt{Role: "kindling", Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{}},
 			)
 			f.postReview("h1", followUpAt("a.go", 1, filingtest.TableDraft()))
@@ -444,14 +446,14 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	f := newFiling(t)
 	started := time.Now()
-	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
+	mergedDesign(f, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, filingtest.LeaseDraft())
 	f.must()
 	f.reopenIssue()
 	f.edit(func(st *githubtest.State) {
 		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
 	})
-	rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", withStarted(time.Now()))
+	rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", decidetest.WithStarted(time.Now()))
 	if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, publishedReview{pr: 71, rec: rec, review: issue.Review{
 		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, filingtest.TableDraft())},
 	}}); err != nil {
@@ -516,7 +518,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+			if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -566,7 +568,7 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 		st.PR, st.Parent = pr, 40
 	})
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
+	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead("h1"), decidetest.WithStarted(started)))
 	f.postDrafts(started, filingtest.LeaseDraft())
 	return f
 }
@@ -673,7 +675,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, nil, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
+	if err := f.s.appendAttempt(ctx, nil, 7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h0"), decidetest.WithStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
@@ -685,7 +687,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	if len(o.FollowUps) != 3 {
 		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.FollowUps))
 	}
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -743,7 +745,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 
 	ctx := context.Background()
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	if err := f.s.appendAttempt(ctx, nil, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
+	if err := f.s.appendAttempt(ctx, nil, 7, decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h0"), decidetest.WithStarted(started))); err != nil {
 		t.Fatal(err)
 	}
 	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
@@ -752,7 +754,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
+	if err := runRebase(f.s, ctx, jobOf(o), o, decide.Action{}); err != nil {
 		t.Fatal(err)
 	}
 

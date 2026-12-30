@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -23,7 +25,7 @@ func TestGroomFilesFollowupFromReopenedSpike(t *testing.T) {
 		pr := githubtest.OpenPR(head, false)
 		pr.Number, pr.Merged, pr.State, pr.Head.Ref = number, true, "closed", issue.BranchName(7)
 		f.edit(func(st *githubtest.State) { st.PR = pr })
-		inv := doneRow(config.RoleInvestigator, withHead(head), withStarted(time.Now()))
+		inv := decidetest.DoneRow(config.RoleInvestigator, decidetest.WithHead(head), decidetest.WithStarted(time.Now()))
 		inv.Answer, inv.Report = "answered", "docs/spikes/7-registry.md"
 		inv.Dependants, inv.Followups = []int{10}, []ledger.Followup{followup}
 		f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, inv) })
@@ -73,7 +75,7 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 			pr.Merged, pr.State = true, "closed"
 			pr.Head.Ref = issue.BranchName(7)
 			f.edit(func(st *githubtest.State) { st.PR = pr })
-			investigation := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
+			investigation := decidetest.DoneRow(config.RoleInvestigator, decidetest.WithHead(pr.Head.SHA))
 			investigation.Answer = "answered"
 			investigation.Followups = spikeFollowups()
 			investigation.Dependants = []int{10}
@@ -138,13 +140,15 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 			f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{10: {7}} })
 			pr := githubtest.OpenPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
-			o := observed{
-				Snapshot: issue.Snapshot{
-					Issue:  f.state().Issue,
-					Author: config.RoleInvestigator,
-					PR:     pr,
+			o := Observation{
+				Facts: decide.Facts{
+					Snapshot: issue.Snapshot{
+						Issue:  f.state().Issue,
+						Author: config.RoleInvestigator,
+						PR:     pr,
+					},
+					Investigation: &ledger.Attempt{Answer: "answered", Followups: []ledger.Followup{followup}, Dependants: tc.dependants},
 				},
-				investigation: &ledger.Attempt{Answer: "answered", Followups: []ledger.Followup{followup}, Dependants: tc.dependants},
 			}
 
 			if err := f.s.groom(context.Background(), o, func(st ledger.Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
@@ -194,7 +198,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 		st.Edges[10] = append(st.Edges[10], 7)
 		st.PR = pr
 	})
-	a := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
+	a := decidetest.DoneRow(config.RoleInvestigator, decidetest.WithHead(pr.Head.SHA))
 	a.Answer, a.Report = "answered", "docs/spikes/7-registry.md"
 	a.Followups, a.Dependants = spikeFollowups()[:1], []int{10}
 	f.record(a)
@@ -217,7 +221,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f.reopenStore()
 	f.must()
 	f.must()
-	requireNext(t, f, actImplement)
+	requireNext(t, f, decide.ActImplement)
 	for _, a := range f.ledger()[attemptsBeforeRelease:] {
 		if a.Outcome == ledger.OutcomeFilingRefused || a.Outcome == ledger.OutcomeGroomed {
 			t.Fatalf("grooming outcome after release: %+v", a)

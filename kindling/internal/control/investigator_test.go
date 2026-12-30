@@ -10,6 +10,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -65,7 +67,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}},
+			if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}}},
 				work, author.Delivery{Profile: "two/c/low", Dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
@@ -124,8 +126,8 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	act := derive(o, f.s.config().Limits)
-	if act.kind != actImplement || fixOf(act) == nil {
+	act := deriveUnder(f.s, o, f.s.config().Limits)
+	if act.Kind != decide.ActImplement || decidetest.FixOf(act.Job) == nil {
 		t.Fatalf("action = %+v, want a review fix", act)
 	}
 	if err := runImplement(f.s, ctx, jobOf(o), o, act); err != nil {
@@ -144,7 +146,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	if got == nil || len(got.Followups) != 1 || !slices.Equal(got.Followups[0].Blocks, []int{10, 11}) {
 		t.Fatalf("recorded investigation = %+v, want one follow-up blocking #10 and #11", got)
 	}
-	if got := f.next(); got.kind != actReview {
+	if got := f.next(); got.Kind != decide.ActReview {
 		t.Fatalf("action = %+v, want review of the corrected head", got)
 	}
 }
@@ -220,7 +222,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			rec := attemptRow(role, withProfile("two/c/low"))
+			rec := decidetest.AttemptRow(role, decidetest.WithProfile("two/c/low"))
 			run, err := f.s.attempts.RunAgent(ctx, &attempt.Job{Issue: 7}, &rec, env, work, jobs.Turn{})
 			if err != nil {
 				return err

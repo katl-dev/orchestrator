@@ -19,10 +19,10 @@ import (
 // unblock carries out an unblock decision or links a stop's named prerequisites.
 // Each write looks for its earlier effect first. The terminal ledger entry
 // records completion after the requested changes succeed.
-func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits) error {
+func (s *Kindling) unblock(ctx context.Context, o Observation, limits config.Limits) error {
 	o.Ledger = o.Ledger.WithoutSpentDiagnosis()
 	n, last := o.Issue.Number, o.Ledger.Last()
-	stop := o.prerequisiteToLink(limits)
+	stop := o.PrerequisiteToLink(limits)
 	if pending := o.Ledger.PendingCeilingSplit(); pending != nil {
 		last, stop = pending, nil
 	}
@@ -266,7 +266,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		return err
 	}
 	// A new blocker is only worked on once a resync selects it.
-	s.jobs.Go(func() { s.resync(ctx) })
+	s.inflight.Go(func() { s.resync(ctx) })
 	return nil
 }
 
@@ -317,7 +317,7 @@ func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, d
 
 // checkReplanTarget validates the model fields and the controller's recorded
 // evidence before the decision can write issue scope or update a pull request.
-func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *ledger.Attempt) error {
+func (s *Kindling) checkReplanTarget(ctx context.Context, o Observation, a *ledger.Attempt) error {
 	t, target := a.Triage, a.TriageTarget
 	if o.AuthorRole() != config.RoleImplementer || target == nil {
 		return filing.Refusal("Only an implementer issue can be replanned from recorded evidence.")

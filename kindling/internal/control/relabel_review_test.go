@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -17,15 +19,15 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 		name, path, verdict         string
 		designer, legacy, abandoned bool
 		reviewer                    string
-		next                        actionKind
+		next                        decide.ActionKind
 	}{
-		{name: "unreviewed", path: "app/change.txt", reviewer: config.RoleReviewer, next: actJudgeRisk},
-		{name: "code to scout", path: "app/change.go", reviewer: config.RoleReviewer, next: actScout},
-		{name: "risk path with ordinary approval", path: "risky/change.txt", verdict: ledger.OutcomeApprove, reviewer: config.RoleRiskyReviewer, next: actReview},
-		{name: "rejected", path: "app/change.txt", verdict: ledger.OutcomeChanges, reviewer: config.RoleReviewer, next: actImplement},
-		{name: "designer head", path: "risky/change.go", designer: true, reviewer: config.RoleDesignReviewer, next: actReview},
-		{name: "legacy designer head", path: "risky/change.go", legacy: true, reviewer: config.RoleDesignReviewer, next: actReview},
-		{name: "fresh design after abandoned task", path: "risky/change.go", designer: true, abandoned: true, reviewer: config.RoleDesignReviewer, next: actReview},
+		{name: "unreviewed", path: "app/change.txt", reviewer: config.RoleReviewer, next: decide.ActJudgeRisk},
+		{name: "code to scout", path: "app/change.go", reviewer: config.RoleReviewer, next: decide.ActScout},
+		{name: "risk path with ordinary approval", path: "risky/change.txt", verdict: ledger.OutcomeApprove, reviewer: config.RoleRiskyReviewer, next: decide.ActReview},
+		{name: "rejected", path: "app/change.txt", verdict: ledger.OutcomeChanges, reviewer: config.RoleReviewer, next: decide.ActImplement},
+		{name: "designer head", path: "risky/change.go", designer: true, reviewer: config.RoleDesignReviewer, next: decide.ActReview},
+		{name: "legacy designer head", path: "risky/change.go", legacy: true, reviewer: config.RoleDesignReviewer, next: decide.ActReview},
+		{name: "fresh design after abandoned task", path: "risky/change.go", designer: true, abandoned: true, reviewer: config.RoleDesignReviewer, next: decide.ActReview},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFiling(t)
@@ -36,14 +38,14 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 			cfg.Roles = map[string]config.RoleSpec{config.RoleRiskJudge: {Profiles: []string{"one/a/low"}}}
 			head := f.approvedPR(write(t, tt.path))
 			f.clearReviews()
-			author := implemented(head, 1)
+			author := decidetest.Implemented(head, 1)
 			if tt.designer {
-				author = designDone(head)
+				author = decidetest.DesignDone(head)
 			} else if !tt.legacy {
 				author.Turns = []ledger.ExecutionEvidence{{}}
 			}
 			if tt.abandoned {
-				old := implemented("abandoned", 1)
+				old := decidetest.Implemented("abandoned", 1)
 				old.Turns = []ledger.ExecutionEvidence{{}}
 				f.record(old, author)
 			} else {
@@ -67,12 +69,12 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 			if lane, ok := o.laneEntry(); !ok || lane.InLane {
 				t.Errorf("lane = %+v, want open PR outside the lane", lane)
 			}
-			if act := derive(o, cfg.Limits); act.kind != tt.next {
-				t.Fatalf("derive = %s (%s), want %s", act.kind, act.reason, tt.next)
+			if act := deriveUnder(f.s, o, cfg.Limits); act.Kind != tt.next {
+				t.Fatalf("derive = %s (%s), want %s", act.Kind, act.Reason, tt.next)
 			}
 			if tt.designer && !tt.abandoned {
 				f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove})
-				requireNext(t, f, actQueue)
+				requireNext(t, f, decide.ActQueue)
 			}
 		})
 	}
@@ -86,7 +88,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	f.s.config().Risk.Paths = []string{"risky/"}
 	head := f.approvedPR(write(t, path))
 	f.clearReviews()
-	author := implemented(head, 1)
+	author := decidetest.Implemented(head, 1)
 	author.Turns = []ledger.ExecutionEvidence{{}}
 	f.record(author)
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Risky: true})
@@ -99,8 +101,8 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	act := derive(o, f.s.config().Limits)
-	if act.kind != actImplement || fixOf(act) == nil || fixOf(act).Head != head {
+	act := deriveUnder(f.s, o, f.s.config().Limits)
+	if act.Kind != decide.ActImplement || decidetest.FixOf(act.Job) == nil || decidetest.FixOf(act.Job).Head != head {
 		t.Fatalf("derive = %+v, want the designer to fix the rejected head", act)
 	}
 	if err := runImplement(f.s, t.Context(), jobOf(o), o, act); err != nil {
@@ -117,7 +119,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	if o.PR.Head.SHA != rec.Head || o.ReviewRole() != config.RoleRiskyReviewer {
 		t.Errorf("PR head = %s, reviewer = %s, want new head %s and risky-change review", o.PR.Head.SHA, o.ReviewRole(), rec.Head)
 	}
-	if act := derive(o, f.s.config().Limits); act.kind != actReview {
-		t.Errorf("derive = %s (%s), want review of the designer's new head", act.kind, act.reason)
+	if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActReview {
+		t.Errorf("derive = %s (%s), want review of the designer's new head", act.Kind, act.Reason)
 	}
 }

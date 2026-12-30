@@ -8,7 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-// Deliberate duplication: duplicateInstance in control's architecture_test.go
+// Deliberate duplication: DuplicateInstance in control/decide/decidetest
 // builds the same instance. Join them if a package of test fixtures appears.
 func duplicateInstance() ledger.Instance {
 	return ledger.Instance{

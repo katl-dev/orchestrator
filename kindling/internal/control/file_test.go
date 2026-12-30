@@ -15,6 +15,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -117,7 +119,7 @@ func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
 		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), r.Head
 		st.PR = pr
 	})
-	f.record(implemented(r.Head, 1))
+	f.record(decidetest.Implemented(r.Head, 1))
 	f.seedReview(r)
 	return f
 }
@@ -374,7 +376,7 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 }
 
 func (f *fixture) triaged(started time.Time, action, title, body string) ledger.Attempt {
-	return triageRow(ledger.Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, withStarted(started))
+	return decidetest.TriageRow(ledger.Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, decidetest.WithStarted(started))
 }
 
 var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
@@ -403,8 +405,8 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	if f.writes("POST issues") != 0 || len(st.Edges[7]) != 0 {
 		t.Errorf("writes %q, statements %q, labels %q", st.Writes, f.statements(), f.labels())
 	}
-	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "#60") || !strings.Contains(next.reason, "closed") {
-		t.Errorf("next = %s, %q, want triage with the refusal", next.kind, next.reason)
+	if next := f.next(); next.Kind != decide.ActTriage || !strings.Contains(next.Reason, "#60") || !strings.Contains(next.Reason, "closed") {
+		t.Errorf("next = %s, %q, want triage with the refusal", next.Kind, next.Reason)
 	}
 }
 
@@ -462,8 +464,8 @@ func TestTriageRefusesCycle(t *testing.T) {
 	if len(st.Edges[7]) != 0 {
 		t.Errorf("edges %v, labels %q, statements %q", st.Edges, f.labels(), f.statements())
 	}
-	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "cycle") {
-		t.Errorf("next = %s, %q, want triage with the cycle", next.kind, next.reason)
+	if next := f.next(); next.Kind != decide.ActTriage || !strings.Contains(next.Reason, "cycle") {
+		t.Errorf("next = %s, %q, want triage with the cycle", next.Kind, next.Reason)
 	}
 	if f.writes("POST issues") != 0 {
 		t.Errorf("writes %q", st.Writes)
@@ -559,8 +561,8 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	f.s.resync(ctx)
 	o, err := f.s.observe(ctx, 30)
 	selected := f.selection()
-	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || selected[100] {
-		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", parent(o), err, selected)
+	if err != nil || decide.Parent(o.Facts).Reason != "parent: waiting for filing to finish" || selected[100] {
+		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", decide.Parent(o.Facts), err, selected)
 	}
 	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	f.reopenStore()
@@ -581,8 +583,8 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	f.s.resync(ctx)
 	o, err = f.s.observe(ctx, 30)
 	selected = f.selection()
-	if err != nil || parent(o).reason == "parent: waiting for filing to finish" || !selected[100] {
-		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", parent(o), err, selected)
+	if err != nil || decide.Parent(o.Facts).Reason == "parent: waiting for filing to finish" || !selected[100] {
+		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", decide.Parent(o.Facts), err, selected)
 	}
 	f.edit(func(st *githubtest.State) {
 		st.Update(100, func(i *github.Issue) { i.State = "closed" })
@@ -628,7 +630,7 @@ func (g offPageGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 func testResyncPreservesClosedHomeFilingRecovery(t *testing.T, offPage bool) {
 	t.Helper()
 	f := newFiling(t, "kind/design")
-	a := designDone("h1")
+	a := decidetest.DesignDone("h1")
 	a.Started = time.Now()
 	mergedDesign(f, a)
 	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
@@ -688,7 +690,7 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 		st.FailOn = "POST issues/10/dependencies/blocked_by"
 		st.ListGraph = true
 	})
-	a := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
+	a := decidetest.DoneRow(config.RoleInvestigator, decidetest.WithHead(pr.Head.SHA))
 	a.Answer, a.Report = "answered", "docs/spikes/7-registry.md"
 	a.Followups, a.Dependants = spikeFollowups()[:1], []int{10}
 	f.record(a)
@@ -698,8 +700,8 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 30)
-	if err != nil || parent(o).reason != "parent: waiting for filing to finish" || f.document().Closing != nil {
-		t.Fatalf("expected unfinished grooming reservation: %v, %v", parent(o), err)
+	if err != nil || decide.Parent(o.Facts).Reason != "parent: waiting for filing to finish" || f.document().Closing != nil {
+		t.Fatalf("expected unfinished grooming reservation: %v, %v", decide.Parent(o.Facts), err)
 	}
 	f.s.resync(ctx)
 	if membership, err := f.s.store.Membership(); err != nil || membership.Homes[7] {
@@ -709,8 +711,8 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 		t.Fatalf("closed spike reservation = %t, %v", pending, err)
 	}
 	o, err = f.s.observe(ctx, 30)
-	if err != nil || parent(o).reason == "parent: waiting for filing to finish" {
-		t.Fatalf("closed spike still holds epic: %v, %v", parent(o), err)
+	if err != nil || decide.Parent(o.Facts).Reason == "parent: waiting for filing to finish" {
+		t.Fatalf("closed spike still holds epic: %v, %v", decide.Parent(o.Facts), err)
 	}
 }
 
@@ -758,7 +760,7 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 // on a home that no longer qualifies for ordinary work.
 func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f := newFiling(t, "kind/design")
-	a := designDone("h1")
+	a := decidetest.DesignDone("h1")
 	a.Started = time.Now()
 	mergedDesign(f, a)
 	f.addEpic(20)
@@ -848,7 +850,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 // relying on the recent closed-PR page to queue that release.
 func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 	f := newFiling(t, "kind/design")
-	a := designDone("h1")
+	a := decidetest.DesignDone("h1")
 	a.Started = time.Now()
 	mergedDesign(f, a)
 	f.add(github.Issue{Number: 8, Title: "Prerequisite"})
@@ -918,7 +920,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
 	}
 	ctx := context.Background()
-	if err := f.s.handOver(ctx, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue}}, fixedStatement(ledger.CauseTriage, err.Error())); err != nil {
+	if err := f.s.handOver(ctx, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue}}}, decide.FixedStatement(ledger.CauseTriage, err.Error())); err != nil {
 		t.Fatal(err)
 	}
 	assertHeld(t, f)
@@ -957,7 +959,7 @@ func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
 		st.Parent = 30
 		st.Issue.Body = strings.Repeat("x", issue.MaxCommentBody)
 	})
-	f.record(triageRow(replanDecision(ledger.TriageSplit, ""), func(a *ledger.Attempt) {
+	f.record(decidetest.TriageRow(replanDecision(ledger.TriageSplit, ""), func(a *ledger.Attempt) {
 		a.TriageTarget = &ledger.TriageTarget{}
 	}))
 	f.must()
@@ -1080,7 +1082,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 	})
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 20)
-	if err != nil || parent(o).kind != actCloseParent {
+	if err != nil || decide.Parent(o.Facts).Kind != decide.ActCloseParent {
 		t.Fatalf("initial observation: %+v, %v", o, err)
 	}
 	d := filingtest.LeaseDraft()
@@ -1154,7 +1156,7 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 	for _, mode := range []string{"capacity", "422", "repaired"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFiling(t, "kind/design")
-			a := designDone("h1")
+			a := decidetest.DesignDone("h1")
 			a.Started = time.Now()
 			mergedDesign(f, a)
 			f.add(github.Issue{Number: 10, Title: "Waiting issue"})

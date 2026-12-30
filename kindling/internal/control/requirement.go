@@ -10,40 +10,10 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 
-	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-func maintainerNeedStatement(n ledger.Need) ledger.Statement {
-	return ledger.Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: ledger.CauseNeed}
-}
-
-func (c cascade) requirementRoute(o observed, limits config.Limits, stop *ledger.Attempt) action {
-	st := maintainerNeedStatement(*stop.Need)
-	hold := action{kind: actEscalate, reason: st.Summary, statement: &st}
-	if !answers.LocalRequirementStop(stop) || o.Ledger.CeilingRemainder() != nil || o.Ledger.CeilingTriage() != nil ||
-		o.recoveryProblem != nil || o.needsBuild != nil || o.Suspended != nil || o.mergeQueue.Queued {
-		return hold
-	}
-	role := o.AuthorRole()
-	if ledger.Authored(*stop, config.RolePlanner) {
-		role = config.RolePlanner
-	}
-	switch {
-	case o.Ledger.RequirementGrantSpent():
-		st.Blocks += "\n\nThe Requirement judge grant between maintainer releases is spent."
-	case o.Spend.Outcome == issues.AtCeiling || o.Spend.Outcome == issues.AtCap:
-		st.Blocks += fmt.Sprintf("\n\nThe Requirement judge needs spend below the issue ceiling. Recorded spend is $%.2f, ceiling $%.2f, cap $%.2f.", o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap)
-	case o.Ledger.SpentAttempts(role) >= attemptAllowance(o.Ledger, role, limits.Attempts, o.blockedBy):
-		st.Blocks += "\n\nThere is no ordinary attempt left for the interrupted job."
-	default:
-		return action{kind: actJudgeRequirement, reason: st.Summary, statement: &st, job: c.jobs.requirement}
-	}
-	return hold
-}
 
 // RequirementComments admits exactly the human comments that can affect the
 // choice. The revision includes edits even when the text is restored.
@@ -68,7 +38,7 @@ func (s *Kindling) RequirementComments(ctx context.Context, n int) ([]github.Com
 // applyRequirement settles the stored result with the currently admitted
 // inputs. Recording the disposition and its keyed display together lets
 // publication recover without applying a late answer or asking again.
-func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
+func (s *Kindling) applyRequirement(ctx context.Context, o Observation) error {
 	last := o.Ledger.Last()
 	j := last.Requirement
 	n := o.Issue.Number
@@ -133,91 +103,6 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 		s.sched.Add(n)
 	}
 	return err
-}
-
-func (c cascade) requirementNext(o observed, limits config.Limits, a *ledger.Attempt) (action, bool) {
-	j := a.Requirement
-	switch j.Disposition {
-	case "":
-		return action{kind: actApplyRequirement, reason: "apply the recorded requirement judgment"}, true
-	case ledger.RequirementDesign:
-		return c.ordinaryTriageStep(o, limits, "The Requirement judge identified a separate design question.\n\n"+
-			a.Need.What+"\n\n"+a.Need.Why), true
-	case ledger.RequirementHold, ledger.RequirementRefuse:
-		stop := o.Ledger.RequirementAuthor(j.Stop)
-		if !ledger.RequirementStop(stop) {
-			return escalation(ledger.CauseNeed, "Requirement judgment has no live author stop", j.Detail), true
-		}
-		st := maintainerNeedStatement(*stop.Need)
-		if j.Disposition == ledger.RequirementRefuse {
-			a := j.Answer
-			st.Blocks += "\n\nOptions in the original stop: " + st.Do +
-				"\n\nThe Requirement judge refused. " + a.Missing + "\n\n" + a.Reason + "\n\n" + a.Evidence
-			st.Do = a.Steps
-		} else {
-			st.Blocks += "\n\n" + j.Detail
-		}
-		return action{kind: actEscalate, reason: st.Summary, statement: &st}, true
-	}
-	return action{}, false
-}
-
-// resumeRequirement keeps the old head out of review and merge until the
-// interrupted author has delivered under the changed criterion.
-func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bool) {
-	direction, since := o.Ledger.RequirementDirection()
-	saved := o.Ledger.ReleasedRequirement()
-	if direction == nil && saved == nil {
-		return action{}, false
-	}
-	var stop *ledger.Attempt
-	reason := "resume delivery under the Requirement judge's decision"
-	switch {
-	case saved != nil:
-		stop = saved
-		reason = "revisit the saved requirement stop after release"
-	case direction.Reversal != nil:
-		reason = "deliver the maintainer's replacement direction"
-	case direction.Requirement != nil:
-		stop = o.Ledger.RequirementAuthor(direction.Requirement.Stop)
-	}
-	role := o.AuthorRole()
-	if stop != nil && ledger.Authored(*stop, config.RolePlanner) {
-		role = config.RolePlanner
-	}
-	// A delivery satisfies this direction across releases and deferrals.
-	if saved == nil && slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
-		return a.Outcome == ledger.OutcomeDone && a.Started.After(since) && ledger.Authored(a, role)
-	}) {
-		return action{}, false
-	}
-	if len(o.blockedBy) > 0 {
-		return action{kind: actWait, reason: "blocked by " + issue.NumberList(o.blockedBy)}, true
-	}
-	if role == config.RolePlanner {
-		act := c.plan(o, limits)
-		if act.kind == actPlan {
-			act.reason = reason
-		}
-		return act, true
-	}
-	if o.PR == nil {
-		if act, wait := atCap(o, limits); wait {
-			return act, true
-		}
-		return c.withFreshAuthor(c.implement(o, limits, nil, reason), nil), true
-	}
-	fix := &issue.Fix{
-		Head: o.PR.Head.SHA, Review: o.LatestReview, Asked: o.asked, Requested: o.requested,
-		CI: o.CIFailed, Interrupted: o.groupInterrupted, Repair: o.Ledger.FailedRebaseRepair(o.PR.Head.SHA),
-	}
-	if len(o.groupFailed) > 0 || o.groupOwnCause {
-		fix.CI, fix.Group = o.groupFailed, true
-	}
-	if fix.Review != nil && fix.Review.Verdict == ledger.OutcomeApprove {
-		fix.Review = nil
-	}
-	return c.withFreshAuthor(c.implement(o, limits, fix, reason), fix), true
 }
 
 func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l ledger.Ledger) (*ledger.RequirementReversal, error) {
@@ -313,8 +198,8 @@ func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l 
 // linkRequirementDecisions stages a pointer on each open PR for the issue.
 // The issue notice URL is the persisted address and the stop key recovers
 // the pointer after a lost POST.
-func (s *Kindling) linkRequirementDecisions(ctx context.Context, o observed, doc issue.Document) error {
-	if o.PR == nil || o.PR.State != "open" || o.held() {
+func (s *Kindling) linkRequirementDecisions(ctx context.Context, o Observation, doc issue.Document) error {
+	if o.PR == nil || o.PR.State != "open" || o.Held() {
 		return nil
 	}
 	pr := o.PR.Number

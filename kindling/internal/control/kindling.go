@@ -1,5 +1,6 @@
 // Package control is kindling's control loop: it observes each selected issue
-// through GitHub and the store, derives one next step, takes it and requeues.
+// through GitHub and the store, has package decide choose one next step, takes
+// it and requeues.
 // Models are called only inside jobs.
 package control
 
@@ -25,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief/facts"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
@@ -64,28 +66,12 @@ type Kindling struct {
 	publisher     *publish.Publisher
 	holds         *hold.Holder
 	judges        judges.Chooser
-	review        *reviewjob.Job
-	recheck       *recheck.Job
-	archReview    *architecture.Job
 	consolidation *consolidation.Heads
-	plan          *plan.Job
 	met           *author.MetChecker
-	triage        *triage.Job
-	requirement   *requirement.Job
-	grouping      *epicsplit.Job
-	closure       *closure.Job
-	scout         *scout.Job
-	risk          *risk.Job
+	jobs          decide.Jobs // the values a decided step's model job is built from
 	mechanic      *author.Mechanic
-	fix           *fix.Job
-	nits          *nits.Job
-	// restoreNits asks no agent and runs without a slot.
-	restoreNits *nits.RestoreJob
-	author      *author.Author
-	implement   *implement.Job
-	rebase      *rebase.Job
-	diagnose    *diagnose.Job
-	cfg         *atomic.Pointer[config.Config] // replaced by Reload; read through config
+	author        *author.Author
+	cfg           *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	// childLimit is how many sub-issues an epic holds, or zero for GitHub's
 	// issues.RelationLimit. Tests lower it.
 	childLimit int
@@ -114,7 +100,7 @@ type Kindling struct {
 	merges           atomic.Uint64 // direct merge calls completed, including errors
 	dependencyWrites atomic.Uint64 // dependency link calls completed, including errors
 
-	jobs      sync.WaitGroup // jobs in flight, awaited before Run returns
+	inflight  sync.WaitGroup // jobs in flight, awaited before Run returns
 	drainOnce sync.Once
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
@@ -266,15 +252,15 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.display = stage.New(s.config, s.log, s.gh)
 	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
-	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.consolidation, s.filer, s.gh)
-	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s.facts)
-	s.archReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.gh, s.trusts, s.unitRows)
-	s.triage = triage.New(s.config, s.defaultRef, told, s.store)
-	s.requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, told)
-	s.grouping = epicsplit.New(s.config, s.defaultRef)
-	s.closure = closure.New(s.config, s.defaultRef, told)
-	s.plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s.facts, s.store)
-	s.scout = scout.New(s.config, s.defaultRef, s.ws, s.facts)
+	s.jobs.Review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.consolidation, s.filer, s.gh)
+	s.jobs.Recheck = recheck.New(s.defaultRef, s.judges, s.ws, s.facts)
+	s.jobs.ArchReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.gh, s.trusts, s.unitRows)
+	s.jobs.Triage = triage.New(s.config, s.defaultRef, told, s.store)
+	s.jobs.Requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, told)
+	s.jobs.Grouping = epicsplit.New(s.config, s.defaultRef)
+	s.jobs.Closure = closure.New(s.config, s.defaultRef, told)
+	s.jobs.Plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s.facts, s.store)
+	s.jobs.Scout = scout.New(s.config, s.defaultRef, s.ws, s.facts)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
 		Launches:     func(n int) attempt.Ledger { return spend.For(s.store, n) },
@@ -291,14 +277,14 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	}}
 	s.briefs = asked.Briefs
 	s.mechanic = &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
-	s.fix = fix.New(s.mechanic, s.ws, asked)
-	s.nits = nits.New(s.config, s.defaultRef, s.mechanic, s.ws)
-	s.restoreNits = nits.NewRestore(s.ws)
+	s.jobs.Fix = fix.New(s.mechanic, s.ws, asked)
+	s.jobs.Nits = nits.New(s.config, s.defaultRef, s.mechanic, s.ws)
+	s.jobs.RestoreNits = nits.NewRestore(s.ws)
 	s.author = &author.Author{Config: s.config, Base: s.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: s.mechanic, Met: s.met, Git: s.ws, Drafts: s.filer, Text: asked}
-	s.implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, asked)
-	s.rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, asked)
-	s.risk = risk.New(s.config, s.defaultRef, s.ws, s.facts)
-	s.diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s.updates, s.facts)
+	s.jobs.Implement = implement.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.author, s.ws, asked)
+	s.jobs.Rebase = rebase.New(s.config, s.defaultRef, s.attempts.CanResume, s.log, s.mechanic, s.author, s.ws, asked)
+	s.jobs.Risk = risk.New(s.config, s.defaultRef, s.ws, s.facts)
+	s.jobs.Diagnose = diagnose.New(s.config, s.defaultRef, s.judges.Family, s.ws, s.updates, s.facts)
 	s.warnConfig(cfg)
 	return s
 }
@@ -586,7 +572,7 @@ func (s *Kindling) retrySoon(n int, err error) {
 // whatever a job left half done from GitHub and the store.
 func (s *Kindling) finish(ctx context.Context) error {
 	done := make(chan struct{})
-	go func() { s.jobs.Wait(); close(done) }()
+	go func() { s.inflight.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-ctx.Done():

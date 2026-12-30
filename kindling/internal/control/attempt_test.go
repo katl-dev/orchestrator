@@ -13,6 +13,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -28,7 +30,7 @@ const (
 func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 	t.Helper()
 	f := newFiling(t, "kind/design")
-	f.s.config().Limits = withTriage
+	f.s.config().Limits = decidetest.TriageLimits
 	f.s.setSlots(1)
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}
 	f.fakeDelivery(h)
@@ -76,7 +78,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 				return true, "", nil
 			},
 		}
-		res, err := r.Run(attemptRow(config.RoleDesigner, withProfile(interruptedProfile), withStarted(time.Now())), "brief", "")
+		res, err := r.Run(decidetest.AttemptRow(config.RoleDesigner, decidetest.WithProfile(interruptedProfile), decidetest.WithStarted(time.Now())), "brief", "")
 		if err != nil {
 			return err
 		}
@@ -111,7 +113,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		Usage: []ledger.ModelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}}, Cost: 4,
 	}
 	f.seed(func(d *issue.Document) {
-		d.Ledger.Attempts = []ledger.Attempt{endedRow(config.RoleDesigner, ledger.OutcomeTimeout, withStarted(start.Add(-time.Minute)), withCost(1))}
+		d.Ledger.Attempts = []ledger.Attempt{decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeTimeout, decidetest.WithStarted(start.Add(-time.Minute)), decidetest.WithCost(1))}
 		d.Running = []ledger.Attempt{running}
 	})
 	if err := f.s.store.Edit(8, func(d *issue.Document) { d.Running = []ledger.Attempt{running} }); err != nil {
@@ -159,7 +161,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		}
 	}
 
-	if act := f.next(); act.kind != actEscalate || act.statement.Cause != ledger.CauseHarness {
+	if act := f.next(); act.Kind != decide.ActEscalate || act.Statement.Cause != ledger.CauseHarness {
 		t.Fatalf("after abandonment, next action = %+v, want a harness-failure hold", act)
 	}
 	f.must()
@@ -237,7 +239,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 
 		// The next reconcile may publish the display, and it must still
 		// choose the designer with the allowance of one.
-		requireNext(t, f, actImplement)
+		requireNext(t, f, decide.ActImplement)
 		f.must()
 		if f.writes("POST issues/7/labels") != 0 {
 			t.Fatalf("an operator stop applied a label: %v", f.labels())
@@ -245,7 +247,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		if i == 0 {
 			f.restart()
 			f.reopenStore()
-			t.Cleanup(f.s.jobs.Wait)
+			t.Cleanup(f.s.inflight.Wait)
 		}
 	}
 	if got := h.specs[2].Resume; got != "s1" {
@@ -256,23 +258,5 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		!strings.Contains(bodies[0], "| 7 / 0 / 0 / 0 | $7.00 |") ||
 		!strings.Contains(bodies[0], "Total recorded spend: $10.00") {
 		t.Errorf("ledger comments = %q", bodies)
-	}
-}
-
-// A stop that resets the failure streak would send the issue back to a role.
-func TestOperatorStopPreservesHarnessFailureStreak(t *testing.T) {
-	o := observed{
-		Snapshot: issue.Snapshot{
-			Issue: openIssue(),
-			Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-				failedRow(config.RoleImplementer, ""),
-				operatorStoppedRow(config.RoleImplementer),
-				endedRow(config.RoleImplementer, ledger.OutcomeTimeout),
-			}},
-		},
-	}
-	act := derive(o, withTriage)
-	if act.kind != actEscalate || act.statement.Cause != ledger.CauseHarness {
-		t.Fatalf("failure, stop, failure gave %+v, want a harness-failure hold", act)
 	}
 }

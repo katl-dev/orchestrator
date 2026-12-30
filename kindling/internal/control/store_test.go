@@ -20,6 +20,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -60,10 +62,10 @@ func releaseFixtureStoreLock(t *testing.T, lock *os.File) {
 	}
 }
 
-func requireNext(t *testing.T, f *fixture, want actionKind) {
+func requireNext(t *testing.T, f *fixture, want decide.ActionKind) {
 	t.Helper()
-	if got := f.next(); got.kind != want {
-		t.Fatalf("next = %v (%s), want %v", got.kind, got.reason, want)
+	if got := f.next(); got.Kind != want {
+		t.Fatalf("next = %v (%s), want %v", got.Kind, got.Reason, want)
 	}
 }
 
@@ -83,19 +85,19 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err := runPlan(f.s, ctx, jobOf(o), o); err != nil {
 			t.Fatal(err)
 		}
-		requireNext(t, f, actImplement)
+		requireNext(t, f, decide.ActImplement)
 		f.edit(func(st *githubtest.State) {
 			st.Comments[7] = nil
 			st.AddComment(7, "me", legacyMarker("plan", `{"text":"Replacement."}`))
 		})
 		f.reopenStore()
 
-		requireNext(t, f, actImplement)
+		requireNext(t, f, decide.ActImplement)
 		o, err = f.s.observe(ctx, 7)
 		if err != nil || o.Plan == nil || o.Plan.Text != "Keep the saved plan." || h.calls != 1 {
 			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.Plan, h.calls, err)
 		}
-		if err := f.s.appendAttempt(ctx, nil, 7, failedImpl("", 1)); err != nil {
+		if err := f.s.appendAttempt(ctx, nil, 7, decidetest.FailedImpl("", 1)); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:ledger "); len(got) != 0 {
@@ -106,8 +108,8 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	t.Run("drafts on a merged design", func(t *testing.T) {
 		f := newFiling(t, "kind/design")
 		f.initStore()
-		a := designDone("h1")
-		a.Started = planStarted
+		a := decidetest.DesignDone("h1")
+		a.Started = decidetest.PlanStarted
 		mergedDesign(f, a)
 		d := filingtest.LeaseDraft()
 		if err := f.s.publisher.Record(ctx, 7, func(doc *issue.Document) { doc.AddAttemptDrafts(7, a, []issue.Draft{d}) }); err != nil {
@@ -116,10 +118,10 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if got := f.commentsOn(7, "<!-- kindling:drafts key:"); len(got) != 1 || !strings.Contains(got[0], d.Body) {
 			t.Fatalf("draft display does not contain the filing text: %q", got)
 		}
-		requireNext(t, f, actFileDrafts)
+		requireNext(t, f, decide.ActFileDrafts)
 		f.edit(func(st *githubtest.State) { st.Comments[7] = nil })
 		f.reopenStore()
-		requireNext(t, f, actFileDrafts)
+		requireNext(t, f, decide.ActFileDrafts)
 		f.must()
 		if created := f.created(); len(created) != 1 || created[0].Title != d.Title {
 			t.Fatalf("created issues = %+v, want %q", created, d.Title)
@@ -130,13 +132,13 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		f := newFixture(t)
 		f.initStore()
 		head := f.approvedPR(write(t, "kindling/main.go"))
-		requireNext(t, f, actAskMerge)
+		requireNext(t, f, decide.ActAskMerge)
 		f.must()
-		rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, head, withStarted(time.Now()))
+		rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, head, decidetest.WithStarted(time.Now()))
 		if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, publishedReview{pr: 70, review: issue.Review{Head: head, Verdict: ledger.OutcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
-		requireNext(t, f, actWait)
+		requireNext(t, f, decide.ActWait)
 		f.edit(func(st *githubtest.State) {
 			st.Comments[70] = slices.DeleteFunc(st.Comments[70], func(c github.Comment) bool {
 				return strings.Contains(c.Body, "<!-- kindling:ready ")
@@ -144,14 +146,14 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 			st.Comments[70][len(st.Comments[70])-1].Body = "Please change this edited display."
 		})
 		f.reopenStore()
-		requireNext(t, f, actWait)
+		requireNext(t, f, decide.ActWait)
 		f.edit(func(st *githubtest.State) { st.AddComment(70, "me", "Please rename it.") })
-		requireNext(t, f, actImplement)
+		requireNext(t, f, decide.ActImplement)
 		o, err := f.s.observe(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, fixOf(f.next()))
+		brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, decidetest.FixOf(f.next().Job))
 		if err != nil || !strings.Contains(brief, "Please rename it.") || strings.Contains(brief, "edited display") {
 			t.Errorf("brief = %q, err = %v", brief, err)
 		}
@@ -169,7 +171,7 @@ func TestInitIgnoresLegacyDecisions(t *testing.T) {
 			st.AddComment(7, "me", "<!-- kindling:ledger key:ledger -->")
 		})
 		f.initStore()
-		requireNext(t, f, actPlan)
+		requireNext(t, f, decide.ActPlan)
 		if data, found := f.rawDocument(7); found {
 			t.Fatalf("key-only ledger has a stored document: %s", data)
 		}
@@ -292,7 +294,7 @@ func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	if err := spend.For(s, 7).Save(attemptRow(config.RoleImplementer, withStarted(start), withCost(3)), nil); err != nil {
+	if err := spend.For(s, 7).Save(decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(start), decidetest.WithCost(3)), nil); err != nil {
 		t.Fatal(err)
 	}
 	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}
@@ -315,7 +317,7 @@ func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 	// The failed openStore releases the lock only by Close, so keep the reopen clear of forks that can hold the descriptor until exec.
 	f := newSerialFixture(t)
 	f.seed(func(d *issue.Document) {
-		d.Running = []ledger.Attempt{attemptRow(config.RoleImplementer, withStarted(planStarted))}
+		d.Running = []ledger.Attempt{decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(decidetest.PlanStarted))}
 	})
 	f.writeRawDocument(8, `{"running":[{}],"ledger":{"attempts":{}}}`)
 	path := f.s.store.Path()
@@ -464,7 +466,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
 	attempts := make([]ledger.Attempt, 1200)
 	for i := range attempts {
-		attempts[i] = doneRow(config.RoleImplementer, withCost(1))
+		attempts[i] = decidetest.DoneRow(config.RoleImplementer, decidetest.WithCost(1))
 	}
 	attempts[0].Profile = "oldest"
 	attempts[len(attempts)-1].Profile = "newest"
@@ -501,7 +503,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 func TestStoredStatementCompletesHold(t *testing.T) {
 	f := newFixture(t, issue.LabelActionNeeded)
 	f.initStore()
-	st := ledger.Statement{Cause: ledger.CauseStopped, Raised: planStarted, Summary: "An answer."}
+	st := ledger.Statement{Cause: ledger.CauseStopped, Raised: decidetest.PlanStarted, Summary: "An answer."}
 	var posted github.Comment
 	f.edit(func(state *githubtest.State) {
 		posted = state.AddComment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
@@ -509,7 +511,7 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 	d := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindStatement, ledger.TimeKey(st.Raised)), Body: st.Summary}
 	d.SetAddress(posted)
 	f.seed(func(doc *issue.Document) {
-		doc.Ledger.Attempts = []ledger.Attempt{stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "An answer."}, withDetail(""), withStarted(st.Raised))}
+		doc.Ledger.Attempts = []ledger.Attempt{decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "An answer."}, decidetest.WithDetail(""), decidetest.WithStarted(st.Raised))}
 		doc.Statements = []issue.DisplayRecord[ledger.Statement]{{Value: st, Display: d}}
 	})
 	f.reopenStore()

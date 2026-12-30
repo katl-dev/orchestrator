@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -41,7 +43,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 		"printf 'fix on old base\n' > delivery.txt", "printf 'fix on new base\n' > delivery.txt",
 	}
 
-	f.replanStep(actPlan)
+	f.replanStep(decide.ActPlan)
 	doc := f.document()
 	if len(doc.Plans) != 1 {
 		t.Fatalf("expected one plan, planner attempt %+v", doc.Ledger.Last())
@@ -52,7 +54,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	}
 	during := r.Run(r.Origin, "rev-parse", "main")
 	other := r.Commit("main", map[string]string{"b.txt": "unrelated\n"}, "Land unrelated change")
-	f.replanStep(actImplement)
+	f.replanStep(decide.ActImplement)
 	duringLine := planHistoryLine(during, "Land during planning", "a.txt")
 	briefHas(t, h.specs[1].Brief, []string{duringLine, "Check the parts of the plan"}, []string{issue.ShortSHA(other)})
 
@@ -109,10 +111,10 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 	r.Fetch()
 
 	for _, planBase := range []string{"", base} {
-		o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: githubtest.OpenPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}
+		o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: githubtest.OpenPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}}
 		// The review reads the history itself, so its baseline is a text that
 		// has none.
-		all := func(text reviewText, o observed) []string {
+		all := func(text reviewText, o Observation) []string {
 			implement, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -136,8 +138,8 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 	var logs bytes.Buffer
 	f.logs.capture(&logs, slog.LevelInfo)
 	missing := strings.Repeat("f", 40)
-	o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}}
-	if err := runImplement(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
+	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: missing, Text: "Edit a.txt."}}}}
+	if err := runImplement(f.s, t.Context(), jobOf(o), o, decide.Action{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.specs) != 1 {
@@ -156,20 +158,20 @@ func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	}, "", "", "", "printf 'delivered\n' > delivery.txt")
 	r := f.repo
 	first := r.Run(r.Origin, "rev-parse", "main")
-	f.replanStep(actPlan)
+	f.replanStep(decide.ActPlan)
 	second := r.Commit("main", map[string]string{"a.txt": "new default"}, "Move default branch")
-	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer, ledger.Need{
+	f.record(append(f.ledger(), decidetest.StoppedRow(config.RoleImplementer, ledger.Need{
 		Kind: ledger.NeedDesign, Summary: "Plan against the revised queue",
 	}))...)
-	f.replanStep(actTriage)
-	f.replanStep(actUnblock)
-	f.replanStep(actPlan)
+	f.replanStep(decide.ActTriage)
+	f.replanStep(decide.ActUnblock)
+	f.replanStep(decide.ActPlan)
 	plans := f.document().Plans
 	if len(h.specs) != 3 || len(plans) != 2 || plans[0].Value.Base != first || plans[1].Value.Base != second {
 		t.Fatalf("want original and replacement checkout bases %s and %s, got %+v", first, second, plans)
 	}
 	after := r.Commit("main", map[string]string{"a.txt": "after replacement"}, "Land after replacement")
-	f.replanStep(actImplement)
+	f.replanStep(decide.ActImplement)
 	briefHas(t, h.specs[3].Brief, []string{planHistoryLine(after, "Land after replacement", "a.txt")}, []string{issue.ShortSHA(second)})
 }
 

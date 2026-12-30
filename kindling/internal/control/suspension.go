@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -19,7 +20,7 @@ const switchStopDetail = "kindling stopped to switch to a newer build"
 // predatesState reports a suspended author or rebase recorded before these jobs
 // kept their inputs in State. It cannot be continued, only settled.
 func predatesState(sj issue.SuspendedJob) bool {
-	return sj.State == nil && (sj.Kind == actImplement.String() || sj.Kind == actRebase.String())
+	return sj.State == nil && (sj.Kind == decide.ActImplement.String() || sj.Kind == decide.ActRebase.String())
 }
 
 // Moving the owned checkpoints out of Running makes a repeated suspension a no-op.

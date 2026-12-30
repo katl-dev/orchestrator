@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -16,17 +17,17 @@ import (
 // The ledger write is the only effect, and CompleteAttempt makes a repeat after
 // a crash append nothing more: the entry names its own start as the decision it
 // completes, and planFirst finds no second entry eligible once one exists.
-func (s *Kindling) planStop(ctx context.Context, o observed, act action) error {
+func (s *Kindling) planStop(ctx context.Context, o Observation, act decide.Action) error {
 	started := time.Now()
-	t := ledger.Triage{Action: ledger.TriageRedo, Reason: act.reason}
-	target := &ledger.TriageTarget{Stop: act.reason}
+	t := ledger.Triage{Action: ledger.TriageRedo, Reason: act.Reason}
+	target := &ledger.TriageTarget{Stop: act.Reason}
 	if o.PR != nil && o.PR.State == "open" {
 		t.PRDisposition = ledger.PrKeep
 		target.PR, target.Head = o.PR.Number, o.PR.Head.SHA
 	}
-	s.log.Info("planning before triage", "issue", o.Issue.Number, "reason", act.reason)
+	s.log.Info("planning before triage", "issue", o.Issue.Number, "reason", act.Reason)
 	err := s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
+		Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Detail: "one plan before triage: " + act.Reason, Started: started,
 		Triage: &t, TriageTarget: target, Replan: &ledger.ReplanCompletion{TriageStarted: started},
 	})
 	if err != nil {
