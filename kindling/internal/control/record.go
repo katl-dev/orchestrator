@@ -945,12 +945,17 @@ func (l Ledger) last() *Attempt {
 	return nil
 }
 
-// beforeTriage is the ledger without the triage decisions and refusals that
-// end it, which is the history the stop being triaged left.
+// refusedDecision records a decision that kindling could not carry out.
+func refusedDecision(problem string) Attempt {
+	return Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}
+}
+
+// beforeTriage is the ledger without the triage decisions, their assessments
+// and refusals that end it, which is the history the stop being triaged left.
 func (l Ledger) beforeTriage() Ledger {
 	for i := l.lastIndex(); i >= 0; i = l.lastIndex() {
 		a := l.Attempts[i]
-		if a.Role != config.RoleTriager && a.Outcome != outcomeRefused {
+		if a.Role != config.RoleTriager && a.Outcome != outcomeRefused && a.ClosureFor.IsZero() {
 			break
 		}
 		l.Attempts = l.Attempts[:i]

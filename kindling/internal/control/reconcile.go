@@ -330,7 +330,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actAssessEpicSplit:
 		return start("epic split designer", s.perform(s.grouping, o))
 	case actAssessClosure:
-		return start("closure designer", func(ctx context.Context, j *job) error { return s.assessClosure(ctx, j, o) })
+		return start("closure designer", s.perform(s.closure, o))
 	case actApplyClosure:
 		return s.applyClosure(ctx, o)
 	case actTriage:

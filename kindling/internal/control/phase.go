@@ -421,6 +421,9 @@ func deriveNext(o observed, limits config.Limits) action {
 	case o.ledger.diagnosed():
 		return diagnosed(o)
 	case closure != nil && assessment == nil:
+		if hold, held := o.ledger.failedRunsHold(); held {
+			return hold
+		}
 		return action{kind: actAssessClosure, reason: closure.Triage.Reason}
 	case assessment != nil && assessment.Outcome == closureStands:
 		reason := closure.TriageTarget.Stop + "\n\nThe designer found that the issue still stands. " + assessment.Detail
@@ -450,7 +453,12 @@ func deriveNext(o observed, limits config.Limits) action {
 	}
 	switch {
 	case last != nil && last.Outcome == outcomeRefused:
-		prior := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}.last()
+		// An assessment belongs to the decision it assesses.
+		earlier := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}
+		for a := earlier.last(); a != nil && !a.ClosureFor.IsZero(); a = earlier.last() {
+			earlier.Attempts = earlier.Attempts[:earlier.lastIndex()]
+		}
+		prior := earlier.last()
 		released := o.releasedPrerequisite()
 		if prior != nil && (mechanicalRole(prior.Role) || prior.Outcome == outcomeReleased &&
 			(o.generation >= maxTriageGeneration || released != nil && mechanicalRole(released.Role))) {
@@ -591,6 +599,19 @@ func triageable(o observed, limits config.Limits) bool {
 // and a decision for the maintainer, or no decision, is handed over.
 func triaged(o observed, limits config.Limits) action {
 	last := o.ledger.last()
+	if harnessFailure(last.Outcome) && ordinaryTriage(*last) {
+		if hold, held := o.ledger.failedRunsHold(); held {
+			return hold
+		}
+		// The triage is still owed for the reason it was before the failed run.
+		i := len(o.ledger.Attempts)
+		for i > 0 && (ordinaryTriage(o.ledger.Attempts[i-1]) && harnessFailure(o.ledger.Attempts[i-1].Outcome) ||
+			o.ledger.Attempts[i-1].class().operatorStopped) {
+			i--
+		}
+		o.ledger.Attempts = o.ledger.Attempts[:i]
+		return deriveNext(o, limits)
+	}
 	if last.Outcome != outcomeDone || last.Triage == nil {
 		reason := "triage did not finish: " + last.Detail
 		if last.Purpose == purposeCeilingTriage {
@@ -677,6 +698,31 @@ func (o observed) missingPrerequisite() *mergedPrerequisite {
 	return nil
 }
 
+// repeatedFailure is the hold that ends a job whose runs keep failing.
+func repeatedFailure(n int, last *Attempt) action {
+	reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, last.Detail)
+	if last.Refused {
+		return escalation(causeRefused, reason, reason)
+	}
+	return escalation(causeHarness, reason, reason)
+}
+
+// failedRunsHold holds a job that the loop asks again after a failed run, once
+// the failed runs in a row reach the bound.
+func (l Ledger) failedRunsHold() (action, bool) {
+	n, _ := l.trailingHarnessFailures()
+	if n < maxHarnessFailures {
+		return action{}, false
+	}
+	return repeatedFailure(n, l.last()), true
+}
+
+// ordinaryTriage reports whether a is a triage that is asked again after a
+// failed run. A final triage and the one at the spend ceiling are granted once.
+func ordinaryTriage(a Attempt) bool {
+	return a.Role == config.RoleTriager && !a.Final && a.Purpose != purposeCeilingTriage
+}
+
 // step is derive before triage: what the issue's own history calls for.
 func step(o observed, limits config.Limits) action {
 	if last := o.ledger.last(); last != nil {
@@ -727,11 +773,7 @@ func step(o observed, limits config.Limits) action {
 	// when there is a pull request eligible for that review.
 	skipRefusals := onlyArchRefusals && o.pr != nil && !o.designReview()
 	if n >= maxHarnessFailures && !skipRefusals {
-		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
-		if o.ledger.last().Refused {
-			return escalation(causeRefused, reason, reason)
-		}
-		return escalation(causeHarness, reason, reason)
+		return repeatedFailure(n, o.ledger.last())
 	}
 	if n := o.ledger.trailingPushFailures(); n >= maxPushFailures {
 		reason := fmt.Sprintf("%d pushes failed to deliver a checked head", n)

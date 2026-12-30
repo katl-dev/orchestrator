@@ -38,6 +38,7 @@ type Kindling struct {
 	triage      *triageJob
 	requirement *requirementJob
 	grouping    *epicSplitJob
+	closure     *closureJob
 	scout       *scoutJob
 	risk        *riskJob
 	mechanic    *mechanic
@@ -231,6 +232,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.triage = &triageJob{cfg: s.config, base: s.defaultRef, text: s}
 	s.requirement = &requirementJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, live: s.gh, facts: s}
 	s.grouping = &epicSplitJob{cfg: s.config, base: s.defaultRef}
+	s.closure = &closureJob{cfg: s.config, base: s.defaultRef, text: s}
 	s.plan = &planJob{cfg: s.config, base: s.defaultRef, met: s.met, git: s.ws, text: s}
 	s.scout = &scoutJob{cfg: s.config, base: s.defaultRef, git: s.ws, text: s}
 	s.mechanic = &mechanic{cfg: s.config, canResume: s.canResume, halt: s.switchHalt, text: s}
