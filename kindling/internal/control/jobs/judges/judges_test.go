@@ -71,3 +71,28 @@ func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
 		}
 	}
 }
+
+// A removed writer profile has no family to differ from.
+func TestWriterProfileNoLongerConfiguredGetsTheFirstJudge(t *testing.T) {
+	o := headOf("h1", wrote(config.RoleImplementer, "gone/e/low", ledger.OutcomeDone, "", "h1"))
+
+	got, err := chooser("one/a/low", "one/b/low").Profile(o, config.RoleReviewer, "")
+
+	if err != nil || got != "one/a/low" {
+		t.Errorf("profile = %q, %v, want one/a/low", got, err)
+	}
+}
+
+// A clean rebase's row carries the writer's profile to the new head. Without
+// one the head has no known writer.
+func TestJudgesOfARebasedHead(t *testing.T) {
+	for _, tc := range []struct{ writer, want string }{{"two/c/low", "one/b/low"}, {"", "one/a/low"}} {
+		o := headOf("h2", wrote(ledger.RoleKindling, tc.writer, ledger.OutcomeRebased, "h1", "h2"))
+
+		got, err := chooser("one/a/low", "one/b/low").Profile(o, config.RoleReviewer, "")
+
+		if err != nil || got != tc.want {
+			t.Errorf("writer %q: profile = %q, %v, want %s", tc.writer, got, err, tc.want)
+		}
+	}
+}
