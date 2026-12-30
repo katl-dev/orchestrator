@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
 // rebaseJob brings a PR onto its base without changing what it does, and

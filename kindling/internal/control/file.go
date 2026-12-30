@@ -12,8 +12,8 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
 // origin marks an issue kindling filed, and identifies the draft it was filed

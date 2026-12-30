@@ -171,7 +171,7 @@ func reportPaths(dir string) reportFiles {
 // lock takes d.mu unless ctx ends first, so a caller with a deadline does not
 // outwait the holder of the lock. A lock acquired after ctx ended is released.
 //
-// Deliberate duplication: kindling/internal/gitws/workspace.go's
+// Deliberate duplication: kindling/internal/control/gitws/workspace.go's
 // Workspace.LockMirror also supports cancellable mirror waits. Share a lock
 // when both workspaces can use the same locking representation and lifecycle.
 func (d *diskLayout) lock(ctx context.Context) (unlock func(), err error) {

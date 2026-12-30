@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
 // IsolateGit gives this process and the Git commands it starts a fixed identity
