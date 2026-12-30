@@ -11,6 +11,26 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
+// NeedSchema is the schema of a result's need.
+const NeedSchema = `{
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "scope", "do"],
+	"properties": {
+		"kind": {"type": "string", "enum": ["", "` + issue.NeedEnvironment + `", "` + issue.NeedHandover + `", "` + issue.NeedPrerequisite + `", "` + issue.NeedDesign + `", "` + issue.NeedSplit + `", "` + issue.NeedMaintainer + `"]},
+		"summary": {"type": "string"},
+		"what": {"type": "string"},
+		"why": {"type": "string"},
+		"issue": {"type": "integer"},
+		"tools": {"type": "array", "items": {"type": "string"}},
+		"state": {"type": "string"},
+		"suggest": {"type": "string"},
+		"category": {"type": "string"},
+		"scope": {"anyOf": [{"type": "string", "enum": ["local", "reserved"]}, {"type": "null"}], "description": "Use local or reserved only for a maintainer requirement need. Otherwise null."},
+		"do": {"type": "string"}
+	}
+}`
+
 var toolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
 func ValidateNeed(role string, n issue.Need) []string {

@@ -1,9 +1,11 @@
 package control
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
@@ -118,4 +120,18 @@ func fixDone(from, head string) issue.Attempt {
 // donePush records the outcome a checked push will settle to once it lands.
 func donePush(start, end, attempt int) *issue.PendingPush {
 	return &issue.PendingPush{Start: start, End: end, Attempt: attempt, Outcome: issue.OutcomeDone}
+}
+
+// plannerResult is what a scripted planner returns.
+type plannerResult struct {
+	ExcludedOutcome string          `json:"excluded_outcome"`
+	Status          string          `json:"status"`
+	Plan            string          `json:"plan"`
+	Need            issue.Need      `json:"need"`
+	Met             author.MetClaim `json:"met"`
+}
+
+// renderPlan is the comment of a plan that a test seeds.
+func renderPlan(p issue.Plan) string {
+	return fmt.Sprintf("**Kindling plan** by `%s`\n\n%s", p.Profile, issue.Neutralise(p.Text))
 }

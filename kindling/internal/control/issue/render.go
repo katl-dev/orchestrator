@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -46,4 +47,53 @@ func WriteNitEdits(b *strings.Builder, edits []TemplateLineEdit) {
 	enc.SetEscapeHTML(false)
 	// The edit fields are JSON strings, integers and slices written to memory.
 	_ = enc.Encode(edits)
+}
+
+// WriteHandovers passes forward the work left by non-nit attempts since the
+// last successful delivery by this author.
+func WriteHandovers(b *strings.Builder, l Ledger, role string) {
+	start := len(l.Attempts)
+	for start > 0 {
+		a := l.Attempts[start-1]
+		if Authored(a, role) && a.Outcome == OutcomeDone || a.Replan != nil && a.Purpose == PurposeCeilingTriage {
+			break
+		}
+		start--
+	}
+
+	heading := false
+	for _, a := range l.Attempts[start:] {
+		if !a.Class().Is(KindAuthor, KindReviewAttempt, KindJudge, KindMechanical, KindClosureAttempt, KindKindling) {
+			continue
+		}
+		n := a.Need
+		if n == nil || n.Kind != NeedHandover {
+			continue
+		}
+		if !heading {
+			b.WriteString("\n## Handovers\n")
+			heading = true
+		}
+		fmt.Fprintf(b, "\n**%s (%s)**", Neutralise(a.Profile), Neutralise(a.Outcome))
+		if n.Built {
+			b.WriteString(" (built by kindling)")
+		}
+		fmt.Fprintf(b, "\n\n%s\n\n**Concluded.** %s\n\n**State.** %s\n\n**Suggests.** %s\n",
+			Neutralise(n.What), Neutralise(n.Why), Neutralise(n.State), Neutralise(n.Suggest))
+	}
+}
+
+// WriteTriageGuidance adds the guidance of the decision that deferred the role.
+func WriteTriageGuidance(b *strings.Builder, o Snapshot, role string) {
+	if o.Ledger.CeilingRemainder() != nil {
+		return
+	}
+	_, decision := o.Ledger.Deferral(role)
+	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
+		heading := "Triage guidance"
+		if decision.Role == config.RoleDiagnoser {
+			heading = "Diagnosis guidance"
+		}
+		fmt.Fprintf(b, "\n## %s\n\n%s\n\n%s\n", heading, decision.Triage.Reason, decision.Triage.Guidance)
+	}
 }

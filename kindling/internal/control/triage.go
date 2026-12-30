@@ -245,7 +245,7 @@ func (s *Kindling) writeStop(b *strings.Builder, o issue.Snapshot) {
 }
 
 func (s *Kindling) writeStopEvidence(b *strings.Builder, o issue.Snapshot) {
-	writeHandovers(b, o.Ledger, o.AuthorRole())
+	issue.WriteHandovers(b, o.Ledger, o.AuthorRole())
 	if report := s.lastCheckReport(o); report != "" {
 		fmt.Fprintf(b, "\n## Last check report\n\n%s\n", issue.Neutralise(report))
 	}

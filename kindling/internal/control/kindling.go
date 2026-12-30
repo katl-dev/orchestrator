@@ -28,6 +28,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
@@ -42,7 +43,7 @@ type Kindling struct {
 	review      *reviewJob
 	recheck     *recheck.Job
 	archReview  *archReviewJob
-	plan        *planJob
+	plan        *plan.Job
 	met         *author.MetChecker
 	triage      *triageJob
 	requirement *requirementJob
@@ -233,7 +234,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.requirement = &requirementJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, live: s.gh, facts: s}
 	s.grouping = &epicSplitJob{cfg: s.config, base: s.defaultRef}
 	s.closure = &closureJob{cfg: s.config, base: s.defaultRef, text: s}
-	s.plan = &planJob{cfg: s.config, base: s.defaultRef, met: s.met, git: s.ws, text: s}
+	s.plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s, s.store)
 	s.scout = scout.New(s.config, s.defaultRef, s.ws, s)
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,

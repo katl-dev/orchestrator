@@ -171,10 +171,10 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fi
 		}
 		b.WriteString("\n")
 		writeCompletedPrerequisites(&b, o)
-		writeTriageGuidance(&b, o, o.AuthorRole())
+		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
 		writePlan(&b, o.Plan)
 		writePlanHistory(&b, o.PlanHistory, true)
-		writeHandovers(&b, o.Ledger, o.AuthorRole())
+		issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
 		return b.String(), nil
 	}
 	if fix == nil {
@@ -185,7 +185,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fi
 	if fix != nil {
 		writeCompletedPrerequisites(&b, o)
 	}
-	writeTriageGuidance(&b, o, o.AuthorRole())
+	issue.WriteTriageGuidance(&b, o, o.AuthorRole())
 	if o.Plan != nil {
 		b.WriteString("\nFollow the plan below. The review holds the change to its scope and decisions, and accepts a corrected detail or choice of package that you explain.\n")
 	}
@@ -194,7 +194,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fi
 	if fix != nil {
 		writeAuthorDrafts(&b, o, replaceNote(o))
 	}
-	writeHandovers(&b, o.Ledger, o.AuthorRole())
+	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), nil
 }
 
@@ -471,56 +471,8 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 	for _, mount := range access.Mounts {
 		fmt.Fprintf(&b, "- Read-only: `%s`\n", mount.Sandbox)
 	}
-	writeHandovers(&b, o.Ledger, o.AuthorRole())
+	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), numbers, nil
-}
-
-// writeHandovers passes forward the work left by non-nit attempts since the
-// last successful delivery by this author.
-func writeHandovers(b *strings.Builder, l issue.Ledger, role string) {
-	start := len(l.Attempts)
-	for start > 0 {
-		a := l.Attempts[start-1]
-		if issue.Authored(a, role) && a.Outcome == issue.OutcomeDone || a.Replan != nil && a.Purpose == issue.PurposeCeilingTriage {
-			break
-		}
-		start--
-	}
-
-	heading := false
-	for _, a := range l.Attempts[start:] {
-		if !a.Class().Is(issue.KindAuthor, issue.KindReviewAttempt, issue.KindJudge, issue.KindMechanical, issue.KindClosureAttempt, issue.KindKindling) {
-			continue
-		}
-		n := a.Need
-		if n == nil || n.Kind != issue.NeedHandover {
-			continue
-		}
-		if !heading {
-			b.WriteString("\n## Handovers\n")
-			heading = true
-		}
-		fmt.Fprintf(b, "\n**%s (%s)**", issue.Neutralise(a.Profile), issue.Neutralise(a.Outcome))
-		if n.Built {
-			b.WriteString(" (built by kindling)")
-		}
-		fmt.Fprintf(b, "\n\n%s\n\n**Concluded.** %s\n\n**State.** %s\n\n**Suggests.** %s\n",
-			issue.Neutralise(n.What), issue.Neutralise(n.Why), issue.Neutralise(n.State), issue.Neutralise(n.Suggest))
-	}
-}
-
-func writeTriageGuidance(b *strings.Builder, o issue.Snapshot, role string) {
-	if o.Ledger.CeilingRemainder() != nil {
-		return
-	}
-	_, decision := o.Ledger.Deferral(role)
-	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
-		heading := "Triage guidance"
-		if decision.Role == config.RoleDiagnoser {
-			heading = "Diagnosis guidance"
-		}
-		fmt.Fprintf(b, "\n## %s\n\n%s\n\n%s\n", heading, decision.Triage.Reason, decision.Triage.Guidance)
-	}
 }
 
 func (s *Kindling) conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error) {
@@ -540,9 +492,9 @@ func (s *Kindling) conflictBrief(ctx context.Context, o issue.Snapshot, conflict
 			issue.WriteReview(&b, o.Review)
 		}
 		writeAuthorDrafts(&b, o, replaceNote(o))
-		writeTriageGuidance(&b, o, o.AuthorRole())
+		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
 	}
-	writeHandovers(&b, o.Ledger, o.AuthorRole())
+	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), nil
 }
 
@@ -869,51 +821,6 @@ func writePlan(b *strings.Builder, p *issue.Plan) {
 	}
 }
 
-// planBrief asks the planner to plan the issue.
-func (s *Kindling) planBrief(ctx context.Context, o issue.Snapshot) (string, error) {
-	text, err := s.IssueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	if o.Replan == nil {
-		b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Plan the work needed to meet the issue's Done-when.\n")
-		writeTriageGuidance(&b, o, config.RolePlanner)
-		return b.String(), nil
-	}
-	if o.Replan.Role == issue.RoleKindling {
-		return s.stopPlanBrief(ctx, o, &b)
-	}
-	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
-	t, target := o.Replan.Triage, o.Replan.TriageTarget
-	if completion := o.Ledger.CeilingRemainder(); completion != nil {
-		fmt.Fprintf(&b, "\nThe completed part #%d delivered this outcome, now out of scope: %s\nReturn this exact line in excluded_outcome and describe the delivered work as out of scope in the new plan. Plan only the rewritten issue.\n\n%s\n", completion.Replan.SplitPart, t.MovedOutcome, t.Guidance)
-		return b.String(), nil
-	}
-	fmt.Fprintf(&b, "\n## Triage reason and guidance\n\n%s\n\n%s\n", t.Reason, t.Guidance)
-	writeTriageGuidance(&b, o, config.RolePlanner)
-	if t.Action != issue.TriageChange {
-		b.WriteString("\nPlan afresh from the rewritten issue and the triage guidance.\n")
-		return b.String(), nil
-	}
-
-	doc, err := s.store.Load(o.Issue.Number)
-	if err != nil {
-		return "", err
-	}
-	old := doc.LatestPlan(target.PlanStarted)
-	if old == nil || strings.TrimSpace(old.Text) == "" {
-		return "", fmt.Errorf("the plan selected for revision is missing from issue #%d", o.Issue.Number)
-	}
-	fmt.Fprintf(&b, "\n## Prior plan for revision\n\nRevise this plan using the issue and triage guidance.\n\n%s\n", old.Text)
-	if review := doc.PullRequests[target.PR].LatestReview(); review != nil {
-		b.WriteString("\n## Latest review of the prior work\n\n")
-		issue.WriteReview(&b, review)
-	}
-	return b.String(), nil
-}
-
 // rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.
 func (s *Kindling) rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error) {
 	text, err := s.IssueText(ctx, o)
@@ -961,26 +868,4 @@ func (s *Kindling) CheckFixBrief(ctx context.Context, o issue.Snapshot, failure 
 Make the smallest change that makes the checks pass, such as repairing a
 broken link or a malformed table. Keep what the change decides and says.
 `, failure), nil
-}
-
-// stopPlanBrief completes the brief of a plan that kindling asked for, in place
-// of triage, because an issue that went to the implementer without a plan did
-// not converge.
-func (s *Kindling) stopPlanBrief(ctx context.Context, o issue.Snapshot, b *strings.Builder) (string, error) {
-	target := o.Replan.TriageTarget
-	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a plan for the issue above. The issue went to an implementer without a plan and stopped before it converged, so plan with what that attempt found.\n")
-	fmt.Fprintf(b, "\n## Why it stopped\n\n%s\n", issue.Neutralise(target.Stop))
-	writeHandovers(b, o.Ledger, o.AuthorRole())
-	if target.PR != 0 {
-		doc, err := s.store.Load(o.Issue.Number)
-		if err != nil {
-			return "", err
-		}
-		if review := doc.PullRequests[target.PR].LatestReview(); review != nil {
-			b.WriteString("\n## Latest review of the prior work\n\n")
-			issue.WriteReview(b, review)
-		}
-		fmt.Fprintf(b, "\nPull request #%d holds the prior work and stays open; the implementer continues on it with your plan.\n", target.PR)
-	}
-	return b.String(), nil
 }

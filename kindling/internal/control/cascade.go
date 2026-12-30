@@ -2,6 +2,7 @@ package control
 
 import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
@@ -18,7 +19,7 @@ type jobSet struct {
 	rebase      *rebaseJob
 	nits        *nitsJob
 	restoreNits *restoreNitsJob
-	plan        *planJob
+	plan        *plan.Job
 	scout       *scout.Job
 	archReview  *archReviewJob
 	risk        *risk.Job
