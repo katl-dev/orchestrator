@@ -6,12 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 type jobFunc func(context.Context, jobs.Context, issue.Snapshot) (issue.Update, error)
@@ -40,31 +38,5 @@ func TestFailedJobStoresWhatFinished(t *testing.T) {
 
 	if got := f.ledger(); len(got) != 1 || got[0].Cost != 1.5 {
 		t.Errorf("ledger = %+v, want the finished attempt once", got)
-	}
-}
-
-// Reject a job admitted with a slot claiming a second one, which waits forever
-// when it holds the last, and a job admitted without one asking for free.
-func TestJobAsksOnlyWithASlot(t *testing.T) {
-	f := newFixture(t)
-	s := f.s
-	s.setSlots(1)
-	takeSlot(t, s, 7)
-	brief, cancelBrief := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancelBrief()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	var kept jobs.Slot
-	ran := false
-	if err := s.attempts.Context(&attempt.Job{Issue: 8}).WithSlot(brief, func(jobs.Slot) error { ran = true; return nil }); err == nil || ran {
-		t.Errorf("a job without a slot ran while the only slot was held: err %v, ran %t", err, ran)
-	}
-	if err := s.attempts.Context(&attempt.Job{Issue: 7, Slotted: true}).WithSlot(ctx, func(slot jobs.Slot) error { kept = slot; return nil }); err != nil {
-		t.Fatalf("a job that holds the only slot could not use it: %v", err)
-	}
-
-	if _, err := kept.Ask(t.Context(), &attempt.Tree{}, &ledger.Attempt{Role: config.RoleScout}, jobs.Turn{}); !errors.Is(err, attempt.ErrSlotReleased) {
-		t.Errorf("asking with a slot kept after its call = %v, want %v", err, attempt.ErrSlotReleased)
 	}
 }

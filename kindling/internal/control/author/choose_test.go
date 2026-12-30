@@ -1,10 +1,14 @@
 package author_test
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author/authortest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -92,6 +96,76 @@ func TestChooseAuthorAfterHandover(t *testing.T) {
 			}
 			if n, _ := l.TrailingHarnessFailures(); n != 0 {
 				t.Error("a handover was counted as a harness failure")
+			}
+		})
+	}
+}
+
+// A design issue's author is its designer: its done attempt wrote the head,
+// whichever name the ledger recorded it under, and it resumes that session.
+func TestDesignerIsTheAuthor(t *testing.T) {
+	profiles := []string{"claude/fable/medium"}
+	for _, role := range []string{config.RoleDesigner, config.RoleImplementer} {
+		a := impl(ledger.OutcomeDone, "h1", 0)
+		a.Role, a.Profile = role, profiles[0]
+		a.Session = "s1"
+		l := ledger.Ledger{Attempts: []ledger.Attempt{a}}
+		if got := l.Author("h1", config.RoleDesigner); got == nil {
+			t.Errorf("%s entry is not the designer's authorship", role)
+		}
+		if _, resume := author.Choose(l, config.RoleDesigner, profiles, func(string) bool { return true }); resume != "s1" {
+			t.Errorf("%s entry: resume %q, want s1", role, resume)
+		}
+	}
+	// A design issue's reviewer-side question: an implementer's work on an
+	// ordinary issue is never attributed to a designer.
+	l := ledger.Ledger{Attempts: []ledger.Attempt{{Role: config.RoleDesigner, Outcome: ledger.OutcomeDone, Head: "h1"}}}
+	if l.Author("h1", config.RoleImplementer) != nil {
+		t.Error("a designer entry was taken as the implementer's authorship")
+	}
+}
+
+// Giving the shared drafting schema met would let the designer and fixer
+// return a result that the controller only handles for the implementer.
+func TestMetResultSchemas(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		schema json.RawMessage
+		refs   string
+		want   bool
+	}{
+		{name: "planner", schema: plan.Schema, refs: "refs", want: true},
+		{name: "implementer", schema: authortest.Template().Schema(), refs: "references", want: true},
+		{name: "designer and fixer", schema: author.DraftingSchema},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var schema struct {
+				Required   []string
+				Properties struct {
+					Status struct{ Enum []string }
+					Met    *struct {
+						Required []string
+						// The template's met is null unless its status is met.
+						AnyOf []struct{ Required []string }
+					}
+				}
+			}
+			if err := json.Unmarshal(tc.schema, &schema); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(schema.Properties.Status.Enum, "met") != tc.want ||
+				slices.Contains(schema.Required, "met") != tc.want ||
+				(schema.Properties.Met != nil) != tc.want {
+				t.Errorf("schema has the wrong met fields: %s", tc.schema)
+			}
+			if m := schema.Properties.Met; m != nil {
+				required := m.Required
+				if len(m.AnyOf) > 0 {
+					required = m.AnyOf[0].Required
+				}
+				if !slices.Equal(required, []string{"account", tc.refs}) {
+					t.Errorf("met requires %v, want account and %s", required, tc.refs)
+				}
 			}
 		})
 	}

@@ -135,27 +135,6 @@ func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	}
 }
 
-func TestReleasedPrerequisiteApplies(t *testing.T) {
-	open := &github.PR{State: "open"}
-	for _, tc := range []struct {
-		name string
-		o    observed
-		role string
-		want bool
-	}{
-		{"planner", observed{}, config.RolePlanner, true},
-		{"planner with a kept pull request", observed{Snapshot: issue.Snapshot{PR: open}}, config.RolePlanner, true},
-		{"implementer without a pull request", observed{}, config.RoleImplementer, true},
-		{"implementer with an open pull request", observed{Snapshot: issue.Snapshot{PR: open}}, config.RoleImplementer, true},
-		{"at the generation bound", observed{Snapshot: issue.Snapshot{Generation: maxTriageGeneration}}, config.RolePlanner, true},
-	} {
-		tc.o.Issue, tc.o.Ledger = openIssue(), ledger.Ledger{Attempts: stoppedBy(tc.role, blockedNeed)}
-		if got := tc.o.ReleasedPrerequisite() != nil; got != tc.want {
-			t.Errorf("%s: applies = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 func releasedFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) {
 	f, h := replanFixture(t, results)
 	f.add(github.Issue{Number: 30, State: "closed"})

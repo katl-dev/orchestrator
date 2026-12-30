@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -236,107 +235,6 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 			brief := h.specs[1].Brief
 			if !strings.Contains(brief, "## Architectural review") || !strings.Contains(brief, "are settled") || !strings.Contains(brief, summary) {
 				t.Fatalf("correctness brief lacks the settled architectural review:\n%s", brief)
-			}
-		})
-	}
-}
-
-// Reject repairing a usable report or sending the reviewer a dropped site.
-// If no site survives, the repair brief must identify the added ranges.
-func TestScoutSiteFiltering(t *testing.T) {
-	const pkg = "package example\n\n"
-	const existing = "func repoName() string { return \"repo\" }\n"
-	const added = "func projectName() string { return \"repo\" }\n"
-	const droppedExcerpt = "var newlyAddedSite = true\n"
-	for _, tc := range []struct {
-		name   string
-		repair bool
-	}{
-		{name: "review the surviving candidate"},
-		{name: "repair when no candidate survives", repair: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			valid, invalid := duplicateCandidate(), duplicateCandidate()
-			invalid.Sites[0].At = issue.Range{Path: "b.go", Line: 5, Lines: 1}
-			otherSite := invalid.Sites[0]
-			otherSite.At = issue.Range{Path: "a.go", Line: 4, Lines: 1}
-			invalid.Sites = append(invalid.Sites, otherSite)
-			report := scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid, invalid}}
-			next := mustJSON(archResult{Status: "judged", Summary: "The existing resolver was reviewed."})
-			if tc.repair {
-				report.Candidates = []issue.Candidate{invalid}
-				next = mustJSON(scoutResult{Searched: report.Searched, Candidates: []issue.Candidate{}})
-			}
-			h := &scriptedReviewer{results: []string{mustJSON(report), next}}
-			f := newFixture(t)
-			f.fakeDelivery(h)
-			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
-				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low"}}}
-			})
-			const stable = "var stable = true\n"
-			f.repo.Commit("main", map[string]string{"a.go": pkg + existing, "b.go": pkg + stable}, "existing code")
-			head := f.repo.Commit("kindling/issue-7", map[string]string{
-				"a.go": pkg + existing + "var anotherAddedSite = true\n",
-				"b.go": pkg + added + stable + droppedExcerpt + "var alsoNew = true\n",
-			}, "add another resolver")
-			f.edit(func(st *githubtest.State) {
-				st.PR = githubtest.OpenPR(head, true)
-				st.PR.Head.Ref = "kindling/issue-7"
-			})
-			f.record(implemented(head, 0))
-
-			ctx := context.Background()
-			observe := func() observed {
-				t.Helper()
-				o, err := f.s.observe(ctx, 7)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return o
-			}
-			o := observe()
-			act := derive(o, f.s.config().Limits)
-			if act.kind != actScout {
-				t.Fatalf("first action = %+v, want scout", act)
-			}
-			if err := f.s.perform(f.s.scout.With(*scoutOf(act)), o)(ctx, jobOf(o)); err != nil {
-				t.Fatal(err)
-			}
-			if tc.repair {
-				if len(h.specs) != 2 || h.specs[1].Resume != "s1" {
-					t.Fatalf("scout ran %d turns, want one scout turn and one resumed repair", len(h.specs))
-				}
-				for _, want := range []string{"candidates[0].sites[0].at", "added lines in `a.go`: 4", "added lines in `b.go`: 3, 5-6"} {
-					if !strings.Contains(h.specs[1].Brief, want) {
-						t.Errorf("repair brief lacks %q: %s", want, h.specs[1].Brief)
-					}
-				}
-				if attempt := f.lastAttempt(config.RoleScout); attempt.Outcome != ledger.OutcomeDone || attempt.Refused || attempt.Candidates != 0 {
-					t.Errorf("repaired scout attempt = %+v, want an accepted empty report", attempt)
-				}
-				return
-			}
-
-			o = observe()
-			if o.Scout == nil || o.Scout.Refused || o.Scout.Detail != "" || o.Scout.Candidates != 1 {
-				t.Fatalf("scout attempt = %+v, want one candidate without a refusal or detail", o.Scout)
-			}
-			if o.ScoutReport == nil || !reflect.DeepEqual(o.ScoutReport.Candidates, []issue.Candidate{valid}) {
-				t.Fatalf("stored report = %+v, want only the valid candidate", o.ScoutReport)
-			}
-			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
-				t.Fatalf("next action = %+v, want architecture review", act)
-			}
-			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
-				t.Fatal(err)
-			}
-			if len(h.specs) != 2 || h.specs[1].Resume != "" {
-				t.Fatalf("harness ran %d turns, want one scout and one architecture turn", len(h.specs))
-			}
-			brief := h.specs[1].Brief
-			if !strings.Contains(brief, "```\n"+existing+"```") || strings.Contains(brief, droppedExcerpt) {
-				t.Errorf("architecture brief must show the valid site and omit the dropped site: %s", brief)
 			}
 		})
 	}

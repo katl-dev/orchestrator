@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -162,29 +161,6 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, ""), designed(ledger.OutcomeChecksFailed, "")}}}}
 	if act := derive(o, limits); act.kind != actImplement {
 		t.Errorf("designer entries limited an ordinary issue: %v", act.kind)
-	}
-}
-
-// A design issue's author is its designer: its done attempt wrote the head,
-// whichever name the ledger recorded it under, and it resumes that session.
-func TestDesignerIsTheAuthor(t *testing.T) {
-	profiles := []string{"claude/fable/medium"}
-	for _, role := range []string{config.RoleDesigner, config.RoleImplementer} {
-		a := doneRow(role, withHead("h1"), withProfile(profiles[0]))
-		a.Session = "s1"
-		l := ledger.Ledger{Attempts: []ledger.Attempt{a}}
-		if got := l.Author("h1", config.RoleDesigner); got == nil {
-			t.Errorf("%s entry is not the designer's authorship", role)
-		}
-		if _, resume := author.Choose(l, config.RoleDesigner, profiles, func(string) bool { return true }); resume != "s1" {
-			t.Errorf("%s entry: resume %q, want s1", role, resume)
-		}
-	}
-	// A design issue's reviewer-side question: an implementer's work on an
-	// ordinary issue is never attributed to a designer.
-	l := ledger.Ledger{Attempts: []ledger.Attempt{designDone("h1")}}
-	if l.Author("h1", config.RoleImplementer) != nil {
-		t.Error("a designer entry was taken as the implementer's authorship")
 	}
 }
 
