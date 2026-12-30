@@ -11,7 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -20,29 +19,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
-
-// rejected is a green PR head whose review is the ledger's latest review of
-// a head.
-func rejected(plan *issue.Plan, history ...ledger.Attempt) observe.Observation {
-	var verdict string
-	for _, a := range history {
-		if a.Role == config.RoleReviewer && !a.Plan {
-			verdict = a.Outcome
-		}
-	}
-	return observe.Observation{
-		Facts: decide.Facts{
-			Snapshot: issue.Snapshot{
-				Issue:  decidetest.OpenIssue(),
-				PR:     githubtest.OpenPR("h1", true),
-				CI:     issue.CISuccess,
-				Review: &issue.Review{Head: "h1", Verdict: verdict},
-				Ledger: ledger.Ledger{Attempts: history},
-				Plan:   plan,
-			},
-		},
-	}
-}
 
 // Reject resuming the stale rejection after a diagnosed fix lands, relaxing
 // the head's pending CI gate, rewriting the head before its recovery review,

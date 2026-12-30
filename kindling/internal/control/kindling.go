@@ -22,9 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -46,7 +44,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/catalog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
@@ -64,10 +64,10 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/judgment"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/revisit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -86,6 +86,7 @@ import (
 
 type Kindling struct {
 	publisher *publish.Publisher
+	labels    *prlabels.Labels
 	delivery  *delivery.Deliverer
 	holds     *hold.Holder
 	judgments *judgment.Judgments
@@ -155,6 +156,7 @@ type loopText struct {
 	*Kindling
 	*facts.Facts
 	requirementComments
+	observe.Records
 }
 
 // authorText is what the jobs that change code read: the shared sections and
@@ -215,10 +217,12 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Published: s.store.Published,
 		Trusts: s.id.trusts, DefaultRef: s.id.defaultRef, Git: s.ws, Waits: s.publishedWaits,
 	}
+	recorded := observe.Records{GitHub: s.gh}
 	s.publisher = &publish.Publisher{
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.id.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
 	}
+	s.labels = prlabels.New(s.gh, s.store, func() config.Issues { return s.config().Issues }, func() string { return s.id.self })
 	s.delivery = &delivery.Deliverer{
 		Store: s.store, Git: s.ws, GitHub: s.gh, Publisher: s.publisher, Log: s.log,
 		DefaultBranch: func() string { return s.id.defaultBranch },
@@ -227,22 +231,22 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.works.Selects, Wake: s.sched.Add,
 		Self: func() string { return s.id.self }, Trusted: func() []string { return s.id.trusted },
 	}
-	told := loopText{s, s.facts, s.judgments}
+	told := loopText{s, s.facts, s.judgments, recorded}
 	s.holds = &hold.Holder{
 		Store: s.store, Publisher: s.publisher, GitHub: s.gh, Log: s.log, Wake: s.sched.Add,
-		Append:   func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Append:   s.publisher.Append,
 		Reversal: s.judgments.Reversal, LastCheckReport: s.facts.LastCheckReport,
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
 		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.works.Selects, Render: s.facts.Render,
-		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
+		Recorded: recorded.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
 	prs := &triagepr.Guard{GitHub: s.gh, Git: s.ws, Publisher: s.publisher}
 	s.unblocker = &unblock.Unblocker{
 		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher, Git: s.ws, Log: s.log,
-		Append:  func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Append:  s.publisher.Append,
 		Refresh: func(ctx context.Context) { s.inflight.Go(func() { s.resync(ctx) }) },
 	}
 	s.closer = &obsolete.Closer{
@@ -260,13 +264,13 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	met := &author.MetChecker{Base: s.id.defaultRef, Git: s.ws}
 	s.reader = &observe.Reader{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Git: s.ws, Filer: s.filer, Publisher: s.publisher,
-		Consolidation: heads, Updates: s.updates, Facts: s.facts, Recorded: s.RecordedIssue, Trusts: s.id.trusts,
+		Consolidation: heads, Updates: s.updates, Facts: s.facts, Recorded: recorded.RecordedIssue, Trusts: s.id.trusts,
 		TrustedLogins: func() []string { return s.id.trusted }, Self: func() string { return s.id.self },
 		DefaultBranch: func() string { return s.id.defaultBranch }, DefaultRef: s.id.defaultRef,
 	}
 	s.completer = &finish.Completer{
 		GitHub: s.gh, Store: s.store, Filer: s.filer, Publisher: s.publisher, Log: s.log,
-		Append: func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Append: s.publisher.Append,
 		Repo:   func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.parents = &finish.Parents{
@@ -285,7 +289,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.attempts = &attempt.Runner{
 		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
 		Launches:     func(n int) attempt.Ledger { return spend.For(s.store, n) },
-		ResultSchema: resultSchema,
+		ResultSchema: catalog.ResultSchema,
 		Tracker: func() *agent.MCPServer {
 			return &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()}
 		},
@@ -347,10 +351,8 @@ func (s *Kindling) Reload() error {
 	if err != nil {
 		return err
 	}
-	if next.Repo != cur.Repo || next.StateDir != cur.StateDir ||
-		next.GitHub.AppID != cur.GitHub.AppID || next.GitHub.PrivateKey != cur.GitHub.PrivateKey ||
-		next.IssueStatus != cur.IssueStatus || !slices.Equal(next.GitHub.Trusted, cur.GitHub.Trusted) || !maps.Equal(next.Harnesses, cur.Harnesses) {
-		return errors.New("repo, state_dir, github.app_id, github.private_key, github.trusted, issue_status and harnesses change only with a restart")
+	if err := cur.CheckReload(next); err != nil {
+		return err
 	}
 	for _, h := range next.UsedHarnesses() {
 		if s.harnesses[h] == nil {
@@ -405,30 +407,13 @@ func (s *Kindling) Drain() {
 	})
 }
 
-// openStore holds the process lock from recovery until the caller closes it.
-func (s *Kindling) openStore() (*os.File, []int, error) {
-	lock, err := store.LockState(s.config().StateDir)
+// openPRsByIssue reads the open delivery pull requests by issue.
+func (s *Kindling) openPRsByIssue(ctx context.Context) (map[int]*github.PR, error) {
+	prs, err := s.gh.OpenPRs(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	created, imported, err := s.store.Create(s.config().Repo)
-	if err != nil {
-		_ = s.store.Close()
-		_ = lock.Close()
-		return nil, nil, err
-	}
-	if imported != 0 {
-		s.log.Info("imported the JSON store", "path", s.store.Path(), "documents", imported, "moved", s.store.LegacyArchive())
-	} else if created {
-		s.log.Info("created an empty store", "path", s.store.Path())
-	}
-	pending, err := s.store.Open(s.config().Repo)
-	if err != nil {
-		_ = s.store.Close()
-		_ = lock.Close()
-		return nil, nil, err
-	}
-	return lock, pending, nil
+	return issue.OpenByIssue(prs, s.gh.Repo), nil
 }
 
 // Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
@@ -437,7 +422,7 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 // lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
 func (s *Kindling) Run(ctx context.Context) error {
-	lock, pending, err := s.openStore()
+	lock, pending, err := s.store.Start(s.config().Repo, s.log)
 	if err != nil {
 		return err
 	}
@@ -582,15 +567,4 @@ func (s *Kindling) finish(ctx context.Context) error {
 		return nil
 	}
 	return os.RemoveAll(s.attempts.ProfilesDir())
-}
-
-// RecordedIssue is issue n as a record names it. A missing recorded issue is
-// neither open nor completed. It neither blocks the source nor earns split
-// credit.
-func (s *Kindling) RecordedIssue(ctx context.Context, n int) (github.Issue, error) {
-	ghIssue, err := s.gh.Issue(ctx, n)
-	if github.IsNotFound(err) {
-		return github.Issue{}, nil
-	}
-	return ghIssue, err
 }

@@ -82,7 +82,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 		if err != nil {
 			return err
 		}
-		return s.appendAttempt(ctx, j, n, res.Record)
+		return s.publisher.Append(ctx, n, res.Record)
 	})
 
 	ready := filepath.Join(work, "ready")
@@ -122,7 +122,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 
 	// A failed display write must stay pending even for an unselected issue.
 	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/8/comments" })
-	lock, pending, err := f.s.openStore()
+	lock, pending, err := f.s.store.Start(f.s.config().Repo, f.s.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		t.Fatalf("failed publication lost its pending display: %+v", d.LedgerDisplay)
 	}
 
-	lock, pending, err = f.s.openStore()
+	lock, pending, err = f.s.store.Start(f.s.config().Repo, f.s.log)
 	if err != nil {
 		t.Fatal(err)
 	}

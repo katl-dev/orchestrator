@@ -101,45 +101,6 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 	}
 }
 
-func TestIdleUntilUnblocked(t *testing.T) {
-	blocked := github.Issue{Dependencies: github.Dependencies{BlockedBy: 2}}
-	if !idleUntilUnblocked(blocked, false, false) {
-		t.Error("a blocked issue with no PR is reconciled")
-	}
-	// A blocker that reopens must not stall a PR already in review.
-	if idleUntilUnblocked(blocked, true, false) {
-		t.Error("a blocked issue with a PR is skipped")
-	}
-	if idleUntilUnblocked(github.Issue{}, false, false) {
-		t.Error("an unblocked issue is skipped")
-	}
-	// An ancestor's blocker holds an issue that has none of its own.
-	if !idleUntilUnblocked(github.Issue{}, false, true) {
-		t.Error("an issue held only by an ancestor's blocker is reconciled")
-	}
-	// A parent is derived on every pass, so that its count and its closing
-	// never wait on its own blockers.
-	parent := github.Issue{Type: typed(issue.TypeEpic), Dependencies: github.Dependencies{BlockedBy: 1}, SubIssues: github.SubIssuesSummary{Total: 2}}
-	if idleUntilUnblocked(parent, false, false) || idleUntilUnblocked(parent, false, true) {
-		t.Error("a parent with a blocker is skipped")
-	}
-	// Any other issue with sub-issues idles on its blockers like one without.
-	followUp := parent
-	followUp.Type = typed("Task")
-	if !idleUntilUnblocked(followUp, false, false) {
-		t.Error("an issue that is not an epic is reconciled for its sub-issues")
-	}
-}
-
-func TestBranchIssue(t *testing.T) {
-	for branch, want := range map[string]int{"kindling/issue-6": 6, "kindling/issue-6x": 0, "push-abc": 0, "kindling/issue-": 0} {
-		n, ok := issue.BranchIssue(branch)
-		if n != want || ok != (want != 0) {
-			t.Errorf("%s: got %d, %v", branch, n, ok)
-		}
-	}
-}
-
 // An issue that left the selection, such as one closed by its merge, is never
 // reconciled again, so the idle log must not keep reporting its last step.
 func TestFinishesUnselectedIssues(t *testing.T) {

@@ -71,10 +71,10 @@ func (k ActionKind) String() string {
 		ActRecordHold:       "record-hold",
 		ActEscalate:         "escalate",
 		ActRelease:          "release",
-		ActImplement:        "implement",
+		ActImplement:        issue.JobImplement,
 		ActOpenPR:           "open-pr",
 		ActReview:           "review",
-		ActRebase:           "rebase",
+		ActRebase:           issue.JobRebase,
 		ActMerge:            "merge",
 		ActQueue:            "queue",
 		ActPlan:             "plan",
@@ -178,7 +178,7 @@ func escalation(cause, reason string, facts ...string) Action {
 	return Action{Kind: ActEscalate, Reason: reason, Statement: &st}
 }
 
-// WaitsOnBlockers reports whether derive holds o's issue on its open blockers. laneEntry
+// WaitsOnBlockers reports whether derive holds o's issue on its open blockers. LaneEntry
 // uses it too, so a pull request that derive holds is never ahead of another in the lane.
 func (o Facts) WaitsOnBlockers() bool {
 	if o.Ledger.CeilingRemainder() != nil && (o.RemainderPart.State == "open" || len(o.BlockedBy) > 0) {

@@ -71,6 +71,22 @@ func (p *Publisher) Record(ctx context.Context, n int, edit func(*issue.Document
 	return p.Pending(ctx, n)
 }
 
+// Append adds one line to issue n's ledger and publishes it. The ledger is read
+// again first, so it never overwrites an entry written since the caller observed
+// it, and a line already recorded is left alone.
+func (p *Publisher) Append(ctx context.Context, n int, a ledger.Attempt) error {
+	added, err := p.Store.Update(n, func(d *issue.Document) bool {
+		return d.CompleteAttempt(n, a)
+	})
+	if err != nil || !added {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return p.Pending(ctx, n)
+}
+
 func (p *Publisher) Pending(ctx context.Context, n int) error {
 	return p.displays(ctx, n, (*issue.Document).Displays)
 }

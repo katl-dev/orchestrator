@@ -41,6 +41,7 @@ type storeManifest struct {
 
 // Store is kindling's database and the files beside it.
 type Store struct {
+	dir       string
 	path      string
 	legacy    string
 	dbMu      sync.RWMutex // keeps shutdown from closing the database during an operation
@@ -53,6 +54,7 @@ type Store struct {
 // New names the store of a state directory. Create and Open make it usable.
 func New(stateDir string) *Store {
 	return &Store{
+		dir:    stateDir,
 		path:   filepath.Join(stateDir, "kindling.db"),
 		legacy: filepath.Join(stateDir, "store"),
 	}

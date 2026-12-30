@@ -36,3 +36,15 @@ func PRIssue(pr github.PR, repo string) (int, bool) {
 	}
 	return BranchIssue(pr.Head.Ref)
 }
+
+// OpenByIssue indexes the open delivery pull requests of repo by issue.
+func OpenByIssue(prs []github.PR, repo string) map[int]*github.PR {
+	byIssue := map[int]*github.PR{}
+	for _, pr := range prs {
+		if n, ok := PRIssue(pr, repo); ok {
+			p := pr
+			byIssue[n] = &p
+		}
+	}
+	return byIssue
+}

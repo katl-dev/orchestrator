@@ -3,69 +3,12 @@ package control
 import (
 	"context"
 	"errors"
-	"slices"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
 
 var errCeilingReobserve = errors.New("observe settled suspended work before another ceiling grant")
-
-const switchStopDetail = "kindling stopped to switch to a newer build"
-
-// predatesState reports a suspended author or rebase recorded before these jobs
-// kept their inputs in State. It cannot be continued, only settled.
-func predatesState(sj issue.SuspendedJob) bool {
-	return sj.State == nil && (sj.Kind == decide.ActImplement.String() || sj.Kind == decide.ActRebase.String())
-}
-
-// Moving the owned checkpoints out of Running makes a repeated suspension a no-op.
-func suspendAttempts(st *store.Store, n int, owned []time.Time, sj issue.SuspendedJob, runs map[time.Time]*issue.StoredRun) error {
-	_, err := st.Update(n, func(d *issue.Document) bool {
-		sj.Attempts = nil
-		d.Running = slices.DeleteFunc(d.Running, func(a ledger.Attempt) bool {
-			if !slices.ContainsFunc(owned, a.Started.Equal) {
-				return false
-			}
-			sj.Attempts = append(sj.Attempts, issue.SuspendedAttempt{Attempt: a, Run: runs[a.Started.UTC()]})
-			return true
-		})
-		if len(sj.Attempts) == 0 {
-			return false
-		}
-		d.Suspended = &sj
-		return true
-	})
-	return err
-}
-
-// Both dispositions consume the suspended record atomically. A repeat finds no record.
-func takeSuspended(st *store.Store, n int, resume bool) (*issue.SuspendedJob, error) {
-	var sj *issue.SuspendedJob
-	_, err := st.Update(n, func(d *issue.Document) bool {
-		sj = d.Suspended
-		if sj == nil {
-			return false
-		}
-		d.Suspended = nil
-		for _, entry := range sj.Attempts {
-			d.Running = append(d.Running, entry.Attempt)
-		}
-		if !resume {
-			owned := make([]time.Time, 0, len(sj.Attempts))
-			for _, entry := range sj.Attempts {
-				owned = append(owned, entry.Attempt.Started)
-			}
-			d.Settle(n, owned, ledger.OutcomeStopped, switchStopDetail)
-		}
-		return true
-	})
-	return sj, err
-}
 
 func (s *Kindling) suspendJob(ctx context.Context, j *attempt.Job) error {
 	sj, attempts, runs, err := j.Handover()
@@ -80,14 +23,15 @@ func (s *Kindling) suspendJob(ctx context.Context, j *attempt.Job) error {
 		return err
 	}
 	sj.Head = head
-	return suspendAttempts(s.store, j.Issue, attempts, sj, runs)
+	_, err = s.store.Update(j.Issue, func(d *issue.Document) bool { return d.Suspend(attempts, sj, runs) })
+	return err
 }
 
 func (s *Kindling) restoreSuspended(ctx context.Context, j *attempt.Job, sj *issue.SuspendedJob) error {
 	if sj == nil {
 		return nil
 	}
-	resume := !predatesState(*sj) && j.Continues(sj)
+	resume := !sj.PredatesState() && j.Continues(sj)
 	if resume {
 		head, err := s.ws.Head(ctx, sj.Work)
 		if ctx.Err() != nil {
@@ -95,7 +39,7 @@ func (s *Kindling) restoreSuspended(ctx context.Context, j *attempt.Job, sj *iss
 		}
 		resume = err == nil && head == sj.Head
 	}
-	sj, err := takeSuspended(s.store, j.Issue, resume)
+	sj, err := s.takeSuspended(j.Issue, resume)
 	if err != nil {
 		return err
 	}
@@ -109,4 +53,14 @@ func (s *Kindling) restoreSuspended(ctx context.Context, j *attempt.Job, sj *iss
 	}
 	j.Adopt(sj)
 	return nil
+}
+
+// takeSuspended consumes issue n's suspended record in one transaction.
+func (s *Kindling) takeSuspended(n int, resume bool) (*issue.SuspendedJob, error) {
+	var sj *issue.SuspendedJob
+	_, err := s.store.Update(n, func(d *issue.Document) bool {
+		sj = d.TakeSuspended(n, resume)
+		return sj != nil
+	})
+	return sj, err
 }

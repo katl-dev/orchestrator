@@ -3,14 +3,12 @@ package control
 import (
 	"context"
 	"maps"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/recovery"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -92,7 +90,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	if err != nil {
 		s.log.Error("list recent closed pull requests", "err", err)
 	}
-	openPR := openPRByIssue(prs, s.gh.Repo)
+	openPR := issue.OpenByIssue(prs, s.gh.Repo)
 	withPR := make(map[int]bool, len(openPR))
 	for n := range openPR {
 		withPR[n] = true
@@ -152,20 +150,13 @@ func (s *Kindling) resync(ctx context.Context) {
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 		}
-		if pr := openPR[n]; !issue.Held(i, pr) && !doc.Ledger.Raised() {
-			if pr != nil {
-				capCandidates[n] = pr.Number
-			} else if err == nil {
-				last := doc.Ledger.LastAuthor(s.reader.AuthorRole(i))
-				if decide.ContinuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == ledger.OutcomeDone && last.Head != "") {
-					capCandidates[n] = 0
-				}
-			}
+		if pr, ok := decide.CapCandidate(i, openPR[n], doc, err == nil, s.reader.AuthorRole(i)); ok {
+			capCandidates[n] = pr
 		}
 		if doc.Suspended != nil {
 			started[n] = true
 		}
-		if err == nil && !membership.Homes[n] && idleUntilUnblocked(i, withPR[n], lineages.Inherited[n]) &&
+		if err == nil && !membership.Homes[n] && decide.IdleUntilUnblocked(i, withPR[n], lineages.Inherited[n]) &&
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
@@ -185,7 +176,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			if s.setBlocked(i, blockers, selection.UnworkedSubIssues(ctx, s.gh, s.log, blockers, subIssuesOf, selected), report.Reasons) {
 				// This wait takes no reconcile pass. Use the same stage as
 				// a blocked reconcile for its board display.
-				s.display.ShowIssue(ctx, n, prStage(o, decide.Action{Kind: decide.ActWait}), false)
+				s.display.ShowIssue(ctx, n, decide.ShownStage(o.Facts, decide.Action{Kind: decide.ActWait}), false)
 			} else if s.config().IssueStatus.Enabled() {
 				// The job is still running; let reconcile repair its display.
 				ready[n] = true
@@ -316,22 +307,6 @@ func (s *Kindling) reconciled(n int) {
 	if s.revisit.Reconciled(n) {
 		s.wakeLocked(s.board.Synced(s.viewLocked()))
 	}
-}
-
-// idleUntilUnblocked reports whether an issue cannot move until a blocker
-// closes, which the issue list already says, so reconciling it would read
-// GitHub only to wait again. An issue with a pull request is always
-// reconciled so it can take steps that do not need agent admission.
-// A held issue is reconciled too, so that its hold is recorded.
-// inherited says an open epic above the issue has a blocker that holds it,
-// which its own count does not show. A parent (an epic with a sub-issue) is
-// always reconciled, because its status and its closing are derived from its
-// sub-issues and not from its blockers; any other issue with sub-issues idles
-// on its blockers like one without. A split
-// marker schedules recovery until the ledger records completion or refusal.
-func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
-	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !issue.IsParent(i) && !hasPR && !i.HasLabel(issue.LabelActionNeeded)
 }
 
 // finishUnselected marks every issue kindling no longer works on as finished,

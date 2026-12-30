@@ -1,4 +1,8 @@
-package control
+// Package catalog names which result each role's turn is asked for: the schema
+// of every role that does not run on a template, and what an implementer's
+// carries besides. The schemas belong to the jobs and to control/author, and
+// building the jobs belongs to the loop's wiring.
+package catalog
 
 import (
 	"encoding/json"
@@ -29,10 +33,10 @@ var resultSchemas = map[string]json.RawMessage{
 	"diagnoser":    diagnose.Schema,
 }
 
-// resultSchema is the schema of a turn of role: the turn's own, else that of
+// ResultSchema is the schema of a turn of role: the turn's own, else that of
 // the role's template or the built-in one. An implementer's carries the
 // consolidated findings.
-func resultSchema(cfg *config.Config, role string, turn json.RawMessage) (json.RawMessage, error) {
+func ResultSchema(cfg *config.Config, role string, turn json.RawMessage) (json.RawMessage, error) {
 	schema := turn
 	if schema == nil {
 		schema = resultSchemas[config.Declared(role).Schema]

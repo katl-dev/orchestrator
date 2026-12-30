@@ -7,10 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
 )
 
 // applyClosure closes the issue as its assessment decided and settles a
@@ -24,23 +21,17 @@ func (s *Kindling) applyClosure(ctx context.Context, o observe.Observation) erro
 		if err != nil {
 			return err
 		}
-		if doc.EpicSplit.RefusedAgain(o.Issue.Number) {
-			return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
-				Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
-			})
+		to := decide.RouteClosureRefusal(o.Facts, rejected, doc.EpicSplit.RefusedAgain(o.Issue.Number), time.Now())
+		if to.Record == nil {
+			return s.handOver(ctx, o, to.Hold)
 		}
-		// The same condition the assessment checks takes the same route here.
-		if rejected == obsolete.SourceChanged || rejected == obsolete.SourceChangedDuringTransfer {
-			if err := s.appendAttempt(ctx, nil, o.Issue.Number, issue.RefusedDecision(rejected.Error())); err != nil {
-				return err
-			}
+		if err := s.publisher.Append(ctx, o.Issue.Number, *to.Record); err != nil {
+			return err
+		}
+		if to.Requeue {
 			s.sched.Add(o.Issue.Number)
-			return nil
 		}
-		if assessment.Purpose == ledger.PurposeCeilingClosure || decision.Purpose == ledger.PurposeCeilingTriage {
-			return s.handOver(ctx, o, *decide.CeilingHold(o.Facts, rejected.Error()).Statement)
-		}
-		return s.handOver(ctx, o, decide.FixedStatement(ledger.CauseTriage, rejected.Error()))
+		return nil
 	}
 	return err
 }

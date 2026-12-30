@@ -66,7 +66,7 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 			if o.AuthorRole() != config.RoleDesigner || o.ReviewRole() != tt.reviewer {
 				t.Errorf("author = %s, reviewer = %s, want designer and %s", o.AuthorRole(), o.ReviewRole(), tt.reviewer)
 			}
-			if lane, ok := laneEntry(o); !ok || lane.InLane {
+			if lane, ok := decide.LaneEntry(o.Facts); !ok || lane.InLane {
 				t.Errorf("lane = %+v, want open PR outside the lane", lane)
 			}
 			if act := deriveUnder(f.s, o, cfg.Limits); act.Kind != tt.next {

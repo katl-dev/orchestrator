@@ -1,7 +1,9 @@
-// Package mainci watches the default branch's head: it reports that the head
-// moved, and files a bug when a job of the head fails. When to look, and what
-// follows a move, are its caller's. It imports issue, leaf packages and the
-// GitHub types, and never control or a job package.
+// Package mainci owns the CI failures kindling files as issues: a job of the
+// default branch's head that fails, for which it also reports that the head
+// moved, and an interrupted merge group, with the key that finds each again.
+// When to look, and what follows a filing or a move, are its callers'. It
+// imports issue, leaf packages and the GitHub types, and never control or a job
+// package.
 package mainci
 
 import (
