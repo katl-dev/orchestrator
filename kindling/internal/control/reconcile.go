@@ -168,7 +168,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	act := s.cascade().Derive(o.Facts)
 	if act.Kind == decide.ActMerge && s.merges.Load() != merges {
 		s.sched.Add(n)
-		act = decide.Action{Kind: decide.ActWait, WaitStage: prStage(o, act), Reason: "the default branch moved during this pass"}
+		act = decide.Action{Kind: decide.ActWait, WaitStage: decide.ShownStage(o.Facts, act), Reason: "the default branch moved during this pass"}
 	}
 	// An action needs an observation begun after the last dependency link write,
 	// since the link may block the issue directly or through an ancestor.
@@ -179,46 +179,19 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
-	if o.Suspended != nil {
-		// Restricted triage cannot adopt an ordinary triager's saved run,
-		// even on the same head. Settle that identity before admission.
-		if act.Restricted && len(o.Suspended.Attempts) > 0 &&
-			o.Suspended.Attempts[0].Attempt.Purpose != ledger.PurposeCeilingTriage {
-			if _, err := s.takeSuspended(n, false); err != nil {
-				return err
-			}
+	if saved := decide.Retires(o.Suspended, act); saved != decide.KeepSaved {
+		if _, err := s.takeSuspended(n, false); err != nil {
+			return err
+		}
+		if saved == decide.RetireAndRequeue {
 			s.sched.Add(n)
 			return nil
 		}
-		switch act.Kind {
-		case decide.ActEscalate:
-			if act.Statement.Cause != ledger.CauseSpend && act.Statement.Cause != ledger.CauseCeiling {
-				break
-			}
-			if _, err := s.takeSuspended(n, false); err != nil {
-				return err
-			}
-			doc, err := s.store.Load(n)
-			if err != nil {
-				return err
-			}
-			o.Ledger, o.Suspended = doc.Ledger, nil
-		case decide.ActFileDrafts, decide.ActGroom:
-			// Filing may still need the diagnosis that suspended during filing.
-			if o.Suspended.Kind == "diagnosis" {
-				break
-			}
-			fallthrough
-		case decide.ActMerge, decide.ActQueue, decide.ActCloseMet, decide.ActCloseParent, decide.ActApplyClosure:
-			if _, err := s.takeSuspended(n, false); err != nil {
-				return err
-			}
-			doc, err := s.store.Load(n)
-			if err != nil {
-				return err
-			}
-			o.Ledger, o.Suspended = doc.Ledger, nil
+		doc, err := s.store.Load(n)
+		if err != nil {
+			return err
 		}
+		o.Ledger, o.Suspended = doc.Ledger, nil
 	}
 
 	s.mu.Lock()
@@ -231,9 +204,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}))
 	s.life.noteBuild(n, o.NeedsBuild != nil)
 	s.mu.Unlock()
-	shown := prStage(o, act)
-	if act.Kind == decide.ActEscalate && s.diagnosable(o, act.Statement.Cause) {
-		shown = prStage(o, decide.Action{Kind: decide.ActDiagnose})
+	shown := decide.ShownStage(o.Facts, act)
+	if act.Kind == decide.ActEscalate && s.cascade().Rules.Diagnosable(o.Facts, act.Statement.Cause) {
+		shown = decide.ShownStage(o.Facts, decide.Action{Kind: decide.ActDiagnose})
 	}
 	defer func() {
 		unlockStep()
@@ -267,14 +240,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, kind, run)
 	}
 	hold := func(st ledger.Statement) error {
-		if !s.diagnosable(o, st.Cause) {
+		if !s.cascade().Rules.Diagnosable(o.Facts, st.Cause) {
 			shown = stage.ActionNeeded
 			return s.handOver(ctx, o, st)
 		}
 		need = sched.JobSlot
 		diagnose := decide.Action{Kind: decide.ActDiagnose, Reason: "find the cause: " + act.Reason, Job: s.jobs.Diagnose.With(diagnose.Order{Stop: st})}
-		shown = prStage(o, diagnose)
-		return s.start(ctx, o, diagnose, jobName(o, diagnose.Kind), s.perform(diagnose.Job, o))
+		shown = decide.ShownStage(o.Facts, diagnose)
+		return s.start(ctx, o, diagnose, decide.JobName(o.Facts, diagnose.Kind), s.perform(diagnose.Job, o))
 	}
 	// holdFor takes the hold a completion returns.
 	holdFor := func(st *ledger.Statement, err error) error {
@@ -286,9 +259,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if act.Job != nil {
 		run := s.perform(act.Job, o)
 		if act.Free {
-			return s.startFree(ctx, o, act, jobName(o, act.Kind), run)
+			return s.startFree(ctx, o, act, decide.JobName(o.Facts, act.Kind), run)
 		}
-		return start(jobName(o, act.Kind), run)
+		return start(decide.JobName(o.Facts, act.Kind), run)
 	}
 	switch act.Kind {
 	case decide.ActNone, decide.ActWait:
@@ -401,7 +374,7 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		head = o.PR.Head.SHA
 	}
 	remainder := o.Ledger.CeilingRemainder() != nil
-	j := &attempt.Job{Issue: n, Slotted: slot, Recovery: act.Recovery, Remainder: remainder, AtCeiling: o.Spend.Outcome == issues.AtCeiling || act.AtCeiling || act.Recovery || act.Restricted || remainder, Stage: prStage(o, act), Kind: kind, Started: time.Now(), Risky: o.SpendRisky, Suspension: issue.SuspendedJob{Kind: kind, Expected: head}}
+	j := &attempt.Job{Issue: n, Slotted: slot, Recovery: act.Recovery, Remainder: remainder, AtCeiling: o.Spend.Outcome == issues.AtCeiling || act.AtCeiling || act.Recovery || act.Restricted || remainder, Stage: decide.ShownStage(o.Facts, act), Kind: kind, Started: time.Now(), Risky: o.SpendRisky, Suspension: issue.SuspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.

@@ -1,8 +1,6 @@
 package control
 
 import (
-	"testing"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
@@ -52,7 +50,7 @@ func derive(o observe.Observation, limits config.Limits) decide.Action {
 // observed.
 func deriveUnder(s *Kindling, o observe.Observation, limits config.Limits) decide.Action {
 	c := testCascade()
-	c.Rules = s.rules()
+	c.Rules = s.cascade().Rules
 	c.Rules.Limits = limits
 	c.Rules.NoRequirementJudge, c.Rules.NoDiagnoser = false, false
 	return c.Derive(o.Facts)
@@ -73,54 +71,4 @@ func implementing(fix *issue.Fix) decide.Action {
 func freshAuthorOf(a decide.Action) bool {
 	o := decidetest.OrderOf[implement.Order](a.Job)
 	return o != nil && o.FreshAuthor
-}
-
-// Rejects renaming a job: status shows these names, and a suspended record is
-// adopted only by a job of the same name.
-func TestJobNames(t *testing.T) {
-	ordinary := observe.Observation{}
-	risky := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Risk: issue.RiskMarks{Label: true}}}}
-	for _, tc := range []struct {
-		kind decide.ActionKind
-		o    observe.Observation
-		want string
-	}{
-		{decide.ActImplement, ordinary, "implement"},
-		{decide.ActFix, ordinary, "fix"},
-		{decide.ActRebase, ordinary, "rebase"},
-		{decide.ActNits, ordinary, "nits"},
-		{decide.ActRestoreNits, ordinary, "restore-nits"},
-		{decide.ActPlan, ordinary, "plan"},
-		{decide.ActScout, ordinary, "scout"},
-		{decide.ActArchReview, ordinary, "architecture"},
-		{decide.ActJudgeRisk, ordinary, "risk"},
-		{decide.ActReview, ordinary, "review"},
-		{decide.ActReview, risky, "risky-review"},
-		{decide.ActRecheck, ordinary, "recheck"},
-		{decide.ActTriage, ordinary, "triage"},
-		{decide.ActDiagnose, ordinary, "diagnosis"},
-		{decide.ActJudgeRequirement, ordinary, "requirement judge"},
-		{decide.ActAssessEpicSplit, ordinary, "epic split designer"},
-		{decide.ActAssessClosure, ordinary, "closure designer"},
-	} {
-		if got := jobName(tc.o, tc.kind); got != tc.want {
-			t.Errorf("jobName(%s) = %q, want %q", tc.kind, got, tc.want)
-		}
-	}
-}
-
-// Rejects a stage that does not name what an implement step answers.
-func TestImplementStepStage(t *testing.T) {
-	for _, tc := range []struct {
-		repairs decide.Repair
-		want    string
-	}{
-		{decide.RepairNone, "Updating PR"},
-		{decide.RepairFindings, "Fixing findings"},
-		{decide.RepairCI, "Fixing CI"},
-	} {
-		if got := prStage(observe.Observation{}, decide.Action{Kind: decide.ActImplement, Repairs: tc.repairs}); got != tc.want {
-			t.Errorf("repairs %d: stage = %q, want %q", tc.repairs, got, tc.want)
-		}
-	}
 }

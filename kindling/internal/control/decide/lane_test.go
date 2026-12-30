@@ -75,3 +75,29 @@ func TestPlannedAheadExemptions(t *testing.T) {
 		})
 	}
 }
+
+// Reject merging a head while the maintainer's scope question about it is open,
+// or holding it once triage has split off the remainder.
+func TestLaneEntryHoldsAnUnresolvedScopeDiagnosis(t *testing.T) {
+	diagnosis := ledger.Attempt{
+		Role: config.RoleDiagnoser, Purpose: ledger.PurposeCeilingDiagnosis, Outcome: ledger.OutcomeDone,
+		Triage: &ledger.Triage{Action: ledger.DiagnosisScope},
+	}
+	remainder := ledger.Attempt{Role: ledger.RoleKindling, Purpose: ledger.PurposeCeilingTriage, Replan: &ledger.ReplanCompletion{}}
+	for _, tt := range []struct {
+		name     string
+		attempts []ledger.Attempt
+		inLane   bool
+	}{
+		{"no diagnosis", nil, true},
+		{"scope unresolved", []ledger.Attempt{diagnosis}, false},
+		{"remainder split off", []ledger.Attempt{diagnosis, remainder}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, open := LaneEntry(lanePR(1, func(o *Facts) { o.Ledger.Attempts = tt.attempts }))
+			if !open || !entry.Owned || entry.InLane != tt.inLane {
+				t.Errorf("entry = %+v, open %t; want owned and in lane %t", entry, open, tt.inLane)
+			}
+		})
+	}
+}

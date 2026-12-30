@@ -3,63 +3,8 @@ package control
 import (
 	"context"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 )
-
-// A stage names the selected work even while it waits for a slot.
-func prStage(o observe.Observation, act decide.Action) string {
-	switch act.Kind {
-	case decide.ActRecordHold, decide.ActNone:
-		if o.PR != nil && o.PR.HasLabel(issue.LabelActionNeeded) {
-			return ""
-		}
-		if o.Held() {
-			return stage.ActionNeeded
-		}
-		return ""
-	case decide.ActWait:
-		if act.WaitStage != "" {
-			return act.WaitStage
-		}
-		return stage.Blocked
-	case decide.ActAskMerge:
-		return stage.NeedsApproval
-	case decide.ActMerge, decide.ActQueue, decide.ActRecordInterruption:
-		return stage.ReadyToMerge
-	case decide.ActRebase:
-		if o.Conflict {
-			return stage.ResolvingConflicts
-		}
-		return stage.Rebase
-	case decide.ActScout, decide.ActArchReview:
-		return stage.ArchitecturalReview
-	case decide.ActJudgeRisk, decide.ActReview, decide.ActRecheck:
-		return stage.Review
-	case decide.ActFix, decide.ActRestoreNits:
-		return stage.FixingCI
-	case decide.ActImplement, decide.ActNits, decide.ActOpenPR:
-		switch {
-		case act.Repairs == decide.RepairCI:
-			return stage.FixingCI
-		case act.Repairs == decide.RepairFindings || act.Kind == decide.ActNits:
-			return stage.FixingFindings
-		}
-		return stage.UpdatingPR
-	case decide.ActJudgeRequirement, decide.ActApplyRequirement:
-		return stage.RequirementJudgment
-	case decide.ActDiagnose:
-		return stage.Diagnosis
-	case decide.ActTriage, decide.ActUnblock, decide.ActAssessClosure, decide.ActApplyClosure, decide.ActAssessEpicSplit:
-		return stage.Triage
-	case decide.ActPlan, decide.ActPlanStop:
-		return stage.Planning
-	default:
-		return ""
-	}
-}
 
 // CheckIssueStatus validates the configured issue status mapping at startup, as
 // stage.Display.CheckIssueStatus says.
