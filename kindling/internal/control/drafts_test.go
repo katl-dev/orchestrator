@@ -29,10 +29,10 @@ func TestRenderDraftsShowsWorkflow(t *testing.T) {
 		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
 	}
 	first := issue.Draft{
-		Title: "Check leases", Kind: draftTask, Key: "check-leases", Workflow: w,
+		Title: "Check leases", Kind: issue.DraftTask, Key: "check-leases", Workflow: w,
 		Body: "Check leases on disk.\n\n```text\nmalformed lease",
 	}
-	second := issue.Draft{Title: "Choose a format", Kind: draftDesign, Key: "choose-format", Body: "Decide the lease format."}
+	second := issue.Draft{Title: "Choose a format", Kind: issue.DraftDesign, Key: "choose-format", Body: "Decide the lease format."}
 	started := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	got := issue.RenderDrafts(config.RoleDesigner, issue.AttemptDrafts{Started: started, Drafts: []issue.Draft{first, second}})
 	workflow := w.Markdown()
@@ -168,7 +168,7 @@ func branchPushed(f *fixture) bool {
 // marking a designer's fix on a designer-written head as owing code review,
 // which takes the next round away from the design reviewer.
 func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
-	old := issue.Draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
+	old := issue.Draft{Key: "deliver-leases", Kind: issue.DraftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
 	revised := old
 	revised.KindlingChange = true
 	f, designer := newDesign(t, designResult(t, old), designResult(t, revised))
@@ -247,7 +247,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 // but the attempt, and a pull request that closes the design issue.
 func TestDesignerResultRecordsDrafts(t *testing.T) {
 	epic := schedulerEpic()
-	design := issue.Draft{Key: "design-scheduler", Kind: draftDesign, ParentDraft: 1, Title: "Design the scheduler", Body: formBody("Choose the scheduling policy.", "The policy is documented.")}
+	design := issue.Draft{Key: "design-scheduler", Kind: issue.DraftDesign, ParentDraft: 1, Title: "Design the scheduler", Body: formBody("Choose the scheduling policy.", "The policy is documented.")}
 	want := []issue.Draft{epic, design}
 	f, h := newDesign(t, designResult(t, want...))
 	f.addEpic(20)
@@ -509,7 +509,7 @@ func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
 
 // fourDrafts is a design to settle and three tasks, the first two waiting on it.
 func fourDrafts() []issue.Draft {
-	format := issue.Draft{Key: "decide-format", Title: "Choose the lease format", Kind: draftDesign, Body: formBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
+	format := issue.Draft{Key: "decide-format", Title: "Choose the lease format", Kind: issue.DraftDesign, Body: formBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
 	encode := named(leaseDraft(), "encode", "Encode the leases")
 	decode := named(tableDraft(), "decode", "Decode the leases")
 	encode.After, decode.After = []int{1}, []int{1}
@@ -530,7 +530,7 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 	a0, a1 := designDone("h0"), designDone("h1")
 	a0.Started, a1.Started = s0, s1
 	mergedDesign(f, a0, a1)
-	stale := issue.Draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: draftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
+	stale := issue.Draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: issue.DraftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
 	f.postDrafts(s0, stale)
 	f.postDrafts(s1, fourDrafts()...)
 
@@ -783,20 +783,9 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			if len(tt.blockedBy) > 0 {
 				present = append(present, section)
 			}
-			t.Run("reviewer", func(t *testing.T) {
-				brief, err := f.s.reviewBrief(ctx, o.Snapshot, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				briefHas(t, brief, present, tt.absent)
-			})
-			t.Run("checker", func(t *testing.T) {
-				brief, err := f.s.checkerBrief(ctx, o.Snapshot, nil, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				briefHas(t, brief, present, tt.absent)
-			})
+			finder, checker := briefs(t, f, f.s, o.Snapshot)
+			t.Run("reviewer", func(t *testing.T) { briefHas(t, finder, present, tt.absent) })
+			t.Run("checker", func(t *testing.T) { briefHas(t, checker, present, tt.absent) })
 		})
 	}
 }
@@ -813,9 +802,9 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 		a.Started = started
 		mergedDesign(f, a)
 		f.addEpic(41)
-		epic := issue.Draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: draftEpic, Parent: 41, Body: formBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
-		design := issue.Draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: draftDesign, ParentDraft: 1, Body: formBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
-		task := issue.Draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: draftTask, After: []int{1}, Body: formBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
+		epic := issue.Draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: issue.DraftEpic, Parent: 41, Body: formBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
+		design := issue.Draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: issue.DraftDesign, ParentDraft: 1, Body: formBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
+		task := issue.Draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: issue.DraftTask, After: []int{1}, Body: formBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
 		f.postDrafts(started, epic, design, task)
 
 		f.must()
@@ -871,8 +860,8 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 
 	epic := schedulerEpic()
 	retired := underEpic(leaseDraft())
-	nested := issue.Draft{Key: "storage", Title: "Durable records", Kind: draftEpic, ParentDraft: 1, Body: formBody("Persist the records.", "Records survive restart.")}
-	design := issue.Draft{Key: "format", Title: "Choose the storage format", Kind: draftDesign, ParentDraft: 3, Body: formBody("Choose a format for durable records.", "The format is decided.")}
+	nested := issue.Draft{Key: "storage", Title: "Durable records", Kind: issue.DraftEpic, ParentDraft: 1, Body: formBody("Persist the records.", "Records survive restart.")}
+	design := issue.Draft{Key: "format", Title: "Choose the storage format", Kind: issue.DraftDesign, ParentDraft: 3, Body: formBody("Choose a format for durable records.", "The format is decided.")}
 	task := budgetDraft()
 	task.After = []int{2, 3, 4}
 

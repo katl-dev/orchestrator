@@ -134,7 +134,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		requireNext(t, f, actAskMerge)
 		f.must()
 		rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, head, withStarted(time.Now()))
-		if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, recordedReview{pr: 70, review: issue.Review{Head: head, Verdict: issue.OutcomeApprove}, rec: rec}); err != nil {
+		if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, publishedReview{pr: 70, review: issue.Review{Head: head, Verdict: issue.OutcomeApprove}, rec: rec}); err != nil {
 			t.Fatal(err)
 		}
 		requireNext(t, f, actWait)
@@ -572,7 +572,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	requirementLink := published(117)
 	requirementLink.Destination = 70
 	nitLine := issue.Location{Path: "kindling/main.go", Line: 6}
-	reviewDraft := issue.Draft{Key: "review-finding-1", Title: "Verify restart", Body: "**Done when:** The runner resumes after import.", Kind: draftTask}
+	reviewDraft := issue.Draft{Key: "review-finding-1", Title: "Verify restart", Body: "**Done when:** The runner resumes after import.", Kind: issue.DraftTask}
 	reviewOrigin := issue.ReviewFollowUpOrigin{
 		Head: "old", Round: 1, Finding: 1, At: issue.Location{Path: "kindling/main.go", Line: 4}, Exclusion: "capped-blocker",
 	}

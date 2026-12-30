@@ -73,13 +73,13 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 	if log, err := s.gh.JobLog(ctx, failed[0].ID); err == nil {
 		body += fmt.Sprintf("\nEnd of the log of %s:\n\n```\n%s\n```\n", failed[0].Name, logTail(log))
 	}
-	body += fmt.Sprintf("\n%s the default branch's checks pass at a commit that has the fix, or this issue says why the failure was not a defect.", doneWhenHeading)
+	body += fmt.Sprintf("\n%s the default branch's checks pass at a commit that has the fix, or this issue says why the failure was not a defect.", issue.DoneWhenHeading)
 
 	_, err = s.createDraft(ctx, 0, "_Filed by kindling from the default branch's checks._", issue.Draft{
 		Key:    key,
 		Title:  fmt.Sprintf("Fix %s failing on the default branch at %s", failed[0].Name, sha[:7]),
 		Body:   body,
-		Kind:   draftTask,
+		Kind:   issue.DraftTask,
 		Defect: defectFailsCheck,
 	})
 	return err

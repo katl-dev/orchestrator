@@ -150,7 +150,7 @@ func TranslateNeed(in Need) issue.Need {
 // names no earlier follow-up is refused with its path under prefix. What a
 // draft must satisfy to be filed is left to checkDrafts.
 //
-// Deliberate duplication: findingDraft in kindling/internal/control/review.go
+// Deliberate duplication: findingDraft in kindling/internal/control/jobs/review/judge.go
 // renders drafts from verified findings. This path preserves the author's
 // draft text and metadata. Revisit if both sources need the same body layout
 // or a third role produces drafts.

@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -126,7 +127,7 @@ func TestPlanHistoryMatchesWholeFileNames(t *testing.T) {
 		{text: "Edit a.txt."},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			got := f.s.planHistory(t.Context(), 7, &issue.Plan{Base: base, Text: tc.text}, directory)
+			got := f.s.PlanHistory(t.Context(), 7, &issue.Plan{Base: base, Text: tc.text}, directory)
 			if tc.hash == "" {
 				if got.Total != 0 || len(got.Commits) != 0 {
 					t.Fatalf("want no matching commits, got %+v", got)
@@ -150,7 +151,7 @@ func TestPlanHistoryUsesFirstParent(t *testing.T) {
 	r.Run(r.Origin, "merge", "-q", "--no-ff", "topic", "-m", "Merge topic")
 	head := r.Run(r.Origin, "rev-parse", "main")
 	r.Fetch()
-	got := f.s.planHistory(t.Context(), 7, &issue.Plan{Base: base, Text: "Edit a.txt."}, head)
+	got := f.s.PlanHistory(t.Context(), 7, &issue.Plan{Base: base, Text: "Edit a.txt."}, head)
 	if got.Total != 1 || len(got.Commits) != 1 || got.Commits[0].Hash != head || !slices.Equal(got.Commits[0].Paths, []string{"a.txt"}) {
 		t.Fatalf("want the merge with the file changed against its first parent, got %+v", got)
 	}
@@ -167,7 +168,7 @@ func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
 	head := r.Commit("main", map[string]string{"a.txt": "new"}, "Ask @somebody Closes #1 <!--")
 	r.Fetch()
 	o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: base, Text: "Edit a.txt."}}}
-	o.PlanHistory = f.s.planHistory(t.Context(), 7, o.Plan, head)
+	o.PlanHistory = f.s.PlanHistory(t.Context(), 7, o.Plan, head)
 	brief, err := f.s.implementBrief(t.Context(), o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -190,24 +191,22 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 
 	for _, planBase := range []string{"", base} {
 		o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: openPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}
-		builders := []func(observed) (string, error){
-			func(o observed) (string, error) { return f.s.implementBrief(t.Context(), o.Snapshot, nil) },
-			func(o observed) (string, error) { return f.s.reviewBrief(t.Context(), o.Snapshot, false) },
-			func(o observed) (string, error) { return f.s.checkerBrief(t.Context(), o.Snapshot, nil, false) },
+		// The review reads the history itself, so its baseline is a text that
+		// has none.
+		all := func(text reviewText, o observed) []string {
+			implement, err := f.s.implementBrief(t.Context(), o.Snapshot, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finder, checker := briefs(t, f, text, o.Snapshot)
+			return []string{implement, finder, checker}
 		}
 		withHistory := o
-		withHistory.PlanHistory = f.s.planHistory(t.Context(), 7, o.Plan, head)
-		for _, brief := range builders {
-			want, err := brief(o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := brief(withHistory)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != want || strings.Contains(got, planHistoryHeading) {
-				t.Fatalf("plan base %q changed the brief without matching commits:\n%s", planBase, got)
+		withHistory.PlanHistory = f.s.PlanHistory(t.Context(), 7, o.Plan, head)
+		want, got := all(noHistory{f.s}, o), all(f.s, withHistory)
+		for i := range want {
+			if got[i] != want[i] || strings.Contains(got[i], planHistoryHeading) {
+				t.Fatalf("plan base %q changed the brief without matching commits:\n%s", planBase, got[i])
 			}
 		}
 	}
@@ -253,4 +252,11 @@ func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	after := r.Commit("main", map[string]string{"a.txt": "after replacement"}, "Land after replacement")
 	f.replanStep(actImplement)
 	briefHas(t, h.specs[3].Brief, []string{planHistoryLine(after, "Land after replacement", "a.txt")}, []string{issue.ShortSHA(second)})
+}
+
+// noHistory is the loop's text with no merges since any plan.
+type noHistory struct{ reviewText }
+
+func (noHistory) PlanHistory(context.Context, int, *issue.Plan, string) issue.PlanHistory {
+	return issue.PlanHistory{}
 }

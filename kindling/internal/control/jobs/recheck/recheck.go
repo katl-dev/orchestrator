@@ -109,7 +109,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 }
 
 // carried stores a rechecker's attempt with the review it carries to the head.
-// As with recordedReview, publication uses the stored marker to recover a comment
+// As with the review job, publication uses the stored marker to recover a comment
 // whose create response was lost.
 //
 // Deliberate duplication: carried in control's carry_test.go stores the same.

@@ -50,9 +50,9 @@ func TestMergedDesignLabelsOnlyItsTasks(t *testing.T) {
 	started.Started = time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	mergedDesign(f, started)
 	spike := budgetDraft()
-	spike.Kind = draftSpike
+	spike.Kind = issue.DraftSpike
 	design := named(tableDraft(), "decide", "Decide the table")
-	design.Kind = draftDesign
+	design.Kind = issue.DraftDesign
 	existing := leaseDraft()
 	f.add(github.Issue{Number: 50, Title: existing.Title, Body: existing.Body})
 	f.postDrafts(started.Started, existing, named(tableDraft(), "task", "Render the table"), design, spike)

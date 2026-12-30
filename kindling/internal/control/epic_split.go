@@ -99,8 +99,8 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 			if !isEpic(i) || i.State != "open" {
 				return snap, "", refusal("The full parent is not an open epic.")
 			}
-			title, _ := s.render(i.User.Login, i.Title)
-			body, _ := s.render(i.User.Login, i.Body)
+			title, _ := s.Render(i.User.Login, i.Title)
+			body, _ := s.Render(i.User.Login, i.Body)
 			fmt.Fprintf(&b, "Epic #%d: %s\n%s\n", n, title, body)
 		}
 		snap.EpicPath = append(snap.EpicPath, ref)
@@ -135,7 +135,7 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 				m.Movable = m.SubtreeDepth >= 0 && m.SubtreeDepth <= issues.NestingLimit-len(snap.EpicPath)-1
 			}
 		}
-		title, _ := s.render(i.User.Login, i.Title)
+		title, _ := s.Render(i.User.Login, i.Title)
 		fmt.Fprintf(&b, "- %s#%d (%s, movable=%t, subtree depth=%d): %s\n", m.Issue.Repository, i.Number, i.State, m.Movable, m.SubtreeDepth, title)
 		snap.Members = append(snap.Members, m)
 	}
@@ -364,7 +364,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch store.Batch, p *iss
 		if n := p.Numbers[group.Key]; n != 0 {
 			i, err = s.gh.Issue(ctx, n)
 		} else if i.Number == 0 {
-			i, err = s.createDraft(ctx, batch.Source, fmt.Sprintf("_Opened by kindling to group work under #%d._", p.Epic), issue.Draft{Key: group.Key, OriginKey: key, Title: group.Title, Body: group.Body, Kind: draftEpic, Distinct: true})
+			i, err = s.createDraft(ctx, batch.Source, fmt.Sprintf("_Opened by kindling to group work under #%d._", p.Epic), issue.Draft{Key: group.Key, OriginKey: key, Title: group.Title, Body: group.Body, Kind: issue.DraftEpic, Distinct: true})
 		}
 		if err != nil {
 			if github.IsRefused(err) || github.IsNotFound(err) {

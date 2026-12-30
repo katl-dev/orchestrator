@@ -209,7 +209,7 @@ func TestDecodeImplementerRefusesWhatTheTemplateRefuses(t *testing.T) {
 // wrong parent or none.
 func TestTranslateFollowUpsRefusesKeysThatNameNoEarlierFollowUp(t *testing.T) {
 	task := func(key string) answers.FollowUp {
-		return answers.FollowUp{Key: key, Title: key, Body: key, Kind: draftTask, Areas: []string{}}
+		return answers.FollowUp{Key: key, Title: key, Body: key, Kind: issue.DraftTask, Areas: []string{}}
 	}
 	withAfter := func(f answers.FollowUp, keys ...string) answers.FollowUp { f.After = keys; return f }
 	withParent := func(f answers.FollowUp, key string) answers.FollowUp { f.ParentDraft = &key; return f }
@@ -235,9 +235,9 @@ func TestTranslateFollowUpsRefusesKeysThatNameNoEarlierFollowUp(t *testing.T) {
 // one that marks every follow-up.
 func TestFollowUpsNamingKindlingAreMarked(t *testing.T) {
 	in := []answers.FollowUp{
-		{Key: "a", Title: "Change kindling/internal/control", Body: "b", Kind: draftTask},
-		{Key: "b", Title: "t", Body: "Touches kindling/README.md", Kind: draftTask},
-		{Key: "c", Title: "Change the roles", Body: "Touches roles/ only", Kind: draftTask},
+		{Key: "a", Title: "Change kindling/internal/control", Body: "b", Kind: issue.DraftTask},
+		{Key: "b", Title: "t", Body: "Touches kindling/README.md", Kind: issue.DraftTask},
+		{Key: "c", Title: "Change the roles", Body: "Touches roles/ only", Kind: issue.DraftTask},
 	}
 	drafts, problems := answers.TranslateFollowUps("follow_ups", in, nil)
 	if len(problems) != 0 {
@@ -290,10 +290,10 @@ func doneJSON(t *testing.T, followUps ...map[string]any) string {
 // name no parent, or extra links from membership.
 func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	result := doneJSON(t,
-		followUpJSON("scheduler", draftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
-		followUpJSON("first-part", draftTask, map[string]any{"parent_draft": "scheduler"}),
-		followUpJSON("second-part", draftTask, map[string]any{"parent_draft": "scheduler", "after": []string{"first-part"}}),
-		followUpJSON("third-part", draftTask, map[string]any{"parent_draft": "scheduler", "title": "Show the scheduler rewrite in kindling/ runs"}),
+		followUpJSON("scheduler", issue.DraftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
+		followUpJSON("first-part", issue.DraftTask, map[string]any{"parent_draft": "scheduler"}),
+		followUpJSON("second-part", issue.DraftTask, map[string]any{"parent_draft": "scheduler", "after": []string{"first-part"}}),
+		followUpJSON("third-part", issue.DraftTask, map[string]any{"parent_draft": "scheduler", "title": "Show the scheduler rewrite in kindling/ runs"}),
 	)
 	if err := implementerTemplate(t).Validate([]byte(result), roles.Context{}); err != nil {
 		t.Fatalf("the fixture is not in the template's shape: %v", err)
@@ -380,14 +380,14 @@ func TestDecodeImplementerConsolidated(t *testing.T) {
 // a later or unknown key resolved to a position anyway.
 func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 	later := doneJSON(t,
-		followUpJSON("first", draftTask, map[string]any{"after": []string{"second"}}),
-		followUpJSON("second", draftTask, nil),
+		followUpJSON("first", issue.DraftTask, map[string]any{"after": []string{"second"}}),
+		followUpJSON("second", issue.DraftTask, nil),
 	)
 	unknown := doneJSON(t,
-		followUpJSON("scheduler", draftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
-		followUpJSON("first", draftTask, map[string]any{"parent_draft": "schedular"}),
+		followUpJSON("scheduler", issue.DraftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
+		followUpJSON("first", issue.DraftTask, map[string]any{"parent_draft": "schedular"}),
 	)
-	fixed := doneJSON(t, followUpJSON("first", draftTask, nil), followUpJSON("second", draftTask, map[string]any{"after": []string{"first"}}))
+	fixed := doneJSON(t, followUpJSON("first", issue.DraftTask, nil), followUpJSON("second", issue.DraftTask, map[string]any{"after": []string{"first"}}))
 	for name, tt := range map[string]struct{ bad, path string }{
 		"a later key in after":    {later, `follow_ups[0].after[0]: "second" names no earlier follow-up`},
 		"an unknown parent_draft": {unknown, `follow_ups[1].parent_draft: "schedular" names no earlier follow-up`},
@@ -575,8 +575,8 @@ func TestCarriedFollowUpKeepsItsKindlingMark(t *testing.T) {
 	kept := leaseDraft()
 	kept.KindlingChange = true
 	other := tableDraft()
-	raw := doneJSON(t, followUpJSON(kept.Key, draftTask, map[string]any{"title": kept.Title, "body": kept.Body}),
-		followUpJSON(other.Key, draftTask, map[string]any{"title": other.Title, "body": other.Body}))
+	raw := doneJSON(t, followUpJSON(kept.Key, issue.DraftTask, map[string]any{"title": kept.Title, "body": kept.Body}),
+		followUpJSON(other.Key, issue.DraftTask, map[string]any{"title": other.Title, "body": other.Body}))
 
 	got, problems := author.DecodeImplementer(implementerTemplate(t), json.RawMessage(raw), []issue.Draft{kept, other})
 
@@ -637,7 +637,7 @@ func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
 func TestCarriedKindlingMarkFollowsTheRecordedBooleanOnlyWhenUnchanged(t *testing.T) {
 	decode := func(t *testing.T, stored issue.Draft, title, body string) bool {
 		t.Helper()
-		raw := doneJSON(t, followUpJSON(stored.Key, draftTask, map[string]any{"title": title, "body": body}))
+		raw := doneJSON(t, followUpJSON(stored.Key, issue.DraftTask, map[string]any{"title": title, "body": body}))
 		got, problems := author.DecodeImplementer(implementerTemplate(t), json.RawMessage(raw), []issue.Draft{stored})
 		if len(problems) != 0 || len(got.Drafts) != 1 {
 			t.Fatalf("drafts %s, problems %q", marshal(t, got.Drafts), problems)
@@ -674,9 +674,9 @@ func TestCarriedKindlingMarkFollowsTheRecordedBooleanOnlyWhenUnchanged(t *testin
 // implementation: counting only decode refusals, so a repair that decodes and
 // is refused by validate starts a third turn.
 func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
-	unknown := doneJSON(t, followUpJSON("t", draftTask, map[string]any{"parent_draft": "nowhere"}))
-	task := followUpJSON("a", draftTask, nil)
-	epicParent := doneJSON(t, task, followUpJSON("b", draftTask, map[string]any{"parent_draft": "a"}))
+	unknown := doneJSON(t, followUpJSON("t", issue.DraftTask, map[string]any{"parent_draft": "nowhere"}))
+	task := followUpJSON("a", issue.DraftTask, nil)
+	epicParent := doneJSON(t, task, followUpJSON("b", issue.DraftTask, map[string]any{"parent_draft": "a"}))
 	r, turns := refusingRounds(t, unknown, epicParent, doneJSON(t))
 	r.Max = 3
 	r.Validate = func(res author.ImplementerResult, _ json.RawMessage) (string, error) {
@@ -729,17 +729,5 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 				t.Errorf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 			}
 		})
-	}
-}
-
-// The finder may report facts only. Accepting severity would let it decide its own finding.
-func TestDecodeReviewerRefusesSeverity(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
-	raw = strings.Replace(raw, `"question":`, `"severity":"blocking","question":`, 1)
-	_, problems := decodeReviewer(reviewerTemplate, []byte(raw), reviewContext(nil))
-	if !slices.ContainsFunc(problems, func(problem string) bool {
-		return strings.Contains(problem, "findings[0].severity") && strings.Contains(problem, "unknown property")
-	}) {
-		t.Fatalf("severity refusal = %v", problems)
 	}
 }

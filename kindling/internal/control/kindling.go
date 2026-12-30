@@ -31,6 +31,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
+	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -41,7 +42,7 @@ import (
 
 type Kindling struct {
 	judges      judges.Chooser
-	review      *reviewJob
+	review      *reviewjob.Job
 	recheck     *recheck.Job
 	archReview  *architecture.Job
 	plan        *plan.Job
@@ -228,7 +229,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.sched = sched.New(sched.Options{Slots: cfg.Slots, Order: s.ranks, QueueClaims: cfg.IssueStatus.Enabled()})
 	s.judges = judges.New(s.config)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
-	s.review = &reviewJob{cfg: s.config, base: s.defaultRef, log: s.log, judges: s.judges, git: s.ws, text: s, filing: s}
+	s.review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s, s)
 	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
 	s.archReview = architecture.New(s.config, s.defaultRef, s.judges, s.ws, s, s)
 	s.triage = &triageJob{cfg: s.config, base: s.defaultRef, text: s}
@@ -510,7 +511,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 
 	// Attempts reach the tracker through the shared network namespace, so it
 	// listens on TCP loopback and not on a socket.
-	s.tracker, err = tracker.Start(s.gh, s.render, s.log)
+	s.tracker, err = tracker.Start(s.gh, s.Render, s.log)
 	if err != nil {
 		return err
 	}

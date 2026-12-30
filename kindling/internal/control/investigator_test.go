@@ -17,8 +17,8 @@ import (
 
 func spikeFollowups() []issue.Followup {
 	return []issue.Followup{
-		{Key: "measure-cache", Kind: draftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
-		{Key: "state-retention", Kind: draftDesign, Title: "Define retention for journey logs", Body: "**Done when:** The design states how long logs are kept."},
+		{Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
+		{Key: "state-retention", Kind: issue.DraftDesign, Title: "Define retention for journey logs", Body: "**Done when:** The design states how long logs are kept."},
 	}
 }
 
@@ -34,11 +34,11 @@ func TestValidateSpikeFollowups(t *testing.T) {
 		{"own position", "position 2", false, func(f []issue.Followup) []issue.Followup { f[1].After = []int{2}; return f }},
 		{"zero position", "position 0", false, func(f []issue.Followup) []issue.Followup { f[1].After = []int{0}; return f }},
 		{"earlier position", "", false, func(f []issue.Followup) []issue.Followup { f[1].After = []int{1}; return f }},
-		{"missing criterion", doneWhenHeading, false, func(f []issue.Followup) []issue.Followup { f[0].Body = "No criterion."; return f }},
+		{"missing criterion", issue.DoneWhenHeading, false, func(f []issue.Followup) []issue.Followup { f[0].Body = "No criterion."; return f }},
 		{"six entries", "at most five", false, func(f []issue.Followup) []issue.Followup { return append(f, f[0], f[0], f[0], f[0]) }},
 		{"long title", "120 characters", false, func(f []issue.Followup) []issue.Followup { f[0].Title = strings.Repeat("é", 121); return f }},
-		{"filed spike", "another spike", true, func(f []issue.Followup) []issue.Followup { f[0].Kind = draftSpike; return f }},
-		{"maintainer spike", "", false, func(f []issue.Followup) []issue.Followup { f[0].Kind = draftSpike; return f }},
+		{"filed spike", "another spike", true, func(f []issue.Followup) []issue.Followup { f[0].Kind = issue.DraftSpike; return f }},
+		{"maintainer spike", "", false, func(f []issue.Followup) []issue.Followup { f[0].Kind = issue.DraftSpike; return f }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := validateFollowups(tc.spawned, []int{10}, tc.edit(spikeFollowups()))

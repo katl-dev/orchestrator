@@ -75,10 +75,10 @@ func (s *Kindling) writeLinkedWork(ctx context.Context, b *strings.Builder, n in
 			}
 		}
 		fmt.Fprintf(b, "- %s#%d (%s, %s; %s)", ref.Repo, ref.Number, tracker.Kind(i), tracker.State(i), strings.Join(relationships[ref], ", "))
-		if title, admitted := s.render(i.User.Login, i.Title); admitted {
+		if title, admitted := s.Render(i.User.Login, i.Title); admitted {
 			fmt.Fprintf(b, " %s", title)
 			if tracker.Kind(i) == "issue" {
-				body, _ := s.render(i.User.Login, i.Body)
+				body, _ := s.Render(i.User.Login, i.Body)
 				fmt.Fprintf(b, " [body revision: %s]", tracker.BodyRevision(body))
 			}
 		}

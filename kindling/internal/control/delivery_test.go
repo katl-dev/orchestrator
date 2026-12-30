@@ -113,7 +113,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
-				return s.storeUpdate(ctx, j, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
+				return s.storeUpdate(ctx, j, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
@@ -159,7 +159,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			if tc.seedReview {
 				o.Review.Nits.Status = issue.NitPending
 				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
-				if err := s.storeUpdate(ctx, &attempt.Job{Issue: n}, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
+				if err := s.storeUpdate(ctx, &attempt.Job{Issue: n}, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
 				review := f.document().PullRequests[o.PR.Number].Reviews[0]
@@ -391,5 +391,21 @@ func (r recordedJudgment) Apply(n int, d *issue.Document) error {
 	if r.show {
 		d.AddArchitectures(r.pr, r.rec)
 	}
+	return nil
+}
+
+// Deliberate duplication: recordedReview in jobs/review stores the same. Join
+// them if this test can run the review to publish one.
+type publishedReview struct {
+	pr     int
+	review issue.Review
+	rec    issue.Attempt
+}
+
+func (r publishedReview) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
+		issue.AddRecord(&p.Reviews, r.review, r.pr, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)), issue.RenderReview(r.review))
+	})
 	return nil
 }

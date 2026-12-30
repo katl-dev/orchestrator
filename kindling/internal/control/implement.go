@@ -25,7 +25,7 @@ type implementJob struct {
 	text interface {
 		implementBrief(ctx context.Context, o issue.Snapshot, fix *fixInput) (string, error)
 		investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error)
-		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
+		PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
 	}
 }
 
@@ -87,7 +87,7 @@ func (j implementWork) brief(ctx context.Context, o issue.Snapshot, d *author.De
 		if err != nil {
 			j.log.Warn("read checkout head for plan history", "issue", o.Issue.Number, "base", o.Plan.Base, "err", err)
 		} else {
-			o.PlanHistory = j.text.planHistory(ctx, o.Issue.Number, o.Plan, head)
+			o.PlanHistory = j.text.PlanHistory(ctx, o.Issue.Number, o.Plan, head)
 		}
 	}
 	d.Brief, err = j.text.implementBrief(ctx, o, j.fix)

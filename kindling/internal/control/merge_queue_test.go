@@ -201,7 +201,7 @@ func TestReconcileWaitsAfterSecondMergeGroupInterruption(t *testing.T) {
 	if !ok || !ghIssue.HasLabel(labelBug) {
 		t.Fatalf("cause issue = %+v, want a bug", ghIssue)
 	}
-	for _, want := range []string{"PR #70", group, "[Checks](https://github.com/o/r/actions/runs/78/job/42) (cancelled)", "Failure annotations could not be read", doneWhenHeading} {
+	for _, want := range []string{"PR #70", group, "[Checks](https://github.com/o/r/actions/runs/78/job/42) (cancelled)", "Failure annotations could not be read", issue.DoneWhenHeading} {
 		if !strings.Contains(ghIssue.Body, want) {
 			t.Errorf("cause issue lacks %q:\n%s", want, ghIssue.Body)
 		}

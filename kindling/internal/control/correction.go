@@ -267,7 +267,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 	missing := drafts == nil
 	if drafts != nil {
 		for _, d := range drafts.Drafts {
-			if d.Kind != draftTask {
+			if d.Kind != issue.DraftTask {
 				continue
 			}
 			if task := doc.Filed[n][d.FilingKey()]; task != 0 {

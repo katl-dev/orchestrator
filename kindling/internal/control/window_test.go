@@ -612,7 +612,7 @@ func TestWindowClosedMatch(t *testing.T) {
 // comment. Losing the comment response cannot create a second issue.
 func TestWindowIntakeMatchRecovery(t *testing.T) {
 	f := newFiling(t)
-	d := issue.Draft{Key: "spread-correction", Kind: draftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
+	d := issue.Draft{Key: "spread-correction", Kind: issue.DraftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
 	f.add(github.Issue{Number: 90, Title: d.Title, Body: d.Body})
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
 	ctx := context.Background()

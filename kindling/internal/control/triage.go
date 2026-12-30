@@ -391,7 +391,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits
 		kind := t.Action
 		var markSplit func() error
 		if kind == issue.TriageSplit {
-			kind = draftTask
+			kind = issue.DraftTask
 			marker, err := encodeMarker(issue.KindSplit, last.Started)
 			if err != nil {
 				return err
@@ -542,7 +542,7 @@ func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []
 	if len(named) == 0 {
 		return nil, nil
 	}
-	dependants, err := s.openDependants(ctx, source.Number)
+	dependants, err := s.OpenDependants(ctx, source.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -611,7 +611,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *issue.A
 		return refusal("A split requires a first part with a title, body and defect classification.")
 	}
 	if t.Action == issue.TriageSplit && !hasDoneWhen(t.Body) {
-		return refusal("The first part of a split must state a Done when on a line that begins `" + doneWhenHeading + "`.")
+		return refusal("The first part of a split must state a Done when on a line that begins `" + issue.DoneWhenHeading + "`.")
 	}
 
 	if target.PR == 0 {
