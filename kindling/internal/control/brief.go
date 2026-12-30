@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -116,7 +117,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *is
 			b.WriteString(" /work holds a clean checkout of the default branch.")
 		}
 		b.WriteString("\n")
-		writeCompletedPrerequisites(&b, o)
+		issue.WriteCompletedPrerequisites(&b, o)
 		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
 		issue.WritePlan(&b, o.Plan)
 		issue.WritePlanHistory(&b, o.PlanHistory, true)
@@ -129,7 +130,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *is
 		return "", err
 	}
 	if fix != nil {
-		writeCompletedPrerequisites(&b, o)
+		issue.WriteCompletedPrerequisites(&b, o)
 	}
 	issue.WriteTriageGuidance(&b, o, o.AuthorRole())
 	if o.Plan != nil {
@@ -138,7 +139,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *is
 	issue.WritePlan(&b, o.Plan)
 	issue.WritePlanHistory(&b, o.PlanHistory, true)
 	if fix != nil {
-		writeAuthorDrafts(&b, o, replaceNote(o))
+		answers.WriteAuthorDrafts(&b, o)
 	}
 	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), nil
@@ -182,14 +183,6 @@ func (s *Kindling) writeOpenEpics(b *strings.Builder, ghIssue github.Issue) {
 		fmt.Fprintf(b, " %s", parentTitle)
 	}
 	b.WriteString(".\n")
-}
-
-func writeCompletedPrerequisites(b *strings.Builder, o issue.Snapshot) {
-	for _, p := range o.Prerequisites {
-		if p.InHead {
-			fmt.Fprintf(b, "\n#%d closed; its merged change (%s) is in /work. Read it before answering.\n", p.Issue, p.Commit)
-		}
-	}
 }
 
 func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o issue.Snapshot, fix *issue.Fix) error {
@@ -331,7 +324,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	return nil
 }
 
-func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error) {
+func (s *Kindling) InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error) {
 	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", nil, err
@@ -349,7 +342,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 			fmt.Fprintf(&b, "The checkout already has `%s`. Amend it.\n", path)
 		}
 	} else if fix.Conflict {
-		writeConflict(&b, o.PR.Number, fix.Conflicted)
+		issue.WriteConflict(&b, o.PR.Number, fix.Conflicted)
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", nil, err
 	}
@@ -421,49 +414,6 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 	return b.String(), numbers, nil
 }
 
-func (s *Kindling) conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error) {
-	text, err := s.IssueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	writeConflict(&b, o.PR.Number, conflicted)
-	// Only the author's result carries the drafts; the resolver's has no field
-	// for them.
-	if author {
-		writeCompletedPrerequisites(&b, o)
-		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != issue.OutcomeApprove {
-			b.WriteString("\n## Review findings\n")
-			issue.WriteReview(&b, o.Review)
-		}
-		writeAuthorDrafts(&b, o, replaceNote(o))
-		issue.WriteTriageGuidance(&b, o, o.AuthorRole())
-	}
-	issue.WriteHandovers(&b, o.Ledger, o.AuthorRole())
-	return b.String(), nil
-}
-
-func writeConflict(b *strings.Builder, pr int, conflicted []string) {
-	fmt.Fprintf(b, `
-# Task
-
-Pull request #%d implements this issue, and the default branch has since
-changed so that the pull request no longer applies. /work holds the default
-branch with the pull request's whole change applied on top, uncommitted.
-/launch/pr.patch is the pull request's change as it was written.
-
-Resolve the conflicts so that the result keeps everything the default branch
-changed and still does what the pull request intended.
-`, pr)
-	if len(conflicted) > 0 {
-		b.WriteString("\nThese files hold conflict markers:\n\n")
-		for _, f := range conflicted {
-			fmt.Fprintf(b, "- %s\n", f)
-		}
-	}
-}
-
 // CIExcerpt returns the end of a failed Actions job's log.
 func (s *Kindling) CIExcerpt(ctx context.Context, id int64) string {
 	log, err := s.gh.JobLog(ctx, id)
@@ -529,36 +479,6 @@ func (s *Kindling) WriteOpenBlockerChains(b *strings.Builder, drafts []issue.Dra
 			}
 		}
 	}
-}
-
-// rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.
-func (s *Kindling) rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error) {
-	text, err := s.IssueText(ctx, o)
-	if err != nil {
-		return "", err
-	}
-	how := "Its conflicts were resolved mechanically."
-	if clean {
-		how = "It applied without conflicts."
-	}
-	var b strings.Builder
-	b.WriteString(text)
-	fmt.Fprintf(&b, `
-# Task
-
-Kindling rebased pull request #%d, which implements this issue, onto the
-default branch. %s /work holds the result, and it fails the checks:
-
-%s
-
-Make the smallest change that makes the checks pass while keeping both what
-the default branch changed and what the pull request does.
-`, o.PR.Number, how, report)
-	// A design's drafts are its designer's, so the fixer returns none for it.
-	if !o.Design() {
-		issue.WriteDrafts(&b, o.FollowUps, addDraftsNote)
-	}
-	return b.String(), nil
 }
 
 // CheckFixBrief asks the fixer to make a change that fails the checks pass

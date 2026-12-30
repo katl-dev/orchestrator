@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/rebase"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
@@ -26,7 +27,7 @@ import (
 // testCascade holds jobs that reach nothing, which is all deciding needs.
 func testCascade() cascade {
 	return cascade{jobSet{
-		implement: &implementJob{}, fix: &fix.Job{}, rebase: &rebaseJob{}, nits: &nits.Job{}, restoreNits: &nits.RestoreJob{},
+		implement: &implementJob{}, fix: &fix.Job{}, rebase: &rebase.Job{}, nits: &nits.Job{}, restoreNits: &nits.RestoreJob{},
 		plan: &plan.Job{}, scout: &scout.Job{}, archReview: &architecture.Job{}, risk: &risk.Job{}, review: &reviewjob.Job{}, recheck: &recheck.Job{},
 		triage: &triage.Job{}, diagnose: &diagnose.Job{}, requirement: &requirement.Job{}, grouping: &epicsplit.Job{}, closure: &closure.Job{},
 	}}

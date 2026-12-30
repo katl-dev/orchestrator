@@ -1095,11 +1095,3 @@ func (o observed) structureFinding() bool {
 		return f.Verified != nil && f.Verified.Question == reviewpolicy.QuestionStructure
 	})
 }
-
-// replaceNote tells o's author how its result relates to the drafts in force.
-func replaceNote(o issue.Snapshot) string {
-	if o.AuthorRole() == config.RoleImplementer {
-		return replaceFollowUpsNote
-	}
-	return replaceDraftsNote
-}

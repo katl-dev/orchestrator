@@ -1,4 +1,11 @@
-package control
+// Package rebase brings a pull request onto its base, with a model resolving
+// what conflicts and repairing what then fails the checks. When a pull request
+// is rebased and how the result is pushed are not its decisions.
+//
+// It imports no other job, nothing of the loop and never control: only
+// control/jobs, control/author, control/answers and packages that import no
+// part of the loop.
+package rebase
 
 import (
 	"context"
@@ -9,16 +16,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-	"github.com/katl-dev/orchestrator/kindling/internal/proc"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
-// rebaseJob brings a PR onto its base without changing what it does, and
+// Job brings a PR onto its base without changing what it does, and
 // checks the result before pushing it. A clean rebase is kindling's own step. A
 // conflict goes to the resolver, a cheap model that resolves it mechanically;
 // only one it cannot resolve goes to the implementer, as an attempt. A rebase
@@ -29,39 +35,52 @@ import (
 // The mechanical roles keep the PR's commit message, because the change it
 // describes is the same. Only a clean rebase that needed no fix keeps the
 // review.
-type rebaseJob struct {
+type Job struct {
 	cfg       func() *config.Config
 	base      func() string
 	canResume func(profile string) bool
 	log       *slog.Logger
 	mechanic  *author.Mechanic
 	author    *author.Author
-	git       interface {
-		Rebase(ctx context.Context, dir, onto string) (bool, error)
-		Diff(ctx context.Context, dir, base string) (string, error)
-		Checkout(ctx context.Context, n int, rev string) (string, error)
-		Replay(ctx context.Context, dir, commit string) ([]string, error)
-		Contains(ctx context.Context, dir, head, commit string) (bool, error)
-		Mirror() string
-		Head(ctx context.Context, work string) (string, error)
-		CommitMessage(ctx context.Context, work, head string) (string, error)
-		Commit(ctx context.Context, work, message string) (string, error)
-		WorktreeTree(ctx context.Context, work string) (string, error)
-		Discard(ctx context.Context, dir string) error
-		Amend(ctx context.Context, dir string) (string, error)
-	}
-	text interface {
-		conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error)
-		investigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
-		rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error)
-	}
+	git       tree
+	text      issueText
 }
 
-const rebaseKey = "rebase"
+// tree is the Git that the rebase reads and writes.
+type tree interface {
+	Rebase(ctx context.Context, dir, onto string) (bool, error)
+	Diff(ctx context.Context, dir, base string) (string, error)
+	Checkout(ctx context.Context, n int, rev string) (string, error)
+	Replay(ctx context.Context, dir, commit string) ([]string, error)
+	Contains(ctx context.Context, dir, head, commit string) (bool, error)
+	Mirror() string
+	Head(ctx context.Context, work string) (string, error)
+	CommitMessage(ctx context.Context, work, head string) (string, error)
+	Commit(ctx context.Context, work, message string) (string, error)
+	WorktreeTree(ctx context.Context, work string) (string, error)
+	Discard(ctx context.Context, dir string) error
+	Amend(ctx context.Context, dir string) (string, error)
+}
+
+// issueText is what the briefs take from the loop's view of the issue.
+type issueText interface {
+	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
+	InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
+}
+
+// New returns the rebase. base names the ref a change is rebased onto.
+func New(
+	cfg func() *config.Config, base func() string, canResume func(profile string) bool, log *slog.Logger,
+	mechanic *author.Mechanic, author *author.Author, git tree, text issueText,
+) *Job {
+	return &Job{cfg: cfg, base: base, canResume: canResume, log: log, mechanic: mechanic, author: author, git: git, text: text}
+}
+
+const stateKey = "rebase"
 
 // Once the resolver has committed, the fixer must continue from that commit
 // without replaying the resolution. Its original tree detects fixer edits.
-type rebaseState struct {
+type state struct {
 	Clean      bool              `json:"clean"`
 	Escalated  bool              `json:"escalated"`
 	Conflicted []string          `json:"conflicted,omitempty"`
@@ -75,7 +94,7 @@ type rebaseState struct {
 // purpose is the grant purpose that the rebase's own attempts must carry, or ""
 // to leave it to the loop. A clean rebase never reaches the author, so its
 // turns must leave the author's ceiling replacement available.
-func (st *rebaseState) purpose(o issue.Snapshot) string {
+func (st *state) purpose(o issue.Snapshot) string {
 	switch {
 	case !st.Clean || !st.Escalated:
 		return ""
@@ -85,32 +104,33 @@ func (st *rebaseState) purpose(o issue.Snapshot) string {
 	return issue.GrantPurpose(issue.Attempt{Role: config.RoleFixer})
 }
 
-// rebasing is one run of a rebaseJob.
+// rebasing is one run of the rebase.
 type rebasing struct {
-	*rebaseJob
+	*Job
 	c    jobs.Context
 	o    issue.Snapshot
 	work jobs.Work
-	st   *rebaseState
+	st   *state
 
 	recs    []issue.Attempt // what models did, which every way out records
 	rebased string          // the head of the rebase, before any fix
 }
 
-func (j *rebaseJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
+// Run rebases the head of o's pull request and returns the push of what results.
+func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	from := o.PR.Head.SHA
 	work, err := c.Checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}
 	// The loop sends a conflict the resolver gave up on to the author.
-	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.Ledger.ResolverGaveUp(from)}}
-	if !c.Resume(rebaseKey, r.st) {
+	r := &rebasing{Job: j, c: c, o: o, work: work, st: &state{Escalated: o.Ledger.ResolverGaveUp(from)}}
+	if !c.Resume(stateKey, r.st) {
 		if err := r.replay(ctx); err != nil {
 			return nil, err
 		}
 	}
-	c.Save(rebaseKey, r.st)
+	c.Save(stateKey, r.st)
 	if !r.st.Clean && r.st.Escalated {
 		return r.escalate(ctx)
 	}
@@ -160,18 +180,7 @@ func (r *rebasing) replay(ctx context.Context) (err error) {
 	if r.st.Conflicted, err = r.git.Replay(ctx, work, from); err != nil {
 		return err
 	}
-	// The replay starts on the default branch, so the author's brief names
-	// prerequisites present in that checkout.
-	o := r.o
-	if r.st.Escalated {
-		o.Prerequisites = slices.Clone(o.Prerequisites)
-		for i := range o.Prerequisites {
-			if o.Prerequisites[i].InHead, err = r.git.Contains(ctx, r.git.Mirror(), base, o.Prerequisites[i].Commit); err != nil {
-				return err
-			}
-		}
-	}
-	if r.st.Brief, err = r.text.conflictBrief(ctx, o, r.st.Conflicted, r.st.Escalated); err != nil {
+	if r.st.Brief, err = r.conflictBrief(ctx); err != nil {
 		return err
 	}
 	r.st.Files = map[string]string{"pr.patch": patch}
@@ -184,9 +193,7 @@ func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
 	profile, _ := author.Choose(o.Ledger, o.AuthorRole(), r.cfg().Roles[o.AuthorRole()].Profiles, r.canResume)
 	d := author.Delivery{Work: r.work, Expected: from, Profile: profile, Brief: r.st.Brief, Conflicted: r.st.Conflicted, Files: r.st.Files}
 	if o.Spike() && !author.Resuming(r.c) {
-		var err error
-		d.Brief, d.Dependants, err = r.text.investigateBrief(ctx, o, &issue.Fix{Head: from, Conflict: true, Conflicted: r.st.Conflicted}, profile)
-		if err != nil {
+		if err := r.spikeBrief(ctx, &d); err != nil {
 			return nil, err
 		}
 	}
@@ -295,7 +302,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	var followUps []issue.Draft
 	if !passed {
 		if st.FixerTree == "" {
-			if st.FixerBrief, err = r.text.rebaseFixBrief(ctx, o, st.Clean, report); err != nil {
+			if st.FixerBrief, err = r.fixBrief(ctx, report); err != nil {
 				return r.spent(ctx, err)
 			}
 			if st.FixerTree, err = r.git.WorktreeTree(ctx, work.Dir()); err != nil {
