@@ -68,7 +68,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if err != nil {
 		return nil, err
 	}
-	files := map[string]string{"diff.patch": diff}
+	var changes *string
 	if o.Scout != nil {
 		// The scouted head must still be an ancestor: after a rebase the
 		// changes since it would mix in the default branch's work.
@@ -77,19 +77,18 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 			return nil, err
 		}
 		if descends {
-			changes, err := j.git.ChangesSince(ctx, work.Dir(), o.Scout.Head)
+			since, err := j.git.ChangesSince(ctx, work.Dir(), o.Scout.Head)
 			if err != nil {
 				return nil, err
 			}
-			files["changes.patch"] = changes
+			changes = &since
 		}
 	}
 	marks, err := j.git.Marked(ctx, head, j.cfg().Architecture.Marker)
 	if err != nil {
 		return nil, err
 	}
-	_, haveChanges := files["changes.patch"]
-	brief, err := j.brief(ctx, o, marks, haveChanges)
+	brief, files, err := j.brief(ctx, o, marks, diff, changes)
 	if err != nil {
 		return nil, err
 	}
