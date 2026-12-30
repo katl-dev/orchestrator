@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -19,7 +20,7 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			const prose = "[Report](https://github.com/o/r/blob/main/docs/spikes/7-report.md) merged in #9000."
 			var f *fixture
-			var c issue.Completion
+			var c ledger.Completion
 			marker := legacyMarker(issue.KindClosing, "{}")
 			var body string
 			switch name {
@@ -70,7 +71,7 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 		for _, address := range []string{"saved address", "lost address"} {
 			t.Run(kind+"/"+address, func(t *testing.T) {
 				var f *fixture
-				var c issue.Completion
+				var c ledger.Completion
 				marker := legacyMarker(issue.KindClosing, "{}")
 				var body string
 				switch kind {
@@ -117,10 +118,10 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 	}
 }
 
-func metAttempt() issue.Attempt {
-	return issue.Attempt{
-		Role: config.RolePlanner, Outcome: issue.OutcomeMet, Started: time.Now(),
-		Met: &issue.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
+func metAttempt() ledger.Attempt {
+	return ledger.Attempt{
+		Role: config.RolePlanner, Outcome: ledger.OutcomeMet, Started: time.Now(),
+		Met: &ledger.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
 	}
 }
 
@@ -141,7 +142,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var f *fixture
-			var c issue.Completion
+			var c ledger.Completion
 			switch tc.name {
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
@@ -209,7 +210,7 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 			if err := f.reconcile(); err == nil {
 				t.Fatal("injected close failure passed")
 			}
-			if d := f.document(); d.Completing == nil || d.Ledger.HasCompletion(issue.Completion{Decision: a.Started}) {
+			if d := f.document(); d.Completing == nil || d.Ledger.HasCompletion(ledger.Completion{Decision: a.Started}) {
 				t.Fatalf("failed request did not leave a pending close: %+v", d.Completing)
 			}
 			if name == "lost response and reopened" {
@@ -229,7 +230,7 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 			if st := f.state(); st.Issue.State != state || f.writes("PATCH issues/7") != writes || len(f.closings()) != 1 {
 				t.Fatalf("after recovery: state %s, writes %v, closing accounts %v", st.Issue.State, st.Writes, f.closings())
 			}
-			if d := f.document(); d.Completing != nil || !d.Ledger.HasCompletion(issue.Completion{Decision: a.Started}) {
+			if d := f.document(); d.Completing != nil || !d.Ledger.HasCompletion(ledger.Completion{Decision: a.Started}) {
 				t.Fatal("recovery did not record the completion")
 			}
 			if state == "closed" {
@@ -316,15 +317,15 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	head := f.repo.Commit(issue.BranchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
 	started := time.Now().Add(-time.Minute)
 	pl := issue.Plan{Started: started, Text: "Old guidance"}
-	d := triageRow(issue.Triage{Action: issue.TriageChange, PRDisposition: issue.PrKeep}, withStarted(started.Add(-time.Minute)))
-	d.TriageTarget = &issue.TriageTarget{PR: 70}
+	d := triageRow(ledger.Triage{Action: ledger.TriageChange, PRDisposition: ledger.PrKeep}, withStarted(started.Add(-time.Minute)))
+	d.TriageTarget = &ledger.TriageTarget{PR: 70}
 	mergedDesign(f, d,
-		issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReplanned, Replan: &issue.ReplanCompletion{TriageStarted: d.Started}},
+		ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{TriageStarted: d.Started}},
 		doneRow(config.RolePlanner, withStarted(started)),
 		doneRow(config.RoleImplementer, withHead(head), withStarted(started.Add(time.Second))))
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	f.seed(func(d *issue.Document) {
-		issue.AddRecord(&d.Plans, pl, 7, issue.KeyMarker(issue.KindPlan, issue.TimeKey(started)), renderPlan(pl))
+		issue.AddRecord(&d.Plans, pl, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(started)), renderPlan(pl))
 	})
 	f.postDrafts(started.Add(time.Second), leaseDraft())
 	f.must()
@@ -350,35 +351,35 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 	newPlan := issue.Plan{Started: start, Text: "New guidance"}
 	oldPlanner := doneRow(config.RolePlanner, withStarted(oldPlan.Started))
 	newPlanner := doneRow(config.RolePlanner, withStarted(newPlan.Started))
-	earlyCompletion := issue.Attempt{
-		Role: issue.RoleKindling, Outcome: issue.OutcomeCompleted, Completion: &issue.Completion{PR: 70}, Started: start.Add(time.Hour),
+	earlyCompletion := ledger.Attempt{
+		Role: ledger.RoleKindling, Outcome: ledger.OutcomeCompleted, Completion: &ledger.Completion{PR: 70}, Started: start.Add(time.Hour),
 	}
 	lateCompletion := earlyCompletion
 	lateCompletion.Started = start.Add(3 * time.Hour)
 
 	tests := []struct {
 		name     string
-		attempts []issue.Attempt
+		attempts []ledger.Attempt
 		plans    []issue.Plan
 		wantPlan *issue.Plan
 		wantNext actionKind
 	}{
 		{
 			name:     "completion retires a plan with a later timestamp",
-			attempts: []issue.Attempt{oldPlanner, earlyCompletion},
+			attempts: []ledger.Attempt{oldPlanner, earlyCompletion},
 			plans:    []issue.Plan{oldPlan},
 			wantNext: actPlan,
 		},
 		{
 			name:     "a new plan with an earlier timestamp stays current",
-			attempts: []issue.Attempt{oldPlanner, lateCompletion, newPlanner},
+			attempts: []ledger.Attempt{oldPlanner, lateCompletion, newPlanner},
 			plans:    []issue.Plan{oldPlan, newPlan},
 			wantPlan: &newPlan,
 			wantNext: actImplement,
 		},
 		{
 			name:     "a planner row without its plan leaves the old plan retired",
-			attempts: []issue.Attempt{oldPlanner, earlyCompletion, newPlanner},
+			attempts: []ledger.Attempt{oldPlanner, earlyCompletion, newPlanner},
 			plans:    []issue.Plan{oldPlan},
 			wantNext: actPlan,
 		},
@@ -389,7 +390,7 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 			f.record(tt.attempts...)
 			f.seed(func(d *issue.Document) {
 				for _, p := range tt.plans {
-					issue.AddRecord(&d.Plans, p, 7, issue.KeyMarker(issue.KindPlan, issue.TimeKey(p.Started)), renderPlan(p))
+					issue.AddRecord(&d.Plans, p, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(p.Started)), renderPlan(p))
 				}
 			})
 			o, err := f.s.observe(context.Background(), 7)
@@ -416,7 +417,7 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 			var f *fixture
 			marker := legacyMarker(issue.KindClosing, "{}")
 			body, reason := "The pull request merged in #70 and creates no issues.", "completed"
-			var c issue.Completion
+			var c ledger.Completion
 			switch name {
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
@@ -477,7 +478,7 @@ func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
 	f.record(prior, next)
 	f.must()
 	if f.state().Issue.State != "closed" || f.writes("PATCH issues/7") != 1 || len(f.closings()) != 2 ||
-		!f.document().Ledger.HasCompletion(issue.Completion{Decision: next.Started}) {
+		!f.document().Ledger.HasCompletion(ledger.Completion{Decision: next.Started}) {
 		t.Fatalf("later decision did not close the issue independently: %s, writes %v", f.outcomes(), f.state().Writes)
 	}
 }

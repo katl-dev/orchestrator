@@ -1,5 +1,7 @@
 package issue
 
+import "github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+
 import "github.com/katl-dev/orchestrator/kindling/internal/github"
 
 // Fix is what a fix attempt must address on the PR head.
@@ -7,7 +9,7 @@ type Fix struct {
 	Head        string
 	CI          []github.Job    // failing CI jobs
 	Interrupted []github.Job    // interrupted merge-group jobs
-	Repair      *Attempt        // failed rebase fixer whose edits were discarded
+	Repair      *ledger.Attempt // failed rebase fixer whose edits were discarded
 	Group       bool            // the jobs ran in the merge queue
 	Review      *Review         // blocking review of the head, or nil
 	Asked       bool            // the maintainer asked for changes in a review or a comment

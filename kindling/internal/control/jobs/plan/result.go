@@ -6,7 +6,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Schema is the schema of the planner's result.
@@ -31,6 +31,6 @@ type result struct {
 	ExcludedOutcome string          `json:"excluded_outcome"`
 	Status          string          `json:"status"`
 	Plan            string          `json:"plan"`
-	Need            issue.Need      `json:"need"`
+	Need            ledger.Need     `json:"need"`
 	Met             author.MetClaim `json:"met"`
 }

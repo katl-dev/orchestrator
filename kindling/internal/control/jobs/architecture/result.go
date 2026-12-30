@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -50,7 +51,7 @@ type result struct {
 	Status        string               `json:"status"`
 	More          string               `json:"more"`
 	Summary       string               `json:"summary"`
-	Instances     []issue.Instance     `json:"instances"`
+	Instances     []ledger.Instance    `json:"instances"`
 	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
 }
 
@@ -58,15 +59,15 @@ type instanceCheck struct {
 	lines        map[string]int
 	added        map[string]map[int]bool
 	since        map[string]map[int]bool
-	earlier      []issue.Instance
-	judgedOnHead []issue.Instance
+	earlier      []ledger.Instance
+	judgedOnHead []ledger.Instance
 	sites        []issue.Range
 	moreAllowed  bool
 }
 
 func validateInstances(v instanceCheck, res result) []string {
 	switch res.Status {
-	case issue.OutcomeMore:
+	case ledger.OutcomeMore:
 		if !v.moreAllowed {
 			return []string{"status: use judged because this head already had a wider search"}
 		}
@@ -85,8 +86,8 @@ func validateInstances(v instanceCheck, res result) []string {
 	var problems []string
 	for i, in := range res.Instances {
 		field := fmt.Sprintf("instances[%d]", i)
-		repeatsConsolidation := func(old issue.Instance) bool {
-			return in.Decision == issue.DecisionConsolidate && old.Decision == issue.DecisionConsolidate && old.Added.Path == in.Added.Path
+		repeatsConsolidation := func(old ledger.Instance) bool {
+			return in.Decision == ledger.DecisionConsolidate && old.Decision == ledger.DecisionConsolidate && old.Added.Path == in.Added.Path
 		}
 		if !answers.ValidLocation(in.Added, v.lines) || !v.added[in.Added.Path][in.Added.Line] {
 			problems = append(problems, field+".added: cite an added line in the head")
@@ -98,7 +99,7 @@ func validateInstances(v instanceCheck, res result) []string {
 			reported := slices.ContainsFunc(v.sites, func(r issue.Range) bool {
 				return r.Path == at.Path && at.Line >= r.Line && at.Line-r.Line < r.Lines
 			})
-			earlier := slices.ContainsFunc(v.earlier, func(old issue.Instance) bool {
+			earlier := slices.ContainsFunc(v.earlier, func(old ledger.Instance) bool {
 				return repeatsConsolidation(old) && slices.Contains(old.Existing, at)
 			})
 			if !answers.ValidLocation(at, v.lines) || !reported && !earlier {
@@ -118,19 +119,19 @@ func validateInstances(v instanceCheck, res result) []string {
 			problems = append(problems, field+".reason: use one line")
 		}
 		switch in.Decision {
-		case issue.DecisionLeave:
+		case ledger.DecisionLeave:
 			if !answers.SingleLine(in.Revisit) || in.Risk == "present" && !answers.SingleLine(in.Reason) {
 				problems = append(problems, field+": leave needs a revisit condition and a reason when the risk is present")
 			}
-		case issue.DecisionConsolidate, issue.DecisionIssue:
+		case ledger.DecisionConsolidate, ledger.DecisionIssue:
 			if in.Risk == "none" {
 				problems = append(problems, field+".decision: consolidation requires latent or present risk")
 			}
 		default:
 			problems = append(problems, field+".decision: use leave, consolidate or issue")
 		}
-		if slices.ContainsFunc(v.judgedOnHead, func(old issue.Instance) bool {
-			return old.Added == in.Added && (old.Decision != issue.DecisionConsolidate || in.Decision != issue.DecisionConsolidate)
+		if slices.ContainsFunc(v.judgedOnHead, func(old ledger.Instance) bool {
+			return old.Added == in.Added && (old.Decision != ledger.DecisionConsolidate || in.Decision != ledger.DecisionConsolidate)
 		}) {
 			problems = append(problems, field+".added: this location already has an architectural decision on this head")
 		}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
 
@@ -25,7 +26,7 @@ func predatesState(sj issue.SuspendedJob) bool {
 func suspendAttempts(st *store.Store, n int, owned []time.Time, sj issue.SuspendedJob, runs map[time.Time]*issue.StoredRun) error {
 	_, err := st.Update(n, func(d *issue.Document) bool {
 		sj.Attempts = nil
-		d.Running = slices.DeleteFunc(d.Running, func(a issue.Attempt) bool {
+		d.Running = slices.DeleteFunc(d.Running, func(a ledger.Attempt) bool {
 			if !slices.ContainsFunc(owned, a.Started.Equal) {
 				return false
 			}
@@ -58,7 +59,7 @@ func takeSuspended(st *store.Store, n int, resume bool) (*issue.SuspendedJob, er
 			for _, entry := range sj.Attempts {
 				owned = append(owned, entry.Attempt.Started)
 			}
-			d.Settle(n, owned, issue.OutcomeStopped, switchStopDetail)
+			d.Settle(n, owned, ledger.OutcomeStopped, switchStopDetail)
 		}
 		return true
 	})

@@ -4,15 +4,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 func KeyMarker(kind, key string) string {
 	return MarkerPrefix(kind) + "key:" + key + " -->"
-}
-
-func TimeKey(t time.Time) string {
-	return t.UTC().Format("20060102T150405.000000000Z")
 }
 
 func (d *Display) SetAddress(c github.Comment) {
@@ -51,9 +48,9 @@ func (d *Document) ShowLedger(n int) {
 	SetDisplay(&d.LedgerDisplay, n, KeyMarker(KindLedger, "ledger"), RenderLedger(d.Ledger))
 }
 
-func (d *Document) AddAttemptDrafts(n int, a Attempt, drafts []Draft) {
+func (d *Document) AddAttemptDrafts(n int, a ledger.Attempt, drafts []Draft) {
 	value := AttemptDrafts{Started: a.Started, Drafts: drafts}
-	AddRecord(&d.Drafts, value, n, KeyMarker(KindDrafts, TimeKey(a.Started)), RenderDrafts(a.Role, value))
+	AddRecord(&d.Drafts, value, n, KeyMarker(KindDrafts, ledger.TimeKey(a.Started)), RenderDrafts(a.Role, value))
 }
 
 func (d *Document) EditPR(n int, edit func(*PullRequestRecords)) {

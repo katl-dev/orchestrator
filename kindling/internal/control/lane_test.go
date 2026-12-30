@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -27,7 +28,7 @@ func lanePR(n int, edit ...func(*observed)) observed {
 			Issue:  github.Issue{Number: n, State: "open"},
 			PR:     &github.PR{Number: 70 + n, State: "open"},
 			CI:     issue.CISuccess,
-			Review: &issue.Review{Head: "h", Verdict: issue.OutcomeApprove},
+			Review: &issue.Review{Head: "h", Verdict: ledger.OutcomeApprove},
 		},
 		behind: true,
 	}
@@ -48,28 +49,28 @@ func maintainerApproves(o *observed) { o.maintainerApproved = true }
 func holdIssue(o *observed) { o.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}} }
 
 func rejectedReview(o *observed) {
-	o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: issue.OutcomeChanges}
+	o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: ledger.OutcomeChanges}
 }
 func unreviewed(o *observed) { o.Review = nil }
 
 func rewriteLaneHead(o *observed) {
 	o.PR.Head.SHA = "h2"
-	o.Ledger = issue.Ledger{Attempts: []issue.Attempt{
+	o.Ledger = ledger.Ledger{Attempts: []ledger.Attempt{
 		implemented("h", 1),
 		doneRow(config.RoleResolver, withFrom("h"), withHead("h2")),
 	}}
 }
 
-func prerequisiteOutcome(blocker int, row issue.Attempt) func(*observed) {
+func prerequisiteOutcome(blocker int, row ledger.Attempt) func(*observed) {
 	return func(o *observed) {
 		o.blockedBy = []int{blocker}
 		a := row
 		a.Blockers = []int{blocker}
-		o.Ledger.Attempts = []issue.Attempt{a}
+		o.Ledger.Attempts = []ledger.Attempt{a}
 	}
 }
 
-var waitsOnPrerequisite = prerequisiteOutcome(5, kindlingRow(issue.OutcomeLinked))
+var waitsOnPrerequisite = prerequisiteOutcome(5, kindlingRow(ledger.OutcomeLinked))
 
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
@@ -263,7 +264,7 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"held by pull request label": func(o *observed) {
 			o.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 		},
-		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(issue.OutcomeLinked)),
+		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(ledger.OutcomeLinked)),
 		"conflicting":               conflicting,
 		"CI failed":                 ciFailing,
 		"changes requested":         rejectedReview,
@@ -346,13 +347,13 @@ func TestOpenPullRequestCap(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cap  int
-		row  issue.Attempt
+		row  ledger.Attempt
 		want actionKind
 	}{
-		{"one linked prerequisite wait", 1, kindlingRow(issue.OutcomeLinked), actImplement},
-		{"two linked prerequisite waits", 2, kindlingRow(issue.OutcomeLinked), actImplement},
-		{"a deferred prerequisite wait", 1, kindlingRow(issue.OutcomeDeferred), actImplement},
-		{"a blocker without a waiting outcome", 1, doneRow(issue.RoleKindling), actWait},
+		{"one linked prerequisite wait", 1, kindlingRow(ledger.OutcomeLinked), actImplement},
+		{"two linked prerequisite waits", 2, kindlingRow(ledger.OutcomeLinked), actImplement},
+		{"a deferred prerequisite wait", 1, kindlingRow(ledger.OutcomeDeferred), actImplement},
+		{"a blocker without a waiting outcome", 1, doneRow(ledger.RoleKindling), actWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			limits := limits
@@ -452,20 +453,20 @@ func TestPlannedAheadExemptions(t *testing.T) {
 		{"ordinary first plan", func(*observed, *config.Limits) {}, actWait},
 		{"replan with PR", func(o *observed, _ *config.Limits) {
 			o.PR = openPR("head", true)
-			o.Replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
+			o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
 		}, actPlan},
 		{"replan without PR", func(o *observed, _ *config.Limits) {
-			o.Replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
+			o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
 		}, actPlan},
 		{"saved plan", func(o *observed, _ *config.Limits) {
 			o.Suspended = &issue.SuspendedJob{Kind: actPlan.String()}
 		}, actPlan},
 		{"plan before triage", func(o *observed, _ *config.Limits) {
-			o.Ledger.Attempts = []issue.Attempt{handoverStop("design")}
+			o.Ledger.Attempts = []ledger.Attempt{handoverStop("design")}
 		}, actPlanStop},
 		{"triage after planner budget", func(o *observed, limits *config.Limits) {
 			limits.Attempts = 1
-			o.Ledger.Attempts = []issue.Attempt{failedRow(config.RolePlanner, "")}
+			o.Ledger.Attempts = []ledger.Attempt{failedRow(config.RolePlanner, "")}
 		}, actTriage},
 		{"zero planning limit", func(_ *observed, limits *config.Limits) { limits.PlannedAhead = 0 }, actPlan},
 		{"zero pull request cap", func(_ *observed, limits *config.Limits) { limits.OpenPRs = 0 }, actPlan},
@@ -533,7 +534,7 @@ func (f *fixture) stepCapQueue(ctx context.Context) int {
 }
 
 func capMetResult() string {
-	return mustTemplated(author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{
+	return mustTemplated(author.ImplementerResult{Status: ledger.OutcomeMet, Met: author.MetClaim{
 		Account: "The default branch already contains the change.", Refs: []string{"a.txt"},
 	}})
 }
@@ -707,7 +708,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 		t.Fatalf("pass after first sync = #%d, want #7", n)
 	}
 	f.s.jobs.Wait()
-	if a := f.lastAttempt(config.RolePlanner); a.Outcome != issue.OutcomeDone {
+	if a := f.lastAttempt(config.RolePlanner); a.Outcome != ledger.OutcomeDone {
 		t.Fatalf("planner attempt = %+v, want a completed plan", a)
 	}
 }
@@ -797,7 +798,7 @@ func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	}
 	f.s.sched.Done(7)
 	f.s.jobs.Wait()
-	if st, last := f.state(), f.document().Ledger.LastAuthor(config.RoleImplementer); st.FailOn != "" || st.PR != nil || last == nil || last.Outcome != issue.OutcomeDone || last.Head == "" {
+	if st, last := f.state(), f.document().Ledger.LastAuthor(config.RoleImplementer); st.FailOn != "" || st.PR != nil || last == nil || last.Outcome != ledger.OutcomeDone || last.Head == "" {
 		t.Fatalf("want a delivered branch and failed PR creation. PR = %v, fail = %q, author = %+v", st.PR, st.FailOn, last)
 	}
 	if n := f.stepCapQueue(ctx); n != 8 {
@@ -908,12 +909,12 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 // is running after triage closed the original pull request.
 func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	f, _ := setupReplanFixture(priorityFixture(t), []string{
-		triageResult(t, issue.TriageChange, issue.PrClose), planResult(t), capMetResult(),
+		triageResult(t, ledger.TriageChange, ledger.PrClose), planResult(t), capMetResult(),
 	}, "", holdChild, holdChild)
 	f.s.setSlots(4)
 	f.s.config().Limits.OpenPRs = 1
 	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelTask}) })
-	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
 	if f.state().PR.State != "closed" || branchPushed(f) {
@@ -990,10 +991,10 @@ func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
 			f.add(labelled(8, labelTask, labelNoPlan))
 			head := f.repo.Commit(issue.BranchName(7), map[string]string{"change.txt": "change\n"}, "change")
 			f.seed(func(d *issue.Document) {
-				d.Ledger.Attempts = []issue.Attempt{doneRow(config.RoleImplementer, withHead(head))}
+				d.Ledger.Attempts = []ledger.Attempt{doneRow(config.RoleImplementer, withHead(head))}
 				if pending {
-					d.Ledger.Attempts[0].Outcome = issue.OutcomePushing
-					d.Push = &issue.PendingPush{End: 1, Outcome: issue.OutcomeDone}
+					d.Ledger.Attempts[0].Outcome = ledger.OutcomePushing
+					d.Push = &issue.PendingPush{End: 1, Outcome: ledger.OutcomeDone}
 				}
 			})
 			f.restartReplan()
@@ -1249,7 +1250,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 // pull request starts waiting on its prerequisite or closes.
 func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 	for name, edit := range map[string]func(*observed){
-		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(issue.OutcomeLinked)),
+		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(ledger.OutcomeLinked)),
 		"closes":                  func(o *observed) { o.PR.State = "closed" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1318,7 +1319,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o.Review = &issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
+		o.Review = &issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
 
 		if err := runRecheck(f.s, context.Background(), jobOf(o), o, "two/d/low"); err != nil {
 			t.Fatal(err)
@@ -1328,7 +1329,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 			t.Errorf("the harness ran %d times", len(h.specs))
 		}
 		last := f.lastAttempt(config.RoleRechecker)
-		if last.Outcome != issue.OutcomeHolds || !strings.Contains(last.Detail, "No model was asked") || last.Cost != 0 {
+		if last.Outcome != ledger.OutcomeHolds || !strings.Contains(last.Detail, "No model was asked") || last.Cost != 0 {
 			t.Errorf("attempt = %+v, want holds without a model", last)
 		}
 		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != head || reviews[0].Carried == nil || !strings.Contains(reviews[0].Carried.Note, "interdiff was empty") {
@@ -1355,7 +1356,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		if len(h.specs) != 1 {
 			t.Errorf("the harness ran %d times, want once", len(h.specs))
 		}
-		if last := f.lastAttempt(config.RoleRechecker); last.Outcome != issue.OutcomeStale {
+		if last := f.lastAttempt(config.RoleRechecker); last.Outcome != ledger.OutcomeStale {
 			t.Errorf("attempt = %+v, want the model's verdict", last)
 		}
 	})

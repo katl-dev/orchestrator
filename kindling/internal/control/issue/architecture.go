@@ -8,13 +8,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
 // RenderArchitecture is the comment that shows a judgment on a pull request.
-func RenderArchitecture(a Attempt) string {
-	if a.ArchRefused() || len(a.SpreadCandidates) > 0 && !a.ArchJudgment() && a.Outcome != OutcomeMore {
+func RenderArchitecture(a ledger.Attempt) string {
+	if a.ArchRefused() || len(a.SpreadCandidates) > 0 && !a.ArchJudgment() && a.Outcome != ledger.OutcomeMore {
 		next := "The head goes to the correctness review without it."
 		if a.MixedArchReview() {
 			next = "The spread candidates remain unjudged. The scout's duplicate candidates retain their normal review policy."
@@ -23,7 +24,7 @@ func RenderArchitecture(a Attempt) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Architectural review on %s\n\n", ShortSHA(a.Head))
-	if a.Outcome == OutcomeMore {
+	if a.Outcome == ledger.OutcomeMore {
 		fmt.Fprintf(&b, "Wider search requested: %s\n", a.Detail)
 	} else {
 		fmt.Fprintln(&b, a.Detail)
@@ -35,7 +36,7 @@ func RenderArchitecture(a Attempt) string {
 }
 
 // WriteInstances lists a judgment's instances.
-func WriteInstances(b *strings.Builder, instances []Instance) {
+func WriteInstances(b *strings.Builder, instances []ledger.Instance) {
 	for _, in := range instances {
 		fmt.Fprintf(b, "\n- **%s** — %s at %s and %s (%s, %s risk). %s\n  Divergence: %s\n  Cost: %s\n",
 			in.Decision, in.What, Located(in.Added), Locations(in.Existing), in.Relation, in.Risk, in.Reason, in.Divergence, in.Cost)
@@ -46,7 +47,7 @@ func WriteInstances(b *strings.Builder, instances []Instance) {
 }
 
 // WriteSpreadAnswers adds a judgment's answers about repeated edits.
-func WriteSpreadAnswers(b *strings.Builder, a Attempt) {
+func WriteSpreadAnswers(b *strings.Builder, a ledger.Attempt) {
 	if len(a.SpreadAnswers) == 0 {
 		return
 	}
@@ -105,10 +106,10 @@ func SpreadReviewKey(a roles.SpreadAnswer, identity string) string {
 
 // AddArchitectures shows judgments on the pull request. A repeat finds each by
 // its attempt's start-time marker.
-func (d *Document) AddArchitectures(pr int, attempts ...Attempt) {
+func (d *Document) AddArchitectures(pr int, attempts ...ledger.Attempt) {
 	d.EditPR(pr, func(p *PullRequestRecords) {
 		for _, a := range attempts {
-			AddRecord(&p.Architectures, a.Started, pr, KeyMarker(KindArchitecture, TimeKey(a.Started)), RenderArchitecture(a))
+			AddRecord(&p.Architectures, a.Started, pr, KeyMarker(KindArchitecture, ledger.TimeKey(a.Started)), RenderArchitecture(a))
 		}
 	})
 }

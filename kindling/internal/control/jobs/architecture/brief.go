@@ -8,10 +8,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // brief asks for a judgment of the candidates.
-func (j *Job) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error) {
+func (j *Job) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []ledger.Instance) (string, error) {
 	text, err := j.text.IssueText(ctx, o)
 	if err != nil {
 		return "", err

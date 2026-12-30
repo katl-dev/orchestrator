@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -60,7 +61,7 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 	})
 	if err := f.s.store.Edit(6, func(d *issue.Document) {
 		d.EditPR(peer.Number, func(p *issue.PullRequestRecords) {
-			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: peerHead, Verdict: issue.OutcomeApprove}})
+			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: peerHead, Verdict: ledger.OutcomeApprove}})
 		})
 	}); err != nil {
 		f.t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 const planHistoryHeading = "## Merges since the plan"
@@ -19,7 +20,7 @@ const planHistoryHeading = "## Merges since the plan"
 // Pin the checkout before the planner runs, even if a concurrent fetch moves
 // the mirror during the turn. Then reject using the mirror tip for a stale PR.
 func TestPlanHistoryAcrossDeliveryAndReview(t *testing.T) {
-	found := reviewResultJSON(issue.OutcomeChanges, blockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
+	found := reviewResultJSON(ledger.OutcomeChanges, blockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "plan", Plan: "Update `a.txt`."}),
 		replanDelivery, replanDelivery, replanDelivery, found, confirmReview(found), found, confirmReview(found),
@@ -232,15 +233,15 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 
 func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	f, h := replanFixture(t, []string{
-		planResult(t), triageResult(t, issue.TriageRedo, ""),
+		planResult(t), triageResult(t, ledger.TriageRedo, ""),
 		marshal(t, plannerResult{Status: "plan", Plan: "Edit a.txt."}), replanDelivery,
 	}, "", "", "", "printf 'delivered\n' > delivery.txt")
 	r := f.repo
 	first := r.Run(r.Origin, "rev-parse", "main")
 	f.replanStep(actPlan)
 	second := r.Commit("main", map[string]string{"a.txt": "new default"}, "Move default branch")
-	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer, issue.Need{
-		Kind: issue.NeedDesign, Summary: "Plan against the revised queue",
+	f.record(append(f.ledger(), stoppedRow(config.RoleImplementer, ledger.Need{
+		Kind: ledger.NeedDesign, Summary: "Plan against the revised queue",
 	}))...)
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)

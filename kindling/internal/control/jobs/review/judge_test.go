@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -24,7 +25,7 @@ func loadTemplate(t *testing.T, name string) *roles.Template {
 func trialFinding() (finderFinding, findingCheck) {
 	f := finderFinding{
 		templateFinding: templateFinding{
-			At: issue.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
+			At: ledger.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
 			Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
 			DoneWhen: "The runner polls again after an expired lease.",
 		},
@@ -70,13 +71,13 @@ func TestGroupedDraftKeepsEverySiteInItsCriteria(t *testing.T) {
 		members = append(members, draftFinding{
 			number: i,
 			finding: templateFinding{
-				At:       issue.Location{Path: "primary.go", Line: i},
+				At:       ledger.Location{Path: "primary.go", Line: i},
 				Title:    "Repair lease failure",
 				DoneWhen: fmt.Sprintf("Lease case %d succeeds.", i),
 				Effect:   strings.Repeat("e", 4000),
 				Evidence: strings.Repeat("v", 4000),
 			},
-			elsewhere: []issue.Location{{Path: "confirmed.go", Line: i}},
+			elsewhere: []ledger.Location{{Path: "confirmed.go", Line: i}},
 		})
 	}
 

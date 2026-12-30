@@ -18,7 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Runner runs the turns and commands of jobs. Every field is set before use.
@@ -58,9 +58,9 @@ type Ledger interface {
 	// Admit refuses with jobs.ErrSpendCap a launch that may not be made.
 	Admit(started time.Time, limits config.Limits, risky bool) error
 	// Grant stores the pending launch before its child starts.
-	Grant(a issue.Attempt, limits config.Limits, risky bool) error
+	Grant(a ledger.Attempt, limits config.Limits, risky bool) error
 	// Holds reports whether a launch of the attempt may be stored.
 	Holds(started time.Time) bool
 	// Save stores a, with the result of a launch that completed or nil.
-	Save(a issue.Attempt, result json.RawMessage) error
+	Save(a ledger.Attempt, result json.RawMessage) error
 }

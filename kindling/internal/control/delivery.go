@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -85,16 +86,16 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 			a.Outcome = p.Outcome
 			p.Open.Record(a)
 			if p.Carry != nil {
-				d.CarryReview(*p.Carry, a.Head, issue.KeyMarker(issue.KindReview, issue.TimeKey(a.Started)))
+				d.CarryReview(*p.Carry, a.Head, issue.KeyMarker(issue.KindReview, ledger.TimeKey(a.Started)))
 			}
 		} else {
 			diagnostic := p.Error
 			if diagnostic == "" {
 				diagnostic = "no push error was recorded"
 			}
-			a.Outcome = issue.OutcomePushFailed
+			a.Outcome = ledger.OutcomePushFailed
 			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, issue.BranchName(n), p.Expected, diagnostic)
-			if a.Class().Is(issue.KindNit) && p.Carry != nil {
+			if a.Class().Is(ledger.KindNit) && p.Carry != nil {
 				d.DropNits(p.Carry.PR, p.Carry.Source, a.Detail)
 			}
 			for i := p.Start; i < p.End; i++ {

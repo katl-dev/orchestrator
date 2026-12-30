@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject a check that never reports its activity, or keeps reporting it after
@@ -112,14 +113,14 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
-				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
+				rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
-				rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
+				rec := reviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", withStarted(time.Now()))
 				return s.storeUpdate(ctx, j, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
@@ -133,14 +134,14 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record architecture", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
-				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.PR.Number, rec: issue.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
+				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.PR.Number, rec: ledger.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
 			},
 		},
 		{
 			name: "drop nits", seedReview: true,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observed) error {
 				// An interrupted attempt drops the nits before the job asks for anything.
-				o.Ledger.Attempts = append(o.Ledger.Attempts, issue.Attempt{Nit: true, From: o.PR.Head.SHA, Outcome: issue.OutcomeAbandoned})
+				o.Ledger.Attempts = append(o.Ledger.Attempts, ledger.Attempt{Nit: true, From: o.PR.Head.SHA, Outcome: ledger.OutcomeAbandoned})
 				update, err := s.nits.Run(ctx, nil, o.Snapshot)
 				if err != nil {
 					return err
@@ -159,12 +160,12 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 				o.PR = openPR("original", true)
 				o.PR.Head.Ref = issue.BranchName(n)
 				f.edit(func(st *ghState) { st.PR = o.PR })
-				o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: issue.OutcomeApprove}
+				o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: ledger.OutcomeApprove}
 			}
 			request := tc.request
 			if tc.seedReview {
 				o.Review.Nits.Status = issue.NitPending
-				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
+				rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
 				if err := s.storeUpdate(ctx, &attempt.Job{Issue: n}, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
@@ -220,8 +221,8 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
-			n := issue.Need{
-				Kind: issue.NeedPrerequisite, Summary: "A dependency must land",
+			n := ledger.Need{
+				Kind: ledger.NeedPrerequisite, Summary: "A dependency must land",
 				What: "The upstream API is missing", Why: "It belongs to another change",
 			}
 			stop := mustTemplated(author.ImplementerResult{Status: "stopped", Need: n})
@@ -308,7 +309,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 		t.Fatalf("harness turns = %+v", h.specs)
 	}
 	got := f.document().Ledger.Last()
-	if got == nil || got.Outcome != issue.OutcomeDone || !got.Resumed || got.Rounds != 1 {
+	if got == nil || got.Outcome != ledger.OutcomeDone || !got.Resumed || got.Rounds != 1 {
 		t.Fatalf("attempt = %+v, want a resumed delivery with one round", got)
 	}
 	if content := f.repo.Run(f.repo.Origin, "show", issue.BranchName(7)+":delivery.txt"); content != "unfinished" {
@@ -325,8 +326,8 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		write(t, "prior.txt")(dir)
 		write(t, "flake.lock")(dir)
 	})
-	n := issue.Need{
-		Kind: issue.NeedHandover, Summary: "Partial implementation", What: "Wrote the first part",
+	n := ledger.Need{
+		Kind: ledger.NeedHandover, Summary: "Partial implementation", What: "Wrote the first part",
 		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
 	}
 	h := &scriptedReviewer{
@@ -377,7 +378,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	if got := f.repo.Run(f.repo.WS.Mirror(), "for-each-ref", "--format=%(refname)", ref); got != "" {
 		t.Errorf("kept ref survived push: %s", got)
 	}
-	if got := f.document().Ledger.Last(); got == nil || got.Outcome != issue.OutcomeDone || got.Role != config.RoleImplementer {
+	if got := f.document().Ledger.Last(); got == nil || got.Outcome != ledger.OutcomeDone || got.Role != config.RoleImplementer {
 		t.Errorf("last attempt = %+v", got)
 	}
 }
@@ -388,7 +389,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 // if this test can run the job.
 type recordedJudgment struct {
 	pr   int
-	rec  issue.Attempt
+	rec  ledger.Attempt
 	show bool
 }
 
@@ -405,13 +406,13 @@ func (r recordedJudgment) Apply(n int, d *issue.Document) error {
 type publishedReview struct {
 	pr     int
 	review issue.Review
-	rec    issue.Attempt
+	rec    ledger.Attempt
 }
 
 func (r publishedReview) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
 	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
-		issue.AddRecord(&p.Reviews, r.review, r.pr, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)), issue.RenderReview(r.review))
+		issue.AddRecord(&p.Reviews, r.review, r.pr, issue.KeyMarker(issue.KindReview, ledger.TimeKey(r.rec.Started)), issue.RenderReview(r.review))
 	})
 	return nil
 }

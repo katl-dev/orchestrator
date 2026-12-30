@@ -3,10 +3,11 @@ package issue
 import (
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
-func (r Review) MatchesRequirement(l Ledger) bool {
+func (r Review) MatchesRequirement(l ledger.Ledger) bool {
 	_, revision := l.RequirementDirection()
 	return r.RequirementRevision.Equal(revision)
 }
@@ -25,9 +26,9 @@ const (
 // A missing DraftEvidence in a stored review means the filing text was
 // rendered without a record of whether it retained the verified finding.
 type ReviewDraftEvidence struct {
-	Members      int        `json:"members"`
-	CoveredSites []Location `json:"covered_sites,omitempty"` // sites of duplicate findings represented by the draft
-	Exclusion    string     `json:"exclusion,omitempty"`
+	Members      int               `json:"members"`
+	CoveredSites []ledger.Location `json:"covered_sites,omitempty"` // sites of duplicate findings represented by the draft
+	Exclusion    string            `json:"exclusion,omitempty"`
 }
 
 func (f Finding) FilesFollowUp() bool {
@@ -78,7 +79,7 @@ type CarriedReview struct {
 }
 
 type Finding struct {
-	Location
+	ledger.Location
 	Severity      string                   `json:"severity"` // blocking, nit or follow-up
 	Disposition   reviewpolicy.Disposition `json:"disposition,omitempty"`
 	Body          string                   `json:"body"`
@@ -97,13 +98,13 @@ type VerifiedFinding struct {
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
-	Elsewhere   []Location               `json:"elsewhere,omitempty"`
+	Elsewhere   []ledger.Location        `json:"elsewhere,omitempty"`
 	Title       string                   `json:"title"`
 	DoneWhen    string                   `json:"done_when"`
 }
 
 type RefutedFinding struct {
-	Location
+	ledger.Location
 	Body   string `json:"body"`
 	Reason string `json:"reason"`
 }

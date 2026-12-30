@@ -6,6 +6,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -37,7 +38,7 @@ func (o observed) owned() bool {
 // has just been rebased keeps its place in the lane. A head under diagnosed
 // recovery counts only once its full review approves it.
 func (o observed) approved() bool {
-	if o.Review == nil || o.Review.Verdict != issue.OutcomeApprove {
+	if o.Review == nil || o.Review.Verdict != ledger.OutcomeApprove {
 		return false
 	}
 	head := o.PR.Head.SHA

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // AttemptDrafts holds the drafts of one author attempt, identified by Started.
@@ -143,7 +144,7 @@ func (d Document) MergedAuthorDrafts(head, role string) (design *AttemptDrafts, 
 			return nil, nil, nil
 		}
 		for _, a := range d.Ledger.AfterCompletion() {
-			if Authored(a, role) || a.Role == config.RoleFixer {
+			if ledger.Authored(a, role) || a.Role == config.RoleFixer {
 				if found := d.DraftsFor(a.Started); found != nil {
 					unassigned = append(unassigned, found.Drafts...)
 				}

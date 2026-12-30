@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
@@ -107,7 +108,7 @@ func designResult(t *testing.T, drafts ...issue.Draft) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
 		"status": "done", "summary": "Designed it.", "commit_subject": "Design the leases",
-		"commit_body": "", "need": issue.Need{}, "drafts": append([]issue.Draft{}, drafts...),
+		"commit_body": "", "need": ledger.Need{}, "drafts": append([]issue.Draft{}, drafts...),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -179,10 +180,10 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
 	finding := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	finding.Body = "Draft deliver-leases should be marked as changing Kindling."
-	rejected := reviewResultJSON(issue.OutcomeChanges, finding)
+	rejected := reviewResultJSON(ledger.OutcomeChanges, finding)
 	fresh := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	fresh.Body = "Draft deliver-leases omits expiry without renewal."
-	later := reviewResultJSON(issue.OutcomeChanges, fresh)
+	later := reviewResultJSON(ledger.OutcomeChanges, fresh)
 	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
 	f.harnesses["one"] = reviewer
 
@@ -197,7 +198,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	step(actImplement)
 	step(actReview)
 	first := f.state().PR.Head.SHA
-	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != issue.OutcomeChanges {
+	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != ledger.OutcomeChanges {
 		t.Fatalf("review = %+v, want a rejection on %s", answer, first)
 	}
 	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, `"kindling_change": false`}, nil)
@@ -225,7 +226,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	briefHas(t, reviewer.specs[2].Brief, []string{"Drafts in force", old.Key, `"kindling_change": true`}, []string{`"kindling_change": false`})
 	reviews := f.postedReviews()
 	last := reviews[len(reviews)-1]
-	if last.Verdict != issue.OutcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
+	if last.Verdict != ledger.OutcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
 		t.Fatalf("later review = %+v, want approval with a visible follow-up and no review draft", last)
 	}
 	step(actMerge)
@@ -259,13 +260,13 @@ func TestDesignerResultRecordsDrafts(t *testing.T) {
 		t.Fatalf("designer received a schema with the retired field: %s", h.schemas)
 	}
 
-	var designer *issue.Attempt
+	var designer *ledger.Attempt
 	for _, a := range f.ledger() {
 		if a.Role == config.RoleDesigner {
 			designer = &a
 		}
 	}
-	if designer == nil || designer.Outcome != issue.OutcomeDone || designer.Head == "" {
+	if designer == nil || designer.Outcome != ledger.OutcomeDone || designer.Head == "" {
 		t.Fatalf("ledger %q, want a done designer attempt that pushed a head", f.outcomes())
 	}
 	comments := f.draftComments()
@@ -307,7 +308,7 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 			}
 			before := readDocumentAt(t, path, 7)
 			a := before.Ledger.Last()
-			if a == nil || a.Outcome != issue.OutcomePushing || a.Head == "" || a.Profile != "two/c/low" {
+			if a == nil || a.Outcome != ledger.OutcomePushing || a.Head == "" || a.Profile != "two/c/low" {
 				t.Fatalf("attempt at the push boundary = %+v", a)
 			}
 			if writer := before.Ledger.Writer(a.Head); writer == nil || *writer != "two/c/low" {
@@ -360,12 +361,12 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 			posted := len(f.commentsOn(7, issue.MarkerPrefix(issue.KindDrafts)))
 			filed := f.created()
 			if tc.land {
-				if got.Outcome != issue.OutcomeDone || strings.Contains(f.outcomes(), issue.OutcomePushFailed) || posted != 1 || len(filed) != 1 ||
+				if got.Outcome != ledger.OutcomeDone || strings.Contains(f.outcomes(), ledger.OutcomePushFailed) || posted != 1 || len(filed) != 1 ||
 					filed[0].Title != want.Title || f.state().Issue.State != "closed" {
 					t.Fatalf("landed push settled as %s with %d displays, filed %+v, issue %s",
 						got.Outcome, posted, filed, f.state().Issue.State)
 				}
-			} else if got.Outcome != issue.OutcomePushFailed || got.Head != a.Head || posted != 0 ||
+			} else if got.Outcome != ledger.OutcomePushFailed || got.Head != a.Head || posted != 0 ||
 				len(filed) != 0 || f.state().Issue.State != "open" {
 				t.Fatalf("missed push settled as %+v with %d displays, filed %+v, issue %s",
 					got, posted, filed, f.state().Issue.State)
@@ -421,7 +422,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 	for _, tt := range []struct {
 		rounds  int
 		outcome string
-	}{{3, issue.OutcomeNoProgress}, {1, issue.OutcomeChecksFailed}} {
+	}{{3, ledger.OutcomeNoProgress}, {1, ledger.OutcomeChecksFailed}} {
 		t.Run(tt.outcome, func(t *testing.T) {
 			bad := leaseDraft()
 			bad.BlockedBy = []int{30}
@@ -486,7 +487,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 
 // mergedDesign makes issue 7 a design under epic 40 whose pull request merged,
 // after the given designer attempts.
-func mergedDesign(f *fixture, attempts ...issue.Attempt) {
+func mergedDesign(f *fixture, attempts ...ledger.Attempt) {
 	f.t.Helper()
 	f.addEpic(40)
 	f.edit(func(st *ghState) {
@@ -500,7 +501,7 @@ func mergedDesign(f *fixture, attempts ...issue.Attempt) {
 func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
 	f.t.Helper()
 	value := issue.AttemptDrafts{Started: started, Drafts: drafts}
-	shown := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindDrafts, issue.TimeKey(started)), Body: issue.RenderDrafts(config.RoleDesigner, value)}
+	shown := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindDrafts, ledger.TimeKey(started)), Body: issue.RenderDrafts(config.RoleDesigner, value)}
 	f.edit(func(st *ghState) { shown.SetAddress(st.comment(7, "me", shown.Text())) })
 	f.seed(func(d *issue.Document) {
 		d.Drafts = append(d.Drafts, issue.DisplayRecord[issue.AttemptDrafts]{Value: value, Display: shown})

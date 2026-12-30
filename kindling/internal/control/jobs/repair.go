@@ -7,12 +7,13 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // FailedRepair is what a job returns when AskChecked fails. A repair turn that
 // could not run has failed its attempt; the loop settles any other error.
-func FailedRepair(ctx context.Context, rec issue.Attempt, err error) (issue.Update, error) {
-	if !Stopping(ctx, err) && rec.Outcome == issue.OutcomeFailed {
+func FailedRepair(ctx context.Context, rec ledger.Attempt, err error) (issue.Update, error) {
+	if !Stopping(ctx, err) && rec.Outcome == ledger.OutcomeFailed {
 		return issue.Completed{rec}, err
 	}
 	return nil, err
@@ -21,7 +22,7 @@ func FailedRepair(ctx context.Context, rec issue.Attempt, err error) (issue.Upda
 // AskChecked asks once and gives a result that read refuses one repair turn.
 // read takes the reply into the caller's record and returns what makes the
 // result unusable. A second refusal fails rec.
-func AskChecked(ctx context.Context, slot Slot, w Work, rec *issue.Attempt, t Turn, read func(Reply) ([]string, error)) error {
+func AskChecked(ctx context.Context, slot Slot, w Work, rec *ledger.Attempt, t Turn, read func(Reply) ([]string, error)) error {
 	reply, err := slot.Ask(ctx, w, rec, t)
 	if err != nil {
 		return err
@@ -34,7 +35,7 @@ func AskChecked(ctx context.Context, slot Slot, w Work, rec *issue.Attempt, t Tu
 }
 
 // AskRepair gives the refused reply to t one correction turn and reads it again.
-func AskRepair(ctx context.Context, slot Slot, w Work, rec *issue.Attempt, t Turn, what string,
+func AskRepair(ctx context.Context, slot Slot, w Work, rec *ledger.Attempt, t Turn, what string,
 	reply Reply, problems []string, read func(Reply) ([]string, error),
 ) error {
 	if len(problems) == 0 {
@@ -48,7 +49,7 @@ func AskRepair(ctx context.Context, slot Slot, w Work, rec *issue.Attempt, t Tur
 	// its own session.
 	fresh := rec.Role == config.RoleRequirementJudge
 	if !fresh && reply.Session == "" {
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
 		rec.Refused = true
 		return nil
 	}
@@ -62,13 +63,13 @@ func AskRepair(ctx context.Context, slot Slot, w Work, rec *issue.Attempt, t Tur
 	reply, err := slot.Ask(ctx, w, rec, repair)
 	if err != nil {
 		if !Stopping(ctx, err) {
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()
 		}
 		return err
 	}
 	problems, err = read(reply)
 	if err == nil && len(problems) > 0 {
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
 		rec.Refused = true
 	}
 	return err

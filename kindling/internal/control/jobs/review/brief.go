@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 const reviewDraftsNote = "These are the author's follow-ups. Kindling files them when the pull request merges. Use them to recognise work already in force."
@@ -155,8 +156,8 @@ func (j *Job) writeRisk(b *strings.Builder, o issue.Snapshot) {
 	if o.Risk.Label {
 		fmt.Fprintf(b, "- The issue or pull request carries the %q label\n", j.cfg().Risk.Label)
 	}
-	if a := o.Risk.Judged; a != nil && a.Outcome == issue.OutcomeRisky {
-		fmt.Fprintf(b, "- A cheap model judged it risky. Its reason, which is a claim to check: %s\n", issue.Neutralise(issue.OneLine(a.Detail, 600)))
+	if a := o.Risk.Judged; a != nil && a.Outcome == ledger.OutcomeRisky {
+		fmt.Fprintf(b, "- A cheap model judged it risky. Its reason, which is a claim to check: %s\n", issue.Neutralise(ledger.OneLine(a.Detail, 600)))
 	} else if a != nil {
 		b.WriteString("- The risk judge could not run on it\n")
 	}
@@ -188,6 +189,6 @@ func writeEarlierRounds(b *strings.Builder, reviews []issue.Review) {
 				blocking++
 			}
 		}
-		fmt.Fprintf(b, "- %s, `%s`: %s, %d blocking. %s\n", issue.ShortSHA(r.Head), r.Profile, r.Verdict, blocking, issue.OneLine(r.Summary, 300))
+		fmt.Fprintf(b, "- %s, `%s`: %s, %d blocking. %s\n", issue.ShortSHA(r.Head), r.Profile, r.Verdict, blocking, ledger.OneLine(r.Summary, 300))
 	}
 }

@@ -12,12 +12,13 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // The stopping model attempt is the last grant on this issue, including the
 // checker of a rejected review. A checker belongs to the review step.
-func ceilingStop(o observed, act action) *issue.CeilingDiagnosis {
-	d := &issue.CeilingDiagnosis{Blocked: act.kind.String() + ": " + act.reason, Plan: o.PlanScope()}
+func ceilingStop(o observed, act action) *ledger.CeilingDiagnosis {
+	d := &ledger.CeilingDiagnosis{Blocked: act.kind.String() + ": " + act.reason, Plan: o.PlanScope()}
 	if o.PR != nil {
 		d.Head = o.PR.Head.SHA
 	}
@@ -30,11 +31,11 @@ func ceilingStop(o observed, act action) *issue.CeilingDiagnosis {
 		}
 	}
 	for _, a := range slices.Backward(o.Ledger.SinceRelease()) {
-		if a.Role == issue.RoleKindling || a.Role == config.RoleDiagnoser || a.Class().OperatorStopped {
+		if a.Role == ledger.RoleKindling || a.Role == config.RoleDiagnoser || a.Class().OperatorStopped {
 			continue
 		}
 		d.Stop, d.Role = a.Started, a.Role
-		if issue.Reviews(a.Role) || a.Role == config.RoleChecker || a.Role == config.RoleRechecker {
+		if ledger.Reviews(a.Role) || a.Role == config.RoleChecker || a.Role == config.RoleRechecker {
 			d.Role = config.RoleReviewer
 			if a.Head != d.Head {
 				d.Role = ""
@@ -57,17 +58,17 @@ func ceilingHold(o observed, reason string) action {
 		reason += fmt.Sprintf("\n\nPart #%d. Remainder grants used: %d of 1 planner, %d of 2 author. One normal review cycle.", a.Replan.SplitPart,
 			o.Ledger.RemainderRuns(config.RolePlanner), o.Ledger.RemainderRuns(config.RoleImplementer))
 	}
-	return escalation(issue.CauseCeiling, reason, reason)
+	return escalation(ledger.CauseCeiling, reason, reason)
 }
 
-func ceilingInstalledFix(fault *issue.Attempt) string {
+func ceilingInstalledFix(fault *ledger.Attempt) string {
 	return fmt.Sprintf("The running build contains the diagnosed fix from %s.", issueRefs(fault.RecordedBlockers()))
 }
 
-func ceilingRecoveryHold(o observed, fault *issue.Attempt, reason string) action {
+func ceilingRecoveryHold(o observed, fault *ledger.Attempt, reason string) action {
 	blocks := fmt.Sprintf("%s %s Recorded spend $%.2f, ceiling $%.2f, cap $%.2f.",
 		ceilingInstalledFix(fault), reason, o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap)
-	hold := escalation(issue.CauseCeiling, reason, blocks)
+	hold := escalation(ledger.CauseCeiling, reason, blocks)
 	hold.statement.Summary = "the diagnosed fault is fixed but recovery stopped"
 	hold.statement.Why = "Recovery covers one replacement of the diagnosed step. This stop is outside that allowance."
 	hold.statement.Do = "The diagnosed fault needs no further fix. Check what stopped recovery. Releasing the issue continues the work."
@@ -86,7 +87,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 	d, refused := o.Ledger.LastDiagnosis()
 	fault, grants := o.Ledger.CeilingFault()
 	closure, assessment := o.PendingClosure()
-	if o.Spend.Outcome != issues.AtCeiling && o.Ledger.CeilingTriage() == nil && o.Ledger.CeilingRemainder() == nil && (assessment == nil || assessment.Purpose != issue.PurposeCeilingClosure) && fault == nil && (d == nil || d.Purpose != issue.PurposeCeilingDiagnosis) {
+	if o.Spend.Outcome != issues.AtCeiling && o.Ledger.CeilingTriage() == nil && o.Ledger.CeilingRemainder() == nil && (assessment == nil || assessment.Purpose != ledger.PurposeCeilingClosure) && fault == nil && (d == nil || d.Purpose != ledger.PurposeCeilingDiagnosis) {
 		return act
 	}
 	if o.Issue.State != "open" || o.held() || o.PR != nil && o.PR.Merged {
@@ -94,9 +95,9 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 	}
 	// Existing closure decisions, explicit maintainer needs and a broken
 	// harness have their own paths.
-	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == issue.CauseHarness) {
+	if act.kind == actEscalate && (ownsPath(act.statement.Cause) || act.statement.Cause == ledger.CauseHarness) {
 		// An open blocker skips build verification, leaving both results nil.
-		if act.statement.Cause == issue.CauseNeed && fault != nil && o.recoveryProblem == nil && o.needsBuild == nil && len(o.blockedBy) == 0 {
+		if act.statement.Cause == ledger.CauseNeed && fault != nil && o.recoveryProblem == nil && o.needsBuild == nil && len(o.blockedBy) == 0 {
 			st := *act.statement
 			st.Blocks += "\n\n" + ceilingInstalledFix(fault)
 			act.statement = &st
@@ -126,7 +127,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 	}
 	if decision := o.Ledger.CeilingTriage(); decision != nil {
 		reason := "The restricted triage is spent. " + decision.Detail
-		if last := o.Ledger.Last(); last != nil && last.Outcome == issue.OutcomeRefused {
+		if last := o.Ledger.Last(); last != nil && last.Outcome == ledger.OutcomeRefused {
 			reason += "\n\nKindling could not carry it out: " + last.Detail
 		}
 		return ceilingHold(o, reason)
@@ -146,13 +147,13 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 			hold := ceilingHold(o, o.recoveryProblem.Error())
 			switch {
 			case errors.Is(o.recoveryProblem, errRecoveryOffDefault):
-				hold.statement.Category = issue.CategoryInstallation
+				hold.statement.Category = ledger.CategoryInstallation
 				hold.statement.Do = "Bring the linked fix's merge commit into the default branch and wait until Kindling runs a build containing it. Then release the issue."
 			case errors.Is(o.recoveryProblem, errRecoveryUpdateFailed):
-				hold.statement.Category = issue.CategoryInstallation
+				hold.statement.Category = ledger.CategoryInstallation
 				hold.statement.Do = "Correct the cause of the update error and wait until Kindling runs a build containing the linked fix, or install such a build. Then release the issue."
 			case errors.Is(o.recoveryProblem, errRecoveryInstallation):
-				hold.statement.Category = issue.CategoryInstallation
+				hold.statement.Category = ledger.CategoryInstallation
 				hold.statement.Do = "Install a build with an identifiable commit containing the linked fix, then release the issue."
 			}
 			return hold
@@ -164,7 +165,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 			return awaitBuild(*o.needsBuild)
 		}
 		f := fault.CeilingDiagnosis
-		afterDeferral := issue.Ledger{Attempts: grants}
+		afterDeferral := ledger.Ledger{Attempts: grants}
 		var head string
 		if o.PR != nil {
 			head = o.PR.Head.SHA
@@ -176,13 +177,13 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 			// only the fixer's final head was pushed. A standalone CI fixer
 			// runs here only as the diagnosed replacement, whose success
 			// returns above.
-			undelivered := slices.ContainsFunc(grants, func(a issue.Attempt) bool {
-				return a.Role == config.RoleFixer && a.Class().Is(issue.KindMechanical) && a.Rewrote() &&
+			undelivered := slices.ContainsFunc(grants, func(a ledger.Attempt) bool {
+				return a.Role == config.RoleFixer && a.Class().Is(ledger.KindMechanical) && a.Rewrote() &&
 					a.From == head && a.Head != head
 			})
 			// Recovery starts from a verified rebase of the interrupted head.
 			// Its descendants can include nit edits delivered in the usual way.
-			moved = !undelivered && slices.ContainsFunc(grants, func(a issue.Attempt) bool {
+			moved = !undelivered && slices.ContainsFunc(grants, func(a ledger.Attempt) bool {
 				return a.From == f.Head && a.Head != f.Head && !a.Nit && a.Rewrote() &&
 					(a.Head == head || afterDeferral.RewriteOf(head, a.Head))
 			})
@@ -222,7 +223,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 	if ceilingNeedsModel(act) && len(o.blockedBy) > 0 {
 		return awaitBlockers(o)
 	}
-	blockedMerge := d != nil && d.Purpose == issue.PurposeCeilingDiagnosis && (act.kind == actMerge || act.kind == actQueue || act.kind == actAskMerge)
+	blockedMerge := d != nil && d.Purpose == ledger.PurposeCeilingDiagnosis && (act.kind == actMerge || act.kind == actQueue || act.kind == actAskMerge)
 	if !ceilingNeedsModel(act) && act.kind != actEscalate && !blockedMerge {
 		return act
 	}
@@ -242,31 +243,31 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 // A legacy diagnosis is relevant only when its own linked deferral still
 // interrupts the work. The stop and the deferral must both be on this issue,
 // and the fix is verified by observeRebuild before any replacement.
-func (o observed) legacyCeilingFault() (*issue.Attempt, *issue.CeilingDiagnosis) {
+func (o observed) legacyCeilingFault() (*ledger.Attempt, *ledger.CeilingDiagnosis) {
 	grant := o.Ledger.LastGrant()
-	if grant == nil || grant.Outcome != issue.OutcomeDeferred || len(grant.RecordedBlockers()) == 0 {
+	if grant == nil || grant.Outcome != ledger.OutcomeDeferred || len(grant.RecordedBlockers()) == 0 {
 		return nil, nil
 	}
 	history := o.Ledger.SinceRelease()
-	i := slices.IndexFunc(history, func(a issue.Attempt) bool { return a.Started.Equal(grant.Started) })
+	i := slices.IndexFunc(history, func(a ledger.Attempt) bool { return a.Started.Equal(grant.Started) })
 	if i < 2 {
 		return nil, nil
 	}
-	before := issue.Ledger{Attempts: history[:i]}
+	before := ledger.Ledger{Attempts: history[:i]}
 	d := before.Last()
-	if d == nil || d.Role != config.RoleDiagnoser || d.Outcome != issue.OutcomeDone ||
+	if d == nil || d.Role != config.RoleDiagnoser || d.Outcome != ledger.OutcomeDone ||
 		d.Triage == nil || d.Statement == nil || strings.TrimSpace(d.Statement.Blocks) == "" || strings.TrimSpace(d.Triage.Reason) == "" {
 		return nil, nil
 	}
-	if c := d.Statement.Cause; ownsPath(c) || c == issue.CauseHarness {
+	if c := d.Statement.Cause; ownsPath(c) || c == ledger.CauseHarness {
 		return nil, nil
 	}
 	switch d.Triage.Action {
-	case issue.TriageExisting:
+	case ledger.TriageExisting:
 		if !slices.Equal(d.Triage.ExistingBlockers(), grant.RecordedBlockers()) {
 			return nil, nil
 		}
-	case issue.TriageTask, issue.TriageDesign:
+	case ledger.TriageTask, ledger.TriageDesign:
 		if !d.Triage.KindlingChange {
 			return nil, nil
 		}
@@ -287,7 +288,7 @@ func (o observed) legacyCeilingFault() (*issue.Attempt, *issue.CeilingDiagnosis)
 	// The deferral has to be on the head that was stopped. A failed rebase
 	// repair may name its starting head, so its delivery establishes the
 	// connection when FaultRole maps it to the author.
-	if fault.Head != "" && stop.FaultRole(*fault) == fault.Role && !slices.ContainsFunc(before.SinceRelease(), func(a issue.Attempt) bool {
+	if fault.Head != "" && stop.FaultRole(*fault) == fault.Role && !slices.ContainsFunc(before.SinceRelease(), func(a ledger.Attempt) bool {
 		return a.Started.Equal(fault.Stop) && (a.Head == fault.Head || a.From == fault.Head)
 	}) {
 		return nil, nil
@@ -330,7 +331,7 @@ func (o observed) continuesSuspended(act action) bool {
 		return false
 	}
 	a := o.Suspended.Attempts[0].Attempt
-	if a.Purpose == issue.PurposeCeilingDiagnosis || a.Purpose == issue.PurposeCeilingRecovery || a.Role == config.RoleDiagnoser {
+	if a.Purpose == ledger.PurposeCeilingDiagnosis || a.Purpose == ledger.PurposeCeilingRecovery || a.Role == config.RoleDiagnoser {
 		return false
 	}
 	switch act.kind {
@@ -350,7 +351,7 @@ func (o observed) continuesSuspended(act action) bool {
 func (c cascade) suspendedReplacement(o observed) action {
 	suspended := o.Suspended
 	if suspended == nil || len(suspended.Attempts) == 0 ||
-		suspended.Attempts[0].Attempt.Purpose != issue.PurposeCeilingRecovery ||
+		suspended.Attempts[0].Attempt.Purpose != ledger.PurposeCeilingRecovery ||
 		o.PR == nil || suspended.Expected != o.PR.Head.SHA {
 		return action{}
 	}
@@ -372,7 +373,7 @@ func (c cascade) suspendedReplacement(o observed) action {
 
 // A completion and the current part state, independent of ordinary split
 // credits, admit delivery of the smaller scope.
-func (c cascade) remainderAction(o observed, act action, completion *issue.Attempt, limits config.Limits) action {
+func (c cascade) remainderAction(o observed, act action, completion *ledger.Attempt, limits config.Limits) action {
 	part := o.remainderPart
 	if part.State == "open" {
 		return action{kind: actWait, reason: fmt.Sprintf("waiting for ceiling split part #%d", part.Number)}
@@ -393,7 +394,7 @@ func (c cascade) remainderAction(o observed, act action, completion *issue.Attem
 	switch act.kind {
 	case actTriage, actPlanStop, actDiagnose, actEscalate, actUnblock, actJudgeRequirement:
 		reason := act.reason
-		if last := o.Ledger.Last(); last != nil && last.Outcome == issue.OutcomeStopped && last.Need != nil {
+		if last := o.Ledger.Last(); last != nil && last.Outcome == ledger.OutcomeStopped && last.Need != nil {
 			if stop := c.step(o, limits); stop.statement != nil {
 				reason = stop.statement.Blocks
 			}

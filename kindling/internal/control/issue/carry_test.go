@@ -2,6 +2,8 @@ package issue
 
 import (
 	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 func TestRenderReviewCarry(t *testing.T) {
@@ -33,7 +35,7 @@ func TestRenderReviewCarry(t *testing.T) {
 			review := Review{
 				Head:    "0123456789abcdef",
 				Profile: "two/d/low",
-				Verdict: OutcomeApprove,
+				Verdict: ledger.OutcomeApprove,
 				Summary: "The review summary.",
 				Findings: []Finding{
 					{Path: "file.txt", Line: 1, Severity: SeverityNit, Body: "A small finding."},

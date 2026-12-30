@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -27,14 +28,14 @@ type Snapshot struct {
 	PR         *github.PR
 	BranchHead string // kindling branch's commit, or empty when it does not exist
 
-	Ledger       Ledger
-	Spend        Spend    // includes the lower crossing for scope resolution
-	Reviews      []Review // every review of the PR, oldest first
-	Review       *Review  // the latest applicable review, of whichever head
-	Rereview     bool     // a diagnosed rejection needs a fresh review
-	Plan         *Plan    // the plan in force, if its comment exists
-	Replan       *Attempt // the latest accepted triage decision
-	LatestReview *Review  // prior review for triage and profile selection, regardless of plan
+	Ledger       ledger.Ledger
+	Spend        Spend           // includes the lower crossing for scope resolution
+	Reviews      []Review        // every review of the PR, oldest first
+	Review       *Review         // the latest applicable review, of whichever head
+	Rereview     bool            // a diagnosed rejection needs a fresh review
+	Plan         *Plan           // the plan in force, if its comment exists
+	Replan       *ledger.Attempt // the latest accepted triage decision
+	LatestReview *Review         // prior review for triage and profile selection, regardless of plan
 	// PlanHistory holds the matching merges up to the job's checkout base. The
 	// job reads them from Git after its checkout, so observation leaves it empty.
 	PlanHistory   PlanHistory
@@ -45,11 +46,11 @@ type Snapshot struct {
 	LandedSplits  int          // applied splits whose parts are closed as completed
 	Prerequisites []MergedPrerequisite
 
-	Scout         *Attempt
+	Scout         *ledger.Attempt
 	ScoutReport   *ScoutReport // pending reports with locations in the current head
-	LatestJudged  *Attempt
-	Judged        []Instance
-	JudgedOnHead  []Instance
+	LatestJudged  *ledger.Attempt
+	Judged        []ledger.Instance
+	JudgedOnHead  []ledger.Instance
 	SpreadHead    spread.Head
 	HeadFollowUps []Draft // author drafts that would file if this open head merged
 	Risk          RiskMarks
@@ -85,7 +86,7 @@ type RiskMarks struct {
 	Label bool
 	// Judged is the attempt behind the judge's mark: its risky verdict, or its
 	// last failure when it could not judge the change.
-	Judged *Attempt
+	Judged *ledger.Attempt
 }
 
 func (r RiskMarks) Risky() bool {
@@ -137,7 +138,7 @@ func (s Snapshot) Spike() bool { return s.AuthorRole() == config.RoleInvestigato
 
 // ReleasedPrerequisite returns the stop behind a released hold so observation
 // can check whether its named prerequisites are still open.
-func (s Snapshot) ReleasedPrerequisite() *Attempt {
+func (s Snapshot) ReleasedPrerequisite() *ledger.Attempt {
 	if s.Issue.State != "open" {
 		return nil
 	}
@@ -186,8 +187,8 @@ func (s Snapshot) AuthorDrafts() []Draft {
 }
 
 func (s Snapshot) ScoutRan(head, trigger string) bool {
-	return slices.ContainsFunc(s.Ledger.Attempts, func(a Attempt) bool {
-		return a.Role == config.RoleScout && a.Outcome == OutcomeDone && a.Head == head && a.Trigger == trigger
+	return slices.ContainsFunc(s.Ledger.Attempts, func(a ledger.Attempt) bool {
+		return a.Role == config.RoleScout && a.Outcome == ledger.OutcomeDone && a.Head == head && a.Trigger == trigger
 	})
 }
 
@@ -216,14 +217,14 @@ func (s Snapshot) ReviewRole() string {
 // A released hold can resume a transfer or a failed assessment only when its
 // original ledger entries still exist. The body marker contributes scheduling,
 // not authority.
-func (s Snapshot) PendingClosure() (decision, assessment *Attempt) {
-	attempts := slices.DeleteFunc(slices.Clone(s.Ledger.Attempts), func(a Attempt) bool { return a.Purpose == PurposeEpicSplit })
+func (s Snapshot) PendingClosure() (decision, assessment *ledger.Attempt) {
+	attempts := slices.DeleteFunc(slices.Clone(s.Ledger.Attempts), func(a ledger.Attempt) bool { return a.Purpose == ledger.PurposeEpicSplit })
 	for n := len(attempts); n > 0; n = len(attempts) {
 		last := attempts[n-1]
-		if last.Outcome == OutcomeReleased {
+		if last.Outcome == ledger.OutcomeReleased {
 			// A release resumes only what it held part way through.
 			below := n
-			for below >= 2 && attempts[below-1].Outcome == OutcomeReleased && attempts[below-2].Outcome == OutcomeEscalated {
+			for below >= 2 && attempts[below-1].Outcome == ledger.OutcomeReleased && attempts[below-2].Outcome == ledger.OutcomeEscalated {
 				below -= 2
 			}
 			if below == n || below == 0 || attempts[below-1].Outcome != ClosureClose && !unanswered(attempts[below-1]) {
@@ -247,7 +248,7 @@ func (s Snapshot) PendingClosure() (decision, assessment *Attempt) {
 	if assessment != nil && !last.Started.Equal(assessment.ClosureFor) {
 		return nil, nil
 	}
-	if last.Role != config.RoleTriager || last.Final || last.Triage == nil || last.Triage.Action != TriageClose || last.Outcome != OutcomeDone {
+	if last.Role != config.RoleTriager || last.Final || last.Triage == nil || last.Triage.Action != ledger.TriageClose || last.Outcome != ledger.OutcomeDone {
 		return nil, nil
 	}
 	return last, assessment
@@ -255,7 +256,7 @@ func (s Snapshot) PendingClosure() (decision, assessment *Attempt) {
 
 // FaultRole maps a diagnosed failed rebase fixer to the author who must
 // repair the delivered head. Other fixer faults retain their original role.
-func (s Snapshot) FaultRole(f CeilingDiagnosis) string {
+func (s Snapshot) FaultRole(f ledger.CeilingDiagnosis) string {
 	if f.Role == config.RoleFixer && !s.Design() {
 		if r := s.Ledger.FailedRebaseRepair(f.Head); r != nil &&
 			(r.Started.Equal(f.Stop) || slices.ContainsFunc(f.Affected, r.Started.Equal)) {
@@ -272,11 +273,11 @@ func (s Snapshot) ReplacesRole(role string) bool {
 }
 
 // A checker and its reviewer are one rejected review of this head.
-func (s Snapshot) RejectedAttempts() []Attempt {
-	if s.PR == nil || s.LatestReview == nil || s.LatestReview.Head != s.PR.Head.SHA || s.LatestReview.Verdict == OutcomeApprove {
+func (s Snapshot) RejectedAttempts() []ledger.Attempt {
+	if s.PR == nil || s.LatestReview == nil || s.LatestReview.Head != s.PR.Head.SHA || s.LatestReview.Verdict == ledger.OutcomeApprove {
 		return nil
 	}
-	var attempts []Attempt
+	var attempts []ledger.Attempt
 	for _, a := range slices.Backward(s.Ledger.SinceRelease()) {
 		if a.Head != s.PR.Head.SHA || !a.PlanStarted.Equal(s.PlanScope()) {
 			continue
@@ -284,7 +285,7 @@ func (s Snapshot) RejectedAttempts() []Attempt {
 		if a.Role == config.RoleChecker && len(attempts) == 0 {
 			attempts = append(attempts, a)
 		}
-		if Reviews(a.Role) {
+		if ledger.Reviews(a.Role) {
 			return append(attempts, a)
 		}
 	}
@@ -294,15 +295,15 @@ func (s Snapshot) RejectedAttempts() []Attempt {
 // unanswered reports whether a is an assessment run that ended without an
 // answer and may be run again. The one granted at the spend ceiling stands
 // however it ended.
-func unanswered(a Attempt) bool {
-	return !a.ClosureFor.IsZero() && a.Purpose != PurposeCeilingClosure && (a.Outcome == OutcomeStopped || HarnessFailure(a.Outcome))
+func unanswered(a ledger.Attempt) bool {
+	return !a.ClosureFor.IsZero() && a.Purpose != ledger.PurposeCeilingClosure && (a.Outcome == ledger.OutcomeStopped || ledger.HarnessFailure(a.Outcome))
 }
 
 // A review includes its checker and the bounded fallback from a recheck or
 // risky review that handed off without a verdict. Other steps get one grant.
-func RecoveryResult(grants []Attempt) (started, finished, failed bool) {
+func RecoveryResult(grants []ledger.Attempt) (started, finished, failed bool) {
 	for _, a := range grants {
-		if a.Purpose != PurposeCeilingRecovery {
+		if a.Purpose != ledger.PurposeCeilingRecovery {
 			continue
 		}
 		started = true
@@ -310,14 +311,14 @@ func RecoveryResult(grants []Attempt) (started, finished, failed bool) {
 		case config.RoleRechecker:
 			// A successful carry settles the review step. A refusal
 			// gets the usual full review fallback on the same head.
-			finished = finished || a.Outcome == OutcomeHolds
+			finished = finished || a.Outcome == ledger.OutcomeHolds
 			failed = failed || a.Class().OperatorStopped
 		case config.RoleChecker:
-			failed = failed || a.Outcome != OutcomeVerified
+			failed = failed || a.Outcome != ledger.OutcomeVerified
 		default:
 			switch a.Outcome {
-			case OutcomeLowRisk:
-			case OutcomeDone, OutcomeApprove, OutcomeChanges, OutcomeDesign, OutcomeStructured, OutcomeRisky, OutcomeOrdinary, OutcomeMet:
+			case ledger.OutcomeLowRisk:
+			case ledger.OutcomeDone, ledger.OutcomeApprove, ledger.OutcomeChanges, ledger.OutcomeDesign, ledger.OutcomeStructured, ledger.OutcomeRisky, ledger.OutcomeOrdinary, ledger.OutcomeMet:
 				finished = true
 			default:
 				failed = true

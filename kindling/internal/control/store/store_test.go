@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // testStore is an open store of repository o/r.
@@ -250,7 +251,7 @@ func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
 		}
 	}
 	if err := s.Edit(9, func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeEscalated})
+		d.Ledger.Attempts = append(d.Ledger.Attempts, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeEscalated})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -401,12 +402,12 @@ func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
 	if err := s.RefuseFiling(batch); err != nil {
 		t.Fatal(err)
 	}
-	for _, outcome := range []string{issue.OutcomeRaised, issue.OutcomeEscalated} {
+	for _, outcome := range []string{ledger.OutcomeRaised, ledger.OutcomeEscalated} {
 		if err := s.Edit(7, func(d *issue.Document) {
 			if last := d.Ledger.Last(); last != nil {
 				last.Outcome = outcome
 			} else {
-				d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: outcome})
+				d.Ledger.Attempts = append(d.Ledger.Attempts, ledger.Attempt{Role: ledger.RoleKindling, Outcome: outcome})
 			}
 		}); err != nil {
 			t.Fatal(err)
@@ -420,7 +421,7 @@ func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
 		}
 	}
 	if err := s.Edit(7, func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReleased})
+		d.Ledger.Attempts = append(d.Ledger.Attempts, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReleased})
 	}); err != nil {
 		t.Fatal(err)
 	}

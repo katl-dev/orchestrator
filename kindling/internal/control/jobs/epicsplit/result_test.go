@@ -6,6 +6,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject applying a grouping to whatever request is active when it arrives. The
@@ -26,7 +27,7 @@ func TestEpicGroupingAnswersOnlyItsRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := issue.Document{EpicSplit: tc.active}
-			rec := issue.Attempt{Role: config.RoleDesigner, Started: time.Now(), Outcome: issue.OutcomeFailed, Detail: "no groups"}
+			rec := ledger.Attempt{Role: config.RoleDesigner, Started: time.Now(), Outcome: ledger.OutcomeFailed, Detail: "no groups"}
 			if err := (groupedEpic{request: asked, rec: rec}).Apply(7, &d); err != nil {
 				t.Fatal(err)
 			}

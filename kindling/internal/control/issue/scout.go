@@ -2,6 +2,8 @@ package issue
 
 import (
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 const (
@@ -20,18 +22,18 @@ type Range struct {
 }
 
 type Site struct {
-	At      Range      `json:"at"`
-	Does    string     `json:"does"`
-	Used    string     `json:"used"`
-	Callers []Location `json:"callers"`
-	Differs string     `json:"differs"`
+	At      Range             `json:"at"`
+	Does    string            `json:"does"`
+	Used    string            `json:"used"`
+	Callers []ledger.Location `json:"callers"`
+	Differs string            `json:"differs"`
 }
 
 type Candidate struct {
-	Added   Range      `json:"added"`
-	Does    string     `json:"does"`
-	Sites   []Site     `json:"sites"`
-	Designs []Location `json:"designs"`
+	Added   Range             `json:"added"`
+	Does    string            `json:"does"`
+	Sites   []Site            `json:"sites"`
+	Designs []ledger.Location `json:"designs"`
 }
 
 type ScoutReport struct {

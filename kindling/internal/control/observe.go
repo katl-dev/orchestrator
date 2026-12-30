@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -156,7 +157,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	}
 	o.EpicSplit = doc.EpicSplit
 	o.architectureStats = architectureStats(doc)
-	var planned *issue.Attempt
+	var planned *ledger.Attempt
 	o.Replan, planned = o.Ledger.Replan()
 	switch {
 	case o.Replan == nil:
@@ -500,7 +501,7 @@ func (o *observed) selectReview() {
 		if !r.MatchesRequirement(o.Ledger) || o.Risk.Risky() && !r.Risky {
 			continue
 		}
-		if !authorRepair && !o.Rereview && (r.Head == head || o.Ledger.RewriteOf(head, r.Head)) && r.Verdict != issue.OutcomeApprove &&
+		if !authorRepair && !o.Rereview && (r.Head == head || o.Ledger.RewriteOf(head, r.Head)) && r.Verdict != ledger.OutcomeApprove &&
 			o.Ledger.AwaitsDiagnosedReview(head, o.PlanScope()) {
 			o.Rereview = true
 			continue
@@ -700,11 +701,11 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	o.minAdded = cfg.MinAdded
 	o.rerunLines = cfg.RerunLines
 	scope := o.PlanScope()
-	pending := map[string]*issue.Attempt{}
+	pending := map[string]*ledger.Attempt{}
 	for i := range o.Ledger.Attempts {
 		a := &o.Ledger.Attempts[i]
 		switch {
-		case a.Role == config.RoleScout && a.Outcome == issue.OutcomeDone:
+		case a.Role == config.RoleScout && a.Outcome == ledger.OutcomeDone:
 			// A wider search supplements the earlier reports, even on a
 			// later head. A replacement starts the search over.
 			if a.Trigger == issue.ScoutUnrecorded || o.Scout != nil && a.Head != o.Scout.Head && a.Trigger != issue.ScoutMore {
@@ -712,19 +713,19 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 			}
 			o.Scout = a
 			if a.PlanStarted.Equal(scope) {
-				pending[issue.TimeKey(a.Started)] = a
+				pending[ledger.TimeKey(a.Started)] = a
 			}
 		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
-			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != issue.OutcomeMore && !a.ArchJudgment() && a.PR == o.PR.Number {
+			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != ledger.OutcomeMore && !a.ArchJudgment() && a.PR == o.PR.Number {
 				// Spread is settled by the attempt. A pending scout report,
 				// however, keeps its usual retries until a valid judgment.
 				// An empty pending set is the live-state counterpart of !a.MixedArchReview().
 				o.arch = a
 			}
 			switch a.Outcome {
-			case issue.OutcomeMore:
+			case ledger.OutcomeMore:
 				o.arch = a
-			case issue.OutcomeStructured, issue.OutcomeRestructure:
+			case ledger.OutcomeStructured, ledger.OutcomeRestructure:
 				o.arch, o.LatestJudged = a, a
 				o.Judged = append(o.Judged, a.Instances...)
 				if o.Ledger.KeptChange(head, a.Head) {
@@ -768,7 +769,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		needsReplacement := false
 		for _, record := range records.Scouts {
 			r := &record.Value
-			key := issue.TimeKey(r.Started)
+			key := ledger.TimeKey(r.Started)
 			if a := pending[key]; a == nil || r.Head != a.Head {
 				continue
 			}
@@ -832,7 +833,7 @@ func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc
 			recorded = d.Ledger.CompletedPR(pr.Number)
 			return false
 		}
-		recorded = d.RecordCompletion(issue.Completion{PR: pr.Number})
+		recorded = d.RecordCompletion(ledger.Completion{PR: pr.Number})
 		return recorded
 	})
 	return recorded, err

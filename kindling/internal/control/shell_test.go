@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -31,10 +32,10 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 	fixer := f.lastAttempt(config.RoleFixer)
-	if head == old || fixer.Outcome != issue.OutcomeChecksFailed || len(h.specs) != 1 {
+	if head == old || fixer.Outcome != ledger.OutcomeChecksFailed || len(h.specs) != 1 {
 		t.Fatalf("head %s, fixer %+v, calls %d", head, fixer, len(h.specs))
 	}
-	delivery := f.lastAttempt(issue.RoleKindling)
+	delivery := f.lastAttempt(ledger.RoleKindling)
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.Equal(fixer.Started) {
 		t.Fatalf("delivery %+v does not identify failed fixer", delivery)
 	}
@@ -53,7 +54,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	f.edit(func(st *ghState) { st.Behind = 1 })
 	f.restartReplan()
 	f.replanStep(actImplement)
-	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != issue.OutcomeDone {
+	if len(h.specs) != 2 || f.lastAttempt(config.RoleImplementer).Outcome != ledger.OutcomeDone {
 		t.Fatalf("calls %d, ledger %q, want one fixer and one successful author", len(h.specs), f.outcomes())
 	}
 	briefHas(t, h.specs[1].Brief, []string{
@@ -72,7 +73,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	f.repo.Commit("main", map[string]string{"base.txt": "first base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 1, "failure" })
 	f.replanStep(actRebase)
-	delivery := f.lastAttempt(issue.RoleKindling)
+	delivery := f.lastAttempt(ledger.RoleKindling)
 	if delivery.RebaseRepair == nil || !delivery.RebaseRepair.IsZero() {
 		t.Fatalf("clean delivery = %+v, want explicit absence of a failed repair", delivery)
 	}
@@ -86,9 +87,9 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	if err := runRebase(f.s, ctx, jobOf(o), o, derive(o, f.s.config().Limits)); err == nil {
 		t.Fatal("expected the fixer's worktree failure to prevent delivery")
 	}
-	ledger := f.document().Ledger
-	if len(h.specs) != 1 || ledger.Last().Role != config.RoleFixer || ledger.Last().Outcome != issue.OutcomeFailed ||
-		ledger.Last().From == delivery.Head || ledger.FailedRebaseRepair(delivery.Head) != nil {
+	history := f.document().Ledger
+	if len(h.specs) != 1 || history.Last().Role != config.RoleFixer || history.Last().Outcome != ledger.OutcomeFailed ||
+		history.Last().From == delivery.Head || history.FailedRebaseRepair(delivery.Head) != nil {
 		t.Fatalf("calls %d, ledger %q, want standalone failed fixer with no delivery", len(h.specs), f.outcomes())
 	}
 	if head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); head != delivery.Head {
@@ -184,7 +185,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			l := f.document().Ledger
 			last := l.Attempts[len(l.Attempts)-1]
 			if tc.repaired {
-				if last.Role != config.RoleFixer || last.Outcome != issue.OutcomeDone {
+				if last.Role != config.RoleFixer || last.Outcome != ledger.OutcomeDone {
 					t.Errorf("last attempt = %+v, want a successful fixer", last)
 				}
 				if got := f.repo.Run(f.repo.Origin, "ls-tree", "--name-only", head); strings.Contains(got, "broken-shell") {
@@ -192,7 +193,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 				}
 				return
 			}
-			if last.Role != config.RoleFixer || last.Outcome == issue.OutcomeDone {
+			if last.Role != config.RoleFixer || last.Outcome == ledger.OutcomeDone {
 				t.Errorf("last attempt = %+v, want a fixer that did not succeed", last)
 			}
 		})

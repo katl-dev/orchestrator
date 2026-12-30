@@ -6,9 +6,10 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-func metClosingBody(a *issue.Attempt) string {
+func metClosingBody(a *ledger.Attempt) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "The %s found that the default branch already meets this issue's Done-when, so kindling closes it with no change.\n\n%s\n\nMet by:\n",
 		a.Role, issue.Neutralise(a.Met.Account))
@@ -26,7 +27,7 @@ func metClosingBody(a *issue.Attempt) string {
 func (s *Kindling) closeMet(ctx context.Context, o observed) error {
 	n := o.Issue.Number
 	a := o.Ledger.Last()
-	if err := s.publishClosing(ctx, n, metClosingBody(a), nil, &issue.Completion{Decision: a.Started}); err != nil {
+	if err := s.publishClosing(ctx, n, metClosingBody(a), nil, &ledger.Completion{Decision: a.Started}); err != nil {
 		return err
 	}
 	return s.closeCompletedIssue(ctx, n)

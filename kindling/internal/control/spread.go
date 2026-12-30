@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -546,7 +547,7 @@ func spreadIdentitiesByID(head spread.Head) map[string]spread.HeadIdentity {
 	return identities
 }
 
-func (e spreadFilingEvidence) correction(a issue.Attempt, attempt int, cited []roles.SpreadCitation) ([]roles.SpreadCitation, []spread.Candidate, []spread.HeadIdentity) {
+func (e spreadFilingEvidence) correction(a ledger.Attempt, attempt int, cited []roles.SpreadCitation) ([]roles.SpreadCitation, []spread.Candidate, []spread.HeadIdentity) {
 	var citations []roles.SpreadCitation
 	var candidates []spread.Candidate
 	var cohort []spread.HeadIdentity
@@ -719,14 +720,14 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 // follows the previous delivery or restore. A restore abandons the nit
 // delivery, and its Head is the predecessor of what follows, even when
 // no delivery recorded that head.
-func spreadRevisions(attempts []issue.Attempt, from, head string) []string {
-	var rows []*issue.Attempt
+func spreadRevisions(attempts []ledger.Attempt, from, head string) []string {
+	var rows []*ledger.Attempt
 	for i := range attempts {
 		a := &attempts[i]
 		switch {
-		case a.Outcome == issue.OutcomeRestored:
+		case a.Outcome == ledger.OutcomeRestored:
 			for j, previous := range slices.Backward(rows) {
-				if previous.Outcome != issue.OutcomeRestored && previous.Head == a.From {
+				if previous.Outcome != ledger.OutcomeRestored && previous.Head == a.From {
 					rows = rows[:j]
 					break
 				}
@@ -739,7 +740,7 @@ func spreadRevisions(attempts []issue.Attempt, from, head string) []string {
 
 	deliveries := map[string]int{}
 	for _, a := range rows {
-		if a.Outcome != issue.OutcomeRestored {
+		if a.Outcome != ledger.OutcomeRestored {
 			deliveries[a.Head]++
 		}
 	}
@@ -749,7 +750,7 @@ func spreadRevisions(attempts []issue.Attempt, from, head string) []string {
 		if head == from {
 			break
 		}
-		if a.Outcome == issue.OutcomeRestored {
+		if a.Outcome == ledger.OutcomeRestored {
 			if seekDelivery {
 				if a.Head != head {
 					head = a.Head
@@ -778,9 +779,9 @@ func spreadRevisions(attempts []issue.Attempt, from, head string) []string {
 	return revisions
 }
 
-func spreadDelivery(a issue.Attempt) bool {
+func spreadDelivery(a ledger.Attempt) bool {
 	return a.Head != "" && !a.Unchanged &&
-		(a.Rewrote() && a.From != a.Head || a.Outcome == issue.OutcomeDone && issue.Writes(a.Role))
+		(a.Rewrote() && a.From != a.Head || a.Outcome == ledger.OutcomeDone && ledger.Writes(a.Role))
 }
 
 type spreadJudgment struct {
@@ -873,7 +874,7 @@ func (m *spreadMeasurement) pending(ctx context.Context, head spread.Head) (spre
 	var first string
 	settled := map[string]bool{}
 	for i, a := range m.o.Ledger.Attempts {
-		if a.PR != m.o.PR.Number || a.Outcome == issue.OutcomeMore || len(a.SpreadCandidates) == 0 {
+		if a.PR != m.o.PR.Number || a.Outcome == ledger.OutcomeMore || len(a.SpreadCandidates) == 0 {
 			continue
 		}
 		for _, c := range a.SpreadCandidates {

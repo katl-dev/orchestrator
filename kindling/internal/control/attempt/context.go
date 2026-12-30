@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Context returns what a job that runs as j is lent.
@@ -65,7 +66,7 @@ func (r jobRun) Resume(key string, state any) bool {
 
 func (r jobRun) Save(key string, state any) { r.j.save(key, state) }
 
-func (r jobRun) Stamp(rec *issue.Attempt) { r.j.StampPurpose(rec) }
+func (r jobRun) Stamp(rec *ledger.Attempt) { r.j.StampPurpose(rec) }
 
 func (r jobRun) WithSlot(ctx context.Context, fn func(jobs.Slot) error) error {
 	held := func() error {
@@ -88,7 +89,7 @@ type heldSlot struct {
 	released bool
 }
 
-func (h *heldSlot) Ask(ctx context.Context, w jobs.Work, rec *issue.Attempt, t jobs.Turn) (jobs.Reply, error) {
+func (h *heldSlot) Ask(ctx context.Context, w jobs.Work, rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
 	if h.released {
 		return jobs.Reply{}, ErrSlotReleased
 	}

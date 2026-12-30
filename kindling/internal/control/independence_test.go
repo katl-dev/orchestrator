@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -138,7 +139,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 				t.Errorf("title after rebase = %q, want %q", got, subject)
 			}
 			l := f.document().Ledger
-			if last := l.Last(); last == nil || last.Outcome != issue.OutcomeRebased || last.Head != head || last.From != from || last.Profile != tc.writer {
+			if last := l.Last(); last == nil || last.Outcome != ledger.OutcomeRebased || last.Head != head || last.From != from || last.Profile != tc.writer {
 				t.Fatalf("last attempt = %+v, want rebase from %s to %s on %q", last, from, head, tc.writer)
 			}
 			writer := l.Writer(head)
@@ -183,7 +184,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 			f.clearReviews()
 			f.record(doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)))
 			if tc.approval != "" {
-				f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Risky: tc.approval == "risky"})
+				f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Risky: tc.approval == "risky"})
 			}
 			f.edit(func(st *ghState) {
 				if tc.issueLabel {
@@ -210,12 +211,12 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Risk.Label = "risk"
 	finding := blockingAt("file.txt", 1, issue.GroundRegression, 0)
-	raw := reviewResultJSON(issue.OutcomeChanges, finding)
+	raw := reviewResultJSON(ledger.OutcomeChanges, finding)
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f.fakeDelivery(h)
 	head := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges})
 
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
@@ -230,7 +231,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	}
 	doc := f.document()
 	review := doc.PullRequests[70].LatestReview()
-	if review == nil || !review.Risky || review.Verdict != issue.OutcomeChanges {
+	if review == nil || !review.Risky || review.Verdict != ledger.OutcomeChanges {
 		t.Fatalf("review = %+v, want a risky rejection", review)
 	}
 	if attempts := doc.Ledger.Attempts; len(attempts) != 3 || attempts[1].Role != config.RoleRiskyReviewer || attempts[2].Role != config.RoleChecker {
@@ -264,7 +265,7 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 				f.record(
 					doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead("h1")),
 					doneRow(writer, withProfile("two/c/low"), withFrom("h1"), withHead(head)),
-					endedRow(config.RoleFixer, issue.OutcomeChecksFailed, withProfile("two/d/low"), withFrom(head), withHead(head)),
+					endedRow(config.RoleFixer, ledger.OutcomeChecksFailed, withProfile("two/d/low"), withFrom(head), withHead(head)),
 				)
 				if job, profile := judged(f); job != judge || profile != "one/b/low" {
 					t.Errorf("started %s on %s, want %s on one/b/low", job, profile, judge)
@@ -369,7 +370,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 				t.Errorf("pushed b.txt = %q, want generated", got)
 			}
 			l := f.document().Ledger
-			if last := l.Attempts[len(l.Attempts)-1]; last.Role != config.RoleFixer || last.Outcome != issue.OutcomeDone {
+			if last := l.Attempts[len(l.Attempts)-1]; last.Role != config.RoleFixer || last.Outcome != ledger.OutcomeDone {
 				t.Fatalf("last attempt = %+v, want a successful fixer", last)
 			}
 			if actual := l.Writer(head); actual == nil || *actual != tc.writer {
@@ -412,7 +413,7 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 	switch string(out) {
 	case "done\n":
 	case "done-template\n":
-		result = json.RawMessage(mustTemplated(author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
+		result = json.RawMessage(mustTemplated(author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
 	default:
 		return fmt.Errorf("fake attempt did not finish: %q", out)
 	}
@@ -565,7 +566,7 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 		{name: "unknown family", writer: "gone/e/low", checker: "two/c/low", wantNote: "**Model family unknown.**"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := reviewResultJSON(issue.OutcomeApprove, nitAt("a.go", 1))
+			raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1))
 			h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 			f, head := reviewFixture(t, h, false, "")
 			f.s.config().Models, f.s.config().Roles = independenceConfig()

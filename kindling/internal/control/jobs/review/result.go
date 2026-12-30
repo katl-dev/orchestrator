@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -27,13 +28,13 @@ type templateReview struct {
 
 type templateFinding struct {
 	Question    reviewpolicy.Question    `json:"question"`
-	At          issue.Location           `json:"at"`
+	At          ledger.Location          `json:"at"`
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
 	Effect      string                   `json:"effect"`
 	OnMain      string                   `json:"on_main"`
-	Elsewhere   []issue.Location         `json:"elsewhere"`
+	Elsewhere   []ledger.Location        `json:"elsewhere"`
 	Evidence    string                   `json:"evidence"`
 	Edit        []issue.TemplateLineEdit `json:"edit"`
 	Title       string                   `json:"title"`
@@ -119,7 +120,7 @@ type templateCheck struct {
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
-	Confirmed   []issue.Location         `json:"confirmed"`
+	Confirmed   []ledger.Location        `json:"confirmed"`
 	Duplicate   *string                  `json:"duplicate"`
 	Group       *string                  `json:"group"`
 }
@@ -152,7 +153,7 @@ func decodeChecker(t *roles.Template, raw json.RawMessage, c roles.Context) ([]f
 			Duplicate: answers.Deref(entry.Duplicate), Group: answers.Deref(entry.Group),
 		}
 		for _, site := range c.Elsewhere[number-1] {
-			if slices.Contains(entry.Confirmed, issue.Location{Path: site.Path(), Line: site.Line()}) {
+			if slices.Contains(entry.Confirmed, ledger.Location{Path: site.Path(), Line: site.Line()}) {
 				check.Confirmed = append(check.Confirmed, site)
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -109,7 +110,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				if !tc.unreviewed {
 					if err := f.s.store.Edit(6, func(d *issue.Document) {
 						d.EditPR(peer.Number, func(p *issue.PullRequestRecords) {
-							p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: head, Verdict: issue.OutcomeApprove}})
+							p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: head, Verdict: ledger.OutcomeApprove}})
 						})
 					}); err != nil {
 						t.Fatal(err)
@@ -170,9 +171,9 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						st.Edges = map[int][]int{6: {5}}
 					})
 					if err := f.s.store.Edit(6, func(d *issue.Document) {
-						linked := kindlingRow(issue.OutcomeLinked)
+						linked := kindlingRow(ledger.OutcomeLinked)
 						linked.Blockers = []int{5}
-						d.Ledger.Attempts = []issue.Attempt{linked}
+						d.Ledger.Attempts = []ledger.Attempt{linked}
 					}); err != nil {
 						t.Fatal(err)
 					}

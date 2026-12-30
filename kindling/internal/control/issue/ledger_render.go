@@ -6,9 +6,10 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-func RenderLedger(l Ledger) string {
+func RenderLedger(l ledger.Ledger) string {
 	var b strings.Builder
 	b.WriteString("**Kindling ledger.** Recent attempts and recorded spend.\n\n")
 	b.WriteString("| Started | Role | Profile | Outcome | Need | Turns | Tokens (input / cached input / cache write / output) | Cost |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
@@ -22,14 +23,14 @@ func RenderLedger(l Ledger) string {
 		if a.Plan {
 			role += " (plan)"
 		}
-		if a.Class().Is(KindNit) {
+		if a.Class().Is(ledger.KindNit) {
 			role += " (nits)"
 		}
 		need := ""
 		if a.Need != nil {
 			need = a.Need.Kind
 		}
-		if a.Outcome == OutcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
+		if a.Outcome == ledger.OutcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
 			need = "[statement](" + a.Statement.URL + ")"
 		}
 		// Kindling's own entries launch no agent, and older ledgers recorded no turns.
@@ -41,12 +42,12 @@ func RenderLedger(l Ledger) string {
 		if len(a.Usage) > 0 {
 			var total agent.Usage
 			for _, u := range a.Usage {
-				AddTokens(&total, u.Tokens)
+				ledger.AddTokens(&total, u.Tokens)
 			}
 			tokens = fmt.Sprintf("%d / %d / %d / %d", total.Input, total.CacheRead, total.CacheWrite, total.Output)
 		}
 		cost := fmt.Sprintf("$%.2f", a.Cost)
-		if a.Outcome == OutcomeAbandoned {
+		if a.Outcome == ledger.OutcomeAbandoned {
 			if len(a.Usage) == 0 && a.Cost == 0 {
 				tokens, cost = "unknown", "unknown"
 			} else {

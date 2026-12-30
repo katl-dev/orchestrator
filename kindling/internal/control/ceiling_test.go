@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -40,22 +41,22 @@ func TestCeilingReplacementPrepareFails(t *testing.T) {
 	})
 
 	at := time.Now().Add(-time.Hour)
-	var attempts []issue.Attempt
+	var attempts []ledger.Attempt
 	for range f.s.config().Limits.Attempts {
 		attempts = append(attempts, failedRow(config.RoleImplementer, "Author failed", withStarted(at), withCost(2)))
 		at = at.Add(time.Second)
 	}
 	stop := attempts[len(attempts)-1].Started
-	diagnosis := &issue.CeilingDiagnosis{
+	diagnosis := &ledger.CeilingDiagnosis{
 		Role: config.RoleImplementer, Stop: stop, Affected: []time.Time{stop},
 		Blocked: "Author attempts exhausted", Cause: "Author fault",
 	}
 	attempts = append(attempts,
-		issue.Attempt{
-			Role: config.RoleDiagnoser, Outcome: issue.OutcomeDone, Started: at, Purpose: issue.PurposeCeilingDiagnosis,
-			CeilingDiagnosis: diagnosis, Triage: &issue.Triage{Action: issue.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
+		ledger.Attempt{
+			Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at, Purpose: ledger.PurposeCeilingDiagnosis,
+			CeilingDiagnosis: diagnosis, Triage: &ledger.Triage{Action: ledger.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
 		},
-		issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis},
+		ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis},
 	)
 	f.record(attempts...)
 	f.add(github.Issue{Number: 41, Title: "Correct author fault", State: "closed", StateReason: "completed"})
@@ -84,13 +85,13 @@ func TestCeilingReplacementPrepareFails(t *testing.T) {
 	if string(data) != "prepare\n" || len(h.specs) != 0 {
 		t.Fatalf("preparation runs = %q, model calls = %d", data, len(h.specs))
 	}
-	var failures []issue.Attempt
+	var failures []ledger.Attempt
 	for _, a := range f.ledger()[len(attempts):] {
 		if a.FailedPreparation() {
 			failures = append(failures, a)
 		}
 	}
-	if len(failures) != 1 || failures[0].Purpose != issue.PurposeCeilingRecovery {
+	if len(failures) != 1 || failures[0].Purpose != ledger.PurposeCeilingRecovery {
 		t.Fatalf("preparation failures = %+v", failures)
 	}
 	assertHeld(t, f)
@@ -182,7 +183,7 @@ func TestCeilingDiagnosedReview(t *testing.T) {
 }
 
 func testCeilingDiagnosedReview(t *testing.T, mode string) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits = spendLimits()
@@ -202,16 +203,16 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	}
 	prior := followUpAt("a.go", 9, tableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low", Summary: "Earlier approval", Findings: []issue.Finding{prior}})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low", Summary: "Earlier approval", Findings: []issue.Finding{prior}})
 	block := blockingAt("a.go", 9, issue.GroundRule, 1)
 	block.Disposition = reviewpolicy.Block
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges, Profile: "two/c/low", Summary: "False rejection", Findings: []issue.Finding{block}})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low", Summary: "False rejection", Findings: []issue.Finding{block}})
 	at := time.Now().Add(-time.Hour)
-	var attempts []issue.Attempt
+	var attempts []ledger.Attempt
 	for range f.s.config().Limits.ReviewRounds {
 		attempts = append(attempts, doneRow(config.RoleImplementer, withHead(head), withStarted(at), withCost(2)))
 		at = at.Add(time.Second)
-		attempts = append(attempts, issue.Attempt{Role: config.RoleReviewer, Head: head, Outcome: issue.OutcomeChanges, Started: at, Cost: 1})
+		attempts = append(attempts, ledger.Attempt{Role: config.RoleReviewer, Head: head, Outcome: ledger.OutcomeChanges, Started: at, Cost: 1})
 		at = at.Add(time.Second)
 	}
 	f.add(github.Issue{Number: 41, Title: "Correct disposition", Labels: []github.Label{{Name: "bug"}}})
@@ -224,7 +225,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		// them must not replenish the whole review cycle.
 		var affected []time.Time
 		for _, a := range attempts {
-			if issue.Reviews(a.Role) {
+			if ledger.Reviews(a.Role) {
 				affected = append(affected, a.Started)
 			}
 		}
@@ -239,17 +240,17 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		calls++
 		briefHas(t, h.specs[0].Brief, []string{"Issue ceiling diagnosis", "Recorded charges", "False rejection", "9.00"}, nil)
 	} else {
-		attempts = append(attempts, issue.Attempt{
-			Role: config.RoleDiagnoser, Outcome: issue.OutcomeDone, Started: at,
-			Statement: &issue.Statement{Cause: issue.CauseBudget, Blocks: "Reviews did not converge"}, Triage: &issue.Triage{Action: issue.TriageExisting, Reason: "The cap promotes follow-ups", BlockedBy: []int{41}},
+		attempts = append(attempts, ledger.Attempt{
+			Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at,
+			Statement: &ledger.Statement{Cause: ledger.CauseBudget, Blocks: "Reviews did not converge"}, Triage: &ledger.Triage{Action: ledger.TriageExisting, Reason: "The cap promotes follow-ups", BlockedBy: []int{41}},
 		})
 		if mode == "unrelated" {
 			// This deferral was applied for an ordinary triage decision,
 			// not for the recorded diagnosis.
 			at = at.Add(time.Second)
-			attempts = append(attempts, issue.Attempt{Role: config.RoleTriager, Outcome: issue.OutcomeDone, Started: at, Triage: &issue.Triage{Action: issue.TriageExisting, BlockedBy: []int{41}}})
+			attempts = append(attempts, ledger.Attempt{Role: config.RoleTriager, Outcome: ledger.OutcomeDone, Started: at, Triage: &ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{41}}})
 		}
-		attempts = append(attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}})
+		attempts = append(attempts, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}})
 		f.record(attempts...)
 	}
 	before := f.document().RecordedSpend()
@@ -320,10 +321,10 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 		t.Fatalf("review recovery returned more than one round: %d rejections", rounds)
 	}
 	briefHas(t, h.specs[calls-2].Brief, []string{"Earlier approval"}, []string{"False rejection"})
-	if got := f.postedReviews(); len(got) != 3 || got[2].Verdict != issue.OutcomeApprove || got[2].Head != reviewHead {
+	if got := f.postedReviews(); len(got) != 3 || got[2].Verdict != ledger.OutcomeApprove || got[2].Head != reviewHead {
 		t.Fatalf("reviews %+v, repair brief %s", got, h.specs[calls-1].Brief)
 	}
-	if last := d.Ledger.Last(); last.Purpose != issue.PurposeCeilingRecovery {
+	if last := d.Ledger.Last(); last.Purpose != ledger.PurposeCeilingRecovery {
 		t.Fatalf("purpose %+v", last)
 	}
 	if f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) != reviewHead || f.state().PR.State != "open" {
@@ -345,8 +346,8 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 	// An invalid author result earns a schema repair within the same
 	// attempt. Use a valid handover to end the replacement in one turn.
-	handover := templated(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-		Kind: issue.NeedHandover, Summary: "The attempt failed", What: "Tried to implement the plan",
+	handover := templated(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+		Kind: ledger.NeedHandover, Summary: "The attempt failed", What: "Tried to implement the plan",
 		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
 	}})
 	for _, tc := range []struct {
@@ -371,12 +372,12 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			}
 			limit := f.s.config().Limits.Attempts
 			at := time.Now().Add(-time.Hour)
-			var attempts []issue.Attempt
+			var attempts []ledger.Attempt
 			if tc.role == config.RoleImplementer {
 				attempts = append(attempts, doneRow(config.RolePlanner, withStarted(at)))
 				value := issue.Plan{Started: at, Text: priorPlanText}
 				f.seed(func(d *issue.Document) {
-					issue.AddRecord(&d.Plans, value, 7, issue.KeyMarker(issue.KindPlan, issue.TimeKey(at)), renderPlan(value))
+					issue.AddRecord(&d.Plans, value, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(at)), renderPlan(value))
 				})
 				at = at.Add(time.Second)
 			}
@@ -385,12 +386,12 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 				at = at.Add(time.Second)
 			}
 			attempts = append(attempts,
-				issue.Attempt{
-					Role: config.RoleDiagnoser, Outcome: issue.OutcomeDone, Started: at,
-					Statement: &issue.Statement{Cause: issue.CauseBudget, Blocks: "Attempts did not converge"},
-					Triage:    &issue.Triage{Action: issue.TriageExisting, Reason: "Correct the orchestrator fault", BlockedBy: []int{41}},
+				ledger.Attempt{
+					Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at,
+					Statement: &ledger.Statement{Cause: ledger.CauseBudget, Blocks: "Attempts did not converge"},
+					Triage:    &ledger.Triage{Action: ledger.TriageExisting, Reason: "Correct the orchestrator fault", BlockedBy: []int{41}},
 				},
-				issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}},
+				ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}},
 			)
 			f.record(attempts...)
 			f.add(github.Issue{Number: 41, Title: "Correct orchestrator fault", Labels: []github.Label{{Name: "bug"}}})
@@ -452,7 +453,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			d := f.document()
 			replacements := 0
 			for _, a := range d.Ledger.Attempts {
-				if a.Role == tc.role && a.Purpose == issue.PurposeCeilingRecovery {
+				if a.Role == tc.role && a.Purpose == ledger.PurposeCeilingRecovery {
 					replacements++
 				}
 			}
@@ -482,9 +483,9 @@ func diagnosedBuildFixture(t *testing.T) *fixture {
 	at := time.Now().Add(-time.Hour)
 	f.record(
 		failedRow(config.RolePlanner, "Orchestrator fault", withStarted(at), withCost(8)),
-		issue.Attempt{
-			Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41},
-			CeilingDiagnosis: &issue.CeilingDiagnosis{Role: config.RolePlanner, Stop: at, Affected: []time.Time{at}, Cause: "Orchestrator fault"},
+		ledger.Attempt{
+			Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41},
+			CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner, Stop: at, Affected: []time.Time{at}, Cause: "Orchestrator fault"},
 		},
 	)
 	f.add(github.Issue{Number: 41, Title: "Correct orchestrator fault"})
@@ -688,7 +689,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 				t.Fatal(err)
 			}
 			act := derive(o, f.s.config().Limits)
-			if act.kind != actEscalate || !errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) || act.statement.Category != issue.CategoryInstallation {
+			if act.kind != actEscalate || !errors.Is(o.recoveryProblem, errRecoveryUpdateFailed) || act.statement.Category != ledger.CategoryInstallation {
 				t.Fatalf("next = %+v, recovery problem = %v, want an installation hold for failed updates", act, o.recoveryProblem)
 			}
 
@@ -744,8 +745,8 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 // Reject replacing an unrelated fixer, buying a second author grant after a
 // failed replacement, or bypassing checks and review after a successful one.
 func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
-	handover := templated(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-		Kind: issue.NeedHandover, Summary: "The attempt failed", What: "Tried to repair the change",
+	handover := templated(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+		Kind: ledger.NeedHandover, Summary: "The attempt failed", What: "Tried to repair the change",
 		Why: "The work still fails", State: "The change is incomplete", Suggest: "retry",
 	}})
 	for _, mode := range []string{"legacy", "legacy amended head", "legacy rejected review", "stopping attempt", "affected attempt", "unrelated fixer", "undelivered fixer", "rejected review", "failed replacement"} {
@@ -763,9 +764,9 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				model.Price.Input = 1e5
 				f.s.config().Models[name] = model
 			}
-			old := f.seedReplan(issue.OutcomeApprove, issue.Attempt{})
+			old := f.seedReplan(ledger.OutcomeApprove, ledger.Attempt{})
 			if mode == "rejected review" || mode == "legacy rejected review" {
-				f.seedReview(issue.Review{Head: old, Verdict: issue.OutcomeChanges, Summary: "Outstanding rejection", Profile: "two/d/low"})
+				f.seedReview(issue.Review{Head: old, Verdict: ledger.OutcomeChanges, Summary: "Outstanding rejection", Profile: "two/d/low"})
 			}
 			head := f.repo.Commit(issue.BranchName(7), map[string]string{"base.txt": "rebased\n"}, "Rebase")
 			f.edit(func(st *ghState) {
@@ -774,18 +775,18 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				st.MainJobs = []github.Job{{ID: 42, Name: "Integration", Status: "completed", Conclusion: "failure"}}
 			})
 			at := time.Now().Add(-time.Hour)
-			attempts := []issue.Attempt{planned()}
+			attempts := []ledger.Attempt{planned()}
 			limit := f.s.config().Limits.Attempts
 			for range limit {
 				attempts = append(attempts, doneRow(config.RoleImplementer, withHead(old), withStarted(at), withCost(2)))
 				at = at.Add(time.Second)
 			}
 			if mode == "rejected review" || mode == "legacy rejected review" {
-				attempts = append(attempts, reviewRow(config.RoleReviewer, issue.OutcomeChanges, old, withStarted(at)))
+				attempts = append(attempts, reviewRow(config.RoleReviewer, ledger.OutcomeChanges, old, withStarted(at)))
 				at = at.Add(time.Second)
 			}
 			unrelated := at
-			attempts = append(attempts, endedRow(config.RoleFixer, issue.OutcomeChecksFailed, withFrom("other-head"), withStarted(unrelated), withCost(1)))
+			attempts = append(attempts, endedRow(config.RoleFixer, ledger.OutcomeChecksFailed, withFrom("other-head"), withStarted(unrelated), withCost(1)))
 			at = at.Add(time.Second)
 			delivery := rebasedRow(old, head, withStarted(at))
 			at = at.Add(time.Second)
@@ -801,9 +802,9 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 				delivery.Started = stop.Add(time.Second)
 			}
 			attempts = append(attempts, delivery)
-			attempts = append(attempts, endedRow(config.RoleFixer, issue.OutcomeChecksFailed, withFrom(from), withStarted(stop), withCost(1), withDetail("mechanical repair failed")))
+			attempts = append(attempts, endedRow(config.RoleFixer, ledger.OutcomeChecksFailed, withFrom(from), withStarted(stop), withCost(1), withDetail("mechanical repair failed")))
 			at = at.Add(2 * time.Second)
-			diagnosis := &issue.CeilingDiagnosis{
+			diagnosis := &ledger.CeilingDiagnosis{
 				Role: config.RoleFixer, Head: head, Stop: stop,
 				Blocked: "Repeated rebase repairs", Cause: "Correct the repair handover",
 			}
@@ -813,13 +814,13 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 					diagnosis.Affected = []time.Time{stop}
 				}
 			}
-			diagnoser := issue.Attempt{
-				Role: config.RoleDiagnoser, Outcome: issue.OutcomeDone, Started: at, Cost: 1,
-				Purpose: issue.PurposeCeilingDiagnosis, CeilingDiagnosis: diagnosis,
-				Statement: &issue.Statement{Cause: issue.CauseBudget, Blocks: diagnosis.Blocked},
-				Triage:    &issue.Triage{Action: issue.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
+			diagnoser := ledger.Attempt{
+				Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at, Cost: 1,
+				Purpose: ledger.PurposeCeilingDiagnosis, CeilingDiagnosis: diagnosis,
+				Statement: &ledger.Statement{Cause: ledger.CauseBudget, Blocks: diagnosis.Blocked},
+				Triage:    &ledger.Triage{Action: ledger.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
 			}
-			deferral := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis}
+			deferral := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis}
 			if strings.HasPrefix(mode, "legacy") {
 				diagnoser.Purpose, diagnoser.CeilingDiagnosis, deferral.CeilingDiagnosis = "", nil, nil
 			}
@@ -867,7 +868,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			replacements := 0
 			var replacementCost float64
 			for _, a := range d.Ledger.Attempts {
-				if a.Role == config.RoleImplementer && a.Purpose == issue.PurposeCeilingRecovery {
+				if a.Role == config.RoleImplementer && a.Purpose == ledger.PurposeCeilingRecovery {
 					replacements++
 					replacementCost += a.Cost
 				}
@@ -924,7 +925,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 			fixMode := "legacy"
 			if late {
 				fixMode = "handmade"
-				raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("old-pr.txt", 1, issue.GroundRegression, 0))
+				raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("old-pr.txt", 1, issue.GroundRegression, 0))
 				results = append(results, ordinaryVerdict, raw, confirmReview(raw))
 				scripts = append(scripts, "", "", "")
 			}
@@ -945,7 +946,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 			f.replanStep(actRebase)
 			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			resolver, fixer := f.lastAttempt(config.RoleResolver), f.lastAttempt(config.RoleFixer)
-			if rebased == head || fixer.Head != rebased || resolver.Outcome != issue.OutcomeDone || fixer.Outcome != issue.OutcomeDone ||
+			if rebased == head || fixer.Head != rebased || resolver.Outcome != ledger.OutcomeDone || fixer.Outcome != ledger.OutcomeDone ||
 				resolver.Purpose != "ordinary" || fixer.Purpose != "ordinary" || resolver.Cost <= 0 || fixer.Cost <= 0 ||
 				f.document().RecordedSpend() != before+resolver.Cost+fixer.Cost {
 				t.Fatalf("rebase to %s, spend %f, resolver %+v, fixer %+v", rebased, f.document().RecordedSpend(), resolver, fixer)
@@ -962,7 +963,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 				f.replanStep(actJudgeRisk)
 				f.replanStep(actReview)
 				if judge, reviewer := f.lastAttempt(config.RoleRiskJudge), f.lastAttempt(config.RoleReviewer); judge.Head != rebased ||
-					judge.Purpose != "ordinary" || reviewer.Purpose != "ordinary" || reviewer.Outcome != issue.OutcomeChanges {
+					judge.Purpose != "ordinary" || reviewer.Purpose != "ordinary" || reviewer.Outcome != ledger.OutcomeChanges {
 					t.Fatalf("expected ordinary judgment and rejection on the rebase, got %+v and %+v", judge, reviewer)
 				}
 			}
@@ -1002,8 +1003,8 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			results := []string{replanDelivery}
 			scripts := []string{"printf finished > replacement.txt\n" + holdChild}
 			if tc.kind == actRebase {
-				unresolved := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-					Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+				unresolved := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+					Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 				}})
 				results = append([]string{unresolved}, results...)
 				scripts = []string{"", "printf resolved > old-pr.txt\n" + scripts[0]}
@@ -1033,7 +1034,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			f.s.setBuildCommit(build)
 			if tc.below {
 				f.seed(func(d *issue.Document) {
-					d.Ledger.Ceiling = &issue.Ceiling{Dollars: d.RecordedSpend() + 1}
+					d.Ledger.Ceiling = &ledger.Ceiling{Dollars: d.RecordedSpend() + 1}
 				})
 			}
 			if tc.kind == actRebase {
@@ -1066,7 +1067,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			for _, a := range doc.Ledger.Attempts {
 				if a.Started.Equal(entry.Attempt.Started) {
 					settled++
-					if a.Outcome != issue.OutcomeDone || a.Head != pushed || pushed == head {
+					if a.Outcome != ledger.OutcomeDone || a.Head != pushed || pushed == head {
 						t.Fatalf("suspended attempt = %+v, want delivery to the new head %s", a, pushed)
 					}
 				}
@@ -1092,7 +1093,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 // the original CI evidence into the reload turn that the second switch interrupts.
 func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 	const logLine = "integration mismatch in the original CI run"
-	environment := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
+	environment := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: environmentNeed()})
 	for _, tc := range []struct {
 		name  string
 		group bool
@@ -1182,7 +1183,7 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 			settled := doc.Ledger.Last()
 			if doc.Suspended != nil || !oneCeilingReplacement(grants, config.RoleFixer) ||
 				settled == nil || !settled.Started.Equal(entry.Attempt.Started) ||
-				settled.Outcome != issue.OutcomeDone || settled.Head != pushed || pushed == head {
+				settled.Outcome != ledger.OutcomeDone || settled.Head != pushed || pushed == head {
 				t.Fatalf("original fixer did not settle as one completed replacement at new head %s: %+v", pushed, doc)
 			}
 		})
@@ -1300,7 +1301,7 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 			finding := nitAt("old-pr.txt", 1)
 			finding.Disposition = reviewpolicy.Nit
 			f.seedReview(issue.Review{
-				Head: head, Verdict: issue.OutcomeApprove, Profile: "two/d/low",
+				Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/d/low",
 				Findings: []issue.Finding{finding}, Nits: issue.ReviewNits{Status: issue.NitPending},
 			})
 			f.edit(func(st *ghState) { st.Behind = 1 })
@@ -1339,14 +1340,14 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleReviewer} {
 		t.Run(role, func(t *testing.T) {
-			unresolved := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-				Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+			unresolved := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+				Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 			}})
 			f, h, _, _ := ceilingRebaseFixture(t, role, "legacy", []string{unresolved, replanDelivery},
 				"", "printf 'resolved by the author\n' > old-pr.txt")
 			conflictCeilingBase(f)
 			f.replanStep(actRebase)
-			if resolver := f.lastAttempt(config.RoleResolver); resolver.Purpose != "ordinary" || resolver.Outcome == issue.OutcomeDone {
+			if resolver := f.lastAttempt(config.RoleResolver); resolver.Purpose != "ordinary" || resolver.Outcome == ledger.OutcomeDone {
 				t.Fatalf("expected an ordinary failed resolver, got %+v", resolver)
 			}
 			if role == config.RoleImplementer {
@@ -1355,7 +1356,7 @@ func TestCeilingRecoveryRebaseHandsOffToAuthor(t *testing.T) {
 				}
 				f.replanStep(actRebase)
 				_, grants := f.document().Ledger.CeilingFault()
-				if len(h.specs) != 2 || !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != issue.OutcomeDone {
+				if len(h.specs) != 2 || !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != ledger.OutcomeDone {
 					t.Fatalf("expected one successful replacement, got %d launches and ledger %q", len(h.specs), f.outcomes())
 				}
 				assertNotHeld(t, f)
@@ -1379,18 +1380,18 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 		outcome string
 		resume  bool
 	}{
-		{name: "fixer passes", outcome: issue.OutcomeDone},
-		{name: "fixer fails", outcome: issue.OutcomeChecksFailed},
-		{name: "fixer resumes", outcome: issue.OutcomeDone, resume: true},
+		{name: "fixer passes", outcome: ledger.OutcomeDone},
+		{name: "fixer fails", outcome: ledger.OutcomeChecksFailed},
+		{name: "fixer resumes", outcome: ledger.OutcomeDone, resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const role = config.RoleImplementer
 			const done = `{"status":"done","drafts":[]}`
-			unresolved := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-				Kind: issue.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
+			unresolved := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+				Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
 			}})
 			fixerScript, authorScript := "touch repaired", "touch replacement"
-			if tc.outcome == issue.OutcomeChecksFailed {
+			if tc.outcome == ledger.OutcomeChecksFailed {
 				fixerScript, authorScript = "touch discarded", "touch repaired replacement"
 			}
 			if tc.resume {
@@ -1451,8 +1452,8 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 
 			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			fixer := f.lastAttempt(config.RoleFixer)
-			if rebased == head || fixer.Outcome != tc.outcome || fixer.Purpose != "ordinary" || !slices.ContainsFunc(f.ledger(), func(a issue.Attempt) bool {
-				return a.Outcome == issue.OutcomeRebased && a.From == head && a.Head != head
+			if rebased == head || fixer.Outcome != tc.outcome || fixer.Purpose != "ordinary" || !slices.ContainsFunc(f.ledger(), func(a ledger.Attempt) bool {
+				return a.Outcome == ledger.OutcomeRebased && a.From == head && a.Head != head
 			}) {
 				t.Fatalf("expected a rewrite of %s and an ordinary fixer with outcome %s, got head %s, fixer %+v, ledger %q",
 					head, tc.outcome, rebased, fixer, f.outcomes())
@@ -1466,14 +1467,14 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 			f.s.setBuildCommit(build)
 			f.edit(func(st *ghState) { st.Behind = 0 })
 			if next := f.next(); next.kind != actImplement || !next.recovery || fixOf(next) == nil || fixOf(next).Head != rebased ||
-				tc.outcome == issue.OutcomeChecksFailed && fixOf(next).Repair == nil {
+				tc.outcome == ledger.OutcomeChecksFailed && fixOf(next).Repair == nil {
 				t.Fatalf("after rebase = %+v, want author replacement on %s", next, rebased)
 			}
 			f.replanStep(actImplement)
 			assertNotHeld(t, f)
 			assertNoStatements(t, f)
 			_, grants := f.document().Ledger.CeilingFault()
-			if !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != issue.OutcomeDone || len(h.specs) != len(h.results) {
+			if !oneCeilingReplacement(grants, role) || f.lastAttempt(role).Outcome != ledger.OutcomeDone || len(h.specs) != len(h.results) {
 				t.Fatalf("expected one successful author replacement and %d launches, got %d launches and ledger %q",
 					len(h.results), len(h.specs), f.outcomes())
 			}
@@ -1484,14 +1485,14 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 // Reject dropping the installed fix or replacing the resolver's requested
 // maintainer action with the generic recovery instructions.
 func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
-	need := issue.Need{
-		Kind: issue.NeedMaintainer, Category: "access",
+	need := ledger.Need{
+		Kind: ledger.NeedMaintainer, Category: "access",
 		Summary: "Grant access to the migration record",
 		What:    "The conflicting edits refer to a restricted migration record.",
 		Why:     "Only the maintainer can grant access to the record.",
 		Do:      "Grant the resolver read access to the migration record.",
 	}
-	stopped := marshal(t, author.ImplementerResult{Status: issue.OutcomeStopped, Need: need})
+	stopped := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: need})
 	f, h, _, _ := ceilingRebaseFixture(t, config.RoleImplementer, "legacy", []string{stopped})
 	conflictCeilingBase(f)
 	f.replanStep(actRebase)
@@ -1506,14 +1507,14 @@ func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
 		need.Summary, need.What + "\n\nThe running build contains the diagnosed fix from #41.", need.Why, need.Do,
 		"remove the `kindling/action-needed` label from this issue and from #70.",
 	}, []string{"Check what stopped recovery"})
-	if st := f.document().Ledger.Last().Statement; st == nil || st.Cause != issue.CauseNeed || st.Category != need.Category {
-		t.Errorf("held for %+v, want cause %q and category %q", st, issue.CauseNeed, need.Category)
+	if st := f.document().Ledger.Last().Statement; st == nil || st.Cause != ledger.CauseNeed || st.Category != need.Category {
+		t.Errorf("held for %+v, want cause %q and category %q", st, ledger.CauseNeed, need.Category)
 	}
-	if resolver := f.lastAttempt(config.RoleResolver); len(h.specs) != 1 || resolver.Outcome != issue.OutcomeStopped {
+	if resolver := f.lastAttempt(config.RoleResolver); len(h.specs) != 1 || resolver.Outcome != ledger.OutcomeStopped {
 		t.Errorf("got %d launches and resolver outcome %q, want only the stopped resolver", len(h.specs), resolver.Outcome)
 	}
 	for _, a := range f.ledger() {
-		if a.Purpose == issue.PurposeCeilingRecovery {
+		if a.Purpose == ledger.PurposeCeilingRecovery {
 			t.Errorf("unexpected replacement grant for %s", a.Role)
 		}
 	}
@@ -1555,14 +1556,14 @@ func ceilingRebaseFixture(t *testing.T, role, fixMode string, results []string, 
 		model.Price.Input = 125000
 		f.s.config().Models[name] = model
 	}
-	head := f.seedReplan(issue.OutcomeApprove, issue.Attempt{})
+	head := f.seedReplan(ledger.OutcomeApprove, ledger.Attempt{})
 	f.clearReviews()
 	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
 	at := time.Now().Add(-time.Hour)
 	stop := failedRow(role, "Orchestrator fault", withHead(head), withStarted(at), withCost(8))
-	diagnosis := &issue.CeilingDiagnosis{Role: role, Head: head, Stop: at, Affected: []time.Time{at}, Cause: "Correct the stalled attempt"}
-	f.record(append(f.ledger()[:1], stop, issue.Attempt{
-		Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis,
+	diagnosis := &ledger.CeilingDiagnosis{Role: role, Head: head, Stop: at, Affected: []time.Time{at}, Cause: "Correct the stalled attempt"}
+	f.record(append(f.ledger()[:1], stop, ledger.Attempt{
+		Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis,
 	})...)
 	f.add(github.Issue{Number: 41, Title: "Correct the stalled attempt", Labels: []github.Label{{Name: "bug"}}})
 	build := mergeCeilingFix(f, fixMode)
@@ -1578,10 +1579,10 @@ func conflictCeilingBase(f *fixture) {
 	})
 }
 
-func oneCeilingReplacement(grants []issue.Attempt, role string) bool {
+func oneCeilingReplacement(grants []ledger.Attempt, role string) bool {
 	count := 0
 	for _, a := range grants {
-		if a.Purpose == issue.PurposeCeilingRecovery {
+		if a.Purpose == ledger.PurposeCeilingRecovery {
 			if a.Role != role {
 				return false
 			}
@@ -1654,31 +1655,31 @@ func TestCeilingActionOwnsPath(t *testing.T) {
 		mergeQueue: github.MergeQueueState{Queued: true},
 	}
 	o.Spend.Outcome = issues.AtCeiling
-	for _, cause := range []string{issue.CauseNeed, issue.CauseParent, issue.CauseUnassignedDrafts, issue.CauseSpend, issue.CauseCeiling, issue.CauseHarness} {
-		act := action{kind: actEscalate, reason: "original stop", statement: &issue.Statement{Cause: cause}}
+	for _, cause := range []string{ledger.CauseNeed, ledger.CauseParent, ledger.CauseUnassignedDrafts, ledger.CauseSpend, ledger.CauseCeiling, ledger.CauseHarness} {
+		act := action{kind: actEscalate, reason: "original stop", statement: &ledger.Statement{Cause: cause}}
 		if got := ceilingAction(o, act, spendLimits()); got != act {
 			t.Errorf("ceilingAction for %q = %+v, want unchanged escalation", cause, got)
 		}
 	}
-	for _, cause := range []string{issue.CauseRefused, issue.CauseDelivery} {
-		act := action{kind: actEscalate, reason: "original stop", statement: &issue.Statement{Cause: cause}}
+	for _, cause := range []string{ledger.CauseRefused, ledger.CauseDelivery} {
+		act := action{kind: actEscalate, reason: "original stop", statement: &ledger.Statement{Cause: cause}}
 		if got := ceilingAction(o, act, spendLimits()); got.kind != actWait || got.waitStage != "Queued" {
 			t.Errorf("ceilingAction for %q = %+v, want a queue wait", cause, got)
 		}
 	}
 	o.mergeQueue.Queued = false
-	act := action{kind: actEscalate, reason: "original stop", statement: &issue.Statement{Cause: issue.CauseBudget}}
+	act := action{kind: actEscalate, reason: "original stop", statement: &ledger.Statement{Cause: ledger.CauseBudget}}
 	if got := ceilingAction(o, act, spendLimits()); got.kind != actDiagnose {
-		t.Errorf("ceilingAction for %q = %+v, want diagnosis", issue.CauseBudget, got)
+		t.Errorf("ceilingAction for %q = %+v, want diagnosis", ledger.CauseBudget, got)
 	}
 }
 
 // Reject claiming an unverified fix is installed, annotating another hold
 // cause, or changing the supplied maintainer need in place.
 func TestCeilingActionMaintainerNeed(t *testing.T) {
-	ledger := issue.Ledger{Attempts: []issue.Attempt{{
-		Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{41},
-		CeilingDiagnosis: &issue.CeilingDiagnosis{Role: config.RoleImplementer},
+	history := ledger.Ledger{Attempts: []ledger.Attempt{{
+		Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41},
+		CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RoleImplementer},
 	}}}
 	for _, tc := range []struct {
 		name     string
@@ -1686,16 +1687,16 @@ func TestCeilingActionMaintainerNeed(t *testing.T) {
 		observed observed
 		annotate bool
 	}{
-		{name: "verified", cause: issue.CauseNeed, annotate: true},
-		{name: "verification failed", cause: issue.CauseNeed, observed: observed{recoveryProblem: errRecoveryInstallation}},
-		{name: "waiting for build", cause: issue.CauseNeed, observed: observed{needsBuild: &rebuildNeed{blocker: 41}}},
-		{name: "blocker open", cause: issue.CauseNeed, observed: observed{blockedBy: []int{41}}},
-		{name: "parent hold", cause: issue.CauseParent},
+		{name: "verified", cause: ledger.CauseNeed, annotate: true},
+		{name: "verification failed", cause: ledger.CauseNeed, observed: observed{recoveryProblem: errRecoveryInstallation}},
+		{name: "waiting for build", cause: ledger.CauseNeed, observed: observed{needsBuild: &rebuildNeed{blocker: 41}}},
+		{name: "blocker open", cause: ledger.CauseNeed, observed: observed{blockedBy: []int{41}}},
+		{name: "parent hold", cause: ledger.CauseParent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := tc.observed
-			o.Issue, o.Ledger = openIssue(), ledger
-			original := issue.Statement{
+			o.Issue, o.Ledger = openIssue(), history
+			original := ledger.Statement{
 				Summary: "Grant access", Blocks: "The migration record is restricted.",
 				Why: "The maintainer owns the record.", Do: "Grant read access to the record.",
 				Category: "access", Cause: tc.cause, Raised: time.Unix(1, 0), URL: "https://example.com/hold",
@@ -1727,7 +1728,7 @@ func TestCeilingRemainder(t *testing.T) {
 	const moved = "The parser recognizes `<!--` and `@lease`."
 	const wrapped = "The parser recognizes\n  `<!--` and `@lease`."
 	const published = "The parser recognizes `&lt;!--` and `@\u200blease`."
-	decision := replanDecision(issue.TriageSplit, "")
+	decision := replanDecision(ledger.TriageSplit, "")
 	decision.MovedOutcome = wrapped
 	decision.Body = formBody("Read lease files.", moved)
 	f, h := diagnosisFixture(t,
@@ -1795,17 +1796,17 @@ func TestCeilingTriageBriefKeepsOriginalNeed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := diagnosisFixture(t,
 				`{"action":"scope","reason":"`+reason+`","affected_attempts":[]}`,
-				marshal(t, issue.Triage{Action: issue.TriageMaintainer}),
+				marshal(t, ledger.Triage{Action: ledger.TriageMaintainer}),
 			)
 			f.s.config().Limits = spendLimits()
 			f.s.config().Limits.FiledDrafts = 20
 			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 			started := time.Now().Add(-3 * time.Minute)
-			attempts := []issue.Attempt{stoppedRow(config.RolePlanner, need, withCost(6), withStarted(started))}
+			attempts := []ledger.Attempt{stoppedRow(config.RolePlanner, need, withCost(6), withStarted(started))}
 			if tc.refused {
 				attempts = append(attempts,
-					triageRow(issue.Triage{Action: issue.TriageExisting, Issue: 9}, withStarted(started.Add(time.Minute))),
-					kindlingRow(issue.OutcomeRefused, withDetail("#9 is not an open issue"), withStarted(started.Add(2*time.Minute))),
+					triageRow(ledger.Triage{Action: ledger.TriageExisting, Issue: 9}, withStarted(started.Add(time.Minute))),
+					kindlingRow(ledger.OutcomeRefused, withDetail("#9 is not an open issue"), withStarted(started.Add(2*time.Minute))),
 				)
 			}
 			f.record(attempts...)
@@ -1833,14 +1834,14 @@ func TestCeilingTriageBriefKeepsOriginalNeed(t *testing.T) {
 // These decisions all let the source continue on its original scope or
 // abandon a PR without a validated scope transfer.
 func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
-	for _, name := range []string{issue.TriageRetry, issue.TriageChange, issue.TriageRedo, issue.TriageExisting, "keep", "unchanged", "no filing", "generation"} {
+	for _, name := range []string{ledger.TriageRetry, ledger.TriageChange, ledger.TriageRedo, ledger.TriageExisting, "keep", "unchanged", "no filing", "generation"} {
 		t.Run(name, func(t *testing.T) {
-			decision := replanDecision(issue.TriageSplit, issue.PrClose)
+			decision := replanDecision(ledger.TriageSplit, ledger.PrClose)
 			decision.MovedOutcome = "malformed leases are rejected."
 			source := formBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
 			switch name {
 			case "keep":
-				decision.PRDisposition = issue.PrKeep
+				decision.PRDisposition = ledger.PrKeep
 			case "unchanged":
 				decision.ReplacementBody = source
 			case "no filing", "generation":
@@ -1851,7 +1852,7 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 			f.s.config().Limits = spendLimits()
 			f.s.config().Limits.FiledDrafts = 20
 			f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-			head := f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+			head := f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 			f.edit(func(st *ghState) { st.Issue.Body = source })
 			f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
 			if name == "no filing" {
@@ -1895,9 +1896,9 @@ func ceilingSplitFixtureWithSetup(t *testing.T, withPR bool, setup func(*fixture
 	disposition := ""
 	verdict := ""
 	if withPR {
-		disposition, verdict = issue.PrClose, issue.OutcomeDesign
+		disposition, verdict = ledger.PrClose, ledger.OutcomeDesign
 	}
-	decision := replanDecision(issue.TriageSplit, disposition)
+	decision := replanDecision(ledger.TriageSplit, disposition)
 	decision.MovedOutcome = "malformed leases are rejected."
 	f, h := diagnosisFixture(t, append([]string{`{"action":"scope","reason":"Two independent outcomes","affected_attempts":[]}`, marshal(t, decision)}, plans...)...)
 	f.s.config().Limits = spendLimits()
@@ -1937,7 +1938,7 @@ func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 	if err := f.reconcile(); !errors.Is(err, errEpicSplitPending) {
 		t.Fatalf("first filing = %v, want pending placement", err)
 	}
-	part := createdIssue(replanDecision(issue.TriageSplit, issue.PrClose).Title)
+	part := createdIssue(replanDecision(ledger.TriageSplit, ledger.PrClose).Title)
 	st := f.state()
 	if st.parentOf(part) != 0 || len(st.Edges[7]) != 0 || st.PR.State != "open" || f.splitPlan() == nil {
 		t.Fatalf("filing did not pause with the part unattached and the PR open: %v", st.Writes)
@@ -1989,7 +1990,7 @@ func TestCeilingSplitGroupingHonorsSpendCap(t *testing.T) {
 			Spend:     issue.Spend{Outcome: issues.AtCap},
 		},
 	}
-	if next := derive(o, spendLimits()); next.kind != actEscalate || next.statement == nil || next.statement.Cause != issue.CauseSpend {
+	if next := derive(o, spendLimits()); next.kind != actEscalate || next.statement == nil || next.statement.Cause != ledger.CauseSpend {
 		t.Fatalf("next = %s (%s), want a spend hold", next.kind, next.reason)
 	}
 }
@@ -2000,8 +2001,8 @@ func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
 	f, h := ceilingSplitFixtureWithSetup(t, false, func(f *fixture) { f.fillEpic(30) }, splitResult(t, 1000, 1001))
 	f.replanStep(actDiagnose)
 	f.replanStep(actTriage)
-	ledger := f.document().Ledger
-	decision := ledger.CeilingTriage()
+	history := f.document().Ledger
+	decision := history.CeilingTriage()
 	if decision == nil || decision.Triage == nil {
 		t.Fatal("missing ceiling split decision")
 	}
@@ -2043,7 +2044,7 @@ func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
 			continue
 		}
 		completions++
-		if a.Outcome != issue.OutcomeReplanned || a.Purpose != issue.PurposeCeilingTriage ||
+		if a.Outcome != ledger.OutcomeReplanned || a.Purpose != ledger.PurposeCeilingTriage ||
 			!a.Replan.TriageStarted.Equal(decision.Started) || a.Replan.SplitPart != part {
 			t.Fatalf("wrong split completion: outcome = %q, purpose = %q, replan = %+v", a.Outcome, a.Purpose, a.Replan)
 		}
@@ -2176,7 +2177,7 @@ func TestCeilingSplitLostWrites(t *testing.T) {
 				t.Fatalf("expected the original ledger plus one completion, got %s", f.outcomes())
 			}
 			completion := attempts[len(before)]
-			if completion.Outcome != issue.OutcomeReplanned || completion.Purpose != issue.PurposeCeilingTriage || completion.Replan == nil ||
+			if completion.Outcome != ledger.OutcomeReplanned || completion.Purpose != ledger.PurposeCeilingTriage || completion.Replan == nil ||
 				completion.Replan.SplitPart != part || !completion.Replan.TriageStarted.Equal(triageStarted) {
 				t.Fatalf("expected the ceiling split completion for #%d and triage %v, got %+v", part, triageStarted, completion)
 			}
@@ -2374,8 +2375,8 @@ func (g *splitEditGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // Reject accepting an edited replacement on either path, including a title
 // change missed by the body check or an extra marker missed by the scope check.
 func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
-	rewrittenBody := issue.ReplacementScope(replanDecision(issue.TriageSplit, "").ReplacementBody)
-	marker, err := encodeMarker(issue.KindStatement, issue.Statement{Summary: "Unrelated statement."})
+	rewrittenBody := issue.ReplacementScope(replanDecision(ledger.TriageSplit, "").ReplacementBody)
+	marker, err := encodeMarker(issue.KindStatement, ledger.Statement{Summary: "Unrelated statement."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2418,7 +2419,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 					f.restartReplan()
 					f.replanStep(actUnblock)
 					d := f.document()
-					if last := d.Ledger.Last(); last == nil || last.Outcome != issue.OutcomeRefused || last.Detail != "The source scope changed after ceiling triage." {
+					if last := d.Ledger.Last(); last == nil || last.Outcome != ledger.OutcomeRefused || last.Detail != "The source scope changed after ceiling triage." {
 						t.Fatalf("last attempt = %+v, want changed-scope refusal", last)
 					}
 					if d.Ledger.CeilingRemainder() != nil {
@@ -2445,7 +2446,7 @@ func TestCeilingClosureStands(t *testing.T) {
 		marshal(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The issue still needs work."}))
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
 	f.replanStep(actDiagnose)
@@ -2465,7 +2466,7 @@ func TestCeilingClosureOfAChangedIssueHolds(t *testing.T) {
 	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t))
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
 	f.replanStep(actDiagnose)
@@ -2547,15 +2548,15 @@ func TestCeilingRemainderBounds(t *testing.T) {
 			if mode == "stale plan" {
 				result.ExcludedOutcome = ""
 			}
-			stop := issue.Need{Kind: issue.NeedHandover, Summary: "Need another attempt", What: "Tried the queue.", Why: "One check still fails.", Suggest: "retry", State: "One check fails."}
+			stop := ledger.Need{Kind: ledger.NeedHandover, Summary: "Need another attempt", What: "Tried the queue.", Why: "One check still fails.", Suggest: "retry", State: "One check fails."}
 			// The normal author result validator needs a complete handover.
 			if mode == "second split" {
-				stop = issue.Need{Kind: issue.NeedDesign, Summary: "The scope needs another split", What: "Another part is independent.", Why: "The contract is unclear."}
+				stop = ledger.Need{Kind: ledger.NeedDesign, Summary: "The scope needs another split", What: "Another part is independent.", Why: "The contract is unclear."}
 			}
 			if mode == "prerequisite" {
-				stop = issue.Need{Kind: issue.NeedPrerequisite, Summary: "Need another issue", What: "The queue needs a new interface.", Why: "The interface is absent.", Issue: 42}
+				stop = ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Need another issue", What: "The queue needs a new interface.", Why: "The interface is absent.", Issue: 42}
 			}
-			f, h := ceilingSplitFixture(t, false, marshal(t, result), mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: stop}), mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: stop}))
+			f, h := ceilingSplitFixture(t, false, marshal(t, result), mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: stop}), mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: stop}))
 			f.add(github.Issue{Number: 42, Title: "Another interface"})
 			f.replanStep(actUnblock)
 			part := f.created()[0].Number
@@ -2678,15 +2679,15 @@ func TestCeilingRemainderPlannerResult(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name string
-		need issue.Need
+		need ledger.Need
 		ref  string
 		next actionKind
 		want []string
 	}{
-		{name: "design", need: issue.Need{Kind: issue.NeedDesign}, next: actEscalate},
-		{name: "split", need: issue.Need{Kind: issue.NeedSplit, State: state}, next: actEscalate, want: []string{state}},
-		{name: "prerequisite", need: issue.Need{Kind: issue.NeedPrerequisite, Issue: 42}, next: actEscalate, want: []string{"#42"}},
-		{name: "maintainer", need: issue.Need{Kind: issue.NeedMaintainer, Category: "outside", Do: do}, next: actEscalate, want: []string{do}},
+		{name: "design", need: ledger.Need{Kind: ledger.NeedDesign}, next: actEscalate},
+		{name: "split", need: ledger.Need{Kind: ledger.NeedSplit, State: state}, next: actEscalate, want: []string{state}},
+		{name: "prerequisite", need: ledger.Need{Kind: ledger.NeedPrerequisite, Issue: 42}, next: actEscalate, want: []string{"#42"}},
+		{name: "maintainer", need: ledger.Need{Kind: ledger.NeedMaintainer, Category: "outside", Do: do}, next: actEscalate, want: []string{do}},
 		{name: "unchecked met", ref: "missing.txt", next: actEscalate, want: []string{"could not verify path"}},
 		{name: "verified met", ref: "a.txt", next: actCloseMet},
 	} {
@@ -2694,12 +2695,12 @@ func TestCeilingRemainderPlannerResult(t *testing.T) {
 			var result plannerResult
 			want := tc.want
 			if tc.ref != "" {
-				result = plannerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: account, Refs: []string{tc.ref}}}
+				result = plannerResult{Status: ledger.OutcomeMet, Met: author.MetClaim{Account: account, Refs: []string{tc.ref}}}
 				want = append(want, account, tc.ref)
 			} else {
 				need := tc.need
 				need.Summary, need.What, need.Why = summary, what, why
-				result = plannerResult{Status: issue.OutcomeStopped, Need: need}
+				result = plannerResult{Status: ledger.OutcomeStopped, Need: need}
 				want = append(want, summary, what, why)
 			}
 
@@ -2757,7 +2758,7 @@ func TestCeilingClosureFilingBound(t *testing.T) {
 	f.s.config().Limits.Triages = 0
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
+	f.seedReplan(ledger.OutcomeDesign, attemptRow(""))
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
@@ -2804,13 +2805,13 @@ func TestCeilingClosureAlreadyDue(t *testing.T) {
 func TestCeilingRemainderReview(t *testing.T) {
 	for _, mode := range []string{"approve", "changes-approve", "changes-changes"} {
 		t.Run(mode, func(t *testing.T) {
-			approval := reviewResultJSON(issue.OutcomeApprove)
+			approval := reviewResultJSON(ledger.OutcomeApprove)
 			results := []string{
 				marshal(t, plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}),
 				replanDelivery,
 			}
 			if mode != "approve" {
-				raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+				raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 				results = append(results, raw, confirmReview(raw), replanDelivery)
 				if mode == "changes-changes" {
 					results = append(results, raw, confirmReview(raw))
@@ -2883,7 +2884,7 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			plan := plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}
 			repair := `{"status":"done","commit_subject":"Repair"}`
-			reject := reviewResultJSON(issue.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
+			reject := reviewResultJSON(ledger.OutcomeChanges, blockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 			results := []string{marshal(t, plan), replanDelivery, repair}
 			scripts := []string{"", "", "", "printf 'replacement\\n' > replacement.txt", "cp base.txt repair.txt"}
 			wantFixers := 1
@@ -2920,9 +2921,9 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 					t.Fatalf("fixer ended %s, want %s, ledger %q", fixer.Outcome, wantOutcome, f.outcomes())
 				}
 			}
-			rebase("first base\n", issue.OutcomeDone)
+			rebase("first base\n", ledger.OutcomeDone)
 			if mode == "CI" {
-				rebase("second base\n", issue.OutcomeChecksFailed)
+				rebase("second base\n", ledger.OutcomeChecksFailed)
 				f.edit(func(st *ghState) { st.Behind = 0 })
 			} else {
 				f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 0, "success" })
@@ -2932,7 +2933,7 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 			before := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			f.replanStep(actImplement)
 			after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
-			if author := f.lastAttempt(config.RoleImplementer); after == before || author.Outcome != issue.OutcomeDone || author.Head != after {
+			if author := f.lastAttempt(config.RoleImplementer); after == before || author.Outcome != ledger.OutcomeDone || author.Head != after {
 				t.Fatalf("second author grant did not deliver a new head, ledger %q", f.outcomes())
 			}
 

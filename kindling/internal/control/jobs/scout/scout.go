@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Job is the scout.
@@ -58,7 +59,7 @@ type ordered struct {
 
 func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	head := o.PR.Head.SHA
-	rec := issue.Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), Trigger: j.Trigger}
+	rec := ledger.Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), Trigger: j.Trigger}
 	work, err := c.Open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -120,7 +121,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 				counts.Read(at.Path)
 			}
 		}
-		rec.Outcome = issue.OutcomeDone
+		rec.Outcome = ledger.OutcomeDone
 		kept, problems := validateCandidates(counts.Counts, added, docs, found.Candidates)
 		found.Candidates = kept
 		return problems, counts.Err
@@ -131,7 +132,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if err != nil {
 		return jobs.FailedRepair(ctx, rec, err)
 	}
-	if rec.Outcome != issue.OutcomeDone {
+	if rec.Outcome != ledger.OutcomeDone {
 		return issue.Completed{rec}, nil
 	}
 
@@ -147,20 +148,20 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 type scouted struct {
 	pr     int
 	report issue.ScoutReport
-	rec    issue.Attempt
+	rec    ledger.Attempt
 }
 
 func (r scouted) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
 	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
-		issue.AddRecord(&p.Scouts, r.report, r.pr, issue.KeyMarker(issue.KindScout, issue.TimeKey(r.report.Started)), render(r.report))
+		issue.AddRecord(&p.Scouts, r.report, r.pr, issue.KeyMarker(issue.KindScout, ledger.TimeKey(r.report.Started)), render(r.report))
 	})
 	return nil
 }
 
 func (j *Job) profile(o issue.Snapshot) string {
-	misses := o.Ledger.SincePlan(o.PlanScope(), func(a issue.Attempt) bool {
-		return a.Role == config.RoleArchitecture && a.Outcome == issue.OutcomeMore && a.Class().Active(issue.KindJudge)
+	misses := o.Ledger.SincePlan(o.PlanScope(), func(a ledger.Attempt) bool {
+		return a.Role == config.RoleArchitecture && a.Outcome == ledger.OutcomeMore && a.Class().Active(ledger.KindJudge)
 	})
 	return jobs.Escalate(o.Ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
 }

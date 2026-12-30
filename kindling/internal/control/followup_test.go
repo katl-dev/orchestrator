@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -32,7 +33,7 @@ func newImplementer(t *testing.T, results ...string) (*fixture, *designerHarness
 	return f, h
 }
 
-func (f *fixture) lastAttempt(role string) issue.Attempt {
+func (f *fixture) lastAttempt(role string) ledger.Attempt {
 	f.t.Helper()
 	for _, a := range slices.Backward(f.ledger()) {
 		if a.Role == role {
@@ -58,7 +59,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 		}
 
 		attempt := f.lastAttempt(config.RoleImplementer)
-		if attempt.Outcome != issue.OutcomeDone || attempt.Head == "" {
+		if attempt.Outcome != ledger.OutcomeDone || attempt.Head == "" {
 			t.Fatalf("ledger %q, want a done implementer attempt that pushed a head", f.outcomes())
 		}
 		comments := f.draftComments()
@@ -116,8 +117,8 @@ func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 // Reject using the subject only on creation and leaving the old title after a fix.
 func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 	const subject = "queue: Correct lease expiry"
-	fix := templated(t, author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
-	review := reviewResultJSON(issue.OutcomeChanges, blockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
+	fix := templated(t, author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "Corrected expiry.", CommitSubject: subject})
+	review := reviewResultJSON(ledger.OutcomeChanges, blockingAt("lease.txt", 1, issue.GroundDoneWhen, 0))
 	f, _ := replanFixture(t, []string{doneResult(t), review, confirmReview(review), fix},
 		"printf 'initial\n' > lease.txt", "", "", "printf 'fixed\n' > lease.txt")
 	if err := f.runAuthor(); err != nil {
@@ -288,10 +289,10 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 // replaces the set, and indexes that are not shifted past what precedes them.
 func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
-	impl := func(h int, head string) issue.Attempt {
+	impl := func(h int, head string) ledger.Attempt {
 		return doneRow(config.RoleImplementer, withHead(head), withStarted(at(h)))
 	}
-	fix := func(h int, head string) issue.Attempt {
+	fix := func(h int, head string) ledger.Attempt {
 		return doneRow(config.RoleFixer, withHead(head), withStarted(at(h)))
 	}
 	a, b, c, d := named(leaseDraft(), "a", "A"), named(tableDraft(), "b", "B"), named(budgetDraft(), "c", "C"), named(leaseDraft(), "d", "D")
@@ -300,16 +301,16 @@ func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		attempts []issue.Attempt
+		attempts []ledger.Attempt
 		posted   map[int][]issue.Draft // by the hour the attempt started
 		want     []string              // key and after, per draft
 	}{
-		{"a later implementer replaces the set", []issue.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
-		{"a later implementer without a comment leaves nothing", []issue.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}}, nil},
-		{"an implementer without a head is not in force", []issue.Attempt{impl(9, "h0"), endedRow(config.RoleImplementer, issue.OutcomeChecksFailed, withStarted(at(10)))}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
-		{"a fixer adds to the set and its indexes are shifted", []issue.Attempt{impl(9, "h0"), fix(10, "h1")}, map[int][]issue.Draft{9: {a, b}, 10: {c, d}}, []string{"a[]", "b[1]", "c[]", "d[3]"}},
-		{"a fixer without a head is not filed", []issue.Attempt{impl(9, "h0"), fix(10, "")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
-		{"a fixer before the implementer is dropped with the set it joined", []issue.Attempt{fix(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
+		{"a later implementer replaces the set", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
+		{"a later implementer without a comment leaves nothing", []ledger.Attempt{impl(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}}, nil},
+		{"an implementer without a head is not in force", []ledger.Attempt{impl(9, "h0"), endedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, withStarted(at(10)))}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
+		{"a fixer adds to the set and its indexes are shifted", []ledger.Attempt{impl(9, "h0"), fix(10, "h1")}, map[int][]issue.Draft{9: {a, b}, 10: {c, d}}, []string{"a[]", "b[1]", "c[]", "d[3]"}},
+		{"a fixer without a head is not filed", []ledger.Attempt{impl(9, "h0"), fix(10, "")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"a[]"}},
+		{"a fixer before the implementer is dropped with the set it joined", []ledger.Attempt{fix(9, "h0"), impl(10, "h1")}, map[int][]issue.Draft{9: {a}, 10: {c}}, []string{"c[]"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -344,7 +345,7 @@ func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
 		doneRow(config.RoleFixer, withFrom("rebased"), withHead("fixed"), withStarted(at(10))),
 		doneRow(config.RoleFixer, withFrom("unrelated"), withHead("other-fix"), withStarted(at(11))),
 		doneRow(config.RoleFixer, withFrom("fixed"), withHead("h1"), withStarted(at(12))),
-		doneRow(config.RoleImplementer, withHead("h1"), withStarted(at(13)), func(a *issue.Attempt) { a.Unchanged = true }),
+		doneRow(config.RoleImplementer, withHead("h1"), withStarted(at(13)), func(a *ledger.Attempt) { a.Unchanged = true }),
 		doneRow(config.RoleImplementer, withHead("newer"), withStarted(at(14))),
 	)
 	a, b, c := leaseDraft(), tableDraft(), budgetDraft()
@@ -389,8 +390,8 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 			mergedDesign(f,
 				doneRow(config.RoleImplementer, withHead("older"), withStarted(started)),
-				triageRow(issue.Triage{Action: issue.TriageRedo}),
-				issue.Attempt{Role: "kindling", Outcome: issue.OutcomeReplanned, Replan: &issue.ReplanCompletion{}},
+				triageRow(ledger.Triage{Action: ledger.TriageRedo}),
+				ledger.Attempt{Role: "kindling", Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{}},
 			)
 			f.postReview("h1", followUpAt("a.go", 1, tableDraft()))
 			f.postReview("later", followUpAt("b.go", 1, budgetDraft()))
@@ -448,9 +449,9 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
 	})
-	rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, "unrecorded", withStarted(time.Now()))
+	rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", withStarted(time.Now()))
 	if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, publishedReview{pr: 71, rec: rec, review: issue.Review{
-		Head: "unrecorded", Verdict: issue.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, tableDraft())},
+		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, tableDraft())},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +534,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 			}
 
 			fixer := f.lastAttempt(config.RoleFixer)
-			if fixer.Outcome != issue.OutcomeDone {
+			if fixer.Outcome != ledger.OutcomeDone {
 				t.Fatalf("ledger %q, want a done fixer", f.outcomes())
 			}
 			comments := f.draftComments()
@@ -553,7 +554,7 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 // postReview posts a review of head by the fixture's reviewer on the pull request.
 func (f *fixture) postReview(head string, findings ...issue.Finding) {
 	f.t.Helper()
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "codex/sol/medium", Findings: findings})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "codex/sol/medium", Findings: findings})
 }
 
 func (f *fixture) seedReview(value issue.Review) {
@@ -760,7 +761,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome == issue.OutcomeDone || fixer.Head != "" {
+	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome == ledger.OutcomeDone || fixer.Head != "" {
 		t.Errorf("fixer %+v; want it not done and not pushed, as its follow-up takes the set over the cap", fixer)
 	}
 	if n := len(f.draftComments()); n != 1 {
@@ -827,7 +828,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != issue.OutcomeDone || fixer.Rounds != 2 || fixer.Head == "" {
+	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != ledger.OutcomeDone || fixer.Rounds != 2 || fixer.Head == "" {
 		t.Errorf("fixer %+v; want done in 2 rounds with its fix pushed", fixer)
 	}
 }

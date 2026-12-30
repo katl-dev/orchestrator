@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -65,7 +66,7 @@ func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
 func TestRestoreNitsWithoutItsReviewStagesNothing(t *testing.T) {
 	f := newFixture(t)
 	o := issue.Snapshot{Issue: openIssue(), PR: openPR("edited", true)}
-	o.Ledger.Attempts = []issue.Attempt{{Nit: true, From: "approved", Head: "edited", Outcome: issue.OutcomeDone}}
+	o.Ledger.Attempts = []ledger.Attempt{{Nit: true, From: "approved", Head: "edited", Outcome: ledger.OutcomeDone}}
 	update, err := f.s.restoreNits.Run(t.Context(), nil, o)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +91,7 @@ func nitsUnderTest() (*nits.Job, observed) {
 			Issue: openIssue(),
 			PR:    openPR("approved", true),
 			Review: &issue.Review{
-				Findings: []issue.Finding{{Location: issue.Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
+				Findings: []issue.Finding{{Location: ledger.Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
 			},
 		},
 	}
@@ -115,7 +116,7 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 		j, o := nitsUnderTest()
 		c := &fakeContext{
 			resuming: resuming, tree: &fakeTree{unloadable: "broken"},
-			ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, jobs.ErrSuspended },
+			ask: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, jobs.ErrSuspended },
 		}
 
 		update, err := j.Run(t.Context(), c, o.Snapshot)
@@ -134,7 +135,7 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 func TestStoppedNitsStoreNothing(t *testing.T) {
 	j, o := nitsUnderTest()
 	ctx, cancel := context.WithCancel(t.Context())
-	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
+	c := &fakeContext{ask: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
 		cancel()
 		return jobs.Reply{}, context.Canceled
 	}}
@@ -151,7 +152,7 @@ func TestStoppedNitsStoreNothing(t *testing.T) {
 func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleResolver: {Profiles: []string{"two/c/low"}}}}
 	m := &author.Mechanic{Config: func() *config.Config { return cfg }, CanResume: func(string) bool { return true }, Halt: func() error { return nil }}
-	c := &fakeContext{ask: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
+	c := &fakeContext{ask: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
 		return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
 	}}
 	tree := &fakeTree{}
@@ -160,7 +161,7 @@ func TestReplayedReloadRestoresTheShell(t *testing.T) {
 		Role: config.RoleResolver, Check: func() (bool, string, error) { return true, "", nil },
 	})
 
-	if err != nil || rec.Outcome != issue.OutcomeDone {
+	if err != nil || rec.Outcome != ledger.OutcomeDone {
 		t.Fatalf("attempt = %+v, %v", rec, err)
 	}
 	if len(tree.staged) != 1 || !tree.staged[0] {

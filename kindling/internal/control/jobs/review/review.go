@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -83,7 +84,7 @@ type reviewing struct {
 	fileFollowUps  bool
 	archDrafts     []issue.Draft
 	checkerProfile string
-	rec, checker   issue.Attempt
+	rec, checker   ledger.Attempt
 }
 
 // Run reviews the head of o's pull request.
@@ -111,7 +112,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	r.rec = issue.Attempt{
+	r.rec = ledger.Attempt{
 		Role: role, Profile: profile, Head: head, EnvID: r.work.EnvID(), Started: started,
 		PlanStarted: o.PlanScope(),
 	}
@@ -206,7 +207,7 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 			if len(result.Findings) > 0 || result.OpenDecision {
 				return []string{lowRiskField + ": use null when you return findings or an open decision"}, nil
 			}
-			rec.Outcome, rec.Detail = issue.OutcomeLowRisk, reason
+			rec.Outcome, rec.Detail = ledger.OutcomeLowRisk, reason
 			return nil, nil
 		}
 		return r.refusals(ctx, o, result.Findings)
@@ -222,7 +223,7 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Update, error) {
 	o := r.o
 	// The finder's checkpoint keeps its spend while the checker runs.
-	r.checker = issue.Attempt{
+	r.checker = ledger.Attempt{
 		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.PR.Head.SHA, EnvID: r.work.EnvID(), Started: time.Now(),
 		PlanStarted: o.PlanScope(),
 	}
@@ -262,9 +263,9 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		if jobs.Stopping(ctx, err) {
 			return nil, errors.Join(err, ctx.Err())
 		}
-		r.rec.Outcome, r.rec.Detail = issue.OutcomeFailed, issue.CheckerFailedDetail
+		r.rec.Outcome, r.rec.Detail = ledger.OutcomeFailed, ledger.CheckerFailedDetail
 		if err != nil {
-			r.checker.Outcome, r.checker.Detail = issue.OutcomeFailed, err.Error()
+			r.checker.Outcome, r.checker.Detail = ledger.OutcomeFailed, err.Error()
 		}
 		return issue.Completed{r.rec, r.checker}, err
 	}
@@ -275,7 +276,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 func (r *reviewing) verdict(review issue.Review) issue.Update {
 	o, head := r.o, r.o.PR.Head.SHA
 	checked := !r.checker.Started.IsZero()
-	if review.Verdict == issue.OutcomeApprove && slices.ContainsFunc(review.Findings, func(f issue.Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
+	if review.Verdict == ledger.OutcomeApprove && slices.ContainsFunc(review.Findings, func(f issue.Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
 		review.Nits.Status = issue.NitPending
 	}
 	review.Head, review.Profile, review.PlanStarted = head, r.rec.Profile, o.PlanScope()
@@ -299,8 +300,8 @@ func (r *reviewing) verdict(review issue.Review) issue.Update {
 	r.rec.Outcome = review.Verdict
 	update := recordedReview{pr: o.PR.Number, review: review, rec: r.rec}
 	if checked {
-		r.checker.Outcome = issue.OutcomeVerified
-		update.checks = []issue.Attempt{r.checker}
+		r.checker.Outcome = ledger.OutcomeVerified
+		update.checks = []ledger.Attempt{r.checker}
 	}
 	return update
 }
@@ -313,8 +314,8 @@ func (r *reviewing) verdict(review issue.Review) issue.Update {
 type recordedReview struct {
 	pr     int
 	review issue.Review
-	rec    issue.Attempt
-	checks []issue.Attempt
+	rec    ledger.Attempt
+	checks []ledger.Attempt
 }
 
 func (r recordedReview) Apply(n int, d *issue.Document) error {
@@ -323,7 +324,7 @@ func (r recordedReview) Apply(n int, d *issue.Document) error {
 		d.CompleteAttempt(n, a)
 	}
 	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
-		issue.AddRecord(&p.Reviews, r.review, r.pr, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)), issue.RenderReview(r.review))
+		issue.AddRecord(&p.Reviews, r.review, r.pr, issue.KeyMarker(issue.KindReview, ledger.TimeKey(r.rec.Started)), issue.RenderReview(r.review))
 	})
 	return nil
 }

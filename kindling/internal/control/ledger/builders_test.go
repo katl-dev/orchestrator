@@ -1,4 +1,4 @@
-package issue
+package ledger
 
 import (
 	"time"
@@ -6,10 +6,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
-// Deliberate duplication: kindling/internal/control/builders_test.go, and
-// nitAt and rewrittenRejectionLedger in its review and record tests, build
-// these same ledger rows. A test support package is worth it if a third
-// package needs them.
+// Deliberate duplication: kindling/internal/control/builders_test.go builds
+// these same ledger rows. A test support package is worth it if a third package
+// needs them.
 
 func impl(outcome, head string, cost float64) Attempt {
 	return Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcome, Head: head, Cost: cost}
@@ -58,15 +57,6 @@ func failedRow(role, detail string, opts ...rowOption) Attempt {
 	return endedRow(role, OutcomeFailed, append([]rowOption{withDetail(detail)}, opts...)...)
 }
 
-func stoppedRow(role string, need Need, opts ...rowOption) Attempt {
-	a := Attempt{Role: role}
-	a.Stop(need)
-	for _, opt := range opts {
-		opt(&a)
-	}
-	return a
-}
-
 func operatorStoppedRow(role string, opts ...rowOption) Attempt {
 	return endedRow(role, OutcomeStopped, opts...)
 }
@@ -91,10 +81,6 @@ func rebasedRow(from, head string, opts ...rowOption) Attempt {
 
 func implemented(head string, cost float64) Attempt {
 	return impl(OutcomeDone, head, cost)
-}
-
-func nitAt(path string, line int) Finding {
-	return Finding{Location: Location{Path: path, Line: line}, Severity: SeverityNit, Body: "nit"}
 }
 
 func rewrittenRejectionLedger() Ledger {

@@ -11,7 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject a status response that drops issue jobs from the installed client's
@@ -86,7 +86,7 @@ func TestStatusResponseKeepsJobsForInstalledClient(t *testing.T) {
 // activity of one attempt with the role or profile of another.
 func TestSnapshotReadsRunningJobConsistently(t *testing.T) {
 	s := slotFixture(1)
-	attempts := []issue.Attempt{
+	attempts := []ledger.Attempt{
 		{Role: config.RoleImplementer, Profile: "one/a/low", Started: time.Unix(1, 0)},
 		{Role: config.RoleFixer, Profile: "two/c/low", Started: time.Unix(2, 0)},
 	}

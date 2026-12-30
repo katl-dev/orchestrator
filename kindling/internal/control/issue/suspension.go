@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // BriefState keys the brief of a job's agent in SuspendedJob.State. Records
@@ -23,8 +24,8 @@ type SuspendedJob struct {
 }
 
 type SuspendedAttempt struct {
-	Attempt Attempt    `json:"attempt"`
-	Run     *StoredRun `json:"run,omitempty"`
+	Attempt ledger.Attempt `json:"attempt"`
+	Run     *StoredRun     `json:"run,omitempty"`
 }
 
 // Spend and launch evidence belong to Attempt. Replaying a result never bills it.

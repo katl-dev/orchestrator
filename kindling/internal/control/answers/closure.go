@@ -6,6 +6,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -45,7 +46,7 @@ func ValidateClosure(r issue.ClosureResult, source github.Issue) string {
 		case row.Disposition == "draft" && row.Issue == 0 && row.Draft != "":
 			coveredDrafts[row.Draft] = true
 		default:
-			return "Unsupported or uncovered requirement: " + issue.OneLine(quote, 200)
+			return "Unsupported or uncovered requirement: " + ledger.OneLine(quote, 200)
 		}
 	}
 	for _, move := range r.Replacements {

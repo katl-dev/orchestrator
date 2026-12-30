@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -23,7 +24,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 			{Path: "lease_test.go", Line: 1},
 		},
 	}}
-	result := author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Support the new lease.", CommitSubject: "Support the new lease", CommitBody: "The lease is needed.", Decisions: account}
+	result := author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "Support the new lease.", CommitSubject: "Support the new lease", CommitBody: "The lease is needed.", Decisions: account}
 	valid := templated(t, result)
 	repeated := strings.Replace(valid, `"path":"validate.go","line":1`, `"path":"dispatch.go","line":1`, 1)
 	result.Decisions = nil
@@ -60,7 +61,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 			t.Fatal("decision account leaked into public delivery text")
 		}
 	}
-	if first.Outcome != issue.OutcomeDone || first.Head == "" {
+	if first.Outcome != ledger.OutcomeDone || first.Head == "" {
 		t.Fatalf("expected checked delivery, got %q", f.outcomes())
 	}
 	f.reopenStore()
@@ -94,7 +95,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 		t.Fatal(err)
 	}
 	latest := f.lastAttempt(config.RoleImplementer)
-	if latest.Outcome != issue.OutcomeDone || latest.Head == rebased || latest.Head == "" {
+	if latest.Outcome != ledger.OutcomeDone || latest.Head == rebased || latest.Head == "" {
 		t.Fatalf("expected replacement delivery, got %+v", latest)
 	}
 	f.reopenStore()
@@ -111,7 +112,7 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 	}{
 		{"bad site", strings.Replace(good, `"decisions":[]`, `"decisions":[{"decision":"Repeat choice","sites":[{"path":"../a.go","line":1},{"path":"b.go","line":2},{"path":"c.go","line":3}]}]`, 1), "decisions[0].sites[0]"},
 		{"null on done", strings.Replace(good, `"decisions":[]`, `"decisions":null`, 1), "decisions"},
-		{"non-null on met", strings.Replace(templated(t, author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: "Already met.", Refs: []string{"a.go"}}}), `"decisions":null`, `"decisions":[]`, 1), "decisions"},
+		{"non-null on met", strings.Replace(templated(t, author.ImplementerResult{Status: ledger.OutcomeMet, Met: author.MetClaim{Account: "Already met.", Refs: []string{"a.go"}}}), `"decisions":null`, `"decisions":[]`, 1), "decisions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := newImplementer(t, tc.raw, good)
@@ -121,7 +122,7 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 			if h.calls != 2 || !strings.Contains(h.readBrief(t, 2), tc.problem+":") {
 				t.Fatalf("expected a result repair naming %s after the first launch", tc.problem)
 			}
-			if attempt := f.lastAttempt(config.RoleImplementer); attempt.Outcome != issue.OutcomeDone || attempt.Decisions == nil || len(attempt.Decisions) != 0 {
+			if attempt := f.lastAttempt(config.RoleImplementer); attempt.Outcome != ledger.OutcomeDone || attempt.Decisions == nil || len(attempt.Decisions) != 0 {
 				t.Fatalf("expected a delivered empty account, got %+v", attempt)
 			}
 		})
@@ -133,7 +134,7 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 	sites := []roles.DecisionSite{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "c.go", Line: 1}}
 	result := author.ImplementerResult{
-		Status: issue.OutcomeDone, Summary: "Register a role.", CommitSubject: "Register a role",
+		Status: ledger.OutcomeDone, Summary: "Register a role.", CommitSubject: "Register a role",
 		CommitBody: "Extend the role lists.", Decisions: []roles.DecisionGroup{{Decision: "Extend role registration", Sites: sites}},
 	}
 	for _, name := range []string{"plain check", "adopted check"} {
@@ -160,7 +161,7 @@ func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 			}
 			f.s.config().Commands.Check = []string{"bash", "-ec", `test "$(cat a.go)" = 'otherRegistration()'`}
 			f.replanStep(actImplement)
-			if got := f.lastAttempt(config.RoleImplementer); got.Outcome != issue.OutcomeDone || len(h.specs) != 1 {
+			if got := f.lastAttempt(config.RoleImplementer); got.Outcome != ledger.OutcomeDone || len(h.specs) != 1 {
 				t.Fatalf("expected one passing delivery, got %+v and %d launches", got, len(h.specs))
 			}
 			o := spreadObserve(t, f)

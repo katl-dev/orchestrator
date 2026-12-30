@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -53,11 +54,11 @@ func WriteNitEdits(b *strings.Builder, edits []TemplateLineEdit) {
 
 // WriteHandovers passes forward the work left by non-nit attempts since the
 // last successful delivery by this author.
-func WriteHandovers(b *strings.Builder, l Ledger, role string) {
+func WriteHandovers(b *strings.Builder, l ledger.Ledger, role string) {
 	start := len(l.Attempts)
 	for start > 0 {
 		a := l.Attempts[start-1]
-		if Authored(a, role) && a.Outcome == OutcomeDone || a.Replan != nil && a.Purpose == PurposeCeilingTriage {
+		if ledger.Authored(a, role) && a.Outcome == ledger.OutcomeDone || a.Replan != nil && a.Purpose == ledger.PurposeCeilingTriage {
 			break
 		}
 		start--
@@ -65,11 +66,11 @@ func WriteHandovers(b *strings.Builder, l Ledger, role string) {
 
 	heading := false
 	for _, a := range l.Attempts[start:] {
-		if !a.Class().Is(KindAuthor, KindReviewAttempt, KindJudge, KindMechanical, KindClosureAttempt, KindKindling) {
+		if !a.Class().Is(ledger.KindAuthor, ledger.KindReviewAttempt, ledger.KindJudge, ledger.KindMechanical, ledger.KindClosureAttempt, ledger.KindKindling) {
 			continue
 		}
 		n := a.Need
-		if n == nil || n.Kind != NeedHandover {
+		if n == nil || n.Kind != ledger.NeedHandover {
 			continue
 		}
 		if !heading {
@@ -119,7 +120,7 @@ func WritePlanHistory(b *strings.Builder, history PlanHistory, author bool) {
 		b.WriteString("The plan predates these commits, which changed files it names.\n\n")
 	}
 	for _, commit := range history.Commits {
-		fmt.Fprintf(b, "- `%s` %s", ShortSHA(commit.Hash), Neutralise(OneLine(commit.Subject, 200)))
+		fmt.Fprintf(b, "- `%s` %s", ShortSHA(commit.Hash), Neutralise(ledger.OneLine(commit.Subject, 200)))
 		for _, path := range commit.Paths {
 			fmt.Fprintf(b, " %s", field.CodeSpan(Neutralise(path)))
 		}
@@ -131,7 +132,7 @@ func WritePlanHistory(b *strings.Builder, history PlanHistory, author bool) {
 }
 
 // WriteRequirementNeed writes the conflict an author stopped on.
-func WriteRequirementNeed(b *strings.Builder, n Need) {
+func WriteRequirementNeed(b *strings.Builder, n ledger.Need) {
 	fmt.Fprintf(b, "\n**%s.** %s / %s", Neutralise(n.Summary), n.Kind, n.Category)
 	if n.Scope != "" {
 		fmt.Fprintf(b, " / %s", n.Scope)
@@ -145,7 +146,7 @@ func WriteRequirementNeed(b *strings.Builder, n Need) {
 
 // WriteRequirementContext writes what the ledger records of earlier requirement
 // decisions, the maintainer's replacements and a saved stop.
-func WriteRequirementContext(b *strings.Builder, l Ledger) {
+func WriteRequirementContext(b *strings.Builder, l ledger.Ledger) {
 	if a, _ := l.RequirementDirection(); a != nil && a.Reversal != nil {
 		c := a.Reversal.Comment
 		fmt.Fprintf(b, "\n## Maintainer direction on release\n\nThis direction supersedes the previous Requirement judge choice.\n\n**%s** wrote:\n\n%s\n",
@@ -167,7 +168,7 @@ func RenderReview(r Review) string {
 		refuted.WriteString("\n\n### Findings that did not hold\n")
 		for _, f := range r.Refuted {
 			path := TruncateBytes(Neutralise(f.Path), pathLimit)
-			evidence := TruncateBytes(Neutralise(OneLine(f.Body, 400)), 400)
+			evidence := TruncateBytes(Neutralise(ledger.OneLine(f.Body, 400)), 400)
 			fmt.Fprintf(&refuted, "\n- `%s:%d`: %s **Reason:** %s", path, f.Line, evidence, Neutralise(f.Reason))
 		}
 	}
@@ -259,9 +260,9 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 		if f.Capped {
 			b.WriteString(" (capped because it carries no earlier block and lies on an unchanged line)")
 		}
-		fmt.Fprintf(b, ": %s", Neutralise(OneLine(f.Body, 2000)))
+		fmt.Fprintf(b, ": %s", Neutralise(ledger.OneLine(f.Body, 2000)))
 		if f.FilesFollowUp() {
-			fmt.Fprintf(b, " Files the issue %q when the pull request merges.", Neutralise(OneLine(f.Draft.Title, 200)))
+			fmt.Fprintf(b, " Files the issue %q when the pull request merges.", Neutralise(ledger.OneLine(f.Draft.Title, 200)))
 		}
 		if f.CoveredBy != "" {
 			fmt.Fprintf(b, " Covered by %s.", Neutralise(f.CoveredBy))

@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -19,7 +20,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 	type group struct {
 		first        int
 		members      []draftFinding
-		coveredSites []issue.Location
+		coveredSites []ledger.Location
 	}
 	var groups []group
 	groupIndex := map[string]int{}
@@ -58,7 +59,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 			},
 		}
 		for _, site := range j.Verified.Elsewhere {
-			finding.Verified.Elsewhere = append(finding.Verified.Elsewhere, issue.Location{Path: site.Path(), Line: site.Line()})
+			finding.Verified.Elsewhere = append(finding.Verified.Elsewhere, ledger.Location{Path: site.Path(), Line: site.Line()})
 		}
 		switch d.Disposition {
 		case reviewpolicy.Block:
@@ -135,7 +136,7 @@ func duplicateCoverage(duplicate string, findings []finderFinding, coverage map[
 type draftFinding struct {
 	number    int
 	finding   templateFinding
-	elsewhere []issue.Location
+	elsewhere []ledger.Location
 }
 
 // findingDraft renders one issue for the findings that a single change fixes.
@@ -157,7 +158,7 @@ func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEviden
 	kindlingChange := false
 	for _, member := range members {
 		// Filing copies only the Done-when when a draft matches an open issue.
-		sites := append([]issue.Location{member.finding.At}, member.elsewhere...)
+		sites := append([]ledger.Location{member.finding.At}, member.elsewhere...)
 		fmt.Fprintf(&criteria, "\n- %s (Sites: %s)", strings.TrimSpace(member.finding.DoneWhen), issue.Locations(sites))
 		kindlingChange = kindlingChange || answers.MentionsKindling(member.finding.Effect, member.finding.Evidence)
 	}

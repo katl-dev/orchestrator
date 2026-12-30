@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject continuing a job recorded before its inputs were kept by key, which
@@ -90,8 +91,8 @@ func TestDeliveryNotYetBegunStartsFromItsInputs(t *testing.T) {
 // Reject giving the handover turn the attempt's time, which lets a session that
 // has already failed hold its slot far longer than a handover may take.
 func TestHandoverTurnHasItsOwnTimeLimit(t *testing.T) {
-	late := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
+	late := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+		Kind: ledger.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})
 	f, h := switchAuthorFixture(t, []string{replanDelivery, late}, "", "sleep 5")

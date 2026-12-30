@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Job is the planner. The attempt and plan are stored together so publication
@@ -34,7 +35,7 @@ type head interface {
 }
 
 type metChecker interface {
-	Check(ctx context.Context, work string, claim author.MetClaim, rec *issue.Attempt) error
+	Check(ctx context.Context, work string, claim author.MetClaim, rec *ledger.Attempt) error
 }
 
 type issueText interface {
@@ -67,10 +68,10 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.EnvID(), Started: started}
+	rec := ledger.Attempt{Role: config.RolePlanner, Profile: profile, EnvID: work.EnvID(), Started: started}
 	ceilingRemainder := o.Ledger.CeilingRemainder() != nil
 	if ceilingRemainder {
-		rec.Purpose = issue.PurposeCeilingRemainder
+		rec.Purpose = ledger.PurposeCeilingRemainder
 	}
 
 	var answer result
@@ -82,21 +83,21 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		answer = result{}
 		switch err := json.Unmarshal(run.Result, &answer); {
 		case err != nil:
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
-		case answer.Status == issue.OutcomeStopped:
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+err.Error()
+		case answer.Status == ledger.OutcomeStopped:
 			problems := answers.ValidateNeed(rec.Role, answer.Need)
 			if len(problems) == 0 {
 				rec.Stop(answer.Need)
 			}
 			return problems, nil
-		case answer.Status == issue.OutcomeMet:
+		case answer.Status == ledger.OutcomeMet:
 			return nil, j.met.Check(ctx, work.Dir(), answer.Met, &rec)
 		case answer.Status != "plan" || strings.TrimSpace(answer.Plan) == "":
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "returned no plan"
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "returned no plan"
 		case ceilingRemainder && !issues.SameOutcome(answer.ExcludedOutcome, o.Replan.Triage.MovedOutcome):
-			rec.Outcome, rec.Detail = issue.OutcomeFailed, "The replacement plan must exclude the recorded moved outcome."
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		default:
-			rec.Outcome = issue.OutcomeDone
+			rec.Outcome = ledger.OutcomeDone
 		}
 		return nil, nil
 	}
@@ -120,7 +121,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		}
 		return nil, err
 	}
-	if rec.Outcome != issue.OutcomeDone {
+	if rec.Outcome != ledger.OutcomeDone {
 		return issue.Completed{rec}, nil
 	}
 	plan := issue.Plan{Started: rec.Started, Profile: rec.Profile, Text: answer.Plan, Base: base, ExcludedOutcome: answer.ExcludedOutcome}
@@ -133,12 +134,12 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 
 // planned stores a plan with the attempt that wrote it.
 type planned struct {
-	rec  issue.Attempt
+	rec  ledger.Attempt
 	plan issue.Plan
 }
 
 func (r planned) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
-	issue.AddRecord(&d.Plans, r.plan, n, issue.KeyMarker(issue.KindPlan, issue.TimeKey(r.plan.Started)), render(r.plan))
+	issue.AddRecord(&d.Plans, r.plan, n, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(r.plan.Started)), render(r.plan))
 	return nil
 }

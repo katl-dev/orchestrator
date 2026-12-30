@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -20,7 +21,7 @@ import (
 
 const decisionBranch = "kindling/issue-7"
 
-func decisionDelivery(head string, files map[string]string, sites ...roles.DecisionSite) issue.Attempt {
+func decisionDelivery(head string, files map[string]string, sites ...roles.DecisionSite) ledger.Attempt {
 	a := implemented(head, 0)
 	a.Decisions = []roles.DecisionGroup{{Decision: "Extend role registration and dispatch", Sites: sites}}
 	account := spread.CaptureAuthorAccount(a.Decisions, func(site roles.DecisionSite) string {
@@ -30,7 +31,7 @@ func decisionDelivery(head string, files map[string]string, sites ...roles.Decis
 	return a
 }
 
-func recordSpreadHead(f *fixture, a issue.Attempt) {
+func recordSpreadHead(f *fixture, a ledger.Attempt) {
 	f.edit(func(st *ghState) { st.PR.Head.SHA = a.Head })
 	f.record(append(f.ledger(), a)...)
 }
@@ -498,7 +499,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 }
 
-func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, issue.Attempt, string) {
+func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, ledger.Attempt, string) {
 	t.Helper()
 	f, h, _, files := authorSpreadFixture(t, 100)
 	files["d.go"] += "func documentRole() {}\n"
@@ -539,9 +540,9 @@ func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
 	}
 }
 
-func recordNitRestore(f *fixture, nit issue.Attempt) {
+func recordNitRestore(f *fixture, nit ledger.Attempt) {
 	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, nit.From)
-	recordSpreadHead(f, kindlingRow(issue.OutcomeRestored, withFrom(nit.Head), withHead(nit.From)))
+	recordSpreadHead(f, kindlingRow(ledger.OutcomeRestored, withFrom(nit.Head), withHead(nit.From)))
 }
 
 // Walking the abandoned nit would retire both judgments before reaching a

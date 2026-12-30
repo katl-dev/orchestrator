@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -71,7 +72,7 @@ func reviewWithLongRefutations() Review {
 	r := Review{Summary: strings.Repeat("é", 2000)}
 	for i := 1; i <= 30; i++ {
 		r.Refuted = append(r.Refuted, RefutedFinding{
-			Location: Location{Path: strings.Repeat("directory/", 84) + "file.go", Line: i},
+			Location: ledger.Location{Path: strings.Repeat("directory/", 84) + "file.go", Line: i},
 			Body:     strings.Repeat("文", 4000),
 			Reason:   fmt.Sprintf("The cited branch cannot reach operation %d.", i),
 		})

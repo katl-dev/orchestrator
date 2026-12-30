@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // MaxRangeLines bounds the code one cited range may hold.
@@ -32,7 +33,7 @@ func ValidRange(r issue.Range, lines int) bool {
 
 // ValidLocation reports whether at is a line of a file whose length lines
 // holds.
-func ValidLocation(at issue.Location, lines map[string]int) bool {
+func ValidLocation(at ledger.Location, lines map[string]int) bool {
 	return filepath.IsLocal(at.Path) && at.Line >= 1 && at.Line <= lines[at.Path]
 }
 
@@ -43,13 +44,13 @@ func SingleLine(text string) bool {
 
 // Decode takes a reply into result and reports whether there is one to
 // validate, recording on rec why not.
-func Decode(rec *issue.Attempt, run jobs.Reply, result any) bool {
+func Decode(rec *ledger.Attempt, run jobs.Reply, result any) bool {
 	rec.Outcome, rec.Detail = run.Outcome, run.Detail
 	if rec.Outcome != "" {
 		return false
 	}
 	if err := json.Unmarshal(run.Result, result); err != nil {
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+err.Error()
 		return false
 	}
 	return true
@@ -103,12 +104,12 @@ func CurrentRange(shifts gitws.LineChanges, r issue.Range) (issue.Range, bool) {
 }
 
 // CurrentLocations maps cited lines onto head, dropping those that do not survive.
-func CurrentLocations(shifts gitws.LineChanges, old []issue.Location) []issue.Location {
-	var current []issue.Location
+func CurrentLocations(shifts gitws.LineChanges, old []ledger.Location) []ledger.Location {
+	var current []ledger.Location
 	for _, at := range old {
 		r, ok := CurrentRange(shifts, issue.Range{Path: at.Path, Line: at.Line, Lines: 1})
 		if ok {
-			current = append(current, issue.Location{Path: r.Path, Line: r.Line})
+			current = append(current, ledger.Location{Path: r.Path, Line: r.Line})
 		}
 	}
 	return current

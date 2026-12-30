@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -146,7 +147,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
 	if last := o.Ledger.Last(); o.Issue.State == "open" && last != nil && o.Ledger.PendingCeilingSplit() == nil &&
-		(last.Outcome == issue.OutcomeReplanned || last.Outcome == issue.OutcomeRefused || last.Outcome == issue.OutcomeEscalated || last.Outcome == issue.OutcomeReleased) &&
+		(last.Outcome == ledger.OutcomeReplanned || last.Outcome == ledger.OutcomeRefused || last.Outcome == ledger.OutcomeEscalated || last.Outcome == ledger.OutcomeReleased) &&
 		strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
 		if err := s.clearSplitMarker(ctx, n); err != nil {
 			return err
@@ -202,7 +203,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// Restricted triage cannot adopt an ordinary triager's saved run,
 		// even on the same head. Settle that identity before admission.
 		if act.restricted && len(o.Suspended.Attempts) > 0 &&
-			o.Suspended.Attempts[0].Attempt.Purpose != issue.PurposeCeilingTriage {
+			o.Suspended.Attempts[0].Attempt.Purpose != ledger.PurposeCeilingTriage {
 			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
@@ -211,7 +212,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		switch act.kind {
 		case actEscalate:
-			if act.statement.Cause != issue.CauseSpend && act.statement.Cause != issue.CauseCeiling {
+			if act.statement.Cause != ledger.CauseSpend && act.statement.Cause != ledger.CauseCeiling {
 				break
 			}
 			if _, err := takeSuspended(s.store, n, false); err != nil {
@@ -304,7 +305,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		need = sched.JobSlot
 		return s.start(ctx, o, act, kind, run)
 	}
-	hold := func(st issue.Statement) error {
+	hold := func(st ledger.Statement) error {
 		if !s.diagnosable(o, st.Cause) {
 			stage = "Action needed"
 			return s.handOver(ctx, o, st)
@@ -486,7 +487,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		_, resumed := j.ResumedWork()
 		if len(attempts) > 0 && (err != nil || ctx.Err() != nil || resumed) {
 			settle := true
-			outcome, detail := issue.OutcomeStopped, "operator stopped kindling"
+			outcome, detail := ledger.OutcomeStopped, "operator stopped kindling"
 			if errors.Is(err, jobs.ErrSuspended) {
 				detail = switchStopDetail
 				if suspendErr := s.suspendJob(ctx, j); suspendErr == nil {
@@ -495,7 +496,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 					s.log.Warn("save suspended job", "issue", n, "job", kind, "err", suspendErr)
 				}
 			} else if err != nil && !jobs.Stopping(ctx, err) {
-				outcome, detail = issue.OutcomeFailed, err.Error()
+				outcome, detail = ledger.OutcomeFailed, err.Error()
 			} else if errors.Is(err, jobs.ErrSpendCap) {
 				detail = jobs.ErrSpendCap.Error()
 			}
@@ -568,7 +569,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		if strings.EqualFold(repo, s.gh.Repo) {
 			repo = ""
 		}
-		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, issue.Neutralise(issue.OneLine(sub.Title, 200)))
+		fmt.Fprintf(&b, "- %s#%d %s\n", repo, sub.Number, issue.Neutralise(ledger.OneLine(sub.Title, 200)))
 	}
 	if err := s.publishClosing(ctx, n, b.String(), nil, nil); err != nil {
 		return err
@@ -785,7 +786,7 @@ To merge it yourself instead, squash-merge it:
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 // A reconcile pass has no job and passes nil for j.
-func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a issue.Attempt) error {
+func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a ledger.Attempt) error {
 	added, err := s.store.Update(n, func(d *issue.Document) bool {
 		return d.CompleteAttempt(n, a)
 	})
@@ -803,7 +804,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, j *attempt.Job, n int, a i
 }
 
 // editLedger applies an edit to the latest issue document before displaying it.
-func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*issue.Ledger)) error {
+func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*ledger.Ledger)) error {
 	return s.recordDisplay(ctx, n, func(d *issue.Document) {
 		edit(&d.Ledger)
 		d.ShowLedger(n)

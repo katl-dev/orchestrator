@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // retryFixture scripts one model run per result and fails the named runs.
@@ -22,7 +23,7 @@ func retryFixture(t *testing.T, failed []int, results ...string) (*fixture, *scr
 	return f, h
 }
 
-func (f *fixture) rows() []issue.Attempt { return f.ledger()[2:] }
+func (f *fixture) rows() []ledger.Attempt { return f.ledger()[2:] }
 
 func (f *fixture) assertRows(want string) {
 	f.t.Helper()
@@ -86,7 +87,7 @@ func TestClosureAssessmentStopsAtTheFailureBoundAndResumes(t *testing.T) {
 	f.replanStep(actAssessClosure)
 	f.replanStep(actAssessClosure)
 
-	if next := f.next(); next.kind != actEscalate || next.statement.Cause != issue.CauseHarness {
+	if next := f.next(); next.kind != actEscalate || next.statement.Cause != ledger.CauseHarness {
 		t.Fatalf("next = %s %q after two failed runs, want a harness hold", next.kind, next.statement.Cause)
 	}
 	f.replanStep(actEscalate)
@@ -113,7 +114,7 @@ func TestClosureAnswerReplacesAStoredFailedAccount(t *testing.T) {
 	f.replanStep(actAssessClosure)
 	f.replanStep(actAssessClosure)
 	f.replanStep(actEscalate)
-	key := issue.KeyMarker(issue.KindClosure, issue.TimeKey(f.rows()[0].Started))
+	key := issue.KeyMarker(issue.KindClosure, ledger.TimeKey(f.rows()[0].Started))
 	f.seed(func(d *issue.Document) {
 		issue.AddRecord(&d.ClosureAssessments, issue.ClosureResult{}, 7, key, "**Closure assessment.**\n\nsigned out")
 	})
@@ -215,7 +216,7 @@ func TestTriageStopsAtTheFailureBound(t *testing.T) {
 	f, h := retryFixture(t, []int{0, 1}, "", "")
 	f.replanStep(actTriage)
 	f.replanStep(actTriage)
-	if next := f.next(); next.kind != actEscalate || next.statement.Cause != issue.CauseHarness {
+	if next := f.next(); next.kind != actEscalate || next.statement.Cause != ledger.CauseHarness {
 		t.Fatalf("next = %s %q after two failed runs, want a harness hold", next.kind, next.statement.Cause)
 	}
 	f.replanStep(actEscalate)
@@ -229,36 +230,36 @@ func TestTriageStopsAtTheFailureBound(t *testing.T) {
 // all put rows between a decision and its answer.
 func TestPendingClosureAmongAssessmentRows(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	decision := triageRow(issue.Triage{Action: issue.TriageClose}, withStarted(at))
-	run := func(outcome string) issue.Attempt {
-		return endedRow(config.RoleDesigner, outcome, func(a *issue.Attempt) { a.ClosureFor = at })
+	decision := triageRow(ledger.Triage{Action: ledger.TriageClose}, withStarted(at))
+	run := func(outcome string) ledger.Attempt {
+		return endedRow(config.RoleDesigner, outcome, func(a *ledger.Attempt) { a.ClosureFor = at })
 	}
-	failed, stopped, unsure, closed := run(issue.OutcomeFailed), run(issue.OutcomeStopped), run(issue.ClosureUnsure), run(issue.ClosureClose)
+	failed, stopped, unsure, closed := run(ledger.OutcomeFailed), run(ledger.OutcomeStopped), run(issue.ClosureUnsure), run(issue.ClosureClose)
 	ceiling := failed
-	ceiling.Purpose = issue.PurposeCeilingClosure
-	held, released := kindlingRow(issue.OutcomeEscalated), kindlingRow(issue.OutcomeReleased)
+	ceiling.Purpose = ledger.PurposeCeilingClosure
+	held, released := kindlingRow(ledger.OutcomeEscalated), kindlingRow(ledger.OutcomeReleased)
 
 	for _, tc := range []struct {
 		name string
-		rows []issue.Attempt
+		rows []ledger.Attempt
 		want actionKind
 	}{
-		{"an operator stop asks again", []issue.Attempt{failed, stopped}, actAssessClosure},
-		{"a stop leaves the failures counted", []issue.Attempt{failed, stopped, failed}, actEscalate},
-		{"a release resumes a failed assessment", []issue.Attempt{failed, failed, held, released}, actAssessClosure},
-		{"a failure after a release asks again", []issue.Attempt{failed, failed, held, released, failed}, actAssessClosure},
-		{"an answer after failures is carried out", []issue.Attempt{failed, held, released, failed, closed}, actApplyClosure},
-		{"a release resumes a held transfer", []issue.Attempt{failed, closed, held, released}, actApplyClosure},
-		{"an unsure answer is carried to the maintainer", []issue.Attempt{unsure}, actApplyClosure},
-		{"the one assessment at the ceiling stands", []issue.Attempt{ceiling}, actApplyClosure},
+		{"an operator stop asks again", []ledger.Attempt{failed, stopped}, actAssessClosure},
+		{"a stop leaves the failures counted", []ledger.Attempt{failed, stopped, failed}, actEscalate},
+		{"a release resumes a failed assessment", []ledger.Attempt{failed, failed, held, released}, actAssessClosure},
+		{"a failure after a release asks again", []ledger.Attempt{failed, failed, held, released, failed}, actAssessClosure},
+		{"an answer after failures is carried out", []ledger.Attempt{failed, held, released, failed, closed}, actApplyClosure},
+		{"a release resumes a held transfer", []ledger.Attempt{failed, closed, held, released}, actApplyClosure},
+		{"an unsure answer is carried to the maintainer", []ledger.Attempt{unsure}, actApplyClosure},
+		{"the one assessment at the ceiling stands", []ledger.Attempt{ceiling}, actApplyClosure},
 	} {
-		got := derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: append([]issue.Attempt{decision}, tc.rows...)}}}, config.Limits{Triages: 2})
+		got := derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: append([]ledger.Attempt{decision}, tc.rows...)}}}, config.Limits{Triages: 2})
 		if got.kind != tc.want {
 			t.Errorf("%s: next = %s (%s), want %s", tc.name, got.kind, got.reason, tc.want)
 		}
 	}
-	for _, rows := range [][]issue.Attempt{{unsure, held, released}, {closed, kindlingRow(issue.OutcomeRefused)}} {
-		o := observed{Snapshot: issue.Snapshot{Ledger: issue.Ledger{Attempts: append([]issue.Attempt{decision}, slices.Clone(rows)...)}}}
+	for _, rows := range [][]ledger.Attempt{{unsure, held, released}, {closed, kindlingRow(ledger.OutcomeRefused)}} {
+		o := observed{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: append([]ledger.Attempt{decision}, slices.Clone(rows)...)}}}
 		if d, _ := o.PendingClosure(); d != nil {
 			t.Errorf("rows %v still carry a closure", rows)
 		}
@@ -268,12 +269,12 @@ func TestPendingClosureAmongAssessmentRows(t *testing.T) {
 // Rejects retrying a triage that is granted once. The spend ceiling's own
 // routing would hide that from derive.
 func TestGrantedTriageIsNotAskedAgain(t *testing.T) {
-	for name, grant := range map[string]func(*issue.Attempt){
-		"final":   func(a *issue.Attempt) { a.Final = true },
-		"ceiling": func(a *issue.Attempt) { a.Purpose = issue.PurposeCeilingTriage },
+	for name, grant := range map[string]func(*ledger.Attempt){
+		"final":   func(a *ledger.Attempt) { a.Final = true },
+		"ceiling": func(a *ledger.Attempt) { a.Purpose = ledger.PurposeCeilingTriage },
 	} {
 		row := failedRow(config.RoleTriager, "signed out", grant)
-		got := triaged(observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: []issue.Attempt{row}}}}, config.Limits{Triages: 2})
+		got := triaged(observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{row}}}}, config.Limits{Triages: 2})
 		if got.kind != actEscalate {
 			t.Errorf("%s: next = %s (%s), want a hold", name, got.kind, got.reason)
 		}

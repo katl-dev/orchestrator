@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -30,8 +31,8 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 			return err
 		}
 		if p := doc.EpicSplit; p != nil && p.Source == o.Issue.Number && p.Refusals >= 2 {
-			return s.appendAttempt(ctx, nil, o.Issue.Number, issue.Attempt{
-				Role: issue.RoleKindling, Outcome: issue.OutcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
+			return s.appendAttempt(ctx, nil, o.Issue.Number, ledger.Attempt{
+				Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
 			})
 		}
 		// The same condition the assessment checks takes the same route here.
@@ -42,15 +43,15 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 			s.sched.Add(o.Issue.Number)
 			return nil
 		}
-		if assessment.Purpose == issue.PurposeCeilingClosure || decision.Purpose == issue.PurposeCeilingTriage {
+		if assessment.Purpose == ledger.PurposeCeilingClosure || decision.Purpose == ledger.PurposeCeilingTriage {
 			return s.handOver(ctx, o, *ceilingHold(o, rejected.Error()).statement)
 		}
-		return s.handOver(ctx, o, fixedStatement(issue.CauseTriage, rejected.Error()))
+		return s.handOver(ctx, o, fixedStatement(ledger.CauseTriage, rejected.Error()))
 	}
 	return err
 }
 
-func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, assessment *issue.Attempt) error {
+func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, assessment *ledger.Attempt) error {
 	if assessment.Outcome != issue.ClosureClose {
 		return refusal("The designer could not establish that the issue should close. " + assessment.Detail)
 	}
@@ -62,7 +63,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	if err != nil {
 		return err
 	}
-	key := issue.KeyMarker(issue.KindClosure, issue.TimeKey(decision.Started))
+	key := issue.KeyMarker(issue.KindClosure, ledger.TimeKey(decision.Started))
 	k := slices.IndexFunc(doc.ClosureAssessments, func(rec issue.DisplayRecord[issue.ClosureResult]) bool {
 		return rec.Display.Marker == key
 	})
@@ -70,7 +71,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		return refusal("The recorded closure account is missing or does not match the ledger.")
 	}
 	r := doc.ClosureAssessments[k].Value
-	if assessment.Purpose == issue.PurposeCeilingClosure && (assessment.TriageTarget == nil || !assessment.TriageTarget.AllowFiling) && len(r.Drafts) > 0 {
+	if assessment.Purpose == ledger.PurposeCeilingClosure && (assessment.TriageTarget == nil || !assessment.TriageTarget.AllowFiling) && len(r.Drafts) > 0 {
 		return refusal("The ceiling closure cannot file drafts at the filing bound.")
 	}
 	if problem := answers.ValidateClosure(r, o.Issue); problem != "" {
@@ -246,7 +247,7 @@ func (s *Kindling) transferClosureLinks(ctx context.Context, deps directDependen
 	return s.applyLinks(ctx, links)
 }
 
-func (s *Kindling) finishClosure(ctx context.Context, n int, decision *issue.Attempt, r issue.ClosureResult, destinations []github.Issue, filed []standing) error {
+func (s *Kindling) finishClosure(ctx context.Context, n int, decision *ledger.Attempt, r issue.ClosureResult, destinations []github.Issue, filed []standing) error {
 	target := decision.TriageTarget
 	var moved []int
 	for _, i := range destinations {
@@ -264,7 +265,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *issue.Att
 		draftNumbers[d.Key] = filed[k].Issue.Number
 	}
 	for _, row := range r.Account {
-		fmt.Fprintf(&b, "\n\n- %s — %s", issue.OneLine(issue.Neutralise(row.Quote), issue.MaxCommentBody), row.Disposition)
+		fmt.Fprintf(&b, "\n\n- %s — %s", ledger.OneLine(issue.Neutralise(row.Quote), issue.MaxCommentBody), row.Disposition)
 		if row.Issue > 0 {
 			fmt.Fprintf(&b, " into #%d", row.Issue)
 		}
@@ -281,7 +282,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *issue.Att
 
 	// The keyed comment and a fresh issue read settle a replay. The close
 	// request is the last write after the account and its transfers are visible.
-	if err := s.publishClosing(ctx, n, b.String(), &closing, &issue.Completion{Decision: decision.Started}); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), &closing, &ledger.Completion{Decision: decision.Started}); err != nil {
 		return err
 	}
 	if open, err := s.closureSourceOpen(ctx, n, target); err != nil || !open {
@@ -300,7 +301,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *issue.Att
 	return s.settleCompletion(n, true, nil)
 }
 
-func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *issue.TriageTarget) (bool, error) {
+func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *ledger.TriageTarget) (bool, error) {
 	i, err := s.gh.Issue(ctx, n)
 	if err != nil || i.State != "open" {
 		return false, err

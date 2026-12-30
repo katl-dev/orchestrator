@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -118,7 +119,7 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 					t.Fatalf("operator stop let %d turns run, want 2", len(h.specs))
 				}
 				got := f.document().Ledger.Last()
-				if got == nil || got.Outcome != issue.OutcomeDone || got.Rounds != 2 {
+				if got == nil || got.Outcome != ledger.OutcomeDone || got.Rounds != 2 {
 					t.Fatalf("operator stop did not let both checks finish: %+v", got)
 				}
 				return
@@ -175,7 +176,7 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			doc := f.document()
 			got := doc.Ledger.Last()
 			if doc.Suspended != nil || len(doc.Running) != 0 || got == nil ||
-				got.Outcome != issue.OutcomeDone || got.Rounds != 1 || !got.Started.Equal(suspended.Started) ||
+				got.Outcome != ledger.OutcomeDone || got.Rounds != 1 || !got.Started.Equal(suspended.Started) ||
 				got.Cost != suspended.Cost || !slices.Equal(got.Usage, suspended.Usage) || len(got.Turns) != 1 {
 				t.Fatalf("resumed attempt did not deliver with its recorded round and spend: %+v", got)
 			}
@@ -196,9 +197,9 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	model := f.s.config().Models["two/c"]
 	model.ID, model.Price.Input = "c", 1e6
 	f.s.config().Models["two/c"] = model
-	head := f.seedReplan(issue.OutcomeChanges, attemptRow(""))
+	head := f.seedReplan(ledger.OutcomeChanges, attemptRow(""))
 	review := issue.Review{
-		Head: head, Verdict: issue.OutcomeChanges, Profile: "two/d/low",
+		Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/d/low",
 		Findings: []issue.Finding{blockingAt("old-pr.txt", 1, issue.GroundRegression, 0)},
 	}
 	f.seedReview(review)
@@ -321,7 +322,7 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	doc = f.document()
 	got := doc.Ledger.Last()
 	if len(h.specs) != 2 || doc.Suspended != nil || len(doc.Running) != 0 ||
-		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != issue.OutcomeDone ||
+		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != ledger.OutcomeDone ||
 		!got.Started.Equal(a.Started) || got.Rounds != a.Rounds || got.Cost != 8 || !got.SwitchInterrupted ||
 		doc.RecordedSpend() != before.RecordedSpend()+8 || got.Purpose != a.Purpose {
 		t.Fatalf("continuation did not settle exactly one successful attempt with all spend: %+v", doc)
@@ -451,7 +452,7 @@ func releaseSwitchChild(t *testing.T, work string) {
 	}
 }
 
-func assertSuspended(t *testing.T, f *fixture, before issue.Ledger) issue.SuspendedAttempt {
+func assertSuspended(t *testing.T, f *fixture, before ledger.Ledger) issue.SuspendedAttempt {
 	t.Helper()
 	doc := f.document()
 	if len(doc.Running) != 0 || len(doc.Ledger.Attempts) != len(before.Attempts) ||
@@ -466,7 +467,7 @@ func assertSuspended(t *testing.T, f *fixture, before issue.Ledger) issue.Suspen
 	return entry
 }
 
-func assertSwitchStop(t *testing.T, f *fixture, before issue.Ledger) issue.Attempt {
+func assertSwitchStop(t *testing.T, f *fixture, before ledger.Ledger) ledger.Attempt {
 	t.Helper()
 	d := f.document()
 	l := d.Ledger
@@ -474,14 +475,14 @@ func assertSwitchStop(t *testing.T, f *fixture, before issue.Ledger) issue.Attem
 		t.Fatalf("switch did not settle exactly one attempt: running %+v, attempts %+v", d.Running, l.Attempts)
 	}
 	a := l.Attempts[len(l.Attempts)-1]
-	if a.Outcome != issue.OutcomeStopped || a.Need != nil || !a.OperatorStopped() {
+	if a.Outcome != ledger.OutcomeStopped || a.Need != nil || !a.OperatorStopped() {
 		t.Fatalf("settlement = %+v, want an uncharged stop", a)
 	}
 	assertSwitchAllowances(t, l, before, a.PlanStarted)
 	return a
 }
 
-func assertSwitchAllowances(t *testing.T, l, before issue.Ledger, plan time.Time) {
+func assertSwitchAllowances(t *testing.T, l, before ledger.Ledger, plan time.Time) {
 	t.Helper()
 	const role = config.RoleImplementer
 	rounds, _ := l.Rejections(plan, role)
@@ -499,7 +500,7 @@ func assertSwitchAllowances(t *testing.T, l, before issue.Ledger, plan time.Time
 // chooses different profiles.
 func TestSwitchResumesReviewAtChecker(t *testing.T) {
 	const original, reordered = "two/c/low", "two/d/low"
-	result := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
+	result := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
 	h := &scriptedReviewer{results: []string{result, confirmReview(result)}, scripts: []string{holdChild}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Models["two/d"] = config.Model{ID: "d", Family: "y", Price: agent.Price{Input: 1e6}}
@@ -561,7 +562,7 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 	if doc.Suspended != nil || len(doc.Running) != 0 || len(rows) != len(before.Attempts)+2 ||
 		rows[len(rows)-2].Role != config.RoleReviewer || !rows[len(rows)-2].Started.Equal(entry.Attempt.Started) ||
 		rows[len(rows)-2].Profile != original || rows[len(rows)-2].Cost != entry.Attempt.Cost ||
-		rows[len(rows)-1].Profile != reordered || rows[len(rows)-1].Outcome != issue.OutcomeVerified {
+		rows[len(rows)-1].Profile != reordered || rows[len(rows)-1].Outcome != ledger.OutcomeVerified {
 		t.Fatalf("review and checker did not settle once: %+v", doc)
 	}
 	review := doc.PullRequests[70].LatestReview()
@@ -584,7 +585,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			h.reported = []int{0}
 			head := f.approvedPR(write(t, "pr.txt"))
 			f.seed(func(d *issue.Document) {
-				d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), withCost(1), withStarted(time.Now().Add(-time.Minute)), func(a *issue.Attempt) {
+				d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), withCost(1), withStarted(time.Now().Add(-time.Minute)), func(a *ledger.Attempt) {
 					a.Session = "s1"
 					a.SessionUsage = []agent.Usage{{Model: "c", Input: 1}}
 				}))
@@ -743,7 +744,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			got := doc.Ledger.Last()
 			pushed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			if pushed == head || got == nil || got.Role != config.RoleFixer || got.Head != pushed ||
-				got.Outcome != issue.OutcomeDone || doc.Suspended != nil || len(doc.Running) != 0 {
+				got.Outcome != ledger.OutcomeDone || doc.Suspended != nil || len(doc.Running) != 0 {
 				t.Fatalf("rebase did not deliver with its original fixer: head %s, ledger %s", pushed, f.outcomes())
 			}
 			if content := f.repo.Run(f.repo.Origin, "show", pushed+":repair.txt"); content != "fixed" {
@@ -778,7 +779,7 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	t.Cleanup(f.s.jobs.Wait)
 	f.replanStep(actImplement)
 	got := f.document().Ledger.Last()
-	if len(h.specs) != 2 || got == nil || got.Outcome != issue.OutcomeDone ||
+	if len(h.specs) != 2 || got == nil || got.Outcome != ledger.OutcomeDone ||
 		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) ||
 		got.FixRounds == nil || *got.FixRounds != 1 {
 		t.Fatalf("resume made %d launches and settled %+v, want the original two rounds", len(h.specs), got)
@@ -819,7 +820,7 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 	d := f.document()
 	got := d.Ledger.Last()
 	if d.Suspended != nil || len(d.Running) != 0 || len(h.specs) != 1 || got == nil ||
-		got.Outcome != issue.OutcomeDone || !got.Started.Equal(entry.Attempt.Started) || d.RecordedSpend() != total {
+		got.Outcome != ledger.OutcomeDone || !got.Started.Equal(entry.Attempt.Started) || d.RecordedSpend() != total {
 		t.Fatalf("resume did not settle the original round at its recorded cost: %+v", d)
 	}
 	for _, a := range d.Ledger.Attempts {
@@ -856,9 +857,9 @@ func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
 	doc := f.document()
 	got := doc.Ledger.Last()
 	if len(h.specs) != 1 || doc.Suspended != nil || len(doc.Running) != 0 ||
-		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != issue.OutcomeDone ||
+		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != ledger.OutcomeDone ||
 		got.Profile != original || !got.Started.Equal(entry.Attempt.Started) || got.Cost != entry.Attempt.Cost ||
-		slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool { return a.Detail == switchStopDetail }) {
+		slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool { return a.Detail == switchStopDetail }) {
 		t.Fatalf("resume made %d launches and settled %+v, want the original author", len(h.specs), doc.Ledger.Attempts)
 	}
 }
@@ -870,7 +871,7 @@ func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
 	r := author.Rounds{
 		Max:       2,
 		CanResume: func(profile string) bool { return profile == chosen },
-		Attempt: func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+		Attempt: func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turns++
 			if turns == 1 {
 				rec.Profile = original // adopt the suspended attempt
@@ -887,7 +888,7 @@ func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
 		},
 	}
 	res, err := r.Run(attemptRow("", withProfile(chosen)), "brief", "")
-	if err != nil || turns != 2 || res.Record.Outcome != issue.OutcomeDone {
+	if err != nil || turns != 2 || res.Record.Outcome != ledger.OutcomeDone {
 		t.Fatalf("rounds made %d turns and ended with %+v, err %v", turns, res.Record, err)
 	}
 }
@@ -904,7 +905,7 @@ func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 	f.s.drainForSwitch()
 	releaseSwitchChild(t, work)
 	f.s.jobs.Wait()
-	entry := assertSuspended(t, f, issue.Ledger{})
+	entry := assertSuspended(t, f, ledger.Ledger{})
 
 	f.restartReplan()
 	f.replanStep(actPlan)
@@ -918,8 +919,8 @@ func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 
 // Replaying the second turn must compare its check to the first failure.
 func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
-	stopped := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
+	stopped := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+		Kind: ledger.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})
 	f, h := switchAuthorFixture(t, []string{replanDelivery, replanDelivery, stopped},
@@ -937,7 +938,7 @@ func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
 	f.restartReplan()
 	f.replanStep(actImplement)
 	got := f.document().Ledger.Last()
-	if got == nil || got.Outcome != issue.OutcomeNoProgress || got.Rounds != 2 ||
+	if got == nil || got.Outcome != ledger.OutcomeNoProgress || got.Rounds != 2 ||
 		len(h.specs) != 3 || h.specs[2].Brief != author.HandoverBrief {
 		t.Fatalf("repeated failure did not stop round two: %+v, launches %d", got, len(h.specs))
 	}
@@ -945,7 +946,7 @@ func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
 
 // Reloads already spent by this attempt cannot be spent again after a switch.
 func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
-	environment := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
+	environment := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: environmentNeed()})
 	f, h := switchAuthorFixture(t, []string{environment, replanDelivery, environment}, "", holdChild)
 	h.reported = []int{1}
 	f.s.config().Limits.Reloads = 1
@@ -961,7 +962,7 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 	f.restartReplan()
 	f.replanStep(actImplement)
 	got := f.document().Ledger.Last()
-	if got == nil || got.Need == nil || got.Need.Kind != issue.NeedPrerequisite ||
+	if got == nil || got.Need == nil || got.Need.Kind != ledger.NeedPrerequisite ||
 		len(h.specs) != 3 || got.Rounds != 2 {
 		t.Fatalf("exhausted reload allowance was not preserved: %+v, launches %d", got, len(h.specs))
 	}
@@ -970,9 +971,9 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 // Losing the interrupted launch's checkpoint resets the round progress on
 // restart. Replaying that checkpoint instead of relaunching loses the result.
 func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
-	environment := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: environmentNeed()})
-	stopped := mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: issue.Need{
-		Kind: issue.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
+	environment := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: environmentNeed()})
+	stopped := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
+		Kind: ledger.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
 		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
 	}})
 	for _, tc := range []struct {
@@ -987,17 +988,17 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 		{
 			name: "repeated failure", results: []string{replanDelivery, replanDelivery, replanDelivery, stopped},
 			scripts: []string{"", holdChild}, resumeAt: 2, max: 3,
-			wantOutcome: issue.OutcomeNoProgress, wantRounds: 2,
+			wantOutcome: ledger.OutcomeNoProgress, wantRounds: 2,
 		},
 		{
 			name: "exhausted reload", results: []string{environment, replanDelivery, replanDelivery, environment},
 			scripts: []string{"", "", holdChild}, resumeAt: 3, max: 2,
-			wantOutcome: issue.OutcomeStopped, wantRounds: 2,
+			wantOutcome: ledger.OutcomeStopped, wantRounds: 2,
 		},
 		{
 			name: "earned refusal round", results: []string{`{"status":"invalid"}`, replanDelivery, replanDelivery, replanDelivery},
 			scripts: []string{"", holdChild, "", "printf fixed > fixed"}, resumeAt: 2, max: 2,
-			wantOutcome: issue.OutcomeDone, wantRounds: 3,
+			wantOutcome: ledger.OutcomeDone, wantRounds: 3,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1061,7 +1062,7 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 					t.Fatalf("interrupted repair lost its original brief or feedback: %q", resumed.Brief)
 				}
 			}
-			if tc.wantOutcome == issue.OutcomeStopped && (got.Need == nil || got.Need.Kind != issue.NeedPrerequisite || !strings.Contains(got.Need.What, "Development shell reload report:")) {
+			if tc.wantOutcome == ledger.OutcomeStopped && (got.Need == nil || got.Need.Kind != ledger.NeedPrerequisite || !strings.Contains(got.Need.What, "Development shell reload report:")) {
 				t.Fatalf("exhausted reload allowance or its report was lost: %+v", got.Need)
 			}
 		})
@@ -1134,7 +1135,7 @@ func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
 	f.restartReplan()
 	f.replanStep(actImplement)
 	fixer := f.lastAttempt(config.RoleFixer)
-	if len(h.specs) != 2 || fixer.Outcome != issue.OutcomeDone || !fixer.Started.Equal(suspended.Attempts[1].Attempt.Started) {
+	if len(h.specs) != 2 || fixer.Outcome != ledger.OutcomeDone || !fixer.Started.Equal(suspended.Attempts[1].Attempt.Started) {
 		t.Fatalf("original fixer did not complete: %+v, launches %d", fixer, len(h.specs))
 	}
 }
@@ -1144,7 +1145,7 @@ func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 	f, _ := designFixture(t, true)
 	f.replanStep(actImplement)
 	head := f.state().PR.Head.SHA
-	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "one/b/low"})
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "one/b/low"})
 	requireNext(t, f, actMerge)
 	f.seed(func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "fix", Expected: head, Attempts: []issue.SuspendedAttempt{{
@@ -1154,7 +1155,7 @@ func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 	f.restartReplan()
 	f.must()
 	doc := f.document()
-	stopped := slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool {
+	stopped := slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool {
 		return a.OperatorStopped() && a.Cost == 5
 	})
 	if doc.Suspended != nil || !stopped ||
@@ -1181,7 +1182,7 @@ func TestSwitchSettlesClosedIssueOutsideOpenGraph(t *testing.T) {
 	}
 	f.must()
 	doc := f.document()
-	stopped := slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool {
+	stopped := slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool {
 		return a.OperatorStopped() && a.Cost == 3
 	})
 	if doc.Suspended != nil || !stopped {
@@ -1207,7 +1208,7 @@ func TestSwitchResumedRoundKeepsRefusalRound(t *testing.T) {
 	f.restartReplan()
 	f.replanStep(actImplement)
 	got := f.document().Ledger.Last()
-	if got == nil || got.Outcome != issue.OutcomeDone || got.Rounds != 3 || len(h.specs) != 3 {
+	if got == nil || got.Outcome != ledger.OutcomeDone || got.Rounds != 3 || len(h.specs) != 3 {
 		t.Fatalf("resumed attempt lost its extra round: %+v, launches %d", got, len(h.specs))
 	}
 }

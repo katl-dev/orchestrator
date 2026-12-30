@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -166,7 +167,7 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
-	blocked := `printf '%s\n' '` + mustTemplated(author.ImplementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
+	blocked := `printf '%s\n' '` + mustTemplated(author.ImplementerResult{Status: "stopped", Need: ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
 	var firstP0Launches atomic.Int32
 	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
 		switch n {
@@ -208,7 +209,7 @@ touch %q
 		t.Helper()
 		plan := issue.Plan{Started: time.Now(), Text: "Make the requested edit."}
 		if err := f.s.recordDisplay(ctx, n, func(d *issue.Document) {
-			issue.AddRecord(&d.Plans, plan, n, issue.KeyMarker(issue.KindPlan, issue.TimeKey(plan.Started)), renderPlan(plan))
+			issue.AddRecord(&d.Plans, plan, n, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(plan.Started)), renderPlan(plan))
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -282,11 +283,11 @@ touch %q
 		t.Errorf("the first p0 was launched %d times, want 1", got)
 	}
 
-	ledger := f.ledger()
-	if len(ledger) != 1 || ledger[0].Role != config.RoleImplementer || ledger[0].Outcome != issue.OutcomeDone || ledger[0].Rounds != 1 {
-		t.Fatalf("expected one completed one-round attempt, got %+v", ledger)
+	history := f.ledger()
+	if len(history) != 1 || history[0].Role != config.RoleImplementer || history[0].Outcome != ledger.OutcomeDone || history[0].Rounds != 1 {
+		t.Fatalf("expected one completed one-round attempt, got %+v", history)
 	}
-	a := ledger[0]
+	a := history[0]
 	if len(a.Turns) != 2 {
 		t.Errorf("attempt recorded %d launches, want the interrupted launch and its replacement", len(a.Turns))
 	}
@@ -373,7 +374,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	for n := range launched {
 		order = append(order, n)
 		doc, err := f.s.store.Load(n)
-		if err != nil || !slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool { return a.Role == config.RoleDesigner }) {
+		if err != nil || !slices.ContainsFunc(doc.Ledger.Attempts, func(a ledger.Attempt) bool { return a.Role == config.RoleDesigner }) {
 			t.Errorf("issue %d did not reach the designer: ledger %v, error %v", n, doc.Ledger.Attempts, err)
 		}
 	}

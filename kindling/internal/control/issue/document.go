@@ -3,31 +3,33 @@ package issue
 import (
 	"slices"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 type Document struct {
-	EpicSplit            *EpicSplit                      `json:"epic_split,omitempty"`
-	CompletedEpicSplits  []EpicSplit                     `json:"completed_epic_splits,omitempty"`
-	Ingest               *Ingestion                      `json:"ingest,omitempty"`
-	Push                 *PendingPush                    `json:"push,omitempty"`
-	Running              []Attempt                       `json:"running,omitempty"`
-	Suspended            *SuspendedJob                   `json:"suspended,omitempty"`
-	Ledger               Ledger                          `json:"ledger"`
-	LedgerDisplay        *Display                        `json:"ledger_display,omitempty"`
-	Plans                []DisplayRecord[Plan]           `json:"plans,omitempty"`
-	Drafts               []DisplayRecord[AttemptDrafts]  `json:"drafts,omitempty"`
-	Requirements         []DisplayRecord[time.Time]      `json:"requirements,omitempty"`
-	Statements           []DisplayRecord[Statement]      `json:"statements,omitempty"`
-	PullRequests         map[int]PullRequestRecords      `json:"pull_requests,omitempty"`
-	Blocked              *Display                        `json:"blocked,omitempty"`
-	Closing              *Display                        `json:"closing,omitempty"`
-	Completing           *PendingCompletion              `json:"completing,omitempty"`
-	MovedRequirements    *Closing                        `json:"moved_requirements,omitempty"`
-	ClosureAssessments   []DisplayRecord[ClosureResult]  `json:"closure_assessments,omitempty"`
-	Duplicates           []Display                       `json:"duplicates,omitempty"`
-	Filed                map[int]map[string]int          `json:"filed,omitempty"`
-	ReviewFilings        map[int]map[string]ReviewFiling `json:"review_filings,omitempty"`
-	FiledReviewFollowUps []FiledReviewFollowUp           `json:"filed_review_follow_ups,omitempty"`
+	EpicSplit            *EpicSplit                        `json:"epic_split,omitempty"`
+	CompletedEpicSplits  []EpicSplit                       `json:"completed_epic_splits,omitempty"`
+	Ingest               *Ingestion                        `json:"ingest,omitempty"`
+	Push                 *PendingPush                      `json:"push,omitempty"`
+	Running              []ledger.Attempt                  `json:"running,omitempty"`
+	Suspended            *SuspendedJob                     `json:"suspended,omitempty"`
+	Ledger               ledger.Ledger                     `json:"ledger"`
+	LedgerDisplay        *Display                          `json:"ledger_display,omitempty"`
+	Plans                []DisplayRecord[Plan]             `json:"plans,omitempty"`
+	Drafts               []DisplayRecord[AttemptDrafts]    `json:"drafts,omitempty"`
+	Requirements         []DisplayRecord[time.Time]        `json:"requirements,omitempty"`
+	Statements           []DisplayRecord[ledger.Statement] `json:"statements,omitempty"`
+	PullRequests         map[int]PullRequestRecords        `json:"pull_requests,omitempty"`
+	Blocked              *Display                          `json:"blocked,omitempty"`
+	Closing              *Display                          `json:"closing,omitempty"`
+	Completing           *PendingCompletion                `json:"completing,omitempty"`
+	MovedRequirements    *Closing                          `json:"moved_requirements,omitempty"`
+	ClosureAssessments   []DisplayRecord[ClosureResult]    `json:"closure_assessments,omitempty"`
+	Duplicates           []Display                         `json:"duplicates,omitempty"`
+	Filed                map[int]map[string]int            `json:"filed,omitempty"`
+	ReviewFilings        map[int]map[string]ReviewFiling   `json:"review_filings,omitempty"`
+	FiledReviewFollowUps []FiledReviewFollowUp             `json:"filed_review_follow_ups,omitempty"`
 	// SpreadPaths records the original cohort of surviving candidates for
 	// each spread correction, indexed by the same source and key as Filed.
 	SpreadPaths  map[int]map[string][]string `json:"spread_paths,omitempty"`
@@ -35,7 +37,7 @@ type Document struct {
 }
 
 type PendingCompletion struct {
-	Completion
+	ledger.Completion
 	Reopened int `json:"reopened"`
 }
 
@@ -167,19 +169,19 @@ func (d *Document) Displays(visit func(*Display)) {
 	}
 }
 
-func (d *Document) RecordCompletion(c Completion) bool {
+func (d *Document) RecordCompletion(c ledger.Completion) bool {
 	if d.Ledger.HasCompletion(c) {
 		return false
 	}
-	d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
-		Role: RoleKindling, Outcome: OutcomeCompleted, Completion: &c, Started: time.Now(),
+	d.Ledger.Attempts = append(d.Ledger.Attempts, ledger.Attempt{
+		Role: ledger.RoleKindling, Outcome: ledger.OutcomeCompleted, Completion: &c, Started: time.Now(),
 	})
 	return true
 }
 
-func (d *Document) Checkpoint(a Attempt) {
+func (d *Document) Checkpoint(a ledger.Attempt) {
 	a.Outcome, a.Detail = "", ""
-	i := slices.IndexFunc(d.Running, func(prior Attempt) bool { return prior.Started.Equal(a.Started) })
+	i := slices.IndexFunc(d.Running, func(prior ledger.Attempt) bool { return prior.Started.Equal(a.Started) })
 	if i < 0 {
 		d.Running = append(d.Running, a)
 	} else {
@@ -187,8 +189,8 @@ func (d *Document) Checkpoint(a Attempt) {
 	}
 }
 
-func (d *Document) CompleteAttempt(n int, a Attempt) bool {
-	if slices.ContainsFunc(d.Ledger.Attempts, func(prior Attempt) bool {
+func (d *Document) CompleteAttempt(n int, a ledger.Attempt) bool {
+	if slices.ContainsFunc(d.Ledger.Attempts, func(prior ledger.Attempt) bool {
 		return !a.Started.IsZero() && prior.Started.Equal(a.Started) ||
 			a.Replan != nil && prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
 	}) {
@@ -196,7 +198,7 @@ func (d *Document) CompleteAttempt(n int, a Attempt) bool {
 	}
 	d.RemoveRunning(a.Started)
 	d.Ledger.Attempts = append(d.Ledger.Attempts, a)
-	if a.Outcome == OutcomeReleased {
+	if a.Outcome == ledger.OutcomeReleased {
 		d.Ledger.Ceiling = nil
 	}
 	d.ShowLedger(n)
@@ -205,11 +207,11 @@ func (d *Document) CompleteAttempt(n int, a Attempt) bool {
 
 // HasRunning reports whether the attempt has a launch checkpoint in Running, excluding suspended attempts.
 func (d Document) HasRunning(started time.Time) bool {
-	return slices.ContainsFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
+	return slices.ContainsFunc(d.Running, func(a ledger.Attempt) bool { return a.Started.Equal(started) })
 }
 
 func (d *Document) RemoveRunning(started time.Time) {
-	d.Running = slices.DeleteFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
+	d.Running = slices.DeleteFunc(d.Running, func(a ledger.Attempt) bool { return a.Started.Equal(started) })
 }
 
 func (d *Document) Settle(n int, owned []time.Time, outcome, detail string) bool {
@@ -220,7 +222,7 @@ func (d *Document) Settle(n int, owned []time.Time, outcome, detail string) bool
 			continue
 		}
 		a.Outcome, a.Detail = outcome, detail
-		if outcome == OutcomeAbandoned {
+		if outcome == ledger.OutcomeAbandoned {
 			a.CostIncomplete = true
 			a.Session, a.SessionUsage = "", nil
 		}
@@ -235,13 +237,13 @@ func (d *Document) Settle(n int, owned []time.Time, outcome, detail string) bool
 }
 
 type ReviewFollowUpOrigin struct {
-	Head            string     `json:"head"`
-	Round           int        `json:"round"`
-	Finding         int        `json:"finding"`
-	At              Location   `json:"at"`
-	AdditionalSites int        `json:"additional_sites,omitempty"`
-	CoveredSites    []Location `json:"covered_sites,omitempty"`
-	Exclusion       string     `json:"exclusion,omitempty"`
+	Head            string            `json:"head"`
+	Round           int               `json:"round"`
+	Finding         int               `json:"finding"`
+	At              ledger.Location   `json:"at"`
+	AdditionalSites int               `json:"additional_sites,omitempty"`
+	CoveredSites    []ledger.Location `json:"covered_sites,omitempty"`
+	Exclusion       string            `json:"exclusion,omitempty"`
 }
 
 func (o ReviewFollowUpOrigin) Equal(other ReviewFollowUpOrigin) bool {
@@ -288,7 +290,7 @@ func (d Document) RecordedSpend() float64 {
 	return total
 }
 
-func (d Document) StatementRecord(raised time.Time) *DisplayRecord[Statement] {
+func (d Document) StatementRecord(raised time.Time) *DisplayRecord[ledger.Statement] {
 	for i := range d.Statements {
 		if d.Statements[i].Value.Raised.Equal(raised) {
 			return &d.Statements[i]
@@ -297,7 +299,7 @@ func (d Document) StatementRecord(raised time.Time) *DisplayRecord[Statement] {
 	return nil
 }
 
-func (d Document) Statement(raised time.Time) *Statement {
+func (d Document) Statement(raised time.Time) *ledger.Statement {
 	r := d.StatementRecord(raised)
 	if r == nil {
 		return nil

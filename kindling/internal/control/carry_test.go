@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Reject carrying the review only after the original rebase job pushes.
@@ -23,7 +24,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	f.fakeDelivery(h)
 	from := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
-	source := issue.Review{Head: from, Profile: "two/d/low", Verdict: issue.OutcomeApprove, Summary: "The queue change preserves work."}
+	source := issue.Review{Head: from, Profile: "two/d/low", Verdict: ledger.OutcomeApprove, Summary: "The queue change preserves work."}
 	f.seedReview(source)
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind, st.TrackPR = 1, true })
@@ -75,7 +76,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	source := issue.Review{
 		Head:    from,
 		Profile: "one/a/low",
-		Verdict: issue.OutcomeApprove,
+		Verdict: ledger.OutcomeApprove,
 		Summary: "The change preserves the issue graph.",
 		Findings: []issue.Finding{
 			{Path: "file.txt", Line: 1, Severity: issue.SeverityNit, Body: "Use a more specific example."},
@@ -139,16 +140,16 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	f := newFixture(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	source := issue.Review{Head: "original", Verdict: issue.OutcomeApprove, Risky: true, PlanStarted: started}
+	source := issue.Review{Head: "original", Verdict: ledger.OutcomeApprove, Risky: true, PlanStarted: started}
 	f.seedReview(source)
-	f.seedReview(issue.Review{Head: source.Head, Verdict: issue.OutcomeApprove, Risky: true, PlanStarted: started.Add(time.Hour)})
-	f.seedReview(issue.Review{Head: source.Head, Verdict: issue.OutcomeApprove, PlanStarted: started})
+	f.seedReview(issue.Review{Head: source.Head, Verdict: ledger.OutcomeApprove, Risky: true, PlanStarted: started.Add(time.Hour)})
+	f.seedReview(issue.Review{Head: source.Head, Verdict: ledger.OutcomeApprove, PlanStarted: started})
 	original := f.document().PullRequests[70].Reviews[0].Display.URL
 	if original == "" {
 		t.Fatal("seeded review has no comment URL")
 	}
 
-	rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
+	rec := reviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", withStarted(time.Now()))
 	if err := f.s.storeUpdate(context.Background(), &attempt.Job{Issue: 7}, carried{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +170,11 @@ type carried struct {
 	source issue.Review
 	head   string
 	note   string
-	rec    issue.Attempt
+	rec    ledger.Attempt
 }
 
 func (r carried) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
-	d.CarryReview(issue.PushReview{PR: r.pr, Source: r.source, Note: r.note}, r.head, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)))
+	d.CarryReview(issue.PushReview{PR: r.pr, Source: r.source, Note: r.note}, r.head, issue.KeyMarker(issue.KindReview, ledger.TimeKey(r.rec.Started)))
 	return nil
 }

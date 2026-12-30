@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -16,11 +17,11 @@ type MetClaim struct {
 }
 
 type ImplementerResult struct {
-	Status        string     `json:"status"`
-	Summary       string     `json:"summary"`
-	CommitSubject string     `json:"commit_subject"`
-	CommitBody    string     `json:"commit_body"`
-	Need          issue.Need `json:"need"`
+	Status        string      `json:"status"`
+	Summary       string      `json:"summary"`
+	CommitSubject string      `json:"commit_subject"`
+	CommitBody    string      `json:"commit_body"`
+	Need          ledger.Need `json:"need"`
 	// Drafts is what the drafting schema adds: the designer's issues, or the
 	// follow-ups of an implementer or a fixer.
 	Drafts       issue.DraftSet        `json:"drafts,omitempty"`
@@ -30,13 +31,13 @@ type ImplementerResult struct {
 }
 
 type InvestigatorResult struct {
-	Status        string           `json:"status"` // done or stopped
-	Answer        string           `json:"answer"` // answered or inconclusive
-	Summary       string           `json:"summary"`
-	CommitSubject string           `json:"commit_subject"`
-	CommitBody    string           `json:"commit_body"`
-	Followups     []issue.Followup `json:"followups"`
-	Need          issue.Need       `json:"need"`
+	Status        string            `json:"status"` // done or stopped
+	Answer        string            `json:"answer"` // answered or inconclusive
+	Summary       string            `json:"summary"`
+	CommitSubject string            `json:"commit_subject"`
+	CommitBody    string            `json:"commit_body"`
+	Followups     []ledger.Followup `json:"followups"`
+	Need          ledger.Need       `json:"need"`
 }
 
 // templateResult mirrors the implementer template's result. Template.Validate

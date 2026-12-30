@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -81,14 +82,14 @@ func findMarker[T any](comments []github.Comment, trusted func(login string) boo
 // only the maintainer can act on here. Each caller handles harness failures itself.
 func ownsPath(cause string) bool {
 	switch cause {
-	case issue.CauseNeed, issue.CauseParent, issue.CauseUnassignedDrafts, issue.CauseSpend, issue.CauseCeiling, issue.CauseDesignReview:
+	case ledger.CauseNeed, ledger.CauseParent, ledger.CauseUnassignedDrafts, ledger.CauseSpend, ledger.CauseCeiling, ledger.CauseDesignReview:
 		return true
 	default:
 		return false
 	}
 }
 
-func attemptAllowance(l issue.Ledger, role string, base int, openBlockers []int) int {
+func attemptAllowance(l ledger.Ledger, role string, base int, openBlockers []int) int {
 	if l.CeilingRemainder() != nil {
 		if role == config.RolePlanner {
 			return 1
@@ -97,7 +98,7 @@ func attemptAllowance(l issue.Ledger, role string, base int, openBlockers []int)
 	}
 	credited := map[time.Time]bool{}
 	for _, a := range l.SinceRelease() {
-		if a.Outcome == issue.OutcomeDeferred && a.CeilingDiagnosis == nil && role != config.RolePlanner {
+		if a.Outcome == ledger.OutcomeDeferred && a.CeilingDiagnosis == nil && role != config.RolePlanner {
 			blockers := a.RecordedBlockers()
 			switch {
 			case len(blockers) == 0:

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Job is one running job: what status shows of it and what it must carry
@@ -90,7 +91,7 @@ func (j *Job) Activity() Activity {
 
 // NoteAttempt records the current role for status and remembers the job's
 // checkpoint identities. A nil attempt marks the return to mechanical work.
-func (j *Job) NoteAttempt(a *issue.Attempt) {
+func (j *Job) NoteAttempt(a *ledger.Attempt) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if a == nil {
@@ -113,17 +114,17 @@ func (j *Job) Checkpoints() []time.Time {
 
 // StampPurpose records the job's replacement even if preparation fails before
 // a model turn. An explicit purpose belongs to the attempt itself.
-func (j *Job) StampPurpose(rec *issue.Attempt) {
+func (j *Job) StampPurpose(rec *ledger.Attempt) {
 	if rec.Purpose != "" {
 		return
 	}
 	switch {
 	case j.Recovery:
-		rec.Purpose = issue.PurposeCeilingRecovery
+		rec.Purpose = ledger.PurposeCeilingRecovery
 	case j.Remainder:
-		rec.Purpose = issue.PurposeCeilingRemainder
+		rec.Purpose = ledger.PurposeCeilingRemainder
 	default:
-		rec.Purpose = issue.GrantPurpose(*rec)
+		rec.Purpose = ledger.GrantPurpose(*rec)
 	}
 }
 
@@ -188,7 +189,7 @@ func (j *Job) ResumedWork() (issue.SuspendedJob, bool) {
 
 // adoptRun selects the first unadopted checkpoint for the role. Its stored
 // profile wins over the profile the current job chose.
-func (j *Job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
+func (j *Job) adoptRun(rec *ledger.Attempt) (*issue.StoredRun, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.resume == nil {
@@ -201,7 +202,7 @@ func (j *Job) adoptRun(rec *issue.Attempt) (*issue.StoredRun, bool) {
 		}
 		j.adopted[a.Started] = true
 		if a.Purpose == "" {
-			a.Purpose = issue.GrantPurpose(a)
+			a.Purpose = ledger.GrantPurpose(a)
 		}
 		*rec = a
 		return entry.Run, true

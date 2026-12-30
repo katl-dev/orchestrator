@@ -4,27 +4,28 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // ValidateCeilingChoice says why a decision that triage at the spend ceiling
 // may not make, or one made of a source that has since changed, is refused. It
 // returns "" for one that stands.
-func ValidateCeilingChoice(o issue.Snapshot, a *issue.Attempt) string {
+func ValidateCeilingChoice(o issue.Snapshot, a *ledger.Attempt) string {
 	t, target := a.Triage, a.TriageTarget
 	if target == nil || issue.ClosureScope(o.Issue) != target.SourceScope {
 		return "The source scope changed after ceiling triage."
 	}
 	switch t.Action {
-	case issue.TriageMaintainer, issue.TriageClose:
+	case ledger.TriageMaintainer, ledger.TriageClose:
 		if t.MovedOutcome != "" {
 			return "Only a ceiling split may name a moved outcome."
 		}
 		return ""
-	case issue.TriageSplit:
+	case ledger.TriageSplit:
 		if !target.AllowFiling || o.AuthorRole() != config.RoleImplementer {
 			return "A ceiling split has no filing allowance."
 		}
-		if target.PR != 0 && t.PRDisposition != issue.PrClose || target.PR == 0 && t.PRDisposition != "" {
+		if target.PR != 0 && t.PRDisposition != ledger.PrClose || target.PR == 0 && t.PRDisposition != "" {
 			return "A ceiling split must close its recorded PR, if any."
 		}
 		source := issue.ReplacementScope(issue.StripMarkers(o.Issue.Body))

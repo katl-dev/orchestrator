@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
@@ -112,7 +113,7 @@ func reviewResultJSON(verdict string, findings ...issue.Finding) string {
 		entry := templateFinding{
 			At: f.Location, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Ordinary,
 			Consequence: reviewpolicy.WrongResult, Effect: f.Body, OnMain: "The prior behaviour holds.",
-			Elsewhere: []issue.Location{}, Evidence: reviewEvidence, Title: "Address the finding",
+			Elsewhere: []ledger.Location{}, Evidence: reviewEvidence, Title: "Address the finding",
 			DoneWhen: "The cited case works.",
 		}
 		switch {
@@ -135,7 +136,7 @@ func reviewResultJSON(verdict string, findings ...issue.Finding) string {
 		entries = append(entries, entry)
 	}
 	var openDecision *string
-	if verdict == issue.OutcomeDesign {
+	if verdict == ledger.OutcomeDesign {
 		decision := "Choose which behaviour the design requires."
 		openDecision = &decision
 	}
@@ -175,7 +176,7 @@ func reviewChecks(raw string) []templateCheck {
 }
 
 func blockingAt(path string, line int, ground string, carries int) issue.Finding {
-	return issue.Finding{Location: issue.Location{Path: path, Line: line}, Severity: issue.SeverityBlocking, Ground: ground, Carries: carries, Body: fmt.Sprintf("defect at %s:%d", path, line)}
+	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityBlocking, Ground: ground, Carries: carries, Body: fmt.Sprintf("defect at %s:%d", path, line)}
 }
 
 // reviewFixture prepares a pull request on branch kindling/issue-7 whose head
@@ -218,7 +219,7 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 			findings = []issue.Finding{nitAt("a.go", 1), blockingAt("a.go", 2, issue.GroundRule, 0)}
 		}
 		f.seedReview(issue.Review{
-			Head: reviewed, Verdict: issue.OutcomeChanges, Profile: earlierProfile,
+			Head: reviewed, Verdict: ledger.OutcomeChanges, Profile: earlierProfile,
 			Findings: findings,
 		})
 	}
@@ -245,8 +246,8 @@ func (f *fixture) postedReviews() []issue.Review {
 	return reviews
 }
 
-func (f *fixture) reviewerAttempts() []issue.Attempt {
-	var found []issue.Attempt
+func (f *fixture) reviewerAttempts() []ledger.Attempt {
+	var found []ledger.Attempt
 	for _, a := range f.ledger() {
 		if a.Role == config.RoleReviewer {
 			found = append(found, a)
@@ -260,7 +261,7 @@ func (f *fixture) reviewerAttempts() []issue.Attempt {
 // fresh session, a repair priced as if it were a full run, and posting a result
 // that is still invalid.
 func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
-	repaired := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
+	repaired := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
 	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 
 	t.Run("repaired", func(t *testing.T) {
@@ -289,14 +290,14 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 			t.Fatalf("posted reviews %+v, want one with the repaired finding", reviews)
 		}
 		attempts := f.reviewerAttempts()
-		if len(attempts) != 1 || attempts[0].Outcome != issue.OutcomeChanges || attempts[0].Session != "s1" || attempts[0].CostIncomplete {
+		if len(attempts) != 1 || attempts[0].Outcome != ledger.OutcomeChanges || attempts[0].Session != "s1" || attempts[0].CostIncomplete {
 			t.Fatalf("reviewer ledger entries %+v, want one changes in s1 with complete cost", attempts)
 		}
 		// 3 tokens for the first run and 2 more for the resumed one, at $1 a token.
 		if math.Abs(attempts[0].Cost-5) > 1e-9 {
 			t.Errorf("cost = %v, want 5", attempts[0].Cost)
 		}
-		wantUsage := []issue.ModelUsage{
+		wantUsage := []ledger.ModelUsage{
 			{Tokens: agent.Usage{Model: "free", CacheRead: 9}},
 			{Tokens: agent.Usage{Model: "m", Input: 5}, Price: agent.Price{Input: 1e6}},
 		}
@@ -323,12 +324,12 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 			t.Errorf("posted %+v, want no review", reviews)
 		}
 		attempts := f.reviewerAttempts()
-		if len(attempts) != 1 || attempts[0].Outcome != issue.OutcomeFailed || !strings.Contains(attempts[0].Detail, "findings[0].trigger") {
+		if len(attempts) != 1 || attempts[0].Outcome != ledger.OutcomeFailed || !strings.Contains(attempts[0].Detail, "findings[0].trigger") {
 			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
 		}
 
-		again := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: issue.Ledger{Attempts: append(attempts, attempts[0])}}}
-		if act := derive(again, testLimits); act.kind != actEscalate || act.statement.Cause != issue.CauseRefused {
+		again := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: ledger.Ledger{Attempts: append(attempts, attempts[0])}}}
+		if act := derive(again, testLimits); act.kind != actEscalate || act.statement.Cause != ledger.CauseRefused {
 			t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
 		}
 	})
@@ -337,7 +338,7 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 // Replacing an interrupted repair session must supply the original review
 // brief and refused findings as well as the instructions for repairing them.
 func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
-	repaired := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
+	repaired := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 3, issue.GroundRegression, 0))
 	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
@@ -414,7 +415,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 // Rewriting the issue's ledger after a rate change must keep the old row's
 // rate and charge and apply the new rate to the new row.
 func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
-	approved := reviewResultJSON(issue.OutcomeApprove)
+	approved := reviewResultJSON(ledger.OutcomeApprove)
 	h := &scriptedReviewer{
 		results: []string{approved, approved},
 		usage:   [][]agent.Usage{{{Input: 3}}, {{Input: 3}}},
@@ -436,13 +437,13 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 
 	attempts := f.ledger()
 	if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleReviewer ||
-		attempts[0].Outcome != issue.OutcomeApprove || attempts[1].Outcome != issue.OutcomeApprove || len(f.postedReviews()) != 2 {
+		attempts[0].Outcome != ledger.OutcomeApprove || attempts[1].Outcome != ledger.OutcomeApprove || len(f.postedReviews()) != 2 {
 		t.Fatalf("want two approvals and no checker attempts, got %+v", attempts)
 	}
-	first := issue.ModelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 1e6}}
-	second := issue.ModelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 2e6}}
-	if attempts[0].Cost != 3 || !slices.Equal(attempts[0].Usage, []issue.ModelUsage{first}) ||
-		attempts[1].Cost != 6 || !slices.Equal(attempts[1].Usage, []issue.ModelUsage{second}) {
+	first := ledger.ModelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 1e6}}
+	second := ledger.ModelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 2e6}}
+	if attempts[0].Cost != 3 || !slices.Equal(attempts[0].Usage, []ledger.ModelUsage{first}) ||
+		attempts[1].Cost != 6 || !slices.Equal(attempts[1].Usage, []ledger.ModelUsage{second}) {
 		t.Errorf("reviewer ledger entries = %+v, want charges of $3 and $6 with their applied rates", attempts)
 	}
 	var ledgers []string
@@ -462,7 +463,7 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 // A first review has no earlier review, so its blocking findings stay wherever
 // they are. It rejects applying the later-round rule with no earlier review.
 func TestFirstRoundBlockingFindingIsNotCapped(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 9, issue.GroundDoneWhen, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundDoneWhen, 0))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, _ := reviewFixture(t, h, false, "")
 	if err := f.runReview(); err != nil {
@@ -470,7 +471,7 @@ func TestFirstRoundBlockingFindingIsNotCapped(t *testing.T) {
 	}
 
 	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeChanges || reviews[0].Findings[0].Severity != issue.SeverityBlocking || reviews[0].Findings[0].Capped {
+	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges || reviews[0].Findings[0].Severity != issue.SeverityBlocking || reviews[0].Findings[0].Capped {
 		t.Fatalf("posted %+v, want the blocking finding kept", reviews)
 	}
 }
@@ -487,15 +488,15 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 		outcome  string
 		capped   []bool
 	}{
-		{"unchanged line without an earlier finding", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 0)}, issue.OutcomeApprove, []bool{true}},
-		{"changed line", []issue.Finding{blockingAt("a.go", 5, issue.GroundRule, 0)}, issue.OutcomeChanges, []bool{false}},
-		{"unchanged line carrying an earlier block", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 2)}, issue.OutcomeChanges, []bool{false}},
-		{"one capped, one kept", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 0), blockingAt("a.go", 5, issue.GroundRule, 0)}, issue.OutcomeChanges, []bool{true, false}},
-		{"line next to the change", []issue.Finding{blockingAt("a.go", 4, issue.GroundRule, 0)}, issue.OutcomeApprove, []bool{true}},
+		{"unchanged line without an earlier finding", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 0)}, ledger.OutcomeApprove, []bool{true}},
+		{"changed line", []issue.Finding{blockingAt("a.go", 5, issue.GroundRule, 0)}, ledger.OutcomeChanges, []bool{false}},
+		{"unchanged line carrying an earlier block", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 2)}, ledger.OutcomeChanges, []bool{false}},
+		{"one capped, one kept", []issue.Finding{blockingAt("a.go", 9, issue.GroundRule, 0), blockingAt("a.go", 5, issue.GroundRule, 0)}, ledger.OutcomeChanges, []bool{true, false}},
+		{"line next to the change", []issue.Finding{blockingAt("a.go", 4, issue.GroundRule, 0)}, ledger.OutcomeApprove, []bool{true}},
 	} {
 		for _, profile := range []string{"two/c/low", "one/a/high"} {
 			t.Run(tc.name+" earlier by "+profile, func(t *testing.T) {
-				raw := reviewResultJSON(issue.OutcomeChanges, tc.findings...)
+				raw := reviewResultJSON(ledger.OutcomeChanges, tc.findings...)
 				h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 				f, head := reviewFixture(t, h, true, profile)
 				if err := f.runReview(); err != nil {
@@ -535,8 +536,8 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 // Reject promoting a capped follow-up when it is reported again after its
 // approval has been carried over a rebase.
 func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
-	first := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 0))
-	repeated := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
+	first := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 0))
+	repeated := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
 	h := &scriptedReviewer{results: []string{first, confirmReview(first), repeated, confirmReview(repeated)}}
 	f, head := reviewFixture(t, h, true, "two/c/low")
 	if err := f.runReview(); err != nil {
@@ -544,7 +545,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	}
 	reviews := f.postedReviews()
 	approval := reviews[len(reviews)-1]
-	if approval.Head != head || approval.Verdict != issue.OutcomeApprove || len(approval.Findings) != 1 ||
+	if approval.Head != head || approval.Verdict != ledger.OutcomeApprove || len(approval.Findings) != 1 ||
 		approval.Findings[0].Disposition != reviewpolicy.FollowUp || !approval.Findings[0].Capped || approval.Findings[0].Draft == nil {
 		t.Fatalf("first later review = %+v, want a capped follow-up with a draft", approval)
 	}
@@ -563,7 +564,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	reviews = f.postedReviews()
 	carried := reviews[len(reviews)-1]
 	if rebased == head || carried.Head != rebased || carried.Carried == nil ||
-		carried.Verdict != issue.OutcomeApprove || !carried.Findings[0].Capped {
+		carried.Verdict != ledger.OutcomeApprove || !carried.Findings[0].Capped {
 		t.Fatalf("rebased review = %+v, want the carried approval on a new head", carried)
 	}
 	lines := f.repo.Run(f.repo.Origin, "show", rebased+":a.go") + "\n"
@@ -574,7 +575,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	}
 	reviews = f.postedReviews()
 	got := reviews[len(reviews)-1]
-	if got.Head != head || got.Verdict != issue.OutcomeApprove || len(got.Findings) != 1 {
+	if got.Head != head || got.Verdict != ledger.OutcomeApprove || len(got.Findings) != 1 {
 		t.Fatalf("last review = %+v, want approval with the carried finding", got)
 	}
 	finding := got.Findings[0]
@@ -588,7 +589,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 func TestLaterRoundCarriesRecordedBlock(t *testing.T) {
 	prior := blockingAt("a.go", 9, issue.GroundRule, 0)
 	prior.Disposition = reviewpolicy.Block
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 9, issue.GroundRule, 1))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, true, "two/c/low", prior)
 	if err := f.runReview(); err != nil {
@@ -596,7 +597,7 @@ func TestLaterRoundCarriesRecordedBlock(t *testing.T) {
 	}
 	reviews := f.postedReviews()
 	got := reviews[len(reviews)-1]
-	if got.Head != head || got.Verdict != issue.OutcomeChanges || len(got.Findings) != 1 ||
+	if got.Head != head || got.Verdict != ledger.OutcomeChanges || len(got.Findings) != 1 ||
 		got.Findings[0].Disposition != reviewpolicy.Block || got.Findings[0].Capped {
 		t.Fatalf("last review = %+v, want an uncapped block", got)
 	}
@@ -606,7 +607,7 @@ func TestLaterRoundCarriesRecordedBlock(t *testing.T) {
 // lines can support new blocking findings. An ancestry check would hide it,
 // and a context diff would report more of a.go as added than the cap uses.
 func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 5, issue.GroundRule, 0), blockingAt("a.go", 9, issue.GroundRule, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 5, issue.GroundRule, 0), blockingAt("a.go", 9, issue.GroundRule, 0))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, reviewed := reviewFixture(t, h, false, "")
 	r := f.repo
@@ -623,7 +624,7 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	head := r.Commit(branch, map[string]string{"a.go": fixed}, "fix")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	f.seedReview(issue.Review{
-		Head: reviewed, Verdict: issue.OutcomeChanges, Profile: "one/a/high",
+		Head: reviewed, Verdict: ledger.OutcomeChanges, Profile: "one/a/high",
 		Findings: []issue.Finding{blockingAt("a.go", 2, issue.GroundRule, 0)},
 	})
 
@@ -666,9 +667,9 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 // Reject numbers past the complete earlier findings list and accept the
 // blocker's number in that list, including the nit before it.
 func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 2))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 2))
 	h := &scriptedReviewer{results: []string{
-		reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 3)), raw, confirmReview(raw),
+		reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 3)), raw, confirmReview(raw),
 	}}
 	f, head := reviewFixture(t, h, true, "one/a/high")
 	if err := f.runReview(); err != nil {
@@ -681,7 +682,7 @@ func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
 		t.Errorf("brief did not number the nit first and blocker second:\n%s", brief)
 	}
 	reviews := f.postedReviews()
-	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != issue.OutcomeChanges ||
+	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != ledger.OutcomeChanges ||
 		len(reviews[1].Findings) != 1 || reviews[1].Findings[0].Carries != 2 {
 		t.Fatalf("want the new review to carry finding 2, got %+v", reviews)
 	}
@@ -696,7 +697,7 @@ func TestLaterRoundCarriesEarlierFollowUp(t *testing.T) {
 	earlier.Verified = &issue.VerifiedFinding{Trigger: reviewpolicy.Coinciding, Title: d.Title, DoneWhen: "Handle coinciding events."}
 	followUp := earlier
 	followUp.Carries = 1
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 3), followUp)
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 2, issue.GroundRule, 3), followUp)
 	// The earlier review's [1] is a follow-up, while current finding 1
 	// blocks. A duplicate citing 1 cannot suppress current finding 2.
 	duplicate := "1"
@@ -720,7 +721,7 @@ func TestLaterRoundCarriesEarlierFollowUp(t *testing.T) {
 	}
 	briefHas(t, h.specs[1].Brief, []string{"Use these numbers only to interpret `carries`", "Use the numbers below for `finding` and for numeric `duplicate`"}, nil)
 	reviews := f.postedReviews()
-	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != issue.OutcomeChanges {
+	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != ledger.OutcomeChanges {
 		t.Fatalf("posted reviews = %+v, want the earlier review and changes requested on %s", reviews, head)
 	}
 	findings := reviews[1].Findings
@@ -781,17 +782,17 @@ func mustJSON(v any) string {
 
 // followUpAt is a follow-up finding that files the draft.
 func followUpAt(path string, line int, d issue.Draft) issue.Finding {
-	return issue.Finding{Location: issue.Location{Path: path, Line: line}, Severity: issue.SeverityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
+	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
 }
 
 func nitAt(path string, line int) issue.Finding {
-	return issue.Finding{Location: issue.Location{Path: path, Line: line}, Severity: issue.SeverityNit, Body: "nit"}
+	return issue.Finding{Location: ledger.Location{Path: path, Line: line}, Severity: issue.SeverityNit, Body: "nit"}
 }
 
 // Deciding before verification would block on the finder's ordinary trigger,
 // including on a line the fix added. Keeping a refuted finding would also block.
 func TestReviewUsesVerifiedFindings(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 5, issue.GroundRegression, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 5, issue.GroundRegression, 0))
 	for _, tc := range []struct {
 		name, checks string
 		later        bool
@@ -808,7 +809,7 @@ func TestReviewUsesVerifiedFindings(t *testing.T) {
 				t.Fatal(err)
 			}
 			reviews := f.postedReviews()
-			if len(reviews) == 0 || reviews[len(reviews)-1].Verdict != issue.OutcomeApprove {
+			if len(reviews) == 0 || reviews[len(reviews)-1].Verdict != ledger.OutcomeApprove {
 				t.Fatalf("reviews %+v, want an approval", reviews)
 			}
 			r := reviews[len(reviews)-1]
@@ -848,7 +849,7 @@ func TestReviewUsesVerifiedFindings(t *testing.T) {
 // A partial or unknown check cannot decide any finding. The checker gets one
 // turn in its own session to repair it, and a second refusal leaves no review.
 func TestCheckerRefusalGetsOneRepair(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0), blockingAt("a.go", 2, issue.GroundRule, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0), blockingAt("a.go", 2, issue.GroundRule, 0))
 	good := confirmReview(raw)
 	var result struct{ Checks []templateCheck }
 	if err := json.Unmarshal([]byte(good), &result); err != nil {
@@ -880,11 +881,11 @@ func TestCheckerRefusalGetsOneRepair(t *testing.T) {
 					t.Fatalf("want finder then checker in the ledger, got %+v", attempts)
 				}
 				if repair {
-					if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeChanges || attempts[1].Outcome != issue.OutcomeVerified {
+					if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges || attempts[1].Outcome != ledger.OutcomeVerified {
 						t.Errorf("repaired checks gave reviews %+v and attempts %+v", reviews, attempts)
 					}
-				} else if len(reviews) != 0 || attempts[0].Outcome != issue.OutcomeFailed || attempts[0].Detail != "checker failed" ||
-					attempts[1].Outcome != issue.OutcomeFailed || !attempts[1].Refused || !strings.Contains(attempts[1].Detail, tc.problem) {
+				} else if len(reviews) != 0 || attempts[0].Outcome != ledger.OutcomeFailed || attempts[0].Detail != "checker failed" ||
+					attempts[1].Outcome != ledger.OutcomeFailed || !attempts[1].Refused || !strings.Contains(attempts[1].Detail, tc.problem) {
 					t.Errorf("a second refusal gave reviews %+v and attempts %+v", reviews, attempts)
 				} else if next := f.next(); next.kind != actReview {
 					t.Errorf("one failed checker attempt leads to %s (%s), want a new review", next.kind, next.reason)
@@ -901,7 +902,7 @@ func TestCheckerOverlongReasonRepairs(t *testing.T) {
 		limitInstruction  = "one line of at most 120 characters"
 		repairInstruction = "rewrite that reason as a shorter causal clause"
 	)
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
 	checks := reviewChecks(raw)
 	checks[0].Reason = strings.Repeat("a", 121)
 	overlong := checkResultJSON(checks...)
@@ -934,10 +935,10 @@ func TestCheckerOverlongReasonRepairs(t *testing.T) {
 		t.Errorf("repair brief did not identify checks[0].reason and its 120-character limit: %s", brief)
 	}
 	attempts, reviews := f.ledger(), f.postedReviews()
-	if len(attempts) != 2 || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != issue.OutcomeVerified {
+	if len(attempts) != 2 || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != ledger.OutcomeVerified {
 		t.Errorf("want a verified checker attempt after the finder, got %+v", attempts)
 	}
-	if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeChanges {
+	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges {
 		t.Errorf("want one review requesting changes, got %+v", reviews)
 	}
 }
@@ -950,7 +951,7 @@ func TestFinderOverlongDoneWhenRepairs(t *testing.T) {
 		repairInstruction = "rewrite that field well under the limit"
 		criterion         = "A successful retry resets the backoff to its initial value."
 	)
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
 	longCriterion := strings.Repeat("a", 121)
 	overlong := strings.Replace(raw, "The cited case works.", longCriterion, 1)
 	corrected := strings.Replace(raw, "The cited case works.", criterion, 1)
@@ -985,10 +986,10 @@ func TestFinderOverlongDoneWhenRepairs(t *testing.T) {
 		t.Errorf("checker brief did not carry only the corrected criterion: %s", brief)
 	}
 	attempts, reviews := f.ledger(), f.postedReviews()
-	if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != issue.OutcomeVerified {
+	if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleChecker || attempts[1].Outcome != ledger.OutcomeVerified {
 		t.Errorf("want a verified checker attempt after the finder, got %+v", attempts)
 	}
-	if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeChanges {
+	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeChanges {
 		t.Errorf("want one review requesting changes, got %+v", reviews)
 	}
 }
@@ -1018,7 +1019,7 @@ func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
 // Per-finding checks run before verification, even on a finding that would
 // block. An unfileable draft gets the finder a repair turn.
 func TestFindingDraftRefusalGetsFinderRepair(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
+	raw := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRule, 0))
 	for _, tc := range []struct {
 		name, invalid, problem string
 	}{
@@ -1041,7 +1042,7 @@ func TestFindingDraftRefusalGetsFinderRepair(t *testing.T) {
 
 // A spike review can verify a follow-up finding without creating a draft.
 func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeApprove, followUpAt("a.go", 2, leaseDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 2, leaseDraft()))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Issues.SpikeLabel = "kind/spike"
@@ -1083,7 +1084,7 @@ func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
 // An unchanged plan's draft cannot suppress a finding, and a collision with
 // the writer's key is resolved by Kindling without a finder repair.
 func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
 	checks := reviewChecks(raw)
 	planOnly := "plan-only"
 	checks[0].Duplicate = &planOnly
@@ -1093,7 +1094,7 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 	unchanged := started.Add(time.Second)
 	f.record(
 		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
-		doneRow(config.RoleImplementer, withHead(head), withStarted(unchanged), func(a *issue.Attempt) { a.Unchanged = true }),
+		doneRow(config.RoleImplementer, withHead(head), withStarted(unchanged), func(a *ledger.Attempt) { a.Unchanged = true }),
 	)
 	f.postDrafts(started, named(leaseDraft(), "review-finding-1", leaseDraft().Title))
 	f.postDrafts(unchanged, named(budgetDraft(), planOnly, budgetDraft().Title))
@@ -1130,16 +1131,16 @@ func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
 // Join them if the job's result types are shared.
 func trialReviewFinding() (templateFinding, templateCheck) {
 	f := templateFinding{
-		At: issue.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
+		At: ledger.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
 		Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
 		DoneWhen: "The runner polls again after an expired lease.", OnMain: "The prior behaviour holds.",
 		Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding,
-		Consequence: reviewpolicy.WrongResult, Elsewhere: []issue.Location{},
+		Consequence: reviewpolicy.WrongResult, Elsewhere: []ledger.Location{},
 	}
 	c := templateCheck{
 		Finding: "1", Holds: "yes", Reason: "The code shows the behaviour.",
 		Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
-		Confirmed: []issue.Location{},
+		Confirmed: []ledger.Location{},
 	}
 	return f, c
 }
@@ -1147,7 +1148,7 @@ func trialReviewFinding() (templateFinding, templateCheck) {
 // Drafting every verified finding as a task is insufficient evidence that it
 // was an ordinary, single-site follow-up with all the finding text intact.
 func TestStoredReviewFollowUpProvenance(t *testing.T) {
-	site := issue.Location{Path: "lease_test.go", Line: 3}
+	site := ledger.Location{Path: "lease_test.go", Line: 3}
 	for _, tc := range []struct {
 		name, exclusion string
 		additionalSites int
@@ -1170,7 +1171,7 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 			var earlier *issue.Review
 			switch tc.name {
 			case "architectural with an additional site":
-				finding.Elsewhere, check.Confirmed = []issue.Location{site}, []issue.Location{site}
+				finding.Elsewhere, check.Confirmed = []ledger.Location{site}, []ledger.Location{site}
 			case "capped blocker":
 				check.Trigger = reviewpolicy.Ordinary
 				earlier = &issue.Review{}
@@ -1226,7 +1227,7 @@ func TestStoredReviewFollowUpProvenance(t *testing.T) {
 // A representative draft can have one rendered finding and still cover other
 // verified findings. Counting only the rendered findings admits that draft.
 func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
-	confirmed := issue.Location{Path: "lease_test.go", Line: 3}
+	confirmed := ledger.Location{Path: "lease_test.go", Line: 3}
 	for _, mode := range []string{"ordinary", "capped", "architectural", "transitive", "same site"} {
 		t.Run(mode, func(t *testing.T) {
 			finding, check := trialReviewFinding()
@@ -1236,14 +1237,14 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 			}
 			first, second := "1", "2"
 			duplicateCheck.Finding, duplicateCheck.Duplicate = "2", &first
-			wantSites := []issue.Location{duplicate.At}
+			wantSites := []ledger.Location{duplicate.At}
 			var earlier *issue.Review
 			switch mode {
 			case "capped":
 				duplicateCheck.Trigger = reviewpolicy.Ordinary
 				earlier = &issue.Review{}
 			case "architectural":
-				duplicate.Elsewhere, duplicateCheck.Confirmed = []issue.Location{confirmed}, []issue.Location{confirmed}
+				duplicate.Elsewhere, duplicateCheck.Confirmed = []ledger.Location{confirmed}, []ledger.Location{confirmed}
 				wantSites = append(wantSites, confirmed)
 			}
 			findings, checks := []templateFinding{finding, duplicate}, []templateCheck{check, duplicateCheck}
@@ -1259,7 +1260,7 @@ func TestCoveredReviewFindingsExcludeTheFiledFollowUp(t *testing.T) {
 			f.reopenStore()
 			f.must()
 			filed := f.created()
-			if len(filed) != 1 || r.Verdict != issue.OutcomeApprove {
+			if len(filed) != 1 || r.Verdict != ledger.OutcomeApprove {
 				t.Fatalf("expected one filed draft and approval, got %d issues and %s", len(filed), r.Verdict)
 			}
 			got := f.filedReviewFollowUp(filed[0].Number)
@@ -1282,11 +1283,11 @@ func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
 	group := "lease failure"
 	for i := 1; i <= 9; i++ {
 		finding, check := trialReviewFinding()
-		finding.At = issue.Location{Path: "primary.go", Line: i}
+		finding.At = ledger.Location{Path: "primary.go", Line: i}
 		finding.Title = "Repair lease failure"
 		finding.DoneWhen = fmt.Sprintf("Lease case %d succeeds.", i)
 		finding.Effect, finding.Evidence = strings.Repeat("e", 4000), strings.Repeat("v", 4000)
-		finding.Elsewhere = []issue.Location{{Path: "confirmed.go", Line: i}}
+		finding.Elsewhere = []ledger.Location{{Path: "confirmed.go", Line: i}}
 		check.Finding, check.Group, check.Confirmed = strconv.Itoa(i), &group, finding.Elsewhere
 		findings, checks = append(findings, finding), append(checks, check)
 	}
@@ -1328,21 +1329,21 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 	group, duplicate := "wider failure", "1"
 	for i := 1; i <= 6; i++ {
 		f := templateFinding{
-			At: issue.Location{Path: "a.go", Line: i}, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change,
-			Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Elsewhere: []issue.Location{},
+			At: ledger.Location{Path: "a.go", Line: i}, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change,
+			Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Elsewhere: []ledger.Location{},
 			Title: fmt.Sprintf("Correct review case %d", i), DoneWhen: fmt.Sprintf("Review case %d works.", i),
 			Effect: fmt.Sprintf("Case %d fails.", i), Evidence: reviewEvidence, OnMain: "The prior behaviour holds.",
 		}
 		check := templateCheck{
 			Finding: strconv.Itoa(i), Holds: "yes", Reason: "The code shows the behaviour.",
 			Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
-			Confirmed: []issue.Location{},
+			Confirmed: []ledger.Location{},
 		}
 		switch i {
 		case 1:
-			site := issue.Location{Path: "kindling/confirmed.go", Line: 7}
-			f.Elsewhere = []issue.Location{site, {Path: "unconfirmed.go", Line: 8}}
-			check.Confirmed, check.Group = []issue.Location{site}, &group
+			site := ledger.Location{Path: "kindling/confirmed.go", Line: 7}
+			f.Elsewhere = []ledger.Location{site, {Path: "unconfirmed.go", Line: 8}}
+			check.Confirmed, check.Group = []ledger.Location{site}, &group
 		case 2:
 			check.Group = &group
 		case 3:
@@ -1361,7 +1362,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeApprove || len(reviews[0].Findings) != 6 ||
+	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeApprove || len(reviews[0].Findings) != 6 ||
 		reviews[0].Findings[0].Disposition != reviewpolicy.ArchitectureFollowUp || len(f.created()) != 0 || reviews[0].FilingWarning != "" {
 		t.Fatalf("want approval with six verified findings and deferred filing, got %+v", reviews)
 	}
@@ -1405,7 +1406,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 
 // A duplicate must never drop work when its target lacks a draft.
 func TestReviewKeepsDuplicatesWithoutDraftTargets(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
 	for _, refute := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refute=%t", refute), func(t *testing.T) {
 			checks := reviewChecks(raw)
@@ -1424,7 +1425,7 @@ func TestReviewKeepsDuplicatesWithoutDraftTargets(t *testing.T) {
 				t.Fatal(err)
 			}
 			reviews := f.postedReviews()
-			if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
+			if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
 				t.Fatalf("want an approved review with one draft, got %+v", reviews)
 			}
 			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
@@ -1440,21 +1441,21 @@ func TestReviewKeepsDuplicatesWithoutDraftTargets(t *testing.T) {
 // its approval and all draft work. A limit checked only at filing hides the
 // refusal until after merge, and a limit used for the verdict blocks the PR.
 func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
-	raw := reviewResultJSON(issue.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	raw := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Limits.FiledDrafts = 2
 	started := time.Now()
 	kept := duplicateInstance()
-	kept.Added = issue.Location{Path: "a.go", Line: 3}
-	kept.Decision = issue.DecisionIssue
+	kept.Added = ledger.Location{Path: "a.go", Line: 3}
+	kept.Decision = ledger.DecisionIssue
 	removed := kept
 	removed.Added.Line = 4
 	f.record(
 		doneRow(config.RoleImplementer, withHead(head), withStarted(started)),
-		issue.Attempt{
-			Role: config.RoleArchitecture, Outcome: issue.OutcomeStructured, Head: head,
-			Started: started.Add(time.Second), Instances: []issue.Instance{kept, removed},
+		ledger.Attempt{
+			Role: config.RoleArchitecture, Outcome: ledger.OutcomeStructured, Head: head,
+			Started: started.Add(time.Second), Instances: []ledger.Instance{kept, removed},
 			JudgedLines: []string{"line 3", "line that no longer exists"},
 		},
 	)
@@ -1464,7 +1465,7 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Verdict != issue.OutcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
+	if len(reviews) != 1 || reviews[0].Verdict != ledger.OutcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
 		t.Fatalf("want the review approved with its draft intact, got %+v", reviews)
 	}
 	if notes := f.commentsOn(70, "**Follow-up filing limit.**"); len(notes) != 1 || !strings.Contains(notes[0], "3 drafts; the limit is 2") {

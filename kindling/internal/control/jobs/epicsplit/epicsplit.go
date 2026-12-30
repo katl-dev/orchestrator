@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -46,7 +47,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	}
 	cfg := j.cfg()
 	role := config.RoleDesigner
-	rec := issue.Attempt{Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.EnvID(), Purpose: issue.PurposeEpicSplit}
+	rec := ledger.Attempt{Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.EnvID(), Purpose: ledger.PurposeEpicSplit}
 	var groups []issues.SplitGroup
 	var plan issues.SplitPlan
 	read := func(run jobs.Reply) ([]string, error) {
@@ -74,7 +75,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 			return []string{err.Error()}, nil
 		}
 		groups, plan = result.Groups, checked
-		rec.Outcome, rec.Detail = issue.OutcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
+		rec.Outcome, rec.Detail = ledger.OutcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
 		return nil, nil
 	}
 	turn := jobs.Turn{
@@ -89,9 +90,9 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		if jobs.Stopping(ctx, err) {
 			return nil, err
 		}
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()
 	}
-	rec.Detail = issue.OneLine(rec.Detail, 800)
+	rec.Detail = ledger.OneLine(rec.Detail, 800)
 	return groupedEpic{request: *p, rec: rec, groups: groups, plan: plan}, nil
 }
 

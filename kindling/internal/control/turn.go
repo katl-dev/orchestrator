@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
 
@@ -41,7 +42,7 @@ func (l issueLaunches) Admit(started time.Time, limits config.Limits, risky bool
 // Grant binds the first Grant and its checkpoint in one store write. Later
 // launches of this identity are part of the existing bounded attempt. A
 // different attempt in the same job must pass admission again.
-func (l issueLaunches) Grant(a issue.Attempt, limits config.Limits, risky bool) error {
+func (l issueLaunches) Grant(a ledger.Attempt, limits config.Limits, risky bool) error {
 	var denied error
 	_, err := l.store.Update(l.n, func(d *issue.Document) bool {
 		if !admitsAttempt(*d, a.Started, limits, risky) {
@@ -51,7 +52,7 @@ func (l issueLaunches) Grant(a issue.Attempt, limits config.Limits, risky bool) 
 		if a.Role == config.RoleRequirementJudge && !d.HasRunning(a.Started) {
 			stop := d.Ledger.Last()
 			if a.Requirement == nil || !localRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||
-				d.Ledger.RequirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior issue.Attempt) bool {
+				d.Ledger.RequirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior ledger.Attempt) bool {
 				return prior.Role == config.RoleRequirementJudge
 			}) {
 				denied = errRequirementGrant
@@ -80,7 +81,7 @@ func (l issueLaunches) Holds(started time.Time) bool {
 
 // Save replaces the checkpoint with the same attempt identity, so later
 // harness turns update the same entry even after a reload.
-func (l issueLaunches) Save(a issue.Attempt, _ json.RawMessage) error {
+func (l issueLaunches) Save(a ledger.Attempt, _ json.RawMessage) error {
 	return l.store.Edit(l.n, func(d *issue.Document) { d.Checkpoint(a) })
 }
 

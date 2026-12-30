@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Job is the closure designer.
@@ -73,18 +74,18 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 
 	cfg := j.cfg()
 	role := config.RoleDesigner
-	rec := issue.Attempt{
+	rec := ledger.Attempt{
 		Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0),
 		Started: time.Now(), EnvID: work.EnvID(), ClosureFor: decision.Started,
 	}
-	atCeiling := decision.Purpose == issue.PurposeCeilingTriage || o.Spend.Outcome == issues.AtCeiling
+	atCeiling := decision.Purpose == ledger.PurposeCeilingTriage || o.Spend.Outcome == issues.AtCeiling
 	allowFiling := j.facts.Triageable(o)
-	if decision.Purpose == issue.PurposeCeilingTriage {
+	if decision.Purpose == ledger.PurposeCeilingTriage {
 		allowFiling = target.AllowFiling
 	}
 	if atCeiling {
-		rec.Purpose = issue.PurposeCeilingClosure
-		rec.TriageTarget = &issue.TriageTarget{AllowFiling: allowFiling}
+		rec.Purpose = ledger.PurposeCeilingClosure
+		rec.TriageTarget = &ledger.TriageTarget{AllowFiling: allowFiling}
 		if !allowFiling {
 			b.WriteString("\nThe filing allowance is exhausted. Return no new drafts.\n")
 		}
@@ -112,11 +113,11 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		return jobs.AskChecked(ctx, slot, work, &rec, jobs.Turn{Text: b.String(), Schema: schema}, read)
 	})
-	rec.Detail = issue.OneLine(rec.Detail, 800)
+	rec.Detail = ledger.OneLine(rec.Detail, 800)
 	if err != nil {
 		return jobs.FailedRepair(ctx, rec, err)
 	}
-	if issue.HarnessFailure(rec.Outcome) {
+	if ledger.HarnessFailure(rec.Outcome) {
 		return issue.Completed{rec}, nil
 	}
 	return closureAssessed{rec: rec, result: result}, nil
@@ -126,13 +127,13 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 // account is published by its key before the answer is acted on. A decision
 // has one account: a second answer keeps only its attempt.
 type closureAssessed struct {
-	rec    issue.Attempt
+	rec    ledger.Attempt
 	result issue.ClosureResult
 }
 
 func (r closureAssessed) Apply(n int, d *issue.Document) error {
 	d.CompleteAttempt(n, r.rec)
-	key := issue.KeyMarker(issue.KindClosure, issue.TimeKey(r.rec.ClosureFor))
+	key := issue.KeyMarker(issue.KindClosure, ledger.TimeKey(r.rec.ClosureFor))
 	body := "**Closure assessment.**\n\n" + issue.Neutralise(r.rec.Detail)
 	k := slices.IndexFunc(d.ClosureAssessments, func(rec issue.DisplayRecord[issue.ClosureResult]) bool { return rec.Display.Marker == key })
 	switch {

@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // Schema is the schema of the diagnoser's result. It holds the part of a Triage
@@ -54,7 +55,7 @@ func ceilingSchema() (json.RawMessage, error) {
 }
 
 // readCeiling checks a ceiling diagnosis and records its finding on d.
-func readCeiling(d *issue.CeilingDiagnosis, o issue.Snapshot, t issue.Triage, raw json.RawMessage) error {
+func readCeiling(d *ledger.CeilingDiagnosis, o issue.Snapshot, t ledger.Triage, raw json.RawMessage) error {
 	var result struct {
 		Affected []time.Time `json:"affected_attempts"`
 	}
@@ -68,28 +69,28 @@ func readCeiling(d *issue.CeilingDiagnosis, o issue.Snapshot, t issue.Triage, ra
 		return fmt.Errorf("ceiling diagnosis lacks a cause")
 	}
 	switch t.Action {
-	case issue.DiagnosisScope, issue.TriageMaintainer:
+	case ledger.DiagnosisScope, ledger.TriageMaintainer:
 		if len(result.Affected) != 0 {
 			return fmt.Errorf("only a fault diagnosis may cite affected attempts")
 		}
-	case issue.TriageExisting, issue.TriageTask, issue.TriageDesign:
-		if o.Generation >= issues.MaxFilingGeneration && t.Action != issue.TriageExisting {
+	case ledger.TriageExisting, ledger.TriageTask, ledger.TriageDesign:
+		if o.Generation >= issues.MaxFilingGeneration && t.Action != ledger.TriageExisting {
 			return fmt.Errorf("the diagnosis filing chain is exhausted")
 		}
 		if len(result.Affected) == 0 ||
-			(t.Action != issue.TriageExisting && (!t.KindlingChange || t.Defect == issue.DefectNone || t.Defect == "")) {
+			(t.Action != ledger.TriageExisting && (!t.KindlingChange || t.Defect == issue.DefectNone || t.Defect == "")) {
 			return fmt.Errorf("fault diagnosis lacks evidence of the stopping attempt or a Kindling fix")
 		}
 		for _, at := range result.Affected {
-			if at.IsZero() || !slices.ContainsFunc(o.Ledger.SinceRelease(), func(a issue.Attempt) bool {
-				return a.Started.Equal(at) && a.Role != issue.RoleKindling && a.Role != config.RoleDiagnoser
+			if at.IsZero() || !slices.ContainsFunc(o.Ledger.SinceRelease(), func(a ledger.Attempt) bool {
+				return a.Started.Equal(at) && a.Role != ledger.RoleKindling && a.Role != config.RoleDiagnoser
 			}) {
 				return fmt.Errorf("fault diagnosis cites unknown attempt %s", at)
 			}
 		}
 		// A diagnosis may explain an earlier rejected review that led to
 		// subsequent futile triages. It must cite that review or its checker.
-		if slices.ContainsFunc(o.RejectedAttempts(), func(a issue.Attempt) bool { return slices.ContainsFunc(result.Affected, a.Started.Equal) }) {
+		if slices.ContainsFunc(o.RejectedAttempts(), func(a ledger.Attempt) bool { return slices.ContainsFunc(result.Affected, a.Started.Equal) }) {
 			d.Role = config.RoleReviewer
 		} else if !slices.ContainsFunc(result.Affected, d.Stop.Equal) || d.Role == "" {
 			return fmt.Errorf("fault diagnosis does not identify the interrupted step")

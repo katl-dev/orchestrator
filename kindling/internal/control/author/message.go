@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
@@ -59,7 +59,7 @@ func splitCommitMessage(message string) (subject, body string) {
 // length-checked, so a longer one is cut.
 func PRTitle(message string) string {
 	subject, _ := splitCommitMessage(message)
-	return issue.OneLine(subject, 256)
+	return ledger.OneLine(subject, 256)
 }
 
 // SquashMessage turns the head commit's message into the title and message of

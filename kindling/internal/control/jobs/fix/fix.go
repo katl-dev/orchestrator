@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -77,7 +78,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	}
 	c.Save(issue.BriefState, brief)
 
-	var rec issue.Attempt
+	var rec ledger.Attempt
 	var drafts []issue.Draft
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
@@ -95,21 +96,21 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if rec.Started.IsZero() {
 		return nil, err // no slot, so no attempt
 	}
-	if err == nil && rec.Outcome == issue.OutcomeDone {
+	if err == nil && rec.Outcome == ledger.OutcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
 		var fixed string
 		if fixed, err = j.git.Amend(ctx, work.Dir()); err == nil && fixed == head {
-			rec.Outcome, rec.Detail = issue.OutcomeNoChanges, "reported done without changing any file"
+			rec.Outcome, rec.Detail = ledger.OutcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed
-			return issue.Delivery{Batch: []issue.Attempt{rec}, Expected: head, Drafts: drafts}, nil
+			return issue.Delivery{Batch: []ledger.Attempt{rec}, Expected: head, Drafts: drafts}, nil
 		}
 	}
 	if err != nil {
 		if jobs.Stopping(ctx, err) {
 			return nil, err
 		}
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()
 	}
 	return issue.Completed{rec}, err
 }

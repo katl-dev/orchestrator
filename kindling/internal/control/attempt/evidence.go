@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
@@ -27,23 +27,23 @@ type machineRecord struct {
 	CacheFilesystem string `json:"cache_filesystem"`
 }
 
-func (s *Runner) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (issue.ExecutionEvidence, error) {
+func (s *Runner) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (ledger.ExecutionEvidence, error) {
 	head, err := s.Workspace.Head(ctx, work)
 	if err != nil {
-		return issue.ExecutionEvidence{}, err
+		return ledger.ExecutionEvidence{}, err
 	}
 	// Persist the machine first so a launch record always resolves its digest.
 	machine, err := s.Machines.RecordMachine(observeMachine(ctx, cache))
 	if err != nil {
-		return issue.ExecutionEvidence{}, err
+		return ledger.ExecutionEvidence{}, err
 	}
-	evidence := issue.ExecutionEvidence{
+	evidence := ledger.ExecutionEvidence{
 		Commit: head, Tree: env.Tree, Shell: env.ID, Machine: machine,
 		Harness: harness, HarnessVersion: version,
 	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
-		return issue.ExecutionEvidence{}, err
+		return ledger.ExecutionEvidence{}, err
 	}
 	return evidence, os.WriteFile(path, append(data, '\n'), 0o600)
 }

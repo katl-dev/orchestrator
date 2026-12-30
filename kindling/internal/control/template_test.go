@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
@@ -55,7 +56,7 @@ func renderTemplated(r author.ImplementerResult) (string, error) {
 		"decisions": nil, "follow_ups": nil, "need": nil, "met": nil, "journey": nil, "workflow": nil,
 	}
 	switch r.Status {
-	case issue.OutcomeDone:
+	case ledger.OutcomeDone:
 		out["summary"] = r.Summary
 		out["commit"] = map[string]any{"subject": r.CommitSubject, "body": r.CommitBody}
 		out["risks"] = []string{}
@@ -63,7 +64,7 @@ func renderTemplated(r author.ImplementerResult) (string, error) {
 		out["follow_ups"] = answers.RenderFollowUps(r.Drafts)
 	case "stopped":
 		out["need"] = templateNeedOf(r.Need)
-	case issue.OutcomeMet:
+	case ledger.OutcomeMet:
 		out["met"] = map[string]any{"account": r.Met.Account, "references": answers.NonNil(r.Met.Refs)}
 	}
 	b, err := json.Marshal(out)
@@ -76,7 +77,7 @@ func renderTemplated(r author.ImplementerResult) (string, error) {
 	return string(b), nil
 }
 
-func templateNeedOf(n issue.Need) map[string]any {
+func templateNeedOf(n ledger.Need) map[string]any {
 	out := map[string]any{
 		"kind": n.Kind, "missing": n.Summary, "blocks": nil, "why": nil, "issue": nil, "commands": nil,
 		"tried": nil, "state": nil, "concluded": nil, "suggest": nil, "category": nil, "scope": nil, "steps": nil,
@@ -85,11 +86,11 @@ func templateNeedOf(n issue.Need) map[string]any {
 		out["issue"] = n.Issue
 	}
 	switch n.Kind {
-	case issue.NeedEnvironment:
+	case ledger.NeedEnvironment:
 		out["commands"] = n.Tools
-	case issue.NeedHandover:
+	case ledger.NeedHandover:
 		out["tried"], out["state"], out["concluded"], out["suggest"] = n.What, n.State, n.Why, n.Suggest
-	case issue.NeedMaintainer:
+	case ledger.NeedMaintainer:
 		out["blocks"], out["why"], out["category"], out["steps"] = n.What, n.Why, n.Category, n.Do
 		if n.Scope != "" {
 			out["scope"] = n.Scope
@@ -154,7 +155,7 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	// A brief shows the drafts in the template's shape, and a result that
 	// returns them unchanged decodes to the same workflows.
 	again, problems := author.DecodeImplementer(tmpl, json.RawMessage(templated(t, author.ImplementerResult{
-		Status: issue.OutcomeDone, Summary: "Does the thing.", CommitSubject: "Do the thing", CommitBody: "Because it matters.", Drafts: got.Drafts,
+		Status: ledger.OutcomeDone, Summary: "Does the thing.", CommitSubject: "Do the thing", CommitBody: "Because it matters.", Drafts: got.Drafts,
 	})), got.Drafts)
 	if len(problems) != 0 {
 		t.Fatalf("round trip problems %q", problems)
@@ -168,25 +169,25 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 
 func TestDecodeImplementerNeeds(t *testing.T) {
 	tmpl := implementerTemplate(t)
-	for name, want := range map[string]issue.Need{
-		"environment": {Kind: issue.NeedEnvironment, Summary: "jq is missing", Tools: []string{"jq"}},
-		"handover":    {Kind: issue.NeedHandover, Summary: "stuck", What: "tried a", Why: "concluded b", State: "works", Suggest: "split"},
-		"design":      {Kind: issue.NeedDesign, Summary: "decide", What: "blocks", Why: "why", Issue: 12},
-		"maintainer":  {Kind: issue.NeedMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
+	for name, want := range map[string]ledger.Need{
+		"environment": {Kind: ledger.NeedEnvironment, Summary: "jq is missing", Tools: []string{"jq"}},
+		"handover":    {Kind: ledger.NeedHandover, Summary: "stuck", What: "tried a", Why: "concluded b", State: "works", Suggest: "split"},
+		"design":      {Kind: ledger.NeedDesign, Summary: "decide", What: "blocks", Why: "why", Issue: 12},
+		"maintainer":  {Kind: ledger.NeedMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, problems := author.DecodeImplementer(tmpl, json.RawMessage(templated(t, author.ImplementerResult{Status: "stopped", Need: want})), nil)
 			if len(problems) != 0 {
 				t.Fatalf("problems %q", problems)
 			}
-			if want.Kind == issue.NeedEnvironment {
+			if want.Kind == ledger.NeedEnvironment {
 				// The template gives an environment need no explanation to carry over.
 				want.What, want.Why = "jq is missing", "The development shell lacks jq."
 			}
 			if got.Status != "stopped" || marshal(t, got.Need) != marshal(t, want) {
 				t.Errorf("need %s, want %s", marshal(t, got.Need), marshal(t, want))
 			}
-			if want.Kind == issue.NeedEnvironment {
+			if want.Kind == ledger.NeedEnvironment {
 				if p := answers.ValidateNeed(config.RoleImplementer, got.Need); len(p) != 0 {
 					t.Errorf("translated environment need refused: %q", p)
 				}
@@ -251,7 +252,7 @@ func TestFollowUpsNamingKindlingAreMarked(t *testing.T) {
 // doneResult is an implementer result that ends its turn with follow-ups.
 func doneResult(t testing.TB, followUps ...issue.Draft) string {
 	t.Helper()
-	return templated(t, author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Did it.", CommitSubject: "Change the leases", Drafts: followUps})
+	return templated(t, author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "Did it.", CommitSubject: "Change the leases", Drafts: followUps})
 }
 
 // listed gives each list of the drafts the empty form a template result's
@@ -311,7 +312,7 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 		t.Errorf("the implementer ran on the schema %s, want Kindling's extension of the template", got)
 	}
 
-	if a := f.lastAttempt(config.RoleImplementer); a.Outcome != issue.OutcomeDone || a.Head == "" {
+	if a := f.lastAttempt(config.RoleImplementer); a.Outcome != ledger.OutcomeDone || a.Head == "" {
 		t.Fatalf("ledger %q, want a done implementer attempt that pushed a head", f.outcomes())
 	}
 	comments := f.draftComments()
@@ -401,7 +402,7 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 			if brief := h.readBrief(t, 2); !strings.Contains(brief, tt.path) {
 				t.Errorf("the second brief does not name %q:\n%s", tt.path, brief)
 			}
-			if a := f.lastAttempt(config.RoleImplementer); a.Outcome != issue.OutcomeDone || a.Rounds != 2 {
+			if a := f.lastAttempt(config.RoleImplementer); a.Outcome != ledger.OutcomeDone || a.Rounds != 2 {
 				t.Errorf("attempt %+v, want done in two rounds", a)
 			}
 			if comments := f.draftComments(); len(comments) != 1 || len(comments[0].Drafts) != 2 || comments[0].Drafts[0].Key != "first" {
@@ -418,9 +419,9 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 // the default branch and the issue closes with the evidence. TestMetClosesWithEvidence
 // runs the same path end to end; this holds the translation to the claim.
 func TestTemplateMetResultBecomesAMetClaim(t *testing.T) {
-	raw := mustTemplated(author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: "It is met.", Refs: []string{"docs/a.md"}}})
+	raw := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeMet, Met: author.MetClaim{Account: "It is met.", Refs: []string{"docs/a.md"}}})
 	got, problems := author.DecodeImplementer(implementerTemplate(t), json.RawMessage(raw), nil)
-	if len(problems) != 0 || got.Status != issue.OutcomeMet || got.Met.Account != "It is met." || !slices.Equal(got.Met.Refs, []string{"docs/a.md"}) {
+	if len(problems) != 0 || got.Status != ledger.OutcomeMet || got.Met.Account != "It is met." || !slices.Equal(got.Met.Refs, []string{"docs/a.md"}) {
 		t.Errorf("result %+v, problems %q", got, problems)
 	}
 }
@@ -433,7 +434,7 @@ func refusingRounds(t *testing.T, results ...string) (author.Rounds, *int) {
 		Decode: func(raw json.RawMessage) (author.ImplementerResult, []string) {
 			return author.DecodeImplementer(implementerTemplate(t), raw, nil)
 		},
-		Attempt: func(_ *issue.Attempt, _ jobs.Turn) (jobs.Reply, error) {
+		Attempt: func(_ *ledger.Attempt, _ jobs.Turn) (jobs.Reply, error) {
 			turns++
 			return jobs.Reply{Session: "s1", Result: json.RawMessage(results[min(turns, len(results))-1])}, nil
 		},
@@ -450,7 +451,7 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 	var asked []string
 	r, turns := refusingRounds(t, `{"status":"done"}`, good)
 	attempt := r.Attempt
-	r.Attempt = func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+	r.Attempt = func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 		asked = append(asked, turn.Text)
 		return attempt(rec, turn)
 	}
@@ -463,7 +464,7 @@ func TestRefusedImplementerResultGetsARound(t *testing.T) {
 
 	res, err := r.Run(attemptRow(""), "brief", "")
 
-	if err != nil || res.Record.Outcome != issue.OutcomeDone || res.Record.Rounds != 2 || *turns != 2 {
+	if err != nil || res.Record.Outcome != ledger.OutcomeDone || res.Record.Rounds != 2 || *turns != 2 {
 		t.Fatalf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 	}
 	if res.Record.FixRounds == nil || *res.Record.FixRounds != 0 {
@@ -482,7 +483,7 @@ func TestKindlingContinuesWorkflowDiscovery(t *testing.T) {
 	r, turns := refusingRounds(t, discovery, doneJSON(t))
 	r.CanResume = func(string) bool { return false }
 	attempt := r.Attempt
-	r.Attempt = func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+	r.Attempt = func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 		if *turns == 1 {
 			for _, expected := range []string{"complete delivery", "tool status", "Retry the connection", "Status is visible", "null for the top-level workflow"} {
 				if !strings.Contains(turn.Text, expected) {
@@ -499,7 +500,7 @@ func TestKindlingContinuesWorkflowDiscovery(t *testing.T) {
 		return true, "", nil
 	}
 	res, err := r.Run(attemptRow(""), "brief", "")
-	if err != nil || res.Record.Outcome != issue.OutcomeDone || *turns != 2 || res.Record.FixRounds == nil || *res.Record.FixRounds != 0 {
+	if err != nil || res.Record.Outcome != ledger.OutcomeDone || *turns != 2 || res.Record.FixRounds == nil || *res.Record.FixRounds != 0 {
 		t.Fatalf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 	}
 }
@@ -508,7 +509,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 	t.Run("the same refusal twice", func(t *testing.T) {
 		r, _ := refusingRounds(t, `{"status":"done"}`)
 		res, err := r.Run(attemptRow(""), "brief", "")
-		if err != nil || res.Record.Outcome != issue.OutcomeNoProgress || !strings.Contains(res.Record.Detail, "the same result validation failure twice in a row") {
+		if err != nil || res.Record.Outcome != ledger.OutcomeNoProgress || !strings.Contains(res.Record.Detail, "the same result validation failure twice in a row") {
 			t.Errorf("attempt %+v, err %v", res.Record, err)
 		}
 	})
@@ -520,7 +521,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.Max = 3
 
 		res, err := r.Run(attemptRow(""), "brief", "")
-		if err != nil || res.Record.Outcome != issue.OutcomeChecksFailed || *turns != 2 || !res.Record.Refused ||
+		if err != nil || res.Record.Outcome != ledger.OutcomeChecksFailed || *turns != 2 || !res.Record.Refused ||
 			!strings.HasPrefix(res.Record.Detail, "result validation refused the result after 2 rounds: ") {
 			t.Errorf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 		}
@@ -531,7 +532,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.Check = func() (bool, string, error) { return false, "fail A", nil }
 
 		res, err := r.Run(attemptRow(""), "brief", "")
-		if err != nil || res.Record.Outcome != issue.OutcomeChecksFailed || *turns != 1 || res.Record.Refused ||
+		if err != nil || res.Record.Outcome != ledger.OutcomeChecksFailed || *turns != 1 || res.Record.Refused ||
 			res.Record.FixRounds == nil || *res.Record.FixRounds != 0 {
 			t.Errorf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 		}
@@ -542,7 +543,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 		r.Check = func() (bool, string, error) { return false, "fail A", nil }
 
 		res, err := r.Run(attemptRow(""), "brief", "")
-		if err != nil || res.Record.Outcome != issue.OutcomeNoProgress || res.Record.Detail != "the same check failure twice in a row" {
+		if err != nil || res.Record.Outcome != ledger.OutcomeNoProgress || res.Record.Detail != "the same check failure twice in a row" {
 			t.Errorf("attempt %+v, err %v", res.Record, err)
 		}
 	})
@@ -552,7 +553,7 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 // implementation: a reload that resets the report the next failure is compared
 // with.
 func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
-	need := issue.Need{Kind: issue.NeedEnvironment, Summary: "jq is missing", What: "jq is missing", Why: "needed", Tools: []string{"jq"}}
+	need := ledger.Need{Kind: ledger.NeedEnvironment, Summary: "jq is missing", What: "jq is missing", Why: "needed", Tools: []string{"jq"}}
 	results := []string{doneJSON(t), mustTemplated(author.ImplementerResult{Status: "stopped", Need: need}), doneJSON(t)}
 	r, turns := refusingRounds(t, results...)
 	r.Max, r.Reloads = 3, 1
@@ -561,7 +562,7 @@ func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
 
 	res, err := r.Run(attemptRow(""), "brief", "")
 
-	if err != nil || res.Record.Outcome != issue.OutcomeNoProgress || *turns != 3 {
+	if err != nil || res.Record.Outcome != ledger.OutcomeNoProgress || *turns != 3 {
 		t.Errorf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 	}
 }
@@ -593,7 +594,7 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 	var asked []string
 	r, turns := refusingRounds(t, doneJSON(t), doneJSON(t))
 	attempt := r.Attempt
-	r.Attempt = func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+	r.Attempt = func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 		asked = append(asked, turn.Text)
 		return attempt(rec, turn)
 	}
@@ -607,7 +608,7 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 
 	res, err := r.Run(attemptRow(""), "brief", "")
 
-	if err != nil || res.Record.Outcome != issue.OutcomeDone || len(asked) != 2 ||
+	if err != nil || res.Record.Outcome != ledger.OutcomeDone || len(asked) != 2 ||
 		!strings.Contains(asked[1], "too many") || strings.Contains(asked[1], "The checks failed") {
 		t.Errorf("attempt %+v, err %v, asked %q", res.Record, err, asked)
 	}
@@ -671,7 +672,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 
 	res, err := r.Run(attemptRow(""), "brief", "")
 
-	if err != nil || *turns != 2 || res.Record.Outcome != issue.OutcomeChecksFailed ||
+	if err != nil || *turns != 2 || res.Record.Outcome != ledger.OutcomeChecksFailed ||
 		!strings.HasPrefix(res.Record.Detail, "result validation refused the result after 2 rounds: ") {
 		t.Errorf("attempt %+v, err %v, turns %d", res.Record, err, *turns)
 	}
@@ -680,7 +681,7 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 // An invalid need shares the implementer's one repair with template validation.
 // A separate retry for the need lets the resumable session start a third turn.
 func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
-	need := issue.Need{Kind: issue.NeedEnvironment, Summary: "Tool is missing", Tools: []string{"go test"}}
+	need := ledger.Need{Kind: ledger.NeedEnvironment, Summary: "Tool is missing", Tools: []string{"go test"}}
 	invalidName := templated(t, author.ImplementerResult{Status: "stopped", Need: need})
 	emptyCommands := strings.Replace(invalidName, `"commands":["go test"]`, `"commands":[]`, 1)
 	for _, tc := range []struct {
@@ -697,7 +698,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 				return "", nil
 			}
 			attempt := r.Attempt
-			r.Attempt = func(rec *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+			r.Attempt = func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 				if *turns == 1 && (turn.Session != "s1" || !strings.Contains(turn.Text, tc.firstProblem)) {
 					t.Fatalf("repair turn = %+v", turn)
 				}
@@ -706,7 +707,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 
 			res, err := r.Run(attemptRow(""), "brief", "")
 
-			if err != nil || *turns != 2 || res.Record.Outcome != issue.OutcomeChecksFailed ||
+			if err != nil || *turns != 2 || res.Record.Outcome != ledger.OutcomeChecksFailed ||
 				!strings.HasPrefix(res.Record.Detail, "result validation refused the result after 2 rounds: ") ||
 				!strings.Contains(res.Record.Detail, tc.secondProblem) {
 				t.Errorf("attempt %+v, err %v, turns %d", res.Record, err, *turns)

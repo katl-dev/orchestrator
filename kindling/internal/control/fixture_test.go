@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -306,12 +307,12 @@ func (f *fixture) document() issue.Document {
 	return d
 }
 
-func (f *fixture) record(attempts ...issue.Attempt) {
+func (f *fixture) record(attempts ...ledger.Attempt) {
 	f.t.Helper()
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts = attempts })
 }
 
-func (f *fixture) ledger() []issue.Attempt {
+func (f *fixture) ledger() []ledger.Attempt {
 	f.t.Helper()
 	return f.document().Ledger.Attempts
 }

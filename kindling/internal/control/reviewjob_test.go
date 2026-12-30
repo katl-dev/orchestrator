@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
@@ -32,13 +33,13 @@ type templateReview struct {
 
 type templateFinding struct {
 	Question    reviewpolicy.Question    `json:"question"`
-	At          issue.Location           `json:"at"`
+	At          ledger.Location          `json:"at"`
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
 	Effect      string                   `json:"effect"`
 	OnMain      string                   `json:"on_main"`
-	Elsewhere   []issue.Location         `json:"elsewhere"`
+	Elsewhere   []ledger.Location        `json:"elsewhere"`
 	Evidence    string                   `json:"evidence"`
 	Edit        []issue.TemplateLineEdit `json:"edit"`
 	Title       string                   `json:"title"`
@@ -53,7 +54,7 @@ type templateCheck struct {
 	Origin      reviewpolicy.Origin      `json:"origin"`
 	Trigger     reviewpolicy.Trigger     `json:"trigger"`
 	Consequence reviewpolicy.Consequence `json:"consequence"`
-	Confirmed   []issue.Location         `json:"confirmed"`
+	Confirmed   []ledger.Location        `json:"confirmed"`
 	Duplicate   *string                  `json:"duplicate"`
 	Group       *string                  `json:"group"`
 }
@@ -83,10 +84,10 @@ func (r *scriptedRun) Open(context.Context, string) (jobs.Work, error) { return 
 
 func (r *scriptedRun) WithSlot(_ context.Context, fn func(jobs.Slot) error) error { return fn(r) }
 
-func (r *scriptedRun) Ask(_ context.Context, _ jobs.Work, _ *issue.Attempt, t jobs.Turn) (jobs.Reply, error) {
+func (r *scriptedRun) Ask(_ context.Context, _ jobs.Work, _ *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
 	r.turns = append(r.turns, t.Text)
 	if len(r.turns) > len(r.replies) {
-		return jobs.Reply{Outcome: issue.OutcomeFailed, Detail: "not scripted"}, nil
+		return jobs.Reply{Outcome: ledger.OutcomeFailed, Detail: "not scripted"}, nil
 	}
 	return jobs.Reply{Result: []byte(r.replies[len(r.turns)-1]), Session: "s"}, nil
 }
@@ -144,7 +145,7 @@ func briefs(t *testing.T, f *fixture, text reviewText, o issue.Snapshot) (finder
 	cfg.Roles[o.ReviewRole()] = config.RoleSpec{Profiles: []string{"one/a/low"}}
 	cfg.Roles[config.RoleChecker] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	get := func() *config.Config { return &cfg }
-	found := reviewResultJSON(issue.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
+	found := reviewResultJSON(ledger.OutcomeChanges, blockingAt("a.go", 1, issue.GroundRegression, 0))
 	run := &scriptedRun{replies: []string{found, confirmReview(found)}}
 	job := reviewjob.New(get, f.s.defaultRef, f.s.log, judges.New(get), run, text, f.s)
 	if _, err := job.Run(t.Context(), run, o); err != nil {

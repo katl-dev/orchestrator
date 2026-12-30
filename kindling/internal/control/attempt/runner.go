@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
@@ -34,18 +35,18 @@ type Result struct {
 	Resume         string // session requested for this run, if any
 	Result         json.RawMessage
 	SessionUsage   []agent.Usage        // cumulative for the session
-	Usage          []issue.ModelUsage   // priced deltas for this run
+	Usage          []ledger.ModelUsage  // priced deltas for this run
 	Cost           float64              // of this run alone
 	CostIncomplete bool                 // no complete usage observation for this launch
 	Other          []string             // models used besides the profile's
 	Progress       *issue.RoundProgress // restored when resuming a suspended round
 	Compactions    int
-	Turns          []issue.ExecutionEvidence
+	Turns          []ledger.ExecutionEvidence
 }
 
 // AddRun accumulates the runs billed to one ledger line. Its baseline follows
 // the latest session, while its usage and cost include every run on the line.
-func AddRun(a *issue.Attempt, run Result) {
+func AddRun(a *ledger.Attempt, run Result) {
 	a.Turns = append(a.Turns, run.Turns...)
 	if a.Requirement != nil {
 		a.Requirement.Compactions += run.Compactions
@@ -62,13 +63,13 @@ func AddRun(a *issue.Attempt, run Result) {
 		}
 	}
 	for _, u := range run.Usage {
-		i := slices.IndexFunc(a.Usage, func(entry issue.ModelUsage) bool { return entry.Tokens.Model == u.Tokens.Model })
+		i := slices.IndexFunc(a.Usage, func(entry ledger.ModelUsage) bool { return entry.Tokens.Model == u.Tokens.Model })
 		if i < 0 {
 			a.Usage = append(a.Usage, u)
 			continue
 		}
 		// The configuration is fixed across all runs of this attempt.
-		issue.AddTokens(&a.Usage[i].Tokens, u.Tokens)
+		ledger.AddTokens(&a.Usage[i].Tokens, u.Tokens)
 	}
 }
 
@@ -78,7 +79,7 @@ func AddRun(a *issue.Attempt, run Result) {
 // A killed stream may report usage, but its session is unsafe to resume. An
 // interrupted launch keeps its round progress across a suspension and
 // relaunches using the stored fresh-session brief.
-func (s *Runner) RunAgent(ctx context.Context, j *Job, rec *issue.Attempt, env sandbox.Env, work string,
+func (s *Runner) RunAgent(ctx context.Context, j *Job, rec *ledger.Attempt, env sandbox.Env, work string,
 	turn jobs.Turn,
 ) (Result, error) {
 	n := j.Issue
@@ -182,7 +183,7 @@ func (s *Runner) InvestigatorAccess(primary string) (Access, error) {
 
 // runTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
-func (s *Runner) runTurn(ctx context.Context, j *Job, rec *issue.Attempt, env sandbox.Env, work string,
+func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env sandbox.Env, work string,
 	turn jobs.Turn,
 ) (Result, error) {
 	role, profile := rec.Role, rec.Profile
@@ -201,7 +202,7 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *issue.Attempt, env sa
 	if err := os.MkdirAll(launches, 0o755); err != nil {
 		return Result{}, err
 	}
-	launch, err := os.MkdirTemp(launches, role+"-"+issue.TimeKey(time.Now())+"-")
+	launch, err := os.MkdirTemp(launches, role+"-"+ledger.TimeKey(time.Now())+"-")
 	if err != nil {
 		return Result{}, err
 	}
@@ -215,7 +216,7 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *issue.Attempt, env sa
 		}
 	}
 
-	writable := issue.Writes(role)
+	writable := ledger.Writes(role)
 	if turn.Schema != nil {
 		writable = false
 	}
@@ -386,9 +387,9 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *issue.Attempt, env sa
 	j.NoteAttempt(nil)
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
-	var turns []issue.ExecutionEvidence
+	var turns []ledger.ExecutionEvidence
 	if cmd.Process != nil {
-		turns = []issue.ExecutionEvidence{evidence}
+		turns = []ledger.ExecutionEvidence{evidence}
 	}
 	var decoded decodedTurn
 	if live != nil {
@@ -422,13 +423,13 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *issue.Attempt, env sa
 			return run, cause
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
-		run.Outcome, run.Detail = issue.OutcomeTimeout, "runtime limit "+timeout.String()
+		run.Outcome, run.Detail = ledger.OutcomeTimeout, "runtime limit "+timeout.String()
 	case turn.Compactions != nil && (errors.Is(cause, turn.Compactions.Exceeded) || compacted+run.Compactions > turn.Compactions.Max):
-		run.Outcome, run.Detail = issue.OutcomeFailed, turn.Compactions.Exceeded.Error()
+		run.Outcome, run.Detail = ledger.OutcomeFailed, turn.Compactions.Exceeded.Error()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:
-		run.Outcome = issue.OutcomeFailed
+		run.Outcome = ledger.OutcomeFailed
 		run.Detail = message
 		if run.Detail == "" {
 			run.Detail = fmt.Sprintf("no result (exit: %v): %s", runErr, proc.LastLines(stderr.String(), 5))
@@ -488,12 +489,12 @@ func decodeRun(h agent.Harness, stream io.Reader, profileModel, resume string, b
 // policy violation, recorded and priced at its own rate when configured.
 func price(usage, baseline map[string]agent.Usage, profileModel string,
 	priceFor func(string) (agent.Price, bool), log *slog.Logger,
-) ([]issue.ModelUsage, float64, []string) {
-	var entries []issue.ModelUsage
+) ([]ledger.ModelUsage, float64, []string) {
+	var entries []ledger.ModelUsage
 	var cost float64
 	var other []string
 	for _, model := range slices.Sorted(maps.Keys(usage)) {
-		entry := issue.ModelUsage{Tokens: usage[model].Sub(baseline[model])}
+		entry := ledger.ModelUsage{Tokens: usage[model].Sub(baseline[model])}
 		if model != profileModel {
 			other = append(other, model)
 		}
@@ -552,7 +553,7 @@ func (s *Runner) RunCommand(caller context.Context, j *Job, name string, argv []
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return false, "", err
 	}
-	id := name + "-" + issue.TimeKey(time.Now())
+	id := name + "-" + ledger.TimeKey(time.Now())
 	if _, err := s.recordExecution(ctx, env, work, cache, filepath.Join(reports, id+".environment.json"), "", ""); err != nil {
 		return false, "", err
 	}

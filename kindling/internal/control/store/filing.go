@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	_ "modernc.org/sqlite"
 )
 
@@ -497,7 +498,7 @@ func retiredDraftKeys(data []byte) (map[string]bool, map[string]bool, error) {
 		Drafts []issue.StoredDraft `json:"drafts"`
 	}
 	var doc struct {
-		Ledger             issue.Ledger                     `json:"ledger"`
+		Ledger             ledger.Ledger                    `json:"ledger"`
 		Drafts             []issue.DisplayRecord[storedSet] `json:"drafts"`
 		ClosureAssessments []issue.DisplayRecord[storedSet] `json:"closure_assessments"`
 	}
@@ -514,7 +515,7 @@ func retiredDraftKeys(data []byte) (map[string]bool, map[string]bool, error) {
 	}
 	for _, rec := range doc.ClosureAssessments {
 		for _, a := range doc.Ledger.Attempts {
-			if rec.Display.Marker != issue.KeyMarker(issue.KindClosure, issue.TimeKey(a.Started)) {
+			if rec.Display.Marker != issue.KeyMarker(issue.KindClosure, ledger.TimeKey(a.Started)) {
 				continue
 			}
 			for _, d := range rec.Value.Drafts {
