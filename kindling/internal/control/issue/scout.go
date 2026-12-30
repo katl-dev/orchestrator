@@ -5,21 +5,13 @@ import (
 )
 
 const (
-	KindScout          = "scout"
-	KindArchitecture   = "architecture"
-	OutcomeStructured  = "structured"
-	OutcomeRestructure = "restructure"
-	OutcomeMore        = "more"
-	ScoutAdded         = "added"
-	ScoutConsolidate   = "consolidate"
-	ScoutMore          = "more"
-	ScoutUnrecorded    = "unrecorded"
+	KindScout        = "scout"
+	KindArchitecture = "architecture"
+	ScoutAdded       = "added"
+	ScoutConsolidate = "consolidate"
+	ScoutMore        = "more"
+	ScoutUnrecorded  = "unrecorded"
 )
-
-type Location struct {
-	Path string `json:"path"`
-	Line int    `json:"line"`
-}
 
 type Range struct {
 	Path  string `json:"path"`
@@ -40,19 +32,6 @@ type Candidate struct {
 	Does    string     `json:"does"`
 	Sites   []Site     `json:"sites"`
 	Designs []Location `json:"designs"`
-}
-
-type Instance struct {
-	What       string     `json:"what"`
-	Added      Location   `json:"added"`
-	Existing   []Location `json:"existing"`
-	Relation   string     `json:"relation"`
-	Risk       string     `json:"risk"`
-	Divergence string     `json:"divergence"`
-	Cost       string     `json:"cost"`
-	Decision   string     `json:"decision"`
-	Reason     string     `json:"reason"`
-	Revisit    string     `json:"revisit"`
 }
 
 type ScoutReport struct {

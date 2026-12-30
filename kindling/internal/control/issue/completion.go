@@ -15,11 +15,6 @@ type Completion struct {
 	Decision time.Time `json:"decision,omitzero"`
 }
 
-type PendingCompletion struct {
-	Completion
-	Reopened int `json:"reopened"`
-}
-
 func (c Completion) Key() string {
 	if c.PR != 0 {
 		return fmt.Sprintf("pr:%d", c.PR)
@@ -36,20 +31,24 @@ func (l Ledger) LastCompletion() (*Attempt, int) {
 	return nil, -1
 }
 
-func (l Ledger) afterCompletion() []Attempt {
+// AfterCompletion returns the entries that follow the last completion, or all
+// of them when there is none.
+func (l Ledger) AfterCompletion() []Attempt {
 	_, i := l.LastCompletion()
 	return l.Attempts[i+1:]
 }
 
-func (l Ledger) SupersededPlan(p *Plan) bool {
+// SupersededPlan reports whether a completion has passed the plan that the
+// planner attempt of started wrote.
+func (l Ledger) SupersededPlan(started time.Time) bool {
 	// Ledger order decides because the wall clock can move back between runs.
 	// Started only identifies the planner row that wrote the plan.
-	after := l.afterCompletion()
+	after := l.AfterCompletion()
 	if len(after) == len(l.Attempts) {
 		return false // No completion.
 	}
 	return !slices.ContainsFunc(after, func(a Attempt) bool {
-		return Authored(a, config.RolePlanner) && a.Outcome == OutcomeDone && a.Started.Equal(p.Started)
+		return Authored(a, config.RolePlanner) && a.Outcome == OutcomeDone && a.Started.Equal(started)
 	})
 }
 
@@ -75,14 +74,4 @@ func (l Ledger) HasCompletion(c Completion) bool {
 	return slices.ContainsFunc(l.Attempts, func(a Attempt) bool {
 		return a.Completion != nil && a.Completion.Decision.Equal(c.Decision)
 	})
-}
-
-func (d *Document) RecordCompletion(c Completion) bool {
-	if d.Ledger.HasCompletion(c) {
-		return false
-	}
-	d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
-		Role: RoleKindling, Outcome: OutcomeCompleted, Completion: &c, Started: time.Now(),
-	})
-	return true
 }

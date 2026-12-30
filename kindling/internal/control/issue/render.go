@@ -152,7 +152,7 @@ func WriteRequirementContext(b *strings.Builder, l Ledger) {
 			c.User.Login, strings.TrimSpace(c.Body))
 	}
 	for _, j := range l.RequirementDecisions() {
-		fmt.Fprintf(b, "\n%s\n\nUse the replacement for the cited clause wherever it appears in the issue, plan or earlier findings. Check the cited requirements if the default branch advanced. Stop again if they changed. Update any contradicted design in the same change and cover the replacement in the evidence and review.\n", j.Account())
+		fmt.Fprintf(b, "\n%s\n\nUse the replacement for the cited clause wherever it appears in the issue, plan or earlier findings. Check the cited requirements if the default branch advanced. Stop again if they changed. Update any contradicted design in the same change and cover the replacement in the evidence and review.\n", RequirementAccount(*j))
 	}
 	if stop := l.ReleasedRequirement(); stop != nil {
 		b.WriteString("\n## Saved requirement stop\n\nThe maintainer released the hold. Recheck this saved conflict. If it still blocks the work, return it as a fresh typed need with scope. The release itself supplies no decision.\n")

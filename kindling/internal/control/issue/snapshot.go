@@ -131,7 +131,7 @@ func (s Snapshot) AuthorRole() string {
 func (s Snapshot) Design() bool { return s.AuthorRole() == config.RoleDesigner }
 
 // DesignReview reports whether a design can use the design reviewer alone.
-func (s Snapshot) DesignReview() bool { return s.Design() && !s.Ledger.owesCodeReview() }
+func (s Snapshot) DesignReview() bool { return s.Design() && !s.Ledger.OwesCodeReview() }
 
 func (s Snapshot) Spike() bool { return s.AuthorRole() == config.RoleInvestigator }
 
@@ -149,7 +149,7 @@ func (s Snapshot) ReleasedPrerequisite() *Attempt {
 // without its plan means the planner must write it again.
 // Earlier ledgers recorded the planner as the architect, which counts.
 func (s Snapshot) PlanInForce() bool {
-	if s.Plan == nil || s.Ledger.SupersededPlan(s.Plan) {
+	if s.Plan == nil || s.Ledger.SupersededPlan(s.Plan.Started) {
 		return false
 	}
 	if s.Replan != nil {

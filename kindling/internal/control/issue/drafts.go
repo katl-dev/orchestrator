@@ -142,7 +142,7 @@ func (d Document) MergedAuthorDrafts(head, role string) (design *AttemptDrafts, 
 		if role == config.RoleDesigner {
 			return nil, nil, nil
 		}
-		for _, a := range d.Ledger.afterCompletion() {
+		for _, a := range d.Ledger.AfterCompletion() {
 			if Authored(a, role) || a.Role == config.RoleFixer {
 				if found := d.DraftsFor(a.Started); found != nil {
 					unassigned = append(unassigned, found.Drafts...)

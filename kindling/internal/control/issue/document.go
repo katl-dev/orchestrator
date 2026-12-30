@@ -34,6 +34,11 @@ type Document struct {
 	SpreadMerges map[int]SpreadMerge         `json:"spread_merges,omitempty"`
 }
 
+type PendingCompletion struct {
+	Completion
+	Reopened int `json:"reopened"`
+}
+
 // The ledger is append-only. The pending push owns this half-open span and
 // identifies the row that carries the head sent to GitHub.
 type PendingPush struct {
@@ -160,6 +165,16 @@ func (d *Document) Displays(visit func(*Display)) {
 	for i := range d.Duplicates {
 		visit(&d.Duplicates[i])
 	}
+}
+
+func (d *Document) RecordCompletion(c Completion) bool {
+	if d.Ledger.HasCompletion(c) {
+		return false
+	}
+	d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
+		Role: RoleKindling, Outcome: OutcomeCompleted, Completion: &c, Started: time.Now(),
+	})
+	return true
 }
 
 func (d *Document) Checkpoint(a Attempt) {

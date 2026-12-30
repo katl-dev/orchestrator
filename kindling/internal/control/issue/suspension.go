@@ -6,6 +6,10 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
+// BriefState keys the brief of a job's agent in SuspendedJob.State. Records
+// written before keyed state hold it in SuspendedJob.Brief.
+const BriefState = "brief"
+
 type SuspendedJob struct {
 	Kind     string `json:"kind"`
 	Work     string `json:"work"`
