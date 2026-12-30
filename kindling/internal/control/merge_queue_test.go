@@ -310,7 +310,7 @@ func TestReconcileRetriesMergeGroupWithOversizedAnnotations(t *testing.T) {
 	if !issue.HasDoneWhen(ghIssue.Body) {
 		t.Error("cause issue lacks a visible Done-when section")
 	}
-	if origin, err := issue.OriginOf(ghIssue, f.s.id.trusts); err != nil || origin == nil || !strings.HasPrefix(origin.Key, mergeInterruptionKey) {
+	if origin, err := issue.OriginOf(ghIssue, f.s.id.trusts); err != nil || origin == nil || !strings.HasPrefix(origin.Key, "merge-interrupted-") {
 		t.Errorf("cause issue origin = %+v, error = %v", origin, err)
 	}
 

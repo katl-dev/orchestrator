@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -48,7 +49,7 @@ func TestPRStageReconciles(t *testing.T) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "keep"}, github.Label{Name: "kindling/status/Ready to merge"})
 	})
 	f.must()
-	if githubtest.MergeRequested(f.state()) || !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, approval, "keep"}) {
+	if githubtest.MergeRequested(f.state()) || !slices.Equal(f.prLabels(), []string{prlabels.MaintainerMerge, approval, "keep"}) {
 		t.Fatalf("after repair: %v", f.prLabels())
 	}
 	writes := len(f.state().Writes)
@@ -61,7 +62,7 @@ func TestPRStageReconciles(t *testing.T) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.must()
-	if !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, "keep", issue.LabelActionNeeded}) {
+	if !slices.Equal(f.prLabels(), []string{prlabels.MaintainerMerge, "keep", issue.LabelActionNeeded}) {
 		t.Fatalf("held: %v", f.prLabels())
 	}
 }

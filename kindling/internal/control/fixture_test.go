@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -448,7 +449,7 @@ func (f *fixture) requests() []string {
 	return found
 }
 
-func (f *fixture) prLabelled() bool { return f.state().PR.HasLabel(labelMaintainerMerge) }
+func (f *fixture) prLabelled() bool { return f.state().PR.HasLabel(prlabels.MaintainerMerge) }
 
 func write(t *testing.T, name string) func(string) {
 	return func(dir string) {

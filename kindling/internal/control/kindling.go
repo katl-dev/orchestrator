@@ -67,6 +67,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/revisit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
@@ -85,6 +86,7 @@ import (
 
 type Kindling struct {
 	publisher *publish.Publisher
+	labels    *prlabels.Labels
 	delivery  *delivery.Deliverer
 	holds     *hold.Holder
 	judgments *judgment.Judgments
@@ -220,6 +222,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.id.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
 	}
+	s.labels = prlabels.New(s.gh, s.store, func() config.Issues { return s.config().Issues }, func() string { return s.id.self })
 	s.delivery = &delivery.Deliverer{
 		Store: s.store, Git: s.ws, GitHub: s.gh, Publisher: s.publisher, Log: s.log,
 		DefaultBranch: func() string { return s.id.defaultBranch },

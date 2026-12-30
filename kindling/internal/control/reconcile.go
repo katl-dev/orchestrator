@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -161,13 +160,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err := s.judgments.Link(ctx, o.Facts, doc); err != nil {
 		return err
 	}
-	if canShowPRLabels(o) {
-		if err := s.showMaintainerMerge(ctx, o); err != nil {
-			return err
-		}
-		if err := s.mirrorLabels(ctx, o); err != nil {
-			return err
-		}
+	if err := s.labels.Show(ctx, o); err != nil {
+		return err
 	}
 	s.noteLane(&o)
 	limits := s.config().Limits
@@ -459,22 +453,6 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	return nil
 }
 
-// showMaintainerMerge makes the PR's label agree with its changed paths. Both
-// writes are already-set safe. A held issue is left alone.
-func (s *Kindling) showMaintainerMerge(ctx context.Context, o observe.Observation) error {
-	if !labelsReconcilable(o) {
-		return nil
-	}
-	labelled := o.PR.HasLabel(labelMaintainerMerge)
-	switch {
-	case len(o.Own) > 0 && !labelled:
-		return s.gh.AddLabel(ctx, o.PR.Number, labelMaintainerMerge)
-	case len(o.Own) == 0 && labelled:
-		return s.gh.RemoveLabel(ctx, o.PR.Number, labelMaintainerMerge)
-	}
-	return nil
-}
-
 // An admitted issue can outlive selection. Maintain an existing hold and the
 // PR label projection, and release retained refused filings when the hold ends.
 func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation, doc issue.Document, refusedHome bool) error {
@@ -493,124 +471,16 @@ func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation
 		return nil
 	case refusedHome && o.Ledger.Escalated():
 		return s.holds.Release(ctx, o.Snapshot)
-	case o.PR != nil && canShowPRLabels(o):
+	case o.PR != nil:
 		o.LabelCopies = doc.PullRequests[o.PR.Number].Labels
-		return s.mirrorLabels(ctx, o)
-	}
-	return nil
-}
-
-// Reconcile labels only on an open PR of an open, unheld issue.
-func labelsReconcilable(o observe.Observation) bool {
-	return o.Issue.State == "open" && !o.Held() && o.PR != nil && o.PR.State == "open"
-}
-
-// Defer label displays while a decision may dispose of the pull request.
-func canShowPRLabels(o observe.Observation) bool {
-	pendingTriage := o.Ledger.Last()
-	decision, _ := o.PendingClosure()
-	return decision == nil && (pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.Replans())
-}
-
-// mirrorLabels projects the issue's descriptive labels onto its PR. Each
-// repeat reads the PR membership and the store. Record the intent before
-// adding a copy so a lost response can be recovered. Before removing a label,
-// confirm from its latest labeled event that kindling added it. Drop the
-// record after removal, observed absence or history without such confirmation.
-func (s *Kindling) mirrorLabels(ctx context.Context, o observe.Observation) error {
-	if !labelsReconcilable(o) {
-		return nil
-	}
-	issues := s.config().Issues
-	desired := issue.AreaLabels(o.Issue)
-	for _, label := range []string{issue.LabelTask, issue.LabelEpic, issue.LabelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
-		if label != "" && o.Issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
-			!strings.HasPrefix(label, issue.LabelPriorityPrefix) && !slices.Contains(desired, label) {
-			desired = append(desired, label)
-		}
-	}
-	for _, label := range desired {
-		if o.PR.HasLabel(label) {
-			continue
-		}
-		if !slices.Contains(o.LabelCopies, label) {
-			if err := s.store.Edit(o.Issue.Number, func(d *issue.Document) {
-				d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) { p.Labels = append(p.Labels, label) })
-			}); err != nil {
-				return err
-			}
-		}
-		if err := s.gh.AddLabel(ctx, o.PR.Number, label); err != nil {
-			return err
-		}
-	}
-	var latestLabelActors map[string]string
-	for _, label := range o.LabelCopies {
-		if slices.Contains(desired, label) {
-			continue
-		}
-		if o.PR.HasLabel(label) {
-			if latestLabelActors == nil {
-				events, err := s.gh.IssueEvents(ctx, o.PR.Number)
-				if err != nil {
-					return err
-				}
-				latestLabelActors = make(map[string]string)
-				// Events arrive oldest first. The last add identifies the
-				// actor responsible for the current membership.
-				for _, event := range events {
-					if event.Event == "labeled" {
-						latestLabelActors[event.Label.Name] = event.Actor.Login
-					}
-				}
-			}
-			if s.id.self != "" && latestLabelActors[label] == s.id.self {
-				if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
-					return err
-				}
-			}
-		}
-		if err := s.store.Edit(o.Issue.Number, func(d *issue.Document) {
-			d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) {
-				p.Labels = slices.DeleteFunc(p.Labels, func(l string) bool { return l == label })
-			})
-		}); err != nil {
-			return err
-		}
-	}
-
-	// Priority is wholly owned by the projection, including labels added by
-	// hand. Remove a stale option before adding the new one.
-	// REST may leave field names unresolved after a failed lookup. Until
-	// the Priority field can be identified, an unnamed selection is not
-	// evidence that the priority was cleared.
-	if o.Issue.FieldOption(issue.PriorityField) == "" && slices.ContainsFunc(o.Issue.FieldValues, func(v github.IssueFieldValue) bool {
-		return v.FieldName == "" && v.Option != nil
-	}) {
-		return nil
-	}
-	want := backlog.ExplicitPriority(o.Issue)
-	for option := backlog.P3; option <= backlog.P0; option++ {
-		label := issue.LabelPriorityPrefix + option.Option()
-		if option != want && o.PR.HasLabel(label) {
-			if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
-				return err
-			}
-		}
-	}
-	if want != backlog.Unprioritised {
-		label := issue.LabelPriorityPrefix + want.Option()
-		if !o.PR.HasLabel(label) {
-			return s.gh.AddLabel(ctx, o.PR.Number, label)
-		}
+		return s.labels.Mirror(ctx, o)
 	}
 	return nil
 }
 
 // askMerge takes the PR out of draft and asks the maintainer to approve it,
 // with a new comment so that they are notified. derive calls for it only while
-// the store holds no request for the head's change, which detects a repeat. The
-// comment names no head, so it stays true across rebases that keep the change.
+// the store holds no request for the head's change, which detects a repeat.
 func (s *Kindling) askMerge(ctx context.Context, o observe.Observation) error {
 	if o.PR.Draft {
 		if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
@@ -618,28 +488,10 @@ func (s *Kindling) askMerge(ctx context.Context, o observe.Observation) error {
 		}
 	}
 	request := issue.Ready{Author: o.Ledger.AuthorStarted(o.PR.Head.SHA, o.AuthorRole()), PlanStarted: o.PlanScope(), Change: o.Change}
-	approval := "approved"
+	var reviewer string
 	if o.Review != nil {
-		approval = "approved by `" + o.Review.Profile + "`"
+		reviewer = o.Review.Profile
 	}
-	paths := make([]string, len(o.Own))
-	for i, p := range o.Own {
-		paths[i] = "`" + issue.Neutralise(p) + "`"
-	}
-	merge := fmt.Sprintf("Kindling closes #%d after the merge, once the issues the change drafts are filed.", o.Issue.Number)
-	body := fmt.Sprintf(`**This pull request changes kindling and is ready for your approval.** It is %s and green. It changes these paths of kindling's own: %s.
-
-Kindling runs outside the sandbox, so a change to it needs your approval before it merges. Approve it with an approving review on this pull request, and kindling then merges it. Kindling keeps this pull request rebased, checked and reviewed meanwhile. A rebase that keeps the change keeps your approval and posts nothing here; a head whose change differs needs your approval again, which is asked for in a new comment.
-
-To merge it yourself instead, squash-merge it:
-
-    gh pr merge %d --repo %s --squash
-
-%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: either is taken as a change request and sent to the author.`, approval, strings.Join(paths, ", "), o.PR.Number, s.config().Repo, merge)
 	s.log.Info("ready for the maintainer to approve", "issue", o.Issue.Number, "pr", o.PR.Number)
-	return s.publisher.Record(ctx, o.Issue.Number, func(d *issue.Document) {
-		d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) {
-			issue.AddRecord(&p.MergeRequests, request, o.PR.Number, issue.KeyMarker(issue.KindReady, request.Key()), body)
-		})
-	})
+	return s.publisher.MergeRequest(ctx, o.Issue.Number, o.PR.Number, request, reviewer, o.Own)
 }

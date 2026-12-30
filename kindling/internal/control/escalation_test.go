@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/prlabels"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -103,7 +104,7 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	t.Run("a pull request that stops changing kindling loses the label", func(t *testing.T) {
 		f := newFixture(t)
 		f.approvedPR(write(t, "docs/a.md"))
-		f.edit(func(st *githubtest.State) { st.PR.Labels = []github.Label{{Name: labelMaintainerMerge}} })
+		f.edit(func(st *githubtest.State) { st.PR.Labels = []github.Label{{Name: prlabels.MaintainerMerge}} })
 		f.must()
 		if f.prLabelled() {
 			t.Error("label kept")
