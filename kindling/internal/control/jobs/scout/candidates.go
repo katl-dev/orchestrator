@@ -106,7 +106,7 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 				if !rangeHasLine(site.At, added[site.At.Path], false) {
 					siteProblems = append(siteProblems, field+".at: the site must include a line the change did not add")
 				}
-				if site.At.Overlaps(c.Added) {
+				if overlaps(site.At, c.Added) {
 					siteProblems = append(siteProblems, field+".at: the site must not overlap the candidate's added range")
 				}
 				if len(siteProblems) == before {
@@ -143,6 +143,10 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 		}
 	}
 	return nil, problems
+}
+
+func overlaps(a, b issue.Range) bool {
+	return a.Path == b.Path && a.Line < b.Line+b.Lines && b.Line < a.Line+a.Lines
 }
 
 // A range may include both added and existing lines, so either side may cite it.

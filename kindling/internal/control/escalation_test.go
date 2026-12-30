@@ -323,7 +323,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		hold := f.document().Ledger.Last()
-		if got := hold.CoveredPRs(); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
+		if got := coveredPRs(hold); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
 			f.t.Fatalf("hold covers %v with original PR %d, want [70 71] with original PR 70", got, hold.PR)
 		}
 	}

@@ -131,7 +131,7 @@ func (s Snapshot) AuthorRole() string {
 func (s Snapshot) Design() bool { return s.AuthorRole() == config.RoleDesigner }
 
 // DesignReview reports whether a design can use the design reviewer alone.
-func (s Snapshot) DesignReview() bool { return s.Design() && !s.Ledger.OwesCodeReview() }
+func (s Snapshot) DesignReview() bool { return s.Design() && !s.Ledger.owesCodeReview() }
 
 func (s Snapshot) Spike() bool { return s.AuthorRole() == config.RoleInvestigator }
 

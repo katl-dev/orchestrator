@@ -14,7 +14,7 @@ import (
 func WriteReview(b *strings.Builder, r *Review) {
 	fmt.Fprintf(b, "\n%s\n", r.Summary)
 	for i, f := range r.Findings {
-		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.DispositionText())
+		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.dispositionText())
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
 		}
