@@ -61,7 +61,7 @@ func TestWindowBoundaryCitations(t *testing.T) {
 	end := f.step("unclassified", 4)
 	cfg := f.cfg
 	ctx := context.Background()
-	w, err := f.history.MeasurePinnedHistory(ctx, end, cfg.Spread, cfg.Architecture)
+	w, err := f.controller().measureHistory(ctx, end, cfg.Spread, cfg.Architecture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestWindowBoundaryCitations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			excerpts, err := w.Evidence(f.history.HistoryGit(ctx), p.Selected)
+			excerpts, err := w.Evidence(f.controller().historyGit(ctx), p.Selected)
 			if err != nil {
 				t.Fatal(err)
 			}

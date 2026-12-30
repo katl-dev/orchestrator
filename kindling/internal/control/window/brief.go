@@ -42,7 +42,7 @@ Keep the rendered draft within 4000 characters including evidence. There is no s
 
 func (r *Controller) brief(ctx context.Context, doc Document) (string, []spread.Evidence, error) {
 	p := doc.Pending
-	w, err := r.history.MeasurePinnedHistory(ctx, p.End, doc.Settings, doc.Paths)
+	w, err := r.measureHistory(ctx, p.End, doc.Settings, doc.Paths)
 	if err != nil {
 		return "", nil, err
 	}
@@ -50,7 +50,7 @@ func (r *Controller) brief(ctx context.Context, doc Document) (string, []spread.
 	for _, c := range p.Selected {
 		selected = append(selected, w.Observation(c.Key))
 	}
-	excerpts, err := w.Evidence(r.history.HistoryGit(ctx), selected)
+	excerpts, err := w.Evidence(r.historyGit(ctx), selected)
 	if err != nil {
 		return "", nil, err
 	}

@@ -47,8 +47,9 @@ func (s *Kindling) spreadRow() store.SpreadRow[window.Document] {
 
 func (s *Kindling) windowController() *window.Controller {
 	return window.New(window.Deps{
-		Config: s.config, Base: s.defaultRef, Log: s.log, Mirror: s.ws, Store: s.spreadRow(),
-		History: s, Corrections: s, Tracker: s.gh, Trusts: s.trusts, Filing: s.filer, Borrow: s.lendWindow,
+		Config: s.config, Base: s.defaultRef, Branch: func() string { return s.defaultBranch }, Repo: s.gh.Repo,
+		Log: s.log, Mirror: s.ws, Store: s.spreadRow(), Records: s.store, Tracker: s.gh, Trusts: s.trusts,
+		Filing: s.filer, Borrow: s.lendWindow,
 	})
 }
 

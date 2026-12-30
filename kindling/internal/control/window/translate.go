@@ -19,13 +19,13 @@ func (r *Controller) translation(ctx context.Context, doc Document, end string, 
 	}
 	if len(measured) < steps {
 		var err error
-		if measured, err = spread.ReadWindow(r.history.HistoryGit(ctx), end, steps, paths.Classify); err != nil {
+		if measured, err = spread.ReadWindow(r.historyGit(ctx), end, steps, paths.Classify); err != nil {
 			return spread.Translation{}, err
 		}
 	}
 	changes := measured[len(measured)-steps:]
 	if doc.CheckLegacyPaths && len(doc.Dispositions) != 0 {
-		dirs, err := gitdiff.Inventory(r.history.HistoryGit(ctx), doc.Cursor)
+		dirs, err := gitdiff.Inventory(r.historyGit(ctx), doc.Cursor)
 		if err != nil {
 			return spread.Translation{}, err
 		}

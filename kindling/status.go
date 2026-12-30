@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -213,7 +214,7 @@ func printSharedBlockers(out io.Writer, shared map[int][]control.IssueState) {
 	}
 }
 
-func printSpreadStatus(out io.Writer, repo string, status control.SpreadStatus, verbose bool) {
+func printSpreadStatus(out io.Writer, repo string, status window.Status, verbose bool) {
 	if status.End != "" {
 		_, _ = fmt.Fprintf(out, "\nSpread window %s (%d changes), %s\n", status.End, status.Changes, status.Review)
 		if status.Gap {
