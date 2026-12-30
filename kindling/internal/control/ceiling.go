@@ -10,13 +10,14 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 func ceilingDiagnoserSchema() (json.RawMessage, error) {
 	// Narrow the enum before addRequiredProperty compacts the JSON.
 	schema := json.RawMessage(strings.ReplaceAll(string(diagnoserSchema), `"retry", "existing"`, `"scope", "existing"`))
-	extended, err := addRequiredProperty(schema, "affected_attempts", json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Exact attempt timestamps from the brief for an orchestrator fault, otherwise empty."}`))
+	extended, err := answers.AddRequiredProperty(schema, "affected_attempts", json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Exact attempt timestamps from the brief for an orchestrator fault, otherwise empty."}`))
 	if err != nil {
 		return nil, fmt.Errorf("ceiling diagnoser schema: %w", err)
 	}

@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -189,7 +191,7 @@ func TestDesignerIsTheAuthor(t *testing.T) {
 		if got := l.Author("h1", config.RoleDesigner); got == nil {
 			t.Errorf("%s entry is not the designer's authorship", role)
 		}
-		if _, resume := chooseAuthor(l, config.RoleDesigner, profiles, func(string) bool { return true }); resume != "s1" {
+		if _, resume := author.Choose(l, config.RoleDesigner, profiles, func(string) bool { return true }); resume != "s1" {
 			t.Errorf("%s entry: resume %q, want s1", role, resume)
 		}
 	}
@@ -340,18 +342,18 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 // resuming it after a mechanical failure, because rounds has no way out.
 func TestRoundsGiveUp(t *testing.T) {
 	calls := 0
-	res, err := rounds{
-		max: 3,
-		attempt: func(*issue.Attempt, agentTurn) (agentRun, error) {
+	res, err := author.Rounds{
+		Max: 3,
+		Attempt: func(*issue.Attempt, jobs.Turn) (jobs.Reply, error) {
 			calls++
-			return agentRun{result: json.RawMessage(`{"status":"done"}`), session: "s"}, nil
+			return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Session: "s"}, nil
 		},
-		check:     func() (bool, string, error) { return false, "link broken", nil },
-		giveUp:    func() string { return "the fixer could not make the checks pass" },
-		canResume: func(string) bool { return true },
-	}.run(attemptRow(""), "brief", "")
-	if err != nil || calls != 1 || res.record.Outcome != issue.OutcomeChecksFailed || !strings.Contains(res.record.Detail, "fixer") {
-		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.record.Outcome, res.record.Detail, err)
+		Check:     func() (bool, string, error) { return false, "link broken", nil },
+		GiveUp:    func() string { return "the fixer could not make the checks pass" },
+		CanResume: func(string) bool { return true },
+	}.Run(attemptRow(""), "brief", "")
+	if err != nil || calls != 1 || res.Record.Outcome != issue.OutcomeChecksFailed || !strings.Contains(res.Record.Detail, "fixer") {
+		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.Record.Outcome, res.Record.Detail, err)
 	}
 }
 
@@ -386,13 +388,13 @@ func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
 	write("README.md")
 	write("AGENTS.md")
 	write("pkg/notes.md")
-	if report, err := s.outsidePaths(ctx, work, config.RoleDesigner); err != nil || report != "" {
+	if report, err := s.OutsidePaths(ctx, work, config.RoleDesigner); err != nil || report != "" {
 		t.Fatalf("documentation paths: %q, %v; want none outside", report, err)
 	}
 
 	write("main.go")
 	write("pkg/new.go")
-	report, err := s.outsidePaths(ctx, work, config.RoleDesigner)
+	report, err := s.OutsidePaths(ctx, work, config.RoleDesigner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +407,7 @@ func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
 		t.Errorf("report names a permitted path:\n%s", report)
 	}
 
-	if report, err := s.outsidePaths(ctx, work, config.RoleImplementer); err != nil || report != "" {
+	if report, err := s.OutsidePaths(ctx, work, config.RoleImplementer); err != nil || report != "" {
 		t.Errorf("a role with no paths is limited: %q, %v", report, err)
 	}
 }
@@ -416,31 +418,31 @@ func TestCheckRoundCarriesContextForAFreshSession(t *testing.T) {
 	const task = "Implement lease renewal using the accepted plan."
 	const previous = `{"status":"done","summary":"Renew after half the lease."}`
 	const failedCheck = "The lease expired during the test."
-	var turns []agentTurn
-	res, err := rounds{
-		max: 2,
-		attempt: func(_ *issue.Attempt, turn agentTurn) (agentRun, error) {
+	var turns []jobs.Turn
+	res, err := author.Rounds{
+		Max: 2,
+		Attempt: func(_ *issue.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turns = append(turns, turn)
-			return agentRun{result: json.RawMessage(previous), session: "author-session"}, nil
+			return jobs.Reply{Result: json.RawMessage(previous), Session: "author-session"}, nil
 		},
-		check: func() (bool, string, error) {
+		Check: func() (bool, string, error) {
 			if len(turns) == 1 {
 				return false, failedCheck, nil
 			}
 			return true, "", nil
 		},
-		canResume: func(string) bool { return true },
-	}.run(attemptRow(""), task, "")
-	if err != nil || res.record.Outcome != issue.OutcomeDone || len(turns) != 2 {
-		t.Fatalf("rounds %+v, outcome %s, error %v", turns, res.record.Outcome, err)
+		CanResume: func(string) bool { return true },
+	}.Run(attemptRow(""), task, "")
+	if err != nil || res.Record.Outcome != issue.OutcomeDone || len(turns) != 2 {
+		t.Fatalf("rounds %+v, outcome %s, error %v", turns, res.Record.Outcome, err)
 	}
 	retry := turns[1]
-	if retry.resume != "author-session" || !strings.Contains(retry.text, failedCheck) {
+	if retry.Session != "author-session" || !strings.Contains(retry.Text, failedCheck) {
 		t.Errorf("warm retry lost its session or check report: %+v", retry)
 	}
 	for _, want := range []string{task, previous, failedCheck} {
-		if !strings.Contains(retry.freshBrief, want) {
-			t.Errorf("fresh retry is missing %q: %s", want, retry.freshBrief)
+		if !strings.Contains(retry.Fresh, want) {
+			t.Errorf("fresh retry is missing %q: %s", want, retry.Fresh)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -53,7 +54,7 @@ func TestValidateSpikeFollowups(t *testing.T) {
 }
 
 func spikeResult(f []issue.Followup) string {
-	return mustJSON(investigatorResult{
+	return mustJSON(author.InvestigatorResult{
 		Status: issue.OutcomeDone, Answer: "answered", Summary: "The experiment established the limit.",
 		CommitSubject: "Record the experiment", Followups: f,
 	})
@@ -94,7 +95,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := runDelivery(f.s, ctx, &attempt.Job{Issue: 7}, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}},
-				work, delivery{profile: "two/c/low", dependants: []int{10}}); err != nil {
+				work, author.Delivery{Profile: "two/c/low", Dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !h.specs[0].Web || !strings.Contains(h.specs[1].Brief, tc.problem) {

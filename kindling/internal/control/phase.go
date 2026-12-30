@@ -577,7 +577,7 @@ func maintainerStatement(st issue.Statement, t *issue.Triage) issue.Statement {
 	if strings.TrimSpace(t.Do) != "" {
 		st.Do = t.Do
 	}
-	if slices.Contains(statementCategories, t.Category) {
+	if slices.Contains(issue.StatementCategories, t.Category) {
 		st.Category = t.Category
 	}
 	return st
@@ -991,47 +991,6 @@ func (c cascade) authorExhausted(o observed, limits config.Limits, reason string
 		return escalation(issue.CauseDesignReview, reason, reason)
 	}
 	return c.planFirst(o, limits, escalation(issue.CauseBudget, reason, reason))
-}
-
-// chooseAuthor picks the profile for the next attempt of the authoring role and
-// the session to resume, if any. Each unfinished attempt steps up once, with
-// one timeout grace per profile. A fix round after a successful attempt resumes
-// that attempt's session when its harness can, so its cache is still warm.
-func chooseAuthor(l issue.Ledger, role string, profiles []string, canResume func(profile string) bool) (profile, resume string) {
-	cur := l.Current()
-	var last *issue.Attempt
-	start := 0
-	for i := len(cur) - 1; i >= 0; i-- {
-		a := &cur[i]
-		if !issue.Authored(*a, role) {
-			continue
-		}
-		if last == nil {
-			last = a
-		}
-		if a.Outcome == issue.OutcomeDone {
-			start = i + 1
-			break
-		}
-	}
-
-	steps := 0
-	timedOut := make(map[string]bool)
-	for _, a := range cur[start:] {
-		if !issue.Authored(a, role) || a.Class().OperatorStopped {
-			continue
-		}
-		if a.Outcome == issue.OutcomeTimeout && !timedOut[a.Profile] {
-			timedOut[a.Profile] = true
-			continue
-		}
-		steps++
-	}
-	profile = profiles[min(steps, len(profiles)-1)]
-	if last != nil && last.Outcome == issue.OutcomeDone && last.Profile == profile && last.Session != "" && canResume(profile) {
-		resume = last.Session
-	}
-	return profile, resume
 }
 
 func (c cascade) ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {

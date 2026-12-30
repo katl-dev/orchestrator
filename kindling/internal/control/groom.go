@@ -52,7 +52,7 @@ func (s *Kindling) groom(ctx context.Context, o observed, hold func(issue.Statem
 				blocks = append(blocks, d.Number)
 			}
 		}
-		drafts[i] = followupDraft(f, areas, blocks)
+		drafts[i] = issue.FollowupDraft(f, areas, blocks)
 		if earlierReport {
 			drafts[i].OriginKey = "investigation-" + issue.TimeKey(inv.Started) + "-" + f.Key
 		}

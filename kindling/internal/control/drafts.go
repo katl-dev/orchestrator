@@ -9,16 +9,17 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-// checkResultDrafts returns what an author must correct before its turn ends: a
+// CheckResultDrafts returns what an author must correct before its turn ends: a
 // report when the drafts are more than limit, cannot be filed, reuse the key of
 // a draft in kept or are too long for the comment that keeps them, and "" when
 // they can be filed.
-func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (report string, err error) {
+func (s *Kindling) CheckResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (report string, err error) {
 	refused := func(why string) string {
 		return fmt.Sprintf("Your result's drafts cannot be filed: %s. Correct the drafts and end your turn with the result again.", why)
 	}
@@ -202,7 +203,7 @@ func writeFollowUps(b *strings.Builder, heading string, drafts []issue.Draft, no
 	if len(drafts) == 0 {
 		return
 	}
-	text, _ := json.MarshalIndent(renderFollowUps(drafts), "", "  ")
+	text, _ := json.MarshalIndent(answers.RenderFollowUps(drafts), "", "  ")
 	fmt.Fprintf(b, "\n## %s\n\n```json\n%s\n```\n\n%s\n", heading, text, note)
 }
 

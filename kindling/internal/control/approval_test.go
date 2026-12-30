@@ -229,8 +229,8 @@ func attemptAt(role, from, head string, minutes int) issue.Attempt {
 // again meanwhile.
 func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	f, head := waitingPR(t)
-	author := attemptAt("implementer", "", head, -60)
-	f.record(author)
+	authorRow := attemptAt("implementer", "", head, -60)
+	f.record(authorRow)
 
 	request := review("a", "CHANGES_REQUESTED", head, 1)
 	request.Body = "Rename the helper, then document it."
@@ -239,7 +239,7 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	// The head conflicted with the default branch, and a resolver changed the
 	// diff without addressing the review.
 	resolved := f.push(write(t, "kindling/resolved.go"))
-	f.record(author, attemptAt("resolver", head, resolved, 30))
+	f.record(authorRow, attemptAt("resolver", head, resolved, 30))
 	f.approve(resolved)
 
 	ctx := t.Context()
@@ -263,7 +263,7 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	// An author attempt that began after the request answers it. The head is then
 	// offered for approval again, and the standing request still withholds it.
 	answer := f.push(write(t, "kindling/answer.go"))
-	f.record(author, attemptAt("resolver", head, resolved, 30), attemptAt("implementer", resolved, answer, 60))
+	f.record(authorRow, attemptAt("resolver", head, resolved, 30), attemptAt("implementer", resolved, answer, 60))
 	f.approve(answer)
 	if got := f.next(); got.kind != actAskMerge {
 		t.Fatalf("after the author: %v (%s), want the maintainer asked", got.kind, got.reason)

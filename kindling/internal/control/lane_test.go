@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -530,7 +531,7 @@ func (f *fixture) stepCapQueue(ctx context.Context) int {
 }
 
 func capMetResult() string {
-	return mustTemplated(implementerResult{Status: issue.OutcomeMet, Met: metClaim{
+	return mustTemplated(author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{
 		Account: "The default branch already contains the change.", Refs: []string{"a.txt"},
 	}})
 }

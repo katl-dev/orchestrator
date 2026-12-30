@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -17,7 +18,7 @@ type implementJob struct {
 	base      func() string
 	canResume func(profile string) bool
 	log       *slog.Logger
-	author    *author
+	author    *author.Author
 	git       interface {
 		Head(ctx context.Context, work string) (string, error)
 	}
@@ -42,8 +43,8 @@ type implementWork struct {
 }
 
 func (j implementWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
-	profile, resume := chooseAuthor(o.Ledger, o.AuthorRole(), j.cfg().Roles[o.AuthorRole()].Profiles, j.canResume)
-	_, resuming := resumedDelivery(c)
+	profile, resume := author.Choose(o.Ledger, o.AuthorRole(), j.cfg().Roles[o.AuthorRole()].Profiles, j.canResume)
+	resuming := author.Resuming(c)
 	if j.freshAuthor || o.Suspended != nil && !resuming {
 		// The observation predates settlement of the suspended attempt.
 		// Its earlier successful session is no longer safe to resume.
@@ -62,7 +63,7 @@ func (j implementWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot
 	if err != nil {
 		return nil, err
 	}
-	d := delivery{work: work, expected: expected, profile: profile, resume: resume}
+	d := author.Delivery{Work: work, Expected: expected, Profile: profile, Resume: resume}
 	if !resuming {
 		if err := j.brief(ctx, o, &d); err != nil {
 			return nil, err
@@ -70,25 +71,25 @@ func (j implementWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot
 	}
 	var update issue.Update
 	err = c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
-		update, err = j.author.deliver(ctx, c, slot, o, d)
+		update, err = j.author.Deliver(ctx, c, slot, o, d)
 		return err
 	})
 	return update, err
 }
 
-func (j implementWork) brief(ctx context.Context, o issue.Snapshot, d *delivery) (err error) {
+func (j implementWork) brief(ctx context.Context, o issue.Snapshot, d *author.Delivery) (err error) {
 	if o.Spike() {
-		d.brief, d.dependants, err = j.text.investigateBrief(ctx, o, j.fix, d.profile)
+		d.Brief, d.Dependants, err = j.text.investigateBrief(ctx, o, j.fix, d.Profile)
 		return err
 	}
 	if o.Plan != nil && o.Plan.Base != "" {
-		head, err := j.git.Head(ctx, d.work.Dir())
+		head, err := j.git.Head(ctx, d.Work.Dir())
 		if err != nil {
 			j.log.Warn("read checkout head for plan history", "issue", o.Issue.Number, "base", o.Plan.Base, "err", err)
 		} else {
 			o.PlanHistory = j.text.planHistory(ctx, o.Issue.Number, o.Plan, head)
 		}
 	}
-	d.brief, err = j.text.implementBrief(ctx, o, j.fix)
+	d.Brief, err = j.text.implementBrief(ctx, o, j.fix)
 	return err
 }

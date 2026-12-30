@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -215,7 +216,7 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runDelivery(f.s, ctx, jobOf(o), o, work, delivery{expected: old, profile: "two/c/low"}); err != nil {
+	if err := runDelivery(f.s, ctx, jobOf(o), o, work, author.Delivery{Expected: old, Profile: "two/c/low"}); err != nil {
 		t.Fatalf("delivery failed instead of starting in the base's shell: %v", err)
 	}
 

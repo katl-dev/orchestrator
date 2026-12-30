@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -97,7 +98,7 @@ func TestRequirementJudgmentAfterReopening(t *testing.T) {
 // losing the old options on release, or merging under the old review.
 func TestRequirementReplay(t *testing.T) {
 	f, h := requirementFixture(t, []string{
-		mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: splitRequirement(issue.RequirementLocal)}),
+		mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: splitRequirement(issue.RequirementLocal)}),
 		requirementResult(t, issue.RequirementDecide),
 		replanDelivery,
 		reviewResultJSON(issue.OutcomeApprove),
@@ -500,7 +501,7 @@ func TestRequirementStopAfterLaunchSpendsGrant(t *testing.T) {
 func TestRequirementNewConflictUsesNoSecondGrant(t *testing.T) {
 	f, h := requirementFixture(t, []string{
 		requirementResult(t, issue.RequirementDecide),
-		mustTemplated(implementerResult{Status: issue.OutcomeStopped, Need: splitRequirement(issue.RequirementLocal)}),
+		mustTemplated(author.ImplementerResult{Status: issue.OutcomeStopped, Need: splitRequirement(issue.RequirementLocal)}),
 	})
 	recordRequirementStop(f, issue.RequirementLocal)
 	f.replanStep(actJudgeRequirement)

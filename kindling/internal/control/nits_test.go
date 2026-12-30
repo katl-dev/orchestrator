@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -537,13 +538,13 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 	h := &scriptedReviewer{results: []string{`{"status":"done"}`, doneResult(t)}, scripts: []string{makeNit}}
 	f, head := nitFixture(t, h)
 	f.s.config().Limits.Attempts = 2
-	author := f.lastAttempt(config.RoleImplementer)
-	f.record(author, failedRow(config.RoleImplementer, "", withProfile("two/c/low"), withStarted(time.Now())))
+	last := f.lastAttempt(config.RoleImplementer)
+	f.record(last, failedRow(config.RoleImplementer, "", withProfile("two/c/low"), withStarted(time.Now())))
 	f.seedPendingNit(head)
 	profiles := f.s.config().Roles[config.RoleImplementer].Profiles
 	before := f.document().Ledger
 	wantSpent := before.SpentAttempts(config.RoleImplementer)
-	wantProfile, wantResume := chooseAuthor(before, config.RoleImplementer, profiles, f.s.attempts.CanResume)
+	wantProfile, wantResume := author.Choose(before, config.RoleImplementer, profiles, f.s.attempts.CanResume)
 	if wantSpent != f.s.config().Limits.Attempts || wantProfile == profiles[0] {
 		t.Fatal("fixture must spend the whole allowance and advance the ordinary author profile")
 	}
@@ -552,7 +553,7 @@ func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
 	f.s.jobs.Wait()
 	requireNext(t, f, actMerge)
 	after := f.document().Ledger
-	profile, resume := chooseAuthor(after, config.RoleImplementer, profiles, f.s.attempts.CanResume)
+	profile, resume := author.Choose(after, config.RoleImplementer, profiles, f.s.attempts.CanResume)
 	if spent := after.SpentAttempts(config.RoleImplementer); spent != wantSpent || profile != wantProfile || resume != wantResume {
 		t.Fatalf("author spent %d attempts, next profile and session %q and %q, want %d, %q and %q", spent, profile, resume, wantSpent, wantProfile, wantResume)
 	}
@@ -591,7 +592,7 @@ func TestNitFindingsReachBlockingFixRound(t *testing.T) {
 func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 	need := issue.Need{Kind: issue.NeedMaintainer, Summary: "Needs judgment", What: "The edit is ambiguous.", Why: "It changes the meaning.", Category: issue.CategoryRequirement, Scope: issue.RequirementLocal, Do: "Choose the meaning."}
 	done := doneResult(t)
-	met := templated(t, implementerResult{Status: issue.OutcomeMet, Met: metClaim{Account: "This already holds.", Refs: []string{"a.go"}}})
+	met := templated(t, author.ImplementerResult{Status: issue.OutcomeMet, Met: author.MetClaim{Account: "This already holds.", Refs: []string{"a.go"}}})
 	for _, tc := range []struct {
 		name, script, result, reason string
 		fix, check                   string
@@ -604,7 +605,7 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 		{name: "rename", script: makeNit + "\nmv b.txt stray.txt", result: done, reason: `outside the approved change: "b.txt", "stray.txt"`},
 		{name: "fix command touches another file", script: makeNit, result: done, reason: `outside the approved change: "a.txt"`, fix: "echo 'extra' >> a.txt"},
 		{name: "failed checks", script: makeNit, result: done, reason: "checks still failing", check: "grep -q '^line 1$' a.go"},
-		{name: "maintainer need", result: templated(t, implementerResult{Status: "stopped", Need: need}), reason: "Needs judgment"},
+		{name: "maintainer need", result: templated(t, author.ImplementerResult{Status: "stopped", Need: need}), reason: "Needs judgment"},
 		{name: "met", result: met, reason: issue.OutcomeNotMechanical},
 		{name: "harness failure with earlier failure", script: "exit 1", result: done, reason: "failed", prior: failedRow(config.RoleImplementer, ""), wantFirstProfile: true},
 		{name: "abandoned", reason: "interrupted", prior: endedRow(config.RoleImplementer, issue.OutcomeAbandoned)},

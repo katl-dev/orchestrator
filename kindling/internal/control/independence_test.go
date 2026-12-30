@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -308,7 +309,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 			return interrupted
 		},
 	})
-	err = runDelivery(f.s, ctx, jobOf(o), o, work, delivery{expected: old, profile: "two/c/low"})
+	err = runDelivery(f.s, ctx, jobOf(o), o, work, author.Delivery{Expected: old, Profile: "two/c/low"})
 	if !errors.Is(err, interrupted) || exposed == "" {
 		t.Fatalf("delivery returned %v with exposed head %q, want interruption after push", err, exposed)
 	}
@@ -411,7 +412,7 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 	switch string(out) {
 	case "done\n":
 	case "done-template\n":
-		result = json.RawMessage(mustTemplated(implementerResult{Status: issue.OutcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
+		result = json.RawMessage(mustTemplated(author.ImplementerResult{Status: issue.OutcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
 	default:
 		return fmt.Errorf("fake attempt did not finish: %q", out)
 	}

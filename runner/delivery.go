@@ -890,7 +890,7 @@ const (
 	runnerCommitEmail = runnerCommitName + "@localhost"
 )
 
-// Deliberate duplication: commitMessage in kindling/internal/control/message.go
+// Deliberate duplication: commitMessage in kindling/internal/control/author/message.go
 // also appends a trailer paragraph to an implementer's message. Share assembly
 // when both callers can use the same body wrapping and supply their own trailer.
 func (r *Runner) commitDelivery(ctx context.Context, lease *apiv1.Lease, tree string, message field.CommitMessage) (string, error) {

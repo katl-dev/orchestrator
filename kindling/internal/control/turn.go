@@ -8,32 +8,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
-
-// agentRun is one turn as rounds reads it.
-type agentRun struct {
-	outcome  string // "" when it ended with a valid result, else failed or timeout
-	detail   string
-	session  string
-	resume   string // the session requested, for a run that names none
-	result   json.RawMessage
-	progress *issue.RoundProgress // restored when resuming a suspended round
-}
-
-// runOf is the reply as rounds reads a launch.
-func runOf(r jobs.Reply) agentRun {
-	return agentRun{outcome: r.Outcome, detail: r.Detail, result: r.Result, session: r.Session, progress: r.Progress}
-}
-
-// agentTurn carries the full brief for a fresh session when text relies on
-// context from a resumed session.
-type agentTurn struct {
-	text, resume, freshBrief string
-	progress                 *issue.RoundProgress
-}
 
 // issueLaunches keeps a launch in its issue's document.
 type issueLaunches struct {
@@ -126,7 +105,7 @@ func resultSchema(cfg *config.Config, role string, turn json.RawMessage) (json.R
 	if role != config.RoleImplementer {
 		return schema, nil
 	}
-	extended, err := withConsolidated(schema)
+	extended, err := author.WithConsolidated(schema)
 	if err != nil {
 		return nil, fmt.Errorf("implementer schema: %w", err)
 	}

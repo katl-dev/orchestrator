@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -56,7 +57,7 @@ const lowRiskField = "low_risk"
 // kindling's own field, so splitLowRisk removes it before the template
 // validates the result.
 func withLowRisk(schema json.RawMessage) (json.RawMessage, error) {
-	extended, err := addRequiredProperty(schema, lowRiskField, json.RawMessage(`{"type":["string","null"],"description":"Why the change is low risk, to hand it to the ordinary reviewer without reviewing it; otherwise null."}`))
+	extended, err := answers.AddRequiredProperty(schema, lowRiskField, json.RawMessage(`{"type":["string","null"],"description":"Why the change is low risk, to hand it to the ordinary reviewer without reviewing it; otherwise null."}`))
 	if err != nil {
 		return nil, fmt.Errorf("reviewer schema: %w", err)
 	}
@@ -67,8 +68,8 @@ func withLowRisk(schema json.RawMessage) (json.RawMessage, error) {
 // for the template. An absent field reads as null.
 func splitLowRisk(raw json.RawMessage) (rest json.RawMessage, reason string, problems []string) {
 	var reasonText *string
-	rest, problems = splitProperty(raw, lowRiskField, &reasonText)
-	return rest, strings.TrimSpace(deref(reasonText)), problems
+	rest, problems = answers.SplitProperty(raw, lowRiskField, &reasonText)
+	return rest, strings.TrimSpace(answers.Deref(reasonText)), problems
 }
 
 // riskJob asks a cheap model which reviewer the head's change needs. The

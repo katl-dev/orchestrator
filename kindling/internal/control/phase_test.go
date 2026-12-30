@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -599,14 +600,14 @@ func TestChooseImplementer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, r := chooseAuthor(issue.Ledger{Attempts: tt.ledger}, config.RoleImplementer, profiles, always)
+			p, r := author.Choose(issue.Ledger{Attempts: tt.ledger}, config.RoleImplementer, profiles, always)
 			if p != tt.wantProfile || r != tt.wantResume {
 				t.Errorf("got (%s, %q), want (%s, %q)", p, r, tt.wantProfile, tt.wantResume)
 			}
 		})
 	}
 
-	_, r := chooseAuthor(issue.Ledger{Attempts: []issue.Attempt{withSession(implemented("h1", 1), "s1")}}, config.RoleImplementer, profiles, func(string) bool { return false })
+	_, r := author.Choose(issue.Ledger{Attempts: []issue.Attempt{withSession(implemented("h1", 1), "s1")}}, config.RoleImplementer, profiles, func(string) bool { return false })
 	if r != "" {
 		t.Errorf("resumed %q on a harness without resume", r)
 	}
@@ -835,7 +836,7 @@ func TestWritePlan(t *testing.T) {
 func TestOneProfileLadder(t *testing.T) {
 	profiles := []string{"claude/opus/high"}
 	failed := []issue.Attempt{failedImpl("", 1), impl(issue.OutcomeChecksFailed, "", 1)}
-	p, _ := chooseAuthor(issue.Ledger{Attempts: failed}, config.RoleImplementer, profiles, func(string) bool { return true })
+	p, _ := author.Choose(issue.Ledger{Attempts: failed}, config.RoleImplementer, profiles, func(string) bool { return true })
 	if p != profiles[0] {
 		t.Errorf("chooseAuthor = %q, want %q", p, profiles[0])
 	}
@@ -1510,7 +1511,7 @@ func TestChooseAuthorAfterHandover(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := issue.Ledger{Attempts: tc.attempts}
-			profile, resume := chooseAuthor(l, config.RoleImplementer, profiles, func(string) bool { return true })
+			profile, resume := author.Choose(l, config.RoleImplementer, profiles, func(string) bool { return true })
 			if profile != tc.want || resume != "" {
 				t.Errorf("profile = %s, resume = %q, want %s fresh", profile, resume, tc.want)
 			}

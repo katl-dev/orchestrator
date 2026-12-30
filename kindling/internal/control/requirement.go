@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	shared "github.com/katl-dev/orchestrator/agent"
@@ -26,7 +27,7 @@ func localRequirementStop(a *issue.Attempt) bool {
 	}
 	switch a.Role {
 	case config.RolePlanner, issue.RoleArchitect, config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator:
-		return len(validateNeed(a.Role, *a.Need)) == 0
+		return len(answers.ValidateNeed(a.Role, *a.Need)) == 0
 	default:
 		return false
 	}

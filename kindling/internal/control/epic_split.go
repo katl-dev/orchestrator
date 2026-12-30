@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
 	"github.com/katl-dev/orchestrator/issues"
@@ -210,18 +211,18 @@ func (j *epicSplitJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot
 			return nil, nil
 		}
 		if err := template.Validate(run.Result, roles.Context{DraftCap: p.Snapshot.BatchCap}); err != nil {
-			return validationProblems(err), nil
+			return answers.Problems(err), nil
 		}
 		var result struct {
 			Status string
 			Groups []issues.SplitGroup
-			Need   *templateNeed
+			Need   *answers.Need
 		}
 		if err := json.Unmarshal(run.Result, &result); err != nil {
 			return []string{err.Error()}, nil
 		}
 		if result.Status == "stopped" {
-			rec.Stop(translateNeed(*result.Need))
+			rec.Stop(answers.TranslateNeed(*result.Need))
 			return nil, nil
 		}
 		checked, err := issues.ValidateEpicSplit(p.Snapshot, result.Groups)
