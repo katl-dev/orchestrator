@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -54,10 +53,10 @@ func (s *Kindling) measureSpread(ctx context.Context, o issue.Snapshot, selected
 	return spread.MeasureHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, accounts...)
 }
 
-func (s *Kindling) spreadBrief(ctx context.Context, o issue.Snapshot) (string, []spread.Evidence, error) {
+func (s *Kindling) SpreadBrief(ctx context.Context, o issue.Snapshot) (string, []spread.Evidence, error) {
 	var b strings.Builder
 	if len(o.SpreadHead.Candidates) == 0 {
-		writeDiscardedSites(&b, o.SpreadHead.Discarded)
+		issue.WriteDiscardedSites(&b, o.SpreadHead.Discarded)
 		return clipSpreadContext(b.String()), nil, nil
 	}
 	all, err := s.gh.Items(ctx, time.Time{})
@@ -67,7 +66,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o issue.Snapshot) (string, [
 	corpus := s.spreadCorpus(all, o.Issue.Number)
 	scorer := issues.NewScorer(corpus)
 	fmt.Fprintf(&b, "\n## Repeated edits and author decisions (thresholds %d and %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, s.config().Spread.DecisionFiles, o.SpreadHead.OmittedCandidates)
-	writeDiscardedSites(&b, o.SpreadHead.Discarded)
+	issue.WriteDiscardedSites(&b, o.SpreadHead.Discarded)
 	structure := o.SpreadHead.Structure
 	if len(structure.Moves)+len(structure.Splits)+len(structure.NameEdits) > 0 {
 		fmt.Fprintf(&b, "Spread uses %d remaining paths out of %d changed paths. Structural work includes %d moves, %d splits and %d paths with name substitutions.\n", len(o.SpreadHead.RemainingPaths), len(o.SpreadHead.Paths), len(structure.Moves), len(structure.Splits), len(structure.NameEdits))
@@ -129,18 +128,6 @@ func (s *Kindling) spreadBrief(ctx context.Context, o issue.Snapshot) (string, [
 	return b.String(), evidence, nil
 }
 
-func quoteSpread(s string) string {
-	encoded, _ := json.Marshal(s)
-	return string(encoded)
-}
-
-func spreadDescription(c spread.Candidate, limit int) string {
-	if c.Kind == spread.AuthorDecision {
-		return "Author decision " + quoteSpread(c.Decision)
-	}
-	return fmt.Sprintf("Edit %s -> %s", quoteSpread(issue.TruncateBytes(c.Edit.Before, limit)), quoteSpread(issue.TruncateBytes(c.Edit.After, limit)))
-}
-
 func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int) spread.Evidence {
 	e, labels := c.Citations()
 	// Re-render long excerpts as needed. Keep the identifiers and line
@@ -160,14 +147,14 @@ func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int)
 		display.Edit.Before, display.OmittedBeforeBytes = clip(c.Edit.Before, c.OmittedBeforeBytes)
 		display.Edit.After, display.OmittedAfterBytes = clip(c.Edit.After, display.OmittedAfterBytes)
 		fmt.Fprintf(&block, "\nSpread candidate %d, identifier %s, %d paths (%d sites omitted). %s",
-			c.Number, c.ID, c.FileCount, c.OmittedSites, spreadDescription(display, width))
+			c.Number, c.ID, c.FileCount, c.OmittedSites, issue.SpreadDescription(display, width))
 		writeOmittedBytes(&block, display.OmittedBeforeBytes, display.OmittedAfterBytes)
 		block.WriteByte('\n')
 		for i, site := range c.Sites {
 			before, omittedBefore := clip(site.Before, site.OmittedBeforeBytes)
 			after, omittedAfter := clip(site.After, site.OmittedAfterBytes)
 			fmt.Fprintf(&block, "Evidence %s at %s (old line %d, new line %d): %s -> %s",
-				labels[i], quoteSpread(issue.TruncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, quoteSpread(before), quoteSpread(after))
+				labels[i], issue.QuoteSpread(issue.TruncateBytes(site.Path, max(256, width))), site.OldLine, site.NewLine, issue.QuoteSpread(before), issue.QuoteSpread(after))
 			writeOmittedBytes(&block, omittedBefore, omittedAfter)
 			block.WriteByte('\n')
 		}
@@ -190,12 +177,6 @@ func writeSpreadCandidate(b *strings.Builder, c spread.Candidate, allowance int)
 func writeOmittedBytes(b *strings.Builder, before, after int) {
 	if before+after > 0 {
 		fmt.Fprintf(b, " (%d before bytes, %d after bytes omitted)", before, after)
-	}
-}
-
-func writeDiscardedSites(b *strings.Builder, sites []roles.DecisionSite) {
-	for _, site := range sites {
-		fmt.Fprintf(b, "\nDiscarded author site %s:%d (no verified remaining addition).\n", quoteSpread(issue.TruncateBytes(site.Path, 128)), site.Line)
 	}
 }
 
@@ -239,9 +220,9 @@ func writeSpreadMatches(b *strings.Builder, corpus map[int]issues.Text, numbers 
 
 const unitContextText = "\n## Units gaining code files\n\nThis change adds code files to units that already qualified in the latest default-branch window. Consider whether each new file extends the same obligation. The rows are context for the candidates above. They are not candidates, need no answer and cannot be cited. An issue number is the one recorded for the row at that window.\n"
 
-// unitContext annotates a review that is already due. Whatever makes the
+// UnitContext annotates a review that is already due. Whatever makes the
 // window's rows unavailable only omits the note.
-func (s *Kindling) unitContext(o issue.Snapshot, rendered int) string {
+func (s *Kindling) UnitContext(o issue.Snapshot, rendered int) string {
 	if len(o.SpreadHead.Structure.Creations) == 0 {
 		return ""
 	}
@@ -262,20 +243,6 @@ func (s *Kindling) unitContext(o issue.Snapshot, rendered int) string {
 	}
 	data, _ := json.Marshal(note)
 	return unitContextText + string(data) + "\n"
-}
-
-func spreadKey(a roles.SpreadAnswer, pr int) string {
-	return spreadReviewKey(a, strconv.Itoa(pr))
-}
-
-func spreadReviewKey(a roles.SpreadAnswer, identity string) string {
-	var keys []string
-	for _, c := range a.Candidates {
-		keys = append(keys, c.Candidate)
-	}
-	slices.Sort(keys)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%s", identity, strings.Join(keys, ","))))
-	return fmt.Sprintf("spread-%x", sum[:12])
 }
 
 func spreadPaths(a roles.SpreadAnswer, candidates []spread.Candidate) []string {
@@ -302,18 +269,18 @@ func spreadDraft(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) (i
 			if c.Kind == spread.AuthorDecision {
 				heading = "Spread evidence"
 			}
-			fmt.Fprintf(&evidence, "\n- %s across %d files\n", spreadDescription(c, 256), c.FileCount)
+			fmt.Fprintf(&evidence, "\n- %s across %d files\n", issue.SpreadDescription(c, 256), c.FileCount)
 			for _, id := range citation.Evidence {
 				index, err := strconv.Atoi(id)
 				if err == nil && index >= 1 && index <= len(c.Sites) {
 					site := c.Sites[index-1]
-					fmt.Fprintf(&evidence, "  - %s:%d: %s to %s\n", quoteSpread(site.Path), site.NewLine,
-						quoteSpread(issue.TruncateBytes(site.Before, 256)), quoteSpread(issue.TruncateBytes(site.After, 256)))
+					fmt.Fprintf(&evidence, "  - %s:%d: %s to %s\n", issue.QuoteSpread(site.Path), site.NewLine,
+						issue.QuoteSpread(issue.TruncateBytes(site.Before, 256)), issue.QuoteSpread(issue.TruncateBytes(site.After, 256)))
 				}
 			}
 		}
 	}
-	return renderSpreadDraft(a, spreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
+	return renderSpreadDraft(a, issue.SpreadKey(a, pr), heading+":"+evidence.String(), spreadPaths(a, candidates)...)
 }
 
 func renderSpreadDraft(a roles.SpreadAnswer, key, evidence string, paths ...string) (issue.Draft, error) {
@@ -378,26 +345,6 @@ func spreadDraftPathLine(paths []string, room int) string {
 		return line
 	}
 	return ""
-}
-
-func writeSpreadAnswers(b *strings.Builder, a issue.Attempt) {
-	if len(a.SpreadAnswers) == 0 {
-		return
-	}
-	fmt.Fprintf(b, "\nRepeated-edit answers on %s:\n", issue.ShortSHA(a.Head))
-	if slices.ContainsFunc(a.SpreadCandidates, func(c spread.Candidate) bool { return c.Kind == spread.AuthorDecision }) {
-		b.WriteString("Includes checked author decisions.\n")
-	}
-	for _, c := range a.SpreadCandidates {
-		fmt.Fprintf(b, "\n- %s, %d paths, %s\n", c.ID, c.FileCount, spreadDescription(c, 256))
-		for i, site := range c.Sites {
-			fmt.Fprintf(b, "  - Evidence %d: %s:%d\n", i+1, site.Path, site.NewLine)
-		}
-	}
-	for _, answer := range a.SpreadAnswers {
-		data, _ := json.MarshalIndent(answer, "", "  ")
-		fmt.Fprintf(b, "\nAnswer %s:\n%s\n", spreadKey(answer, a.PR), data)
-	}
 }
 
 type spreadBinding struct {
@@ -540,7 +487,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, f
 			if answer.Decision != "issue" {
 				continue
 			}
-			key := spreadKey(answer, o.PR.Number)
+			key := issue.SpreadKey(answer, o.PR.Number)
 			citations, candidates, cohort := evidence.correction(a, i, answer.Candidates)
 			if len(citations) == 0 {
 				continue
@@ -956,4 +903,10 @@ func (m *spreadMeasurement) pending(ctx context.Context, head spread.Head) (spre
 	}
 	head.Candidates = slices.DeleteFunc(head.Candidates, func(c spread.Candidate) bool { return settled[c.ID] })
 	return head, nil
+}
+
+// CheckSpreadAnswer says why an answer about repeated edits cannot be filed.
+func (s *Kindling) CheckSpreadAnswer(a roles.SpreadAnswer, candidates []spread.Candidate, pr int) error {
+	_, err := spreadDraft(a, candidates, pr)
+	return err
 }

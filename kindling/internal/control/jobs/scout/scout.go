@@ -141,6 +141,9 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 }
 
 // scouted stores a finished report with the attempt that produced it.
+//
+// Deliberate duplication: scouted in control's architecture_test.go stores the
+// same. Join them if those tests can run the scout.
 type scouted struct {
 	pr     int
 	report issue.ScoutReport

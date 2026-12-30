@@ -121,16 +121,6 @@ func (s *Kindling) updateDisplay(ctx context.Context, d *issue.Display, body str
 	return nil
 }
 
-// addArchitectures shows judgments on the pull request. A repeat finds each by
-// its attempt's start-time marker.
-func addArchitectures(d *issue.Document, pr int, attempts ...issue.Attempt) {
-	d.EditPR(pr, func(p *issue.PullRequestRecords) {
-		for _, a := range attempts {
-			issue.AddRecord(&p.Architectures, a.Started, pr, issue.KeyMarker(issue.KindArchitecture, issue.TimeKey(a.Started)), renderArchitecture(a))
-		}
-	})
-}
-
 // The ledger can be committed before its PR display. Recover that display
 // before taking another step, including on heads with a correctness verdict.
 func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issue.Document) error {
@@ -160,7 +150,7 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 		missing = append(missing, *last)
 	}
 	if len(missing) > 0 {
-		return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) { addArchitectures(d, pr, missing...) })
+		return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) { d.AddArchitectures(pr, missing...) })
 	}
 	return nil
 }

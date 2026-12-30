@@ -416,8 +416,8 @@ func (w *Workspace) Diff(ctx context.Context, dir, base string) (string, error) 
 // Renames appear as a deletion plus an addition.
 // It fails when prev is no longer in the mirror.
 //
-// Deliberate duplication: reviewJob, scout.Job and archReviewJob in
-// kindling/internal/control (scout.Job in jobs/scout) each launch changes.patch with their own ancestry
+// Deliberate duplication: reviewJob in kindling/internal/control and the jobs in
+// its jobs/scout and jobs/architecture each launch changes.patch with their own ancestry
 // and error handling. Share that launch setup if a fourth job needs the patch
 // or its name or format changes.
 func (w *Workspace) ChangesSince(ctx context.Context, dir, prev string) (string, error) {

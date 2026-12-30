@@ -10,61 +10,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/roles"
 )
-
-type archResult struct {
-	Status        string               `json:"status"`
-	More          string               `json:"more"`
-	Summary       string               `json:"summary"`
-	Instances     []issue.Instance     `json:"instances"`
-	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
-}
-
-const (
-	decisionLeave       = "leave"
-	decisionConsolidate = "consolidate"
-	decisionIssue       = "issue"
-)
-
-// currentRange maps a cited range onto head and refuses one that grew past
-// the scout limit.
-func currentRange(shifts gitws.LineChanges, r issue.Range) (issue.Range, bool) {
-	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
-	if !ok {
-		return issue.Range{}, false
-	}
-	r.Line, r.Lines = line, count
-	return r, r.Lines <= answers.MaxRangeLines
-}
-
-func currentLocations(shifts gitws.LineChanges, old []issue.Location) []issue.Location {
-	var current []issue.Location
-	for _, at := range old {
-		r, ok := currentRange(shifts, issue.Range{Path: at.Path, Line: at.Line, Lines: 1})
-		if ok {
-			current = append(current, issue.Location{Path: r.Path, Line: r.Line})
-		}
-	}
-	return current
-}
-
-// excerpt returns the cited lines of a file at rev.
-func excerpt(ctx context.Context, w *gitws.Workspace, rev string, r issue.Range) (string, error) {
-	lines, found, err := w.BlobLines(ctx, rev, r.Path)
-	if err != nil {
-		return "", err
-	}
-	if !found || !answers.ValidRange(r, len(lines)) {
-		return "", fmt.Errorf("range %s:%d (%d lines) is outside the file", r.Path, r.Line, r.Lines)
-	}
-	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
-}
 
 // A report can be reused on a later head while the cited code survives.
 // Callers and design citations are supplementary, so omit any that moved
@@ -95,110 +44,23 @@ func (s *Kindling) carryScoutReport(ctx context.Context, report *issue.ScoutRepo
 	carried.Candidates = slices.Clone(report.Candidates)
 	for i, c := range carried.Candidates {
 		var ok bool
-		c.Added, ok = currentRange(shifts, c.Added)
+		c.Added, ok = answers.CurrentRange(shifts, c.Added)
 		if !ok {
 			return nil, nil
 		}
 		c.Sites = slices.Clone(c.Sites)
 		for j, site := range c.Sites {
-			site.At, ok = currentRange(shifts, site.At)
+			site.At, ok = answers.CurrentRange(shifts, site.At)
 			if !ok {
 				return nil, nil
 			}
-			site.Callers = currentLocations(shifts, site.Callers)
+			site.Callers = answers.CurrentLocations(shifts, site.Callers)
 			c.Sites[j] = site
 		}
-		c.Designs = currentLocations(shifts, c.Designs)
+		c.Designs = answers.CurrentLocations(shifts, c.Designs)
 		carried.Candidates[i] = c
 	}
 	return &carried, nil
-}
-
-type instanceCheck struct {
-	lines        map[string]int
-	added        map[string]map[int]bool
-	since        map[string]map[int]bool
-	earlier      []issue.Instance
-	judgedOnHead []issue.Instance
-	sites        []issue.Range
-	moreAllowed  bool
-}
-
-func validateInstances(v instanceCheck, res archResult) []string {
-	switch res.Status {
-	case issue.OutcomeMore:
-		if !v.moreAllowed {
-			return []string{"status: use judged because this head already had a wider search"}
-		}
-		if !answers.SingleLine(res.More) {
-			return []string{"more: give one line naming what the scout should look for"}
-		}
-		return nil
-	case "judged":
-	default:
-		return []string{"status: use judged or more"}
-	}
-	if len(res.Instances) > 10 {
-		return []string{"instances: report at most ten"}
-	}
-
-	var problems []string
-	for i, in := range res.Instances {
-		field := fmt.Sprintf("instances[%d]", i)
-		repeatsConsolidation := func(old issue.Instance) bool {
-			return in.Decision == decisionConsolidate && old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
-		}
-		if !answers.ValidLocation(in.Added, v.lines) || !v.added[in.Added.Path][in.Added.Line] {
-			problems = append(problems, field+".added: cite an added line in the head")
-		}
-		if len(in.Existing) < 1 || len(in.Existing) > 5 {
-			problems = append(problems, field+".existing: cite one to five existing locations")
-		}
-		for j, at := range in.Existing {
-			reported := slices.ContainsFunc(v.sites, func(r issue.Range) bool {
-				return r.Path == at.Path && at.Line >= r.Line && at.Line-r.Line < r.Lines
-			})
-			earlier := slices.ContainsFunc(v.earlier, func(old issue.Instance) bool {
-				return repeatsConsolidation(old) && slices.Contains(old.Existing, at)
-			})
-			if !answers.ValidLocation(at, v.lines) || !reported && !earlier {
-				problems = append(problems, fmt.Sprintf("%s.existing[%d]: cite a line within a reported site or use the current location listed for the consolidation you are repeating", field, j))
-			}
-		}
-		if !answers.SingleLine(in.What) || strings.TrimSpace(in.Divergence) == "" || strings.TrimSpace(in.Cost) == "" {
-			problems = append(problems, field+": name the responsibility, the concrete divergence and the cost")
-		}
-		if in.Relation != "duplicate" && in.Relation != "similar" {
-			problems = append(problems, field+".relation: use duplicate or similar")
-		}
-		if in.Risk != "none" && in.Risk != "latent" && in.Risk != "present" {
-			problems = append(problems, field+".risk: use none, latent or present")
-		}
-		if in.Reason != "" && !answers.SingleLine(in.Reason) {
-			problems = append(problems, field+".reason: use one line")
-		}
-		switch in.Decision {
-		case decisionLeave:
-			if !answers.SingleLine(in.Revisit) || in.Risk == "present" && !answers.SingleLine(in.Reason) {
-				problems = append(problems, field+": leave needs a revisit condition and a reason when the risk is present")
-			}
-		case decisionConsolidate, decisionIssue:
-			if in.Risk == "none" {
-				problems = append(problems, field+".decision: consolidation requires latent or present risk")
-			}
-		default:
-			problems = append(problems, field+".decision: use leave, consolidate or issue")
-		}
-		if slices.ContainsFunc(v.judgedOnHead, func(old issue.Instance) bool {
-			return old.Added == in.Added && (old.Decision != decisionConsolidate || in.Decision != decisionConsolidate)
-		}) {
-			problems = append(problems, field+".added: this location already has an architectural decision on this head")
-		}
-		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] && !slices.ContainsFunc(v.earlier, repeatsConsolidation) {
-			problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
-		}
-	}
-	return problems
 }
 
 type architectureFollowUp struct {
@@ -265,11 +127,11 @@ func architectureFollowUps(attempts []issue.Attempt, head string, scope time.Tim
 				continue
 			}
 			seen[key] = true
-			if in.Decision != decisionConsolidate && in.Decision != decisionIssue {
+			if in.Decision != issue.DecisionConsolidate && in.Decision != issue.DecisionIssue {
 				continue
 			}
 			d := architectureDraft(key, a.Head, in)
-			if in.Decision == decisionConsolidate && consolidated[d.Key] {
+			if in.Decision == issue.DecisionConsolidate && consolidated[d.Key] {
 				continue
 			}
 			atHead, err := lines(head, path)
@@ -318,37 +180,6 @@ func architectureDraft(key, head string, in issue.Instance) issue.Draft {
 		KindlingChange: answers.MentionsKindling(title, body),
 		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
 	}
-}
-
-func writeInstances(b *strings.Builder, instances []issue.Instance) {
-	for _, in := range instances {
-		fmt.Fprintf(b, "\n- **%s** — %s at %s and %s (%s, %s risk). %s\n  Divergence: %s\n  Cost: %s\n",
-			in.Decision, in.What, issue.Located(in.Added), issue.Locations(in.Existing), in.Relation, in.Risk, in.Reason, in.Divergence, in.Cost)
-		if in.Revisit != "" {
-			fmt.Fprintf(b, "  Revisit: %s\n", in.Revisit)
-		}
-	}
-}
-
-func renderArchitecture(a issue.Attempt) string {
-	if a.ArchRefused() || len(a.SpreadCandidates) > 0 && !a.ArchJudgment() && a.Outcome != issue.OutcomeMore {
-		next := "The head goes to the correctness review without it."
-		if a.MixedArchReview() {
-			next = "The spread candidates remain unjudged. The scout's duplicate candidates retain their normal review policy."
-		}
-		return issue.Neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", issue.ShortSHA(a.Head), a.Role, a.Detail, next))
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "### Architectural review on %s\n\n", issue.ShortSHA(a.Head))
-	if a.Outcome == issue.OutcomeMore {
-		fmt.Fprintf(&b, "Wider search requested: %s\n", a.Detail)
-	} else {
-		fmt.Fprintln(&b, a.Detail)
-		writeInstances(&b, a.Instances)
-		writeSpreadAnswers(&b, a)
-		writeDiscardedSites(&b, a.SpreadDiscarded)
-	}
-	return issue.Neutralise(b.String())
 }
 
 // architectureRevision syncs branches once and fetches the PR ref if needed

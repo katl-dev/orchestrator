@@ -161,6 +161,9 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 }
 
 // carried stores a carried review as the rechecker's update does.
+//
+// Deliberate duplication: carried in jobs/recheck stores the same. Join them if
+// these tests can run the rechecker instead.
 type carried struct {
 	pr     int
 	source issue.Review

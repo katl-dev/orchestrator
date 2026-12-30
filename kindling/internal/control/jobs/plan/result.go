@@ -25,6 +25,8 @@ var Schema = json.RawMessage(strings.ReplaceAll(`{
 
 const metProperty = `"met": {"type": "object", "additionalProperties": false, "required": ["account", "refs"], "properties": {"account": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}}}`
 
+// Deliberate duplication: plannerResult in control's builders_test.go encodes the
+// same. Join them if this type is exported.
 type result struct {
 	ExcludedOutcome string          `json:"excluded_outcome"`
 	Status          string          `json:"status"`

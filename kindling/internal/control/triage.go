@@ -254,7 +254,7 @@ func (s *Kindling) writeStopEvidence(b *strings.Builder, o issue.Snapshot) {
 		issue.WriteReview(b, o.LatestReview)
 	}
 	if o.ReadablePlan() {
-		writePlan(b, o.Plan)
+		issue.WritePlan(b, o.Plan)
 	}
 	b.WriteString("\n## History\n\n")
 	for _, a := range o.Ledger.SinceRelease() {

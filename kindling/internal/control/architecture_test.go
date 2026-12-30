@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -27,6 +28,9 @@ type scoutResult struct {
 }
 
 // scouted stores a report as the scout's update does.
+//
+// Deliberate duplication: scouted in jobs/scout stores the same. Join them if
+// these tests can run the scout instead.
 type scouted struct {
 	pr     int
 	report issue.ScoutReport
@@ -52,65 +56,15 @@ func duplicateCandidate() issue.Candidate {
 	}
 }
 
+// Deliberate duplication: duplicateInstance in jobs/architecture's tests builds
+// the same instance. Join them if a package of test fixtures appears.
 func duplicateInstance() issue.Instance {
 	return issue.Instance{
 		What: "resolve the repository name", Added: issue.Location{Path: "b.go", Line: 3},
 		Existing: []issue.Location{{Path: "a.go", Line: 3}},
 		Relation: "duplicate", Risk: "present",
 		Divergence: "A renamed repository would be displayed under its old name by one caller.",
-		Cost:       "Call the existing function.", Decision: decisionConsolidate, Reason: "Both callers need the current name.",
-	}
-}
-
-// A decision requires an existing line from the report and compatible risk.
-// Earlier judgments only allow a later review to repeat a consolidation.
-func TestValidateInstances(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		edit func(*instanceCheck, *issue.Instance)
-		want string
-	}{
-		{"valid", func(*instanceCheck, *issue.Instance) {}, ""},
-		{"outside site", func(_ *instanceCheck, in *issue.Instance) { in.Existing[0].Line = 4 }, "instances[0].existing[0]"},
-		{"no risk", func(_ *instanceCheck, in *issue.Instance) { in.Risk = "none" }, "requires latent or present risk"},
-		{"no revisit", func(_ *instanceCheck, in *issue.Instance) { in.Decision = decisionLeave }, "leave needs a revisit"},
-		{"reopening settled code", func(v *instanceCheck, in *issue.Instance) {
-			v.since = map[string]map[int]bool{"b.go": {4: true}}
-			prior := *in
-			prior.Decision = decisionLeave
-			v.earlier = []issue.Instance{prior}
-		}, "since the earlier judgment"},
-		{"repeated consolidation", func(v *instanceCheck, in *issue.Instance) {
-			v.since = map[string]map[int]bool{}
-			v.earlier = []issue.Instance{*in}
-			v.sites = nil
-		}, ""},
-		{"unreported location in repeated consolidation", func(v *instanceCheck, in *issue.Instance) {
-			v.earlier = []issue.Instance{{Decision: decisionConsolidate, Added: in.Added, Existing: []issue.Location{{Path: "a.go", Line: 4}}}}
-			v.sites = nil
-		}, "instances[0].existing[0]"},
-		{"reopening a decision on the same head", func(v *instanceCheck, in *issue.Instance) {
-			prior := *in
-			prior.Decision = decisionLeave
-			v.judgedOnHead = []issue.Instance{prior}
-		}, "already has an architectural decision"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			v := instanceCheck{
-				lines: map[string]int{"a.go": 5, "b.go": 5},
-				added: map[string]map[int]bool{"b.go": {3: true}},
-				sites: []issue.Range{{Path: "a.go", Line: 3, Lines: 1}},
-			}
-			in := duplicateInstance()
-			tt.edit(&v, &in)
-			got := validateInstances(v, archResult{Status: "judged", Instances: []issue.Instance{in}})
-			if tt.want == "" && len(got) != 0 || tt.want != "" && !strings.Contains(strings.Join(got, "\n"), tt.want) {
-				t.Fatalf("refusals = %v, want %q", got, tt.want)
-			}
-		})
-	}
-	if got := validateInstances(instanceCheck{}, archResult{Status: issue.OutcomeMore, More: "Search for the default name"}); len(got) == 0 {
-		t.Fatal("accepted more after a wider search")
+		Cost:       "Call the existing function.", Decision: issue.DecisionConsolidate, Reason: "Both callers need the current name.",
 	}
 }
 
@@ -120,7 +74,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 	const added = "func projectName() string { return \"repo\" }\n"
 	const existing = "func repoName() string { return \"repo\" }\n"
 
-	for _, decision := range []string{decisionConsolidate, decisionLeave} {
+	for _, decision := range []string{issue.DecisionConsolidate, issue.DecisionLeave} {
 		t.Run(decision, func(t *testing.T) {
 			valid := duplicateCandidate()
 			invalid := duplicateCandidate()
@@ -485,7 +439,7 @@ func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
 		t.Fatal("the fixture mirror already has a head")
 	}
 	legacy := duplicateInstance()
-	legacy.Decision = decisionLeave
+	legacy.Decision = issue.DecisionLeave
 	removed := duplicateInstance()
 	removed.What, removed.Added.Line = "Join the obsolete collector", 2
 	in := duplicateInstance()
@@ -584,7 +538,7 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 			head := f.approvedPR(write(t, "kindling/change.go"))
 			attempts := f.ledger()
 			in := duplicateInstance()
-			in.Decision = decisionLeave
+			in.Decision = issue.DecisionLeave
 			judgment := issue.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: issue.OutcomeStructured, Instances: []issue.Instance{in}}
 			want := "**leave**"
 			if refused {
@@ -645,16 +599,16 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	}
 	f.record(
 		issue.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: issue.OutcomeRestructure, Instances: []issue.Instance{
-			instance(2, "Removed collector merge", decisionConsolidate, "owners.go"),
-			instance(3, "Settled queue refresh", decisionConsolidate, "owners.go"),
-			instance(4, "Join the lease expiry checks", decisionIssue, "owners.go"),
+			instance(2, "Removed collector merge", issue.DecisionConsolidate, "owners.go"),
+			instance(3, "Settled queue refresh", issue.DecisionConsolidate, "owners.go"),
+			instance(4, "Join the lease expiry checks", issue.DecisionIssue, "owners.go"),
 		}},
 		implemented(head, 1),
 		issue.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: issue.OutcomeStructured, Instances: []issue.Instance{
-			instance(2, "Keep queue refresh separate", decisionLeave, "owners.go"),
-			instance(4, "Reuse the existing name resolver", decisionConsolidate, "kindling/owners.go"),
-			instance(5, "Share the display formatting", decisionIssue, "owners.go"),
-			instance(6, "Keep the status output separate", decisionLeave, "owners.go"),
+			instance(2, "Keep queue refresh separate", issue.DecisionLeave, "owners.go"),
+			instance(4, "Reuse the existing name resolver", issue.DecisionConsolidate, "kindling/owners.go"),
+			instance(5, "Share the display formatting", issue.DecisionIssue, "owners.go"),
+			instance(6, "Keep the status output separate", issue.DecisionLeave, "owners.go"),
 		}},
 	)
 	f.edit(func(st *ghState) {
@@ -738,9 +692,9 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: issue.OutcomeStructured, PR: 70,
 		Instances: []issue.Instance{
 			in,
-			instance(4, "Keep display separate", decisionLeave),
-			instance(5, "Share the large duplicate", decisionIssue),
-			instance(6, "Join the removed duplicate", decisionConsolidate),
+			instance(4, "Keep display separate", issue.DecisionLeave),
+			instance(5, "Share the large duplicate", issue.DecisionIssue),
+			instance(6, "Join the removed duplicate", issue.DecisionConsolidate),
 		},
 	}, implemented(head, 0))
 	f.seedReview(issue.Review{
@@ -961,7 +915,7 @@ func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
 		issue.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: issue.OutcomeRestructure, Detail: "Reuse the existing resolver.", Instances: []issue.Instance{duplicateInstance()}},
 	)
 	stored := f.lastAttempt(config.RoleArchitecture)
-	if record := renderArchitecture(stored); stored.Outcome != issue.OutcomeRestructure ||
+	if record := issue.RenderArchitecture(stored); stored.Outcome != issue.OutcomeRestructure ||
 		!strings.Contains(record, "Reuse the existing resolver.") || !strings.Contains(record, "**consolidate**") {
 		t.Errorf("stored judgment rendered as %q", record)
 	}
@@ -1029,7 +983,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 	f.repo.Fetch()
 
 	in := duplicateInstance()
-	in.Decision = decisionLeave
+	in.Decision = issue.DecisionLeave
 	scout := doneRow(config.RoleScout, withHead(head))
 	scout.Trigger = issue.ScoutAdded
 	scout.Candidates = 1
@@ -1278,7 +1232,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := duplicateInstance()
-			in.Decision, in.Revisit = decisionLeave, "A third resolver appears."
+			in.Decision, in.Revisit = issue.DecisionLeave, "A third resolver appears."
 			h := &scriptedReviewer{results: []string{
 				mustJSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []issue.Instance{in}}),
 				mustJSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []issue.Instance{}}),
@@ -1393,7 +1347,7 @@ func TestExcerptPreservesWhitespace(t *testing.T) {
 	head := r.Commit("feature", map[string]string{"pkg/a.go": contents}, "site")
 	r.Fetch()
 
-	got, err := excerpt(context.Background(), r.WS, head, issue.Range{Path: "pkg/a.go", Line: 1, Lines: 3})
+	got, err := answers.Excerpt(context.Background(), r.WS, head, issue.Range{Path: "pkg/a.go", Line: 1, Lines: 3})
 	if err != nil || got != contents {
 		t.Errorf("excerpt = %q, %v, want %q", got, err, contents)
 	}

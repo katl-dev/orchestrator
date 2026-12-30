@@ -1476,7 +1476,7 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	started := time.Now()
 	kept := duplicateInstance()
 	kept.Added = issue.Location{Path: "a.go", Line: 3}
-	kept.Decision = decisionIssue
+	kept.Decision = issue.DecisionIssue
 	removed := kept
 	removed.Added.Line = 4
 	f.record(

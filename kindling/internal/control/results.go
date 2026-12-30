@@ -10,7 +10,6 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/roles"
 )
 
 // draftItemSchema is the schema of one draft, shared by every result that
@@ -33,38 +32,6 @@ const draftItemSchema = `{
             "kindling_change": {"type": "boolean"}
           }
         }`
-
-var architectureSchema = json.RawMessage(strings.ReplaceAll(`{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["status", "more", "summary", "instances", "spread_answers"],
-  "properties": {
-    "status": {"type": "string", "enum": ["judged", "more"]},
-    "spread_answers": `+roles.SpreadAnswersSchema+`,
-    "more": {"type": "string"},
-    "summary": {"type": "string"},
-    "instances": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["what", "added", "existing", "relation", "risk", "divergence", "cost", "decision", "reason", "revisit"],
-        "properties": {
-          "what": {"type": "string"},
-          "added": LOCATION_ITEM,
-          "existing": {"type": "array", "items": LOCATION_ITEM},
-          "relation": {"type": "string", "enum": ["duplicate", "similar"]},
-          "risk": {"type": "string", "enum": ["none", "latent", "present"]},
-          "divergence": {"type": "string"},
-          "cost": {"type": "string"},
-          "decision": {"type": "string", "enum": ["leave", "consolidate", "issue"]},
-          "reason": {"type": "string"},
-          "revisit": {"type": "string"}
-        }
-      }
-    }
-  }
-}`, "LOCATION_ITEM", answers.LocationSchema))
 
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
