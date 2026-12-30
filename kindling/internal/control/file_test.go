@@ -17,6 +17,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -68,11 +69,11 @@ func (f *fixture) addEpic(n int) {
 }
 
 // fileDrafts files drafts from issue 7.
-func (f *fixture) fileDrafts(drafts ...draft) ([]standing, error) {
+func (f *fixture) fileDrafts(drafts ...issue.Draft) ([]standing, error) {
 	return f.s.fileDrafts(context.Background(), 7, 7, note, drafts)
 }
 
-func (f *fixture) mustFile(drafts ...draft) []standing {
+func (f *fixture) mustFile(drafts ...issue.Draft) []standing {
 	f.t.Helper()
 	got, err := f.fileDrafts(drafts...)
 	if err != nil {
@@ -123,22 +124,22 @@ func formBody(what, done string) string {
 }
 
 // The three drafts below share no words, so none matches another.
-func leaseDraft() draft {
-	return draft{
+func leaseDraft() issue.Draft {
+	return issue.Draft{
 		Key: "lease-parser", Title: "Parse the lease file", Kind: draftTask,
 		Body: formBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
 	}
 }
 
-func tableDraft() draft {
-	return draft{
+func tableDraft() issue.Draft {
+	return issue.Draft{
 		Key: "status-table", Title: "Render the status table", Kind: draftTask,
 		Body: formBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
 	}
 }
 
-func budgetDraft() draft {
-	return draft{
+func budgetDraft() issue.Draft {
+	return issue.Draft{
 		Key: "retry-budget", Title: "Bound the retry budget", Kind: draftTask,
 		Body: formBody("Stop retrying a failed upload once the budget is spent.", "an exhausted budget ends the retries."),
 	}
@@ -154,7 +155,7 @@ func TestFiledUnderNamedParent(t *testing.T) {
 	f.addEpic(20)
 	f.addEpic(30)
 	f.edit(func(st *ghState) { st.Parent = 30 })
-	epic := draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
+	epic := issue.Draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 	second, third := leaseDraft(), tableDraft()
 	second.ParentDraft, third.Parent = 1, 20
 
@@ -177,7 +178,7 @@ func TestFileEpicDraftAndItsTasks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t, "kind/design")
 			f.addEpic(20)
-			epic := draft{
+			epic := issue.Draft{
 				Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: parent,
 				Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for."),
 			}
@@ -267,14 +268,14 @@ func TestParentMustBeAnEpic(t *testing.T) {
 	byNumber.Parent = 21
 	closed.Parent = 22
 	labelled.Parent = 23
-	for name, drafts := range map[string][]draft{
+	for name, drafts := range map[string][]issue.Draft{
 		"a task draft":   {leaseDraft(), byDraft},
 		"an open task":   {byNumber},
 		"a closed epic":  {closed},
 		"a label only":   {labelled},
-		"a later draft":  {func() draft { d := leaseDraft(); d.ParentDraft = 2; return d }(), tableDraft()},
-		"both parents":   {func() draft { d := leaseDraft(); d.Parent, d.ParentDraft = 20, 1; return d }()},
-		"a missing epic": {func() draft { d := leaseDraft(); d.Parent = 99; return d }()},
+		"a later draft":  {func() issue.Draft { d := leaseDraft(); d.ParentDraft = 2; return d }(), tableDraft()},
+		"both parents":   {func() issue.Draft { d := leaseDraft(); d.Parent, d.ParentDraft = 20, 1; return d }()},
+		"a missing epic": {func() issue.Draft { d := leaseDraft(); d.Parent = 99; return d }()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := f.fileDrafts(drafts...)
@@ -287,18 +288,18 @@ func TestParentMustBeAnEpic(t *testing.T) {
 
 func TestDraftFieldsAreChecked(t *testing.T) {
 	f := newFiling(t)
-	for name, change := range map[string]func(*draft){
-		"empty key":       func(d *draft) { d.Key = "" },
-		"upper-case key":  func(d *draft) { d.Key = "Lease" },
-		"hyphen at start": func(d *draft) { d.Key = "-lease" },
-		"long key":        func(d *draft) { d.Key = strings.Repeat("a", 65) },
-		"two lines":       func(d *draft) { d.Title = "one\ntwo" },
-		"empty title":     func(d *draft) { d.Title = " " },
-		"empty body":      func(d *draft) { d.Body = "\n" },
-		"unknown kind":    func(d *draft) { d.Kind = "bug" },
-		"not an area":     func(d *draft) { d.Areas = []string{"kind/task"} },
-		"later after":     func(d *draft) { d.After = []int{1} },
-		"closed blocker":  func(d *draft) { d.BlockedBy = []int{50} },
+	for name, change := range map[string]func(*issue.Draft){
+		"empty key":       func(d *issue.Draft) { d.Key = "" },
+		"upper-case key":  func(d *issue.Draft) { d.Key = "Lease" },
+		"hyphen at start": func(d *issue.Draft) { d.Key = "-lease" },
+		"long key":        func(d *issue.Draft) { d.Key = strings.Repeat("a", 65) },
+		"two lines":       func(d *issue.Draft) { d.Title = "one\ntwo" },
+		"empty title":     func(d *issue.Draft) { d.Title = " " },
+		"empty body":      func(d *issue.Draft) { d.Body = "\n" },
+		"unknown kind":    func(d *issue.Draft) { d.Kind = "bug" },
+		"not an area":     func(d *issue.Draft) { d.Areas = []string{"kind/task"} },
+		"later after":     func(d *issue.Draft) { d.After = []int{1} },
+		"closed blocker":  func(d *issue.Draft) { d.BlockedBy = []int{50} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.add(github.Issue{Number: 50, State: "closed", Title: "gone", Body: "gone"})
@@ -390,12 +391,12 @@ func TestFilingRefusesCompletedDependantOrParent(t *testing.T) {
 	both.BlockedBy = []int{27}
 	for _, tt := range []struct {
 		name, field string
-		drafts      []draft
+		drafts      []issue.Draft
 	}{
-		{"dependant", "blocks", []draft{dependant}},
-		{"parent", "parent", []draft{parent}},
-		{"cached dependant", "blocks", []draft{both}},
-		{"cached parent", "parent", []draft{blocker, parent}},
+		{"dependant", "blocks", []issue.Draft{dependant}},
+		{"parent", "parent", []issue.Draft{parent}},
+		{"cached dependant", "blocks", []issue.Draft{both}},
+		{"cached parent", "parent", []issue.Draft{blocker, parent}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := f.fileDrafts(tt.drafts...)
@@ -411,12 +412,12 @@ func TestFilingRefusesCompletedDependantOrParent(t *testing.T) {
 // that looks only at open issues or at titles, or that parents and links only
 // in the pass that created the issue, leaves one of them out.
 func TestFilingSurvivesARestart(t *testing.T) {
-	batch := func() []draft {
+	batch := func() []issue.Draft {
 		a, b, c := leaseDraft(), tableDraft(), budgetDraft()
 		a.Areas, a.Blocks = []string{"area/a"}, []int{40}
 		b.Areas, b.After, b.Blocks = []string{"area/b"}, []int{1}, []int{40}
 		c.Areas, c.After, c.Blocks, c.BlockedBy = []string{"area/c"}, []int{2}, []int{41}, []int{42}
-		return []draft{a, b, c}
+		return []issue.Draft{a, b, c}
 	}
 	setup := func(t *testing.T) *fixture {
 		f := newFiling(t)
@@ -470,7 +471,7 @@ func TestFilingSurvivesARestart(t *testing.T) {
 	}
 }
 
-func newMergedReviewFiling(t *testing.T, r Review) *fixture {
+func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
 	t.Helper()
 	f := newFiling(t)
 	f.edit(func(st *ghState) {
@@ -483,7 +484,7 @@ func newMergedReviewFiling(t *testing.T, r Review) *fixture {
 	return f
 }
 
-func (f *fixture) filedReviewFollowUp(number int) filedReviewFollowUp {
+func (f *fixture) filedReviewFollowUp(number int) issue.FiledReviewFollowUp {
 	f.t.Helper()
 	doc, err := f.s.store.load(number)
 	if err != nil || len(doc.FiledReviewFollowUps) != 1 {
@@ -560,7 +561,7 @@ func TestMergedReviewFilingRecoversProvenance(t *testing.T) {
 			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
 				t.Fatalf("filing did not close using the original issue: %v", f.state().Writes)
 			}
-			if mode == "edited match" && len(f.commentsOn(number, markerPrefix(kindDraft))) != 1 {
+			if mode == "edited match" && len(f.commentsOn(number, issue.MarkerPrefix(issue.KindDraft))) != 1 {
 				t.Fatal("the original match should get one comment")
 			}
 			got := f.filedReviewFollowUp(number)
@@ -590,8 +591,8 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 			r.Head, r.ReviewerRole = "merged-head", config.RoleReviewer
 			f := newMergedReviewFiling(t, r)
 			d := *r.Findings[0].Draft
-			key := d.originKey()
-			origin := reviewFollowUpOrigin{Head: r.Head, Round: 1, Finding: 1, At: finding.At}
+			key := d.FilingKey()
+			origin := issue.ReviewFollowUpOrigin{Head: r.Head, Round: 1, Finding: 1, At: finding.At}
 			if tc.retry {
 				now := time.Now()
 				closed := now.Add(-24 * time.Hour)
@@ -601,7 +602,7 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 					t.Fatalf("expected a failed create with no new issue: %v, writes %v", err, f.state().Writes)
 				}
 				intent, ok := f.document().ReviewFilings[70][key]
-				if !ok || intent.Matched != 0 || !intent.Origin.equal(origin) || intent.Revision.Body == "" {
+				if !ok || intent.Matched != 0 || !intent.Origin.Equal(origin) || intent.Revision.Body == "" {
 					t.Fatalf("expected a stored create intent, got %+v", intent)
 				}
 				f.reopenStore()
@@ -612,7 +613,7 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 			} else {
 				stale := origin
 				stale.Head = "earlier-head"
-				if err := f.s.store.rememberReviewFiling(7, 70, key, reviewFiling{
+				if err := f.s.store.rememberReviewFiling(7, 70, key, issue.ReviewFiling{
 					Origin: stale, Matched: tc.matched, Revision: reviewIssueRevision("Earlier title", "Earlier body"),
 				}); err != nil {
 					t.Fatal(err)
@@ -629,7 +630,7 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 			}
 			got := f.filedReviewFollowUp(filed[0].Number)
 			wantRevision := reviewIssueRevision(filed[0].Title, filed[0].Body)
-			if got.SourcePR != 70 || got.Key != key || !got.Origin.equal(origin) || got.Exclusion != "" || got.Revision != wantRevision {
+			if got.SourcePR != 70 || got.Key != key || !got.Origin.Equal(origin) || got.Exclusion != "" || got.Revision != wantRevision {
 				t.Fatalf("filed provenance = %+v, want origin %+v, revision %+v and no exclusion", got, origin, wantRevision)
 			}
 		})
@@ -660,7 +661,7 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 				if got := f.document().Filed[70][d.Key]; got != 50 {
 					t.Fatalf("original standing = #%d, want #50", got)
 				}
-				f.seed(func(doc *issueDocument) { delete(doc.ReviewFilings[70], d.Key) })
+				f.seed(func(doc *issue.Document) { delete(doc.ReviewFilings[70], d.Key) })
 			}
 			f.edit(func(st *ghState) {
 				if mode == "deleted match" {
@@ -704,7 +705,7 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 			if f.writes("POST issues") != wantCreates || f.state().Issue.State != "closed" {
 				t.Fatalf("filing did not complete with %d creates: %v", wantCreates, f.state().Writes)
 			}
-			closing := f.commentsOn(7, markerPrefix(kindClosing))
+			closing := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))
 			isMatch := mode == "another match"
 			if len(closing) != 1 || !strings.Contains(closing[0], fmt.Sprintf("- #%d ", number)) ||
 				strings.Contains(closing[0], "an existing issue stands") != isMatch {
@@ -717,9 +718,9 @@ func TestMergedReviewFilingReplacesClosedMatch(t *testing.T) {
 			if isMatch && doc.ReviewFilings[70][d.Key].Matched != number {
 				t.Errorf("replayed filing did not pin #%d: %+v", number, doc.ReviewFilings[70][d.Key])
 			}
-			issue := f.state().view(number)
+			ghIssue := f.state().view(number)
 			got := f.filedReviewFollowUp(number)
-			if got.Exclusion != exclusion || got.Revision != reviewIssueRevision(issue.Title, issue.Body) {
+			if got.Exclusion != exclusion || got.Revision != reviewIssueRevision(ghIssue.Title, ghIssue.Body) {
 				t.Errorf("recovered provenance = %+v, want the issue's revision and exclusion %q", got, exclusion)
 			}
 		})
@@ -785,7 +786,7 @@ func TestDraftIsNotMatchedToItsLinkedIssue(t *testing.T) {
 			t.Errorf("#60 blocked by %v, want #%d", st.Edges[60], got[1].Issue.Number)
 		}
 		for _, n := range []int{50, 60} {
-			if comments := f.commentsOn(n, markerPrefix(kindDraft)); len(comments) != 0 {
+			if comments := f.commentsOn(n, issue.MarkerPrefix(issue.KindDraft)); len(comments) != 0 {
 				t.Errorf("#%d draft comments %q", n, comments)
 			}
 		}
@@ -848,7 +849,7 @@ func TestDraftWorkflowIsPublished(t *testing.T) {
 		if st := f.state(); st.view(50).Body != d.Body || len(st.Writes) != written {
 			t.Errorf("matched issue changed or repeat wrote again: %q", st.Writes)
 		}
-		comments := f.commentsOn(50, markerPrefix(kindDraft))
+		comments := f.commentsOn(50, issue.MarkerPrefix(issue.KindDraft))
 		if len(comments) != 1 || !strings.Contains(comments[0], workflow+doneWhen(d.Body)) {
 			t.Errorf("duplicate comments lack the workflow and acceptance criteria: %q", comments)
 		}
@@ -892,7 +893,7 @@ func TestOldClosedIssueIsNoMatch(t *testing.T) {
 func TestSameParentComparedFirst(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
-	stale := draft{
+	stale := issue.Draft{
 		Key: "stale", Title: "Reject a stale head after a rebase", Kind: draftTask,
 		Body: formBody("the checker reads the ledger and rejects a stale head after a rebase of internal/control/phase.go", "a stale head is rejected."),
 	}
@@ -938,7 +939,7 @@ func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
 // Reading only open issues or accepting only one trusted login would repeat a
 // filing. Trusting every author lets outsiders suppress it.
 func TestKeyAlreadyFiled(t *testing.T) {
-	marker, err := encodeMarker(kindOrigin, origin{For: 7, Key: "lease-parser"})
+	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: "lease-parser"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -973,7 +974,7 @@ func TestKeyAlreadyFiled(t *testing.T) {
 	}
 	t.Run("another source", func(t *testing.T) {
 		f := newFiling(t)
-		other, _ := encodeMarker(kindOrigin, origin{For: 8, Key: "lease-parser"})
+		other, _ := encodeMarker(issue.KindOrigin, origin{For: 8, Key: "lease-parser"})
 		f.add(github.Issue{Number: 60, Title: "Something else", Body: "Different words.\n\n" + other})
 		if got := f.mustFile(d); f.writes("POST issues") != 1 || got[0].Matched {
 			t.Errorf("standing %+v", got[0])
@@ -981,8 +982,8 @@ func TestKeyAlreadyFiled(t *testing.T) {
 	})
 }
 
-func (f *fixture) triaged(started time.Time, action, title, body string) Attempt {
-	return triageRow(Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, withStarted(started))
+func (f *fixture) triaged(started time.Time, action, title, body string) issue.Attempt {
+	return triageRow(issue.Triage{Action: action, Title: title, Body: body, Reason: "needs it"}, withStarted(started))
 }
 
 var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
@@ -992,7 +993,7 @@ var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
 // from before keys files it again.
 func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	f := newFiling(t)
-	old, err := encodeMarker(kindOrigin, struct {
+	old, err := encodeMarker(issue.KindOrigin, struct {
 		For     int       `json:"for"`
 		Started time.Time `json:"started"`
 	}{7, triageStart})
@@ -1001,7 +1002,7 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	}
 	d := leaseDraft()
 	f.add(github.Issue{Number: 60, Title: d.Title, Body: d.Body + "\n\n" + old, State: "closed"})
-	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
 
 	f.must()
 
@@ -1043,11 +1044,11 @@ func TestReportedOnlyAfterReadBack(t *testing.T) {
 		f := newFiling(t)
 		f.edit(func(st *ghState) { st.HideEdges = 7 })
 		d := leaseDraft()
-		f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+		f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
 		if err := f.reconcile(); err == nil {
 			t.Fatal("reconcile reported the filing")
 		}
-		if slices.Contains(strings.Fields(f.outcomes()), outcomeDeferred) || len(f.state().Edges[7]) != 0 {
+		if slices.Contains(strings.Fields(f.outcomes()), issue.OutcomeDeferred) || len(f.state().Edges[7]) != 0 {
 			t.Errorf("ledger %q, edges %v", f.outcomes(), f.state().Edges)
 		}
 	})
@@ -1058,7 +1059,7 @@ func TestReportedOnlyAfterReadBack(t *testing.T) {
 func TestBatchOverTheBound(t *testing.T) {
 	f := newFiling(t)
 	f.s.config().Limits.FiledDrafts = 2
-	batch := []draft{leaseDraft(), tableDraft(), budgetDraft()}
+	batch := []issue.Draft{leaseDraft(), tableDraft(), budgetDraft()}
 
 	if _, err := f.fileDrafts(batch...); !isRefusal(err) || len(f.state().Writes) != 0 {
 		t.Errorf("err = %v, writes %q", err, f.state().Writes)
@@ -1075,7 +1076,7 @@ func TestTriageRefusesCycle(t *testing.T) {
 	f.add(github.Issue{Number: 40, Title: d.Title, Body: d.Body})
 	f.add(github.Issue{Number: 41, Title: "Forty-one", Body: "Between"})
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{40: {41}, 41: {7}} })
-	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
 
 	f.must()
 
@@ -1157,7 +1158,7 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	f.addEpic(30)
 	f.edit(func(st *ghState) { st.Parent = 30 })
 	d := leaseDraft()
-	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
 
 	f.must()
 
@@ -1175,7 +1176,7 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 	}
 
 	// A second triage that asks for the same work is a duplicate of the issue.
-	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), triageTask, d.Title, d.Body))...)
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), issue.TriageTask, d.Title, d.Body))...)
 	f.must()
 
 	if len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{made[0].Number}) {
@@ -1195,7 +1196,7 @@ func TestTriageFilingResumesThroughResync(t *testing.T) {
 		st.ListGraph = true
 	})
 	d := leaseDraft()
-	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
 	if err := f.reconcile(); err == nil || !slices.Equal(f.state().Edges[7], []int{100}) {
 		t.Fatalf("expected a lost dependency write: %v, edges %v", err, f.state().Edges)
 	}
@@ -1231,7 +1232,7 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 		st.ListGraph = true
 	})
 	d := leaseDraft()
-	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+	f.record(f.triaged(triageStart, issue.TriageTask, d.Title, d.Body))
 	if err := f.reconcile(); err == nil || isRefusal(err) || len(f.created()) != 1 || f.parentOf(100) != 30 {
 		t.Fatalf("expected interrupted filing after placement: %v, writes %v", err, f.state().Writes)
 	}
@@ -1403,11 +1404,11 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 		st.ListGraph = true
 	})
 	d := leaseDraft()
-	first := f.triaged(triageStart, triageTask, d.Title, d.Body)
+	first := f.triaged(triageStart, issue.TriageTask, d.Title, d.Body)
 	first.Triage.BlockedBy = []int{40}
 	f.record(first)
 	f.must()
-	if f.document().Ledger.last().Outcome != outcomeRefused || len(f.created()) != 1 || f.parentOf(100) != 20 {
+	if f.document().Ledger.Last().Outcome != issue.OutcomeRefused || len(f.created()) != 1 || f.parentOf(100) != 20 {
 		t.Fatalf("expected refusal after creating a draft: %s, %v", f.outcomes(), f.state().Writes)
 	}
 	assertNotHeld(t, f)
@@ -1419,7 +1420,7 @@ func TestTriageFilingReleasesRefusedDraft(t *testing.T) {
 		t.Fatal("refused triage draft remained unscheduled")
 	}
 	f.edit(func(st *ghState) { delete(st.Edges, 40) })
-	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), triageTask, d.Title, d.Body))...)
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), issue.TriageTask, d.Title, d.Body))...)
 	f.must()
 	f.s.resync(ctx)
 	selected = f.selection()
@@ -1482,7 +1483,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
 	})
 	f.must()
-	if !f.document().Ledger.escalated() {
+	if !f.document().Ledger.Escalated() {
 		t.Fatalf("recorded release despite fresh hold: %s", f.outcomes())
 	}
 	// Reject skipping a late pull request hold during an unselected home's
@@ -1499,12 +1500,12 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	f.must()
 	f.closePR()
 	f.must()
-	if !f.document().Ledger.escalated() {
+	if !f.document().Ledger.Escalated() {
 		t.Fatalf("recorded release despite the labelled closed pull request: %s", f.outcomes())
 	}
 	f.removePRLabel(labelActionNeeded)
 	f.must()
-	if f.document().Ledger.last().Outcome != outcomeReleased {
+	if f.document().Ledger.Last().Outcome != issue.OutcomeReleased {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
 	}
 	f.s.resync(ctx)
@@ -1535,7 +1536,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 	f.edit(func(st *ghState) { st.TrackPR = true })
 	f.must()
 	assertHeld(t, f)
-	if !f.document().Ledger.escalated() {
+	if !f.document().Ledger.Escalated() {
 		t.Fatalf("expected recorded hold: %s", f.outcomes())
 	}
 	if len(f.created()) != 1 || f.parentOf(100) != 40 || len(f.closings()) != 0 {
@@ -1561,7 +1562,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 		t.Fatal("resync did not queue the closed home for release")
 	}
 	f.must()
-	if f.document().Ledger.last().Outcome != outcomeReleased {
+	if f.document().Ledger.Last().Outcome != issue.OutcomeReleased {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
 	}
 	f.s.resync(ctx)
@@ -1594,14 +1595,14 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
 	}
 	ctx := context.Background()
-	if err := f.s.handOver(ctx, observed{issue: f.state().Issue}, fixedStatement(causeTriage, err.Error())); err != nil {
+	if err := f.s.handOver(ctx, observed{issue: f.state().Issue}, fixedStatement(issue.CauseTriage, err.Error())); err != nil {
 		t.Fatal(err)
 	}
 	assertHeld(t, f)
 	f.reopenStore()
 	f.s.resync(ctx)
 	selected := f.selection()
-	if !selected[7] || !f.document().Ledger.escalated() {
+	if !selected[7] || !f.document().Ledger.Escalated() {
 		t.Fatalf("expected selected home with a recorded hold: %v, %s", selected, f.outcomes())
 	}
 	if selected[100] || selected[101] {
@@ -1619,7 +1620,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 	if claimed, err := f.s.store.claimEpic(100, nil); err != nil || !claimed {
 		t.Fatalf("refused epic claim after home closed = %t, %v", claimed, err)
 	}
-	if !f.document().Ledger.escalated() || slices.ContainsFunc(f.ledger(), func(a Attempt) bool { return a.Outcome == outcomeReleased }) {
+	if !f.document().Ledger.Escalated() || slices.ContainsFunc(f.ledger(), func(a issue.Attempt) bool { return a.Outcome == issue.OutcomeReleased }) {
 		t.Fatalf("closing the home changed its hold ledger: %s", f.outcomes())
 	}
 }
@@ -1645,14 +1646,14 @@ func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
 	f.addEpic(30)
 	f.edit(func(st *ghState) {
 		st.Parent = 30
-		st.Issue.Body = strings.Repeat("x", maxCommentBody)
+		st.Issue.Body = strings.Repeat("x", issue.MaxCommentBody)
 	})
-	f.record(triageRow(replanDecision(triageSplit, ""), func(a *Attempt) {
-		a.TriageTarget = &triageTarget{}
+	f.record(triageRow(replanDecision(issue.TriageSplit, ""), func(a *issue.Attempt) {
+		a.TriageTarget = &issue.TriageTarget{}
 	}))
 	f.must()
-	last := f.document().Ledger.last()
-	if last.Outcome != outcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
+	last := f.document().Ledger.Last()
+	if last.Outcome != issue.OutcomeRefused || !strings.Contains(last.Detail, "no room to record the pending split") {
 		t.Fatalf("expected marker size refusal, got %+v", last)
 	}
 	f.reopenStore()
@@ -1666,7 +1667,7 @@ func TestTriageSplitRefusalLeavesNoRegistration(t *testing.T) {
 
 // triagedDefect is a triage entry for the action that says what kind of defect
 // the issue it files fixes.
-func (f *fixture) triagedDefect(action, defect string) Attempt {
+func (f *fixture) triagedDefect(action, defect string) issue.Attempt {
 	d := leaseDraft()
 	a := f.triaged(triageStart, action, d.Title, d.Body)
 	a.Triage.Defect = defect
@@ -1707,11 +1708,11 @@ func TestTriageLabelsADefect(t *testing.T) {
 		action, defect, option string
 		want                   []string
 	}{
-		"none":                  {triageTask, defectNone, "", []string{"kind/task", "kindling"}},
-		"a ledger entry before": {triageTask, "", "", []string{"kind/task", "kindling"}},
-		"merged":                {triageTask, defectMerged, "", []string{"bug", "kind/task", "kindling"}},
-		"fails a check":         {triageTask, defectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
-		"a design that fails":   {triageDesign, defectFailsCheck, "p0", []string{"bug", "kind/design"}},
+		"none":                  {issue.TriageTask, defectNone, "", []string{"kind/task", "kindling"}},
+		"a ledger entry before": {issue.TriageTask, "", "", []string{"kind/task", "kindling"}},
+		"merged":                {issue.TriageTask, defectMerged, "", []string{"bug", "kind/task", "kindling"}},
+		"fails a check":         {issue.TriageTask, defectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
+		"a design that fails":   {issue.TriageDesign, defectFailsCheck, "p0", []string{"bug", "kind/design"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
@@ -1733,7 +1734,7 @@ func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 	f := newFiling(t)
 	d := leaseDraft()
 	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}, FieldValues: fakePriorityValue("p3")})
-	f.record(f.triagedDefect(triageTask, defectFailsCheck))
+	f.record(f.triagedDefect(issue.TriageTask, defectFailsCheck))
 
 	f.must()
 
@@ -1755,25 +1756,13 @@ func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 	}
 }
 
-// Rejects a json:"defect" tag on draft, through which a designer could file
-// top-priority work.
-func TestDesignerDraftCannotCarryADefect(t *testing.T) {
-	var d draft
-	if err := json.Unmarshal([]byte(`{"key":"a","title":"A","kind":"task","defect":"fails_check"}`), &d); err != nil {
-		t.Fatal(err)
-	}
-	if d.Defect != "" {
-		t.Errorf("Defect = %q", d.Defect)
-	}
-}
-
 // schedulerEpic is an epic draft under epic 20.
-func schedulerEpic() draft {
-	return draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: 20, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
+func schedulerEpic() issue.Draft {
+	return issue.Draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: 20, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 }
 
 // underEpic places d under the first draft, an epic.
-func underEpic(d draft) draft {
+func underEpic(d issue.Draft) issue.Draft {
 	d.ParentDraft = 1
 	return d
 }
@@ -1786,11 +1775,11 @@ func TestEpicDraftNeedsDoneWhen(t *testing.T) {
 	emptyDoneWhen.Body = "**Done when:**\n**Design:** docs/design/issues.md"
 
 	for name, tt := range map[string]struct {
-		drafts []draft
+		drafts []issue.Draft
 		want   string
 	}{
-		"no done when":    {[]draft{noDoneWhen}, "Done when"},
-		"empty done when": {[]draft{emptyDoneWhen}, "Done when"},
+		"no done when":    {[]issue.Draft{noDoneWhen}, "Done when"},
+		"empty done when": {[]issue.Draft{emptyDoneWhen}, "Done when"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
@@ -2036,7 +2025,7 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 
 func TestKindlingTriagePriorityOnCreation(t *testing.T) {
 	f := newFiling(t)
-	a := f.triagedDefect(triageTask, defectMerged)
+	a := f.triagedDefect(issue.TriageTask, defectMerged)
 	a.Triage.KindlingChange = true
 	f.record(a)
 
@@ -2456,8 +2445,8 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 			if mode == "422" {
 				want = 2 // initial refusal and explicit release's single retry
 			}
-			last := f.document().Ledger.last()
-			if last.Outcome != outcomeFilingRefused || len(f.statements()) != 1 || f.writes(write) != want ||
+			last := f.document().Ledger.Last()
+			if last.Outcome != issue.OutcomeFilingRefused || len(f.statements()) != 1 || f.writes(write) != want ||
 				f.state().Issue.State != "open" || f.writes("POST issues") != 1 {
 				t.Fatalf("unsettled refusal: %+v, writes %v", last, f.state().Writes)
 			}

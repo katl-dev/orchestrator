@@ -201,12 +201,12 @@ func (s *Kindling) showRunningIssueStage(ctx context.Context, n int, stage strin
 	if !s.config().IssueStatus.Enabled() {
 		return
 	}
-	issue, err := s.gh.Issue(ctx, n)
+	ghIssue, err := s.gh.Issue(ctx, n)
 	if err != nil {
 		s.log.Warn("observe running issue for status", "issue", n, "err", err)
 		return
 	}
-	if issue.State != "open" || issue.HasLabel(labelActionNeeded) || !s.selects(issue) {
+	if ghIssue.State != "open" || ghIssue.HasLabel(labelActionNeeded) || !s.selects(ghIssue) {
 		return
 	}
 	pr, err := s.gh.PRForBranch(ctx, branchName(n))
@@ -214,7 +214,7 @@ func (s *Kindling) showRunningIssueStage(ctx context.Context, n int, stage strin
 		s.log.Warn("observe running pull request for status", "issue", n, "err", err)
 		return
 	}
-	if held(issue, pr) {
+	if held(ghIssue, pr) {
 		return
 	}
 	s.showIssueStage(ctx, n, stage, s.sched.Snapshot().Slots[n].Claims)

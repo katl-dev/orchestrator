@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -61,7 +62,7 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 	defer s.mu.Unlock()
 	if o.pr != nil && o.pr.Merged {
 		if s.merged == nil {
-			s.merged = make(map[int]Ledger)
+			s.merged = make(map[int]issue.Ledger)
 		}
 		ledger := o.ledger
 		ledger.Attempts = slices.Clone(ledger.Attempts)
@@ -85,7 +86,7 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
 		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr), BlockedBy: blockedBy,
-		architecture: o.architectureStats, Spend: o.ledger.totalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
+		architecture: o.architectureStats, Spend: o.ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }
@@ -210,8 +211,8 @@ func (st Status) response() statusResponse {
 		add(job)
 	}
 	resp := statusResponse{Status: st}
-	for _, issue := range st.Issues {
-		resp.Issues = append(resp.Issues, statusIssue{IssueState: issue, Job: jobs[issue.Number]})
+	for _, item := range st.Issues {
+		resp.Issues = append(resp.Issues, statusIssue{IssueState: item, Job: jobs[item.Number]})
 	}
 	return resp
 }
@@ -225,16 +226,16 @@ func DecodeStatus(r io.Reader) (Status, error) {
 		return Status{}, err
 	}
 	st := resp.Status
-	for _, issue := range resp.Issues {
-		st.Issues = append(st.Issues, issue.IssueState)
-		if j := issue.Job; st.SlotRows == nil && j != nil {
+	for _, item := range resp.Issues {
+		st.Issues = append(st.Issues, item.IssueState)
+		if j := item.Job; st.SlotRows == nil && j != nil {
 			activity := "activity unavailable"
 			if j.Role != "" {
 				activity = roleActivity(j.Role, j.Profile)
 			}
 			st.LegacyJobs = append(st.LegacyJobs, JobState{
-				Number: issue.Number, Kind: j.Kind, Activity: activity, Role: j.Role, Profile: j.Profile,
-				Started: j.Started, Spend: issue.Spend, Last: issue.Last, LastAt: issue.LastAt,
+				Number: item.Number, Kind: j.Kind, Activity: activity, Role: j.Role, Profile: j.Profile,
+				Started: j.Started, Spend: item.Spend, Last: item.Last, LastAt: item.LastAt,
 			})
 		}
 	}
@@ -409,7 +410,7 @@ func (s *Kindling) spreadStatus() *SpreadStatus {
 	for _, key := range slices.Sorted(maps.Keys(doc.Corrections)) {
 		status.Corrections = append(status.Corrections, doc.Corrections[key])
 	}
-	addSpend := func(a *Attempt) {
+	addSpend := func(a *issue.Attempt) {
 		if a == nil || a.Started.IsZero() {
 			return
 		}
@@ -435,12 +436,12 @@ type ArchitectureStats struct {
 	More           int `json:"more"`
 }
 
-func architectureStats(doc issueDocument) ArchitectureStats {
+func architectureStats(doc issue.Document) ArchitectureStats {
 	var stats ArchitectureStats
 	more := map[string]bool{}
 	for _, a := range doc.Ledger.Attempts {
-		if a.Role == config.RoleArchitecture && a.Outcome == outcomeMore {
-			more[timeKey(a.Started)] = true
+		if a.Role == config.RoleArchitecture && a.Outcome == issue.OutcomeMore {
+			more[issue.TimeKey(a.Started)] = true
 		}
 	}
 	for _, pr := range doc.PullRequests {
@@ -455,7 +456,7 @@ func architectureStats(doc issueDocument) ArchitectureStats {
 			}
 		}
 		for _, r := range pr.Architectures {
-			if more[timeKey(r.Value)] {
+			if more[issue.TimeKey(r.Value)] {
 				stats.More++
 			}
 		}

@@ -6,58 +6,41 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-var blockedNeed = &Need{
-	Kind: needPrerequisite, Summary: "Blocked by #30, #31: both change the queue",
+var blockedNeed = &issue.Need{
+	Kind: issue.NeedPrerequisite, Summary: "Blocked by #30, #31: both change the queue",
 	What: "The queue needs the typed Need.", Why: "The planner cannot change two issues' code.",
 }
 
 // stoppedBy is the ledger of a hold that the maintainer released.
-func stoppedBy(role string, need *Need) []Attempt {
-	return []Attempt{
+func stoppedBy(role string, need *issue.Need) []issue.Attempt {
+	return []issue.Attempt{
 		stoppedRow(role, *need, withDetail("")),
-		triageRow(Triage{Action: triageMaintainer}),
-		kindlingRow(outcomeEscalated),
-		kindlingRow(outcomeReleased),
-	}
-}
-
-func TestNeedNamedIssues(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		need Need
-		want []int
-	}{
-		{"summary list", Need{Summary: "Blocked by #30, #31: x"}, []int{30, 31}},
-		{"issue and summary without duplicates, zero or itself", Need{Issue: 31, Summary: "Blocked by #7, #30, #31: x"}, []int{31, 30}},
-		// A number that the summary mentions elsewhere is not a named blocker.
-		{"other summary", Need{Summary: "Needs #30 first"}, nil},
-		{"list after the prefix", Need{Summary: "Blocked by #30: see #31"}, []int{30}},
-	} {
-		if got := tc.need.namedIssues(7); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
-		}
+		triageRow(issue.Triage{Action: issue.TriageMaintainer}),
+		kindlingRow(issue.OutcomeEscalated),
+		kindlingRow(issue.OutcomeReleased),
 	}
 }
 
 func TestReleasedPrerequisite(t *testing.T) {
-	other := &Need{Kind: needDesign, Summary: "Blocked by #30: x"}
+	other := &issue.Need{Kind: issue.NeedDesign, Summary: "Blocked by #30: x"}
 	mechanical := stoppedBy(config.RoleResolver, blockedNeed)
-	mechanical[0].Outcome = outcomeNotMechanical
+	mechanical[0].Outcome = issue.OutcomeNotMechanical
 	for _, tc := range []struct {
 		name     string
-		attempts []Attempt
+		attempts []issue.Attempt
 		want     bool
 	}{
 		{"planner prerequisite", stoppedBy(config.RolePlanner, blockedNeed), true},
 		{"resolver prerequisite", mechanical, true},
 		{"another kind of need", stoppedBy(config.RolePlanner, other), false},
 		{"not the last entry", append(stoppedBy(config.RolePlanner, blockedNeed), failedRow(config.RoleImplementer, "")), false},
-		{"an attempt between the stop and the hold", append([]Attempt{stoppedRow(config.RoleImplementer, *blockedNeed, withDetail("")), failedRow(config.RoleImplementer, "")}, stoppedBy(config.RolePlanner, other)[1:]...), false},
+		{"an attempt between the stop and the hold", append([]issue.Attempt{stoppedRow(config.RoleImplementer, *blockedNeed, withDetail("")), failedRow(config.RoleImplementer, "")}, stoppedBy(config.RolePlanner, other)[1:]...), false},
 	} {
-		if got := (Ledger{Attempts: tc.attempts}).releasedPrerequisite() != nil; got != tc.want {
+		if got := (issue.Ledger{Attempts: tc.attempts}).ReleasedPrerequisite() != nil; got != tc.want {
 			t.Errorf("%s: found = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -65,9 +48,9 @@ func TestReleasedPrerequisite(t *testing.T) {
 
 func TestDeriveReleasedPrerequisite(t *testing.T) {
 	limits := withTriage
-	released := func(role string, need *Need) Ledger { return Ledger{Attempts: stoppedBy(role, need)} }
-	replan := new(attemptRow("", func(a *Attempt) { a.Triage = &Triage{Action: triageChange} }))
-	other := &Need{Kind: needDesign, Summary: "Blocked by #30: x"}
+	released := func(role string, need *issue.Need) issue.Ledger { return issue.Ledger{Attempts: stoppedBy(role, need)} }
+	replan := new(attemptRow("", func(a *issue.Attempt) { a.Triage = &issue.Triage{Action: issue.TriageChange} }))
+	other := &issue.Need{Kind: issue.NeedDesign, Summary: "Blocked by #30: x"}
 
 	for _, tc := range []struct {
 		name string
@@ -92,25 +75,25 @@ func TestDeriveReleasedPrerequisite(t *testing.T) {
 // the prerequisite has closed.
 func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 	need := prerequisiteNeed(30)
-	linked := []Attempt{
+	linked := []issue.Attempt{
 		stoppedRow(config.RoleImplementer, need, withDetail("")),
-		{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{30}},
+		{Role: issue.RoleKindling, Outcome: issue.OutcomeLinked, Blockers: []int{30}},
 	}
-	hold := []Attempt{
-		kindlingRow(outcomeEscalated),
-		kindlingRow(outcomeReleased),
+	hold := []issue.Attempt{
+		kindlingRow(issue.OutcomeEscalated),
+		kindlingRow(issue.OutcomeReleased),
 	}
 	operatorStop := operatorStoppedRow(config.RoleImplementer)
 	pr := openPR("h1", false)
 	for _, tc := range []struct {
 		name     string
 		pr       *github.PR
-		after    []Attempt
+		after    []issue.Attempt
 		blockers []int
 		want     actionKind
 	}{
 		{"open blocker after release", pr, hold, []int{30}, actWait},
-		{"open blocker after two releases and an operator stop", pr, slices.Concat(hold, []Attempt{operatorStop}, hold), []int{30}, actWait},
+		{"open blocker after two releases and an operator stop", pr, slices.Concat(hold, []issue.Attempt{operatorStop}, hold), []int{30}, actWait},
 		{"closed blocker after release", pr, hold, nil, actMerge},
 		{"closed blocker without a hold", pr, nil, nil, actMerge},
 		{"open blocker without a pull request", nil, hold, []int{30}, actWait},
@@ -120,8 +103,8 @@ func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 				issue:     openIssue(),
 				pr:        tc.pr,
 				ci:        ciSuccess,
-				review:    &Review{Head: "h1", Verdict: outcomeApprove},
-				ledger:    Ledger{Attempts: slices.Concat(linked, tc.after)},
+				review:    &issue.Review{Head: "h1", Verdict: issue.OutcomeApprove},
+				ledger:    issue.Ledger{Attempts: slices.Concat(linked, tc.after)},
 				blockedBy: tc.blockers,
 			}
 			got := derive(o, withTriage)
@@ -140,7 +123,7 @@ func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	f, h := replanFixture(t, nil)
 	need := prerequisiteNeed(30)
-	head := f.seedReplan(outcomeApprove, stoppedRow(config.RoleImplementer, need, withDetail("")))
+	head := f.seedReplan(issue.OutcomeApprove, stoppedRow(config.RoleImplementer, need, withDetail("")))
 	f.add(github.Issue{Number: 30})
 	f.replanStep(actUnblock)
 	f.edit(func(st *ghState) {
@@ -181,7 +164,7 @@ func TestReleasedPrerequisiteApplies(t *testing.T) {
 		{"implementer with an open pull request", observed{pr: open}, config.RoleImplementer, true},
 		{"at the generation bound", observed{generation: maxTriageGeneration}, config.RolePlanner, true},
 	} {
-		tc.o.issue, tc.o.ledger = openIssue(), Ledger{Attempts: stoppedBy(tc.role, blockedNeed)}
+		tc.o.issue, tc.o.ledger = openIssue(), issue.Ledger{Attempts: stoppedBy(tc.role, blockedNeed)}
 		if got := tc.o.releasedPrerequisite() != nil; got != tc.want {
 			t.Errorf("%s: applies = %v, want %v", tc.name, got, tc.want)
 		}
@@ -212,7 +195,7 @@ func TestReleasedPrerequisiteObservation(t *testing.T) {
 	})
 	t.Run("a number that does not exist counts as closed", func(t *testing.T) {
 		f, _ := releasedFixture(t)
-		f.record(stoppedBy(config.RolePlanner, &Need{Kind: needPrerequisite, Summary: "Blocked by #99:"})...)
+		f.record(stoppedBy(config.RolePlanner, &issue.Need{Kind: issue.NeedPrerequisite, Summary: "Blocked by #99:"})...)
 		if got := f.next(); got.kind != actPlan {
 			t.Fatalf("next = %v (%s), want plan", got.kind, got.reason)
 		}
@@ -250,13 +233,13 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 			f.replanStep(actRelease)
 			f.replanStep(actUnblock)
 			if tc.cycle {
-				if len(f.state().Edges[7]) != 0 || f.document().Ledger.last().Outcome != outcomeRefused {
+				if len(f.state().Edges[7]) != 0 || f.document().Ledger.Last().Outcome != issue.OutcomeRefused {
 					t.Fatal("release should record the cycle refusal without linking")
 				}
 				requireNext(t, f, actPlan)
 			} else {
 				f.replanStep(actWait)
-				if got := f.document().Ledger.last(); got.Outcome != outcomeLinked || !slices.Equal(got.Blockers, []int{31}) {
+				if got := f.document().Ledger.Last(); got.Outcome != issue.OutcomeLinked || !slices.Equal(got.Blockers, []int{31}) {
 					t.Fatalf("last attempt = %+v, want the link to #31", got)
 				}
 				f.edit(func(st *ghState) { st.update(31, func(i *github.Issue) { i.State = "closed" }) })

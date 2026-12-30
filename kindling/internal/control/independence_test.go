@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -134,14 +135,14 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 				t.Errorf("title after rebase = %q, want %q", got, subject)
 			}
 			l := f.document().Ledger
-			if last := l.last(); last == nil || last.Outcome != outcomeRebased || last.Head != head || last.From != from || last.Profile != tc.writer {
+			if last := l.Last(); last == nil || last.Outcome != issue.OutcomeRebased || last.Head != head || last.From != from || last.Profile != tc.writer {
 				t.Fatalf("last attempt = %+v, want rebase from %s to %s on %q", last, from, head, tc.writer)
 			}
-			writer := l.writer(head)
+			writer := l.Writer(head)
 			if tc.writer == "" && writer != nil || tc.writer != "" && (writer == nil || *writer != tc.writer) {
 				t.Errorf("writer = %v, want %q", writer, tc.writer)
 			}
-			if row := fmt.Sprintf("| kindling | `%s` | rebased |  |  | No recorded rates | $0.00 |", tc.writer); !strings.Contains(renderLedger(l), row) {
+			if row := fmt.Sprintf("| kindling | `%s` | rebased |  |  | No recorded rates | $0.00 |", tc.writer); !strings.Contains(issue.RenderLedger(l), row) {
 				t.Errorf("ledger display is missing %q", row)
 			}
 
@@ -179,7 +180,7 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 			f.clearReviews()
 			f.record(doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)))
 			if tc.approval != "" {
-				f.seedReview(Review{Head: head, Verdict: outcomeApprove, Risky: tc.approval == "risky"})
+				f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Risky: tc.approval == "risky"})
 			}
 			f.edit(func(st *ghState) {
 				if tc.issueLabel {
@@ -205,13 +206,13 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Risk.Label = "risk"
-	finding := blockingAt("file.txt", 1, groundRegression, 0)
-	raw := reviewResultJSON(outcomeChanges, finding)
+	finding := blockingAt("file.txt", 1, issue.GroundRegression, 0)
+	raw := reviewResultJSON(issue.OutcomeChanges, finding)
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f.fakeDelivery(h)
 	head := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
-	f.seedReview(Review{Head: head, Verdict: outcomeChanges})
+	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges})
 
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
@@ -225,8 +226,8 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := f.document()
-	review := doc.PullRequests[70].latestReview()
-	if review == nil || !review.Risky || review.Verdict != outcomeChanges {
+	review := doc.PullRequests[70].LatestReview()
+	if review == nil || !review.Risky || review.Verdict != issue.OutcomeChanges {
 		t.Fatalf("review = %+v, want a risky rejection", review)
 	}
 	if attempts := doc.Ledger.Attempts; len(attempts) != 3 || attempts[1].Role != config.RoleRiskyReviewer || attempts[2].Role != config.RoleChecker {
@@ -260,7 +261,7 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 				f.record(
 					doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead("h1")),
 					doneRow(writer, withProfile("two/c/low"), withFrom("h1"), withHead(head)),
-					endedRow(config.RoleFixer, outcomeChecksFailed, withProfile("two/d/low"), withFrom(head), withHead(head)),
+					endedRow(config.RoleFixer, issue.OutcomeChecksFailed, withProfile("two/d/low"), withFrom(head), withHead(head)),
 				)
 				if job, profile := judged(f); job != judge || profile != "one/b/low" {
 					t.Errorf("started %s on %s, want %s on one/b/low", job, profile, judge)
@@ -313,10 +314,10 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 		t.Errorf("pushed revision.txt = %q, want revised", got)
 	}
 	l := f.document().Ledger
-	if got := l.writer(exposed); got == nil || *got != "two/c/low" {
+	if got := l.Writer(exposed); got == nil || *got != "two/c/low" {
 		t.Fatalf("ledger at push = %+v, want writer two/c/low for %s", l, exposed)
 	}
-	if got := l.writer("pushed by the maintainer"); got != nil {
+	if got := l.Writer("pushed by the maintainer"); got != nil {
 		t.Errorf("writer of an unrecorded head = %q", *got)
 	}
 
@@ -365,10 +366,10 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 				t.Errorf("pushed b.txt = %q, want generated", got)
 			}
 			l := f.document().Ledger
-			if last := l.Attempts[len(l.Attempts)-1]; last.Role != config.RoleFixer || last.Outcome != outcomeDone {
+			if last := l.Attempts[len(l.Attempts)-1]; last.Role != config.RoleFixer || last.Outcome != issue.OutcomeDone {
 				t.Fatalf("last attempt = %+v, want a successful fixer", last)
 			}
-			if actual := l.writer(head); actual == nil || *actual != tc.writer {
+			if actual := l.Writer(head); actual == nil || *actual != tc.writer {
 				t.Errorf("ledger = %+v, want writer %s for %s", l, tc.writer, head)
 			}
 			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
@@ -408,7 +409,7 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 	switch string(out) {
 	case "done\n":
 	case "done-template\n":
-		result = json.RawMessage(mustTemplated(implementerResult{Status: outcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
+		result = json.RawMessage(mustTemplated(implementerResult{Status: issue.OutcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
 	default:
 		return fmt.Errorf("fake attempt did not finish: %q", out)
 	}
@@ -561,7 +562,7 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 		{name: "unknown family", writer: "gone/e/low", checker: "two/c/low", wantNote: "**Model family unknown.**"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := reviewResultJSON(outcomeApprove, nitAt("a.go", 1))
+			raw := reviewResultJSON(issue.OutcomeApprove, nitAt("a.go", 1))
 			h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 			f, head := reviewFixture(t, h, false, "")
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
@@ -583,7 +584,7 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 
 			var reviews []string
 			for _, c := range f.state().Comments[70] {
-				if strings.Contains(c.Body, markerPrefix(kindReview)) {
+				if strings.Contains(c.Body, issue.MarkerPrefix(issue.KindReview)) {
 					reviews = append(reviews, c.Body)
 				}
 			}
@@ -643,7 +644,7 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 func TestRecheckAndArchitectureChooseAProfileFirst(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Roles = nil
-	o := observed{issue: openIssue(), pr: openPR("head", true), review: &Review{Head: "reviewed"}}
+	o := observed{issue: openIssue(), pr: openPR("head", true), review: &issue.Review{Head: "reviewed"}}
 
 	for name, m := range map[string]modelJob{"recheck": f.s.recheck, "architecture": f.s.archReview} {
 		update, err := m.run(t.Context(), nil, o)

@@ -8,61 +8,13 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func keyMarker(kind, key string) string {
-	return markerPrefix(kind) + "key:" + key + " -->"
-}
-
-func timeKey(t time.Time) string {
-	return t.UTC().Format("20060102T150405.000000000Z")
-}
-
-func (d *display) setAddress(c github.Comment) {
-	d.ID, d.URL, d.CreatedAt = c.ID, c.HTMLURL, c.CreatedAt
-}
-
-func (d display) text() string {
-	suffix := "\n\n" + d.Marker + "\n"
-	body := d.Body
-	if limit := maxCommentBody - len(suffix); len(body) > limit {
-		body = truncateBytes(body, limit-len("…"))
-	}
-	return body + suffix
-}
-
-func setDisplay(d **display, destination int, marker, body string) {
-	if *d == nil {
-		*d = &display{Destination: destination, Marker: marker, Body: body, Pending: true}
-	} else if (*d).Body != body {
-		(*d).Body, (*d).Pending = body, true
-	}
-}
-
-func addRecord[T any](records *[]displayRecord[T], value T, destination int, marker, body string) {
-	for _, r := range *records {
-		if r.Display.Marker == marker {
-			return
-		}
-	}
-	*records = append(*records, displayRecord[T]{Value: value, Display: display{
-		Destination: destination, Marker: marker, Body: body, Pending: true,
-	}})
-}
-
-func (d *issueDocument) showLedger(n int) {
-	setDisplay(&d.LedgerDisplay, n, keyMarker(kindLedger, "ledger"), renderLedger(d.Ledger))
-}
-
-func (d *issueDocument) addAttemptDrafts(n int, a Attempt, drafts []draft) {
-	value := attemptDrafts{Started: a.Started, Drafts: drafts}
-	addRecord(&d.Drafts, value, n, keyMarker(kindDrafts, timeKey(a.Started)), renderDrafts(a.Role, value))
-}
-
 func (s *Kindling) publishInterruptedLedgers(ctx context.Context, pending []int) {
 	for _, n := range pending {
-		if err := s.publishDisplays(ctx, n, func(doc *issueDocument, visit func(*display)) {
+		if err := s.publishDisplays(ctx, n, func(doc *issue.Document, visit func(*issue.Display)) {
 			if d := doc.LedgerDisplay; d != nil && d.Pending {
 				visit(d)
 			}
@@ -72,7 +24,7 @@ func (s *Kindling) publishInterruptedLedgers(ctx context.Context, pending []int)
 	}
 }
 
-func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDocument)) error {
+func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issue.Document)) error {
 	if err := s.store.edit(n, edit); err != nil {
 		return err
 	}
@@ -80,12 +32,12 @@ func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDoc
 }
 
 func (s *Kindling) publishPending(ctx context.Context, n int) error {
-	return s.publishDisplays(ctx, n, (*issueDocument).displays)
+	return s.publishDisplays(ctx, n, (*issue.Document).Displays)
 }
 
 // Hold the issue lock through publication and address recording. A write that
 // reached GitHub without recording its address is found by its exact key.
-func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays func(*issueDocument, func(*display))) error {
+func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays func(*issue.Document, func(*issue.Display))) error {
 	defer s.store.lock(n)()
 	doc, err := s.store.read(n)
 	if err != nil {
@@ -93,19 +45,19 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 	}
 	// A staged draft has a display, but only a completed attempt can
 	// publish it. Imported addresses remain valid even for older rows.
-	waiting := make(map[*display]bool)
+	waiting := make(map[*issue.Display]bool)
 	for i := range doc.Drafts {
 		r := &doc.Drafts[i]
-		if r.Display.ID == 0 && !slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool {
-			return a.Started.Equal(r.Value.Started) && a.Outcome == outcomeDone
+		if r.Display.ID == 0 && !slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool {
+			return a.Started.Equal(r.Value.Started) && a.Outcome == issue.OutcomeDone
 		}) {
 			waiting[&r.Display] = true
 		}
 	}
-	selectDisplays(&doc, func(d *display) {
+	selectDisplays(&doc, func(d *issue.Display) {
 		// A duplicate display on another issue can also be settled without an
 		// address when that issue has been deleted.
-		duplicate := d.Destination != n && strings.HasPrefix(d.Marker, markerPrefix(kindDraft))
+		duplicate := d.Destination != n && strings.HasPrefix(d.Marker, issue.MarkerPrefix(issue.KindDraft))
 		if waiting[d] || err != nil || (!d.Pending && (d.ID != 0 || duplicate)) {
 			return
 		}
@@ -127,8 +79,8 @@ func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays fu
 	return err
 }
 
-func (s *Kindling) publish(ctx context.Context, d *display) error {
-	body := d.text()
+func (s *Kindling) publish(ctx context.Context, d *issue.Display) error {
+	body := d.Text()
 	if d.ID != 0 {
 		return s.updateDisplay(ctx, d, body)
 	}
@@ -152,7 +104,7 @@ func (s *Kindling) publish(ctx context.Context, d *display) error {
 	if posted.ID == 0 {
 		return fmt.Errorf("comment on #%d has no GitHub ID", d.Destination)
 	}
-	d.setAddress(posted)
+	d.SetAddress(posted)
 	if i >= 0 && posted.Body != body {
 		// A singleton may have a newer desired body than the recovered POST.
 		return s.updateDisplay(ctx, d, body)
@@ -161,7 +113,7 @@ func (s *Kindling) publish(ctx context.Context, d *display) error {
 	return nil
 }
 
-func (s *Kindling) updateDisplay(ctx context.Context, d *display, body string) error {
+func (s *Kindling) updateDisplay(ctx context.Context, d *issue.Display, body string) error {
 	if err := s.gh.UpdateComment(ctx, d.ID, body); err != nil && !github.IsNotFound(err) {
 		return err
 	}
@@ -169,67 +121,19 @@ func (s *Kindling) updateDisplay(ctx context.Context, d *display, body string) e
 	return nil
 }
 
-func (d *issueDocument) editPR(n int, edit func(*pullRequestRecords)) {
-	if d.PullRequests == nil {
-		d.PullRequests = make(map[int]pullRequestRecords)
-	}
-	pr := d.PullRequests[n]
-	edit(&pr)
-	d.PullRequests[n] = pr
-}
-
-func (p *pullRequestRecords) findReview(source Review) *displayRecord[Review] {
-	for i := len(p.Reviews) - 1; i >= 0; i-- {
-		record := &p.Reviews[i]
-		r := record.Value
-		if r.Head == source.Head && r.Risky == source.Risky && r.PlanStarted.Equal(source.PlanStarted) {
-			return record
-		}
-	}
-	return nil
-}
-
-func (d *issueDocument) carryReview(carry pushReview, head, marker string) {
-	d.editPR(carry.PR, func(p *pullRequestRecords) {
-		r := carry.Source
-		origin, url := r.Head, ""
-		if record := p.findReview(r); record != nil {
-			if c := record.Value.Carried; c != nil {
-				origin, url = c.Origin, c.URL
-			} else {
-				url = record.Display.URL
-			}
-		}
-
-		r.Carried = &carriedReview{From: r.Head, Note: carry.Note, Origin: origin, URL: url}
-		r.Head = head
-		addRecord(&p.Reviews, r, carry.PR, marker, renderReview(r))
-	})
-}
-
-func (d *issueDocument) dropNits(pr int, source Review, reason string) {
-	d.editPR(pr, func(p *pullRequestRecords) {
-		if record := p.findReview(source); record != nil {
-			record.Value.Nits = reviewNits{Status: nitDropped, Reason: reason}
-			record.Display.Body = renderReview(record.Value)
-			record.Display.Pending = true
-		}
-	})
-}
-
 // addArchitectures shows judgments on the pull request. A repeat finds each by
 // its attempt's start-time marker.
-func (d *issueDocument) addArchitectures(pr int, attempts ...Attempt) {
-	d.editPR(pr, func(p *pullRequestRecords) {
+func addArchitectures(d *issue.Document, pr int, attempts ...issue.Attempt) {
+	d.EditPR(pr, func(p *issue.PullRequestRecords) {
 		for _, a := range attempts {
-			addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a))
+			issue.AddRecord(&p.Architectures, a.Started, pr, issue.KeyMarker(issue.KindArchitecture, issue.TimeKey(a.Started)), renderArchitecture(a))
 		}
 	})
 }
 
 // The ledger can be committed before its PR display. Recover that display
 // before taking another step, including on heads with a correctness verdict.
-func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issueDocument) error {
+func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issue.Document) error {
 	if o.pr == nil || o.designReview() || o.issue.State != "open" {
 		return nil
 	}
@@ -237,57 +141,57 @@ func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, d
 	recorded := map[string]bool{}
 	for _, p := range doc.PullRequests {
 		for _, r := range p.Architectures {
-			recorded[timeKey(r.Value)] = true
+			recorded[issue.TimeKey(r.Value)] = true
 		}
 	}
-	var missing []Attempt
+	var missing []issue.Attempt
 	for _, a := range o.ledger.Attempts {
-		if a.Role != config.RoleArchitecture || (!a.archJudgment() && a.Outcome != outcomeMore && len(a.SpreadCandidates) == 0) ||
-			a.Started.IsZero() || recorded[timeKey(a.Started)] {
+		if a.Role != config.RoleArchitecture || (!a.ArchJudgment() && a.Outcome != issue.OutcomeMore && len(a.SpreadCandidates) == 0) ||
+			a.Started.IsZero() || recorded[issue.TimeKey(a.Started)] {
 			continue
 		}
-		if a.PR == pr || a.PR == 0 && a.PlanStarted.Equal(scope) && o.ledger.keptChange(head, a.Head) {
+		if a.PR == pr || a.PR == 0 && a.PlanStarted.Equal(scope) && o.ledger.KeptChange(head, a.Head) {
 			missing = append(missing, a)
 		}
 	}
-	if last := o.ledger.incompleteArchitecture(head, scope); last != nil && !slices.ContainsFunc(doc.PullRequests[pr].Architectures, func(r displayRecord[time.Time]) bool {
+	if last := o.ledger.IncompleteArchitecture(head, scope); last != nil && !slices.ContainsFunc(doc.PullRequests[pr].Architectures, func(r issue.DisplayRecord[time.Time]) bool {
 		return r.Value.Equal(last.Started)
 	}) {
 		missing = append(missing, *last)
 	}
 	if len(missing) > 0 {
-		return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) { d.addArchitectures(pr, missing...) })
+		return s.recordDisplay(ctx, o.issue.Number, func(d *issue.Document) { addArchitectures(d, pr, missing...) })
 	}
 	return nil
 }
 
-func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old display, c completion) error {
+func (s *Kindling) rekeyLegacyClosing(ctx context.Context, n int, old issue.Display, c issue.Completion) error {
 	if old.ID == 0 {
 		// The legacy POST may have landed without recording its address.
 		comments, err := s.gh.Comments(ctx, n)
 		if err != nil {
 			return err
 		}
-		expected := old.text()
+		expected := old.Text()
 		i := slices.IndexFunc(comments, func(comment github.Comment) bool {
 			return s.trusts(comment.User.Login) && comment.Body == expected
 		})
 		if i >= 0 {
-			old.setAddress(comments[i])
+			old.SetAddress(comments[i])
 		}
 	}
-	old.Marker, old.Pending = keyMarker(kindClosing, c.key()), true
+	old.Marker, old.Pending = issue.KeyMarker(issue.KindClosing, c.Key()), true
 	// Save the new key with the old address so publication retries edit the
 	// same comment even across a restart.
-	return s.store.edit(n, func(d *issueDocument) { d.Closing = &old })
+	return s.store.edit(n, func(d *issue.Document) { d.Closing = &old })
 }
 
-func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing, c *completion) error {
+func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *issue.Closing, c *issue.Completion) error {
 	var marker string
-	var pending *pendingCompletion
+	var pending *issue.PendingCompletion
 	if c == nil {
 		var err error
-		marker, err = encodeMarker(kindClosing, Closing{})
+		marker, err = encodeMarker(issue.KindClosing, issue.Closing{})
 		if err != nil {
 			return err
 		}
@@ -296,23 +200,23 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 		if err != nil {
 			return err
 		}
-		pending = &pendingCompletion{completion: *c, Reopened: count}
-		marker = keyMarker(kindClosing, c.key())
+		pending = &issue.PendingCompletion{Completion: *c, Reopened: count}
+		marker = issue.KeyMarker(issue.KindClosing, c.Key())
 	}
 	if moved != nil {
-		if len(body)+len(marker)+len("\n\n\n") > maxCommentBody {
+		if len(body)+len(marker)+len("\n\n\n") > issue.MaxCommentBody {
 			return refusal("The closing account exceeds GitHub's comment limit.")
 		}
 	}
 	var expected string
-	if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
+	if err := s.recordDisplay(ctx, n, func(d *issue.Document) {
 		d.MovedRequirements = moved
 		d.Completing = pending
 		if d.Closing != nil && d.Closing.Marker != marker {
 			d.Closing = nil
 		}
-		setDisplay(&d.Closing, n, marker, body)
-		expected = d.Closing.text()
+		issue.SetDisplay(&d.Closing, n, marker, body)
+		expected = d.Closing.Text()
 	}); err != nil || moved == nil {
 		return err
 	}

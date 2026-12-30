@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
@@ -19,7 +20,7 @@ import (
 // Reject separate writes for a completed attempt and its result. The first
 // comment request fails before posting, as it can during an operator stop.
 func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
-	finding := reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	finding := reviewResultJSON(issue.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
 	for _, tc := range []struct {
 		step    actionKind
 		kind    string
@@ -27,10 +28,10 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 		outcome string
 		results []string
 	}{
-		{actPlan, kindPlan, config.RolePlanner, outcomeDone, []string{planResult(t)}},
-		{actReview, kindReview, config.RoleReviewer, outcomeApprove, []string{finding, confirmReview(finding)}},
-		{actScout, kindScout, config.RoleScout, outcomeDone, []string{`{"searched":["similar code"],"candidates":[]}`}},
-		{actRecheck, kindReview, config.RoleRechecker, outcomeHolds, []string{`{"verdict":"holds","summary":"The rewrite keeps the change."}`}},
+		{actPlan, issue.KindPlan, config.RolePlanner, issue.OutcomeDone, []string{planResult(t)}},
+		{actReview, issue.KindReview, config.RoleReviewer, issue.OutcomeApprove, []string{finding, confirmReview(finding)}},
+		{actScout, issue.KindScout, config.RoleScout, issue.OutcomeDone, []string{`{"searched":["similar code"],"candidates":[]}`}},
+		{actRecheck, issue.KindReview, config.RoleRechecker, issue.OutcomeHolds, []string{`{"verdict":"holds","summary":"The rewrite keeps the change."}`}},
 	} {
 		t.Run(tc.step.String(), func(t *testing.T) {
 			results := tc.results
@@ -56,7 +57,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 					cfg.Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 					current := f.repo.Commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 					f.edit(func(st *ghState) { st.PR.Head.SHA = current })
-					f.record(f.ledger()[0], fixed(outcomeDone, head, current))
+					f.record(f.ledger()[0], fixed(issue.OutcomeDone, head, current))
 				}
 			}
 			f.repo.Fetch()
@@ -91,12 +92,12 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 				attempts[0].Role != tc.role || attempts[0].Outcome != tc.outcome {
 				t.Fatalf("running = %+v, completed = %+v", doc.Running, attempts)
 			}
-			if tc.step == actReview && (attempts[1].Role != config.RoleChecker || attempts[1].Outcome != outcomeVerified) {
+			if tc.step == actReview && (attempts[1].Role != config.RoleChecker || attempts[1].Outcome != issue.OutcomeVerified) {
 				t.Fatalf("checker did not finish with the review: %+v", attempts)
 			}
-			marker := keyMarker(tc.kind, timeKey(attempts[0].Started))
-			var pending *display
-			doc.displays(func(d *display) {
+			marker := issue.KeyMarker(tc.kind, issue.TimeKey(attempts[0].Started))
+			var pending *issue.Display
+			doc.Displays(func(d *issue.Display) {
 				if d.Marker == marker {
 					pending = d
 				}
@@ -112,8 +113,8 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			if err := f.s.publishPending(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
-			if got := f.commentsOn(destination, marker); len(got) != 1 || got[0] != pending.text() {
-				t.Fatalf("published result = %q, want one copy of %q", got, pending.text())
+			if got := f.commentsOn(destination, marker); len(got) != 1 || got[0] != pending.Text() {
+				t.Fatalf("published result = %q, want one copy of %q", got, pending.Text())
 			}
 			for _, spec := range h.specs[len(tc.results):] {
 				if spec.Instructions == tc.role || spec.Instructions == config.RoleChecker {
@@ -251,7 +252,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 		t.Fatal(err)
 	}
 	ledger := f.ledger()
-	if len(ledger) != before+1 || ledger[before].Role != config.RoleRechecker || ledger[before].Outcome != outcomeFailed ||
+	if len(ledger) != before+1 || ledger[before].Role != config.RoleRechecker || ledger[before].Outcome != issue.OutcomeFailed ||
 		!strings.Contains(ledger[before].Detail, "reviewed head unavailable") || len(h.specs) != 0 {
 		t.Fatalf("missing head did not record a failed recheck: %+v", ledger)
 	}

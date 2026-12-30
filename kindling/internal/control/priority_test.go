@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -163,7 +164,7 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
-	blocked := `printf '%s\n' '` + mustTemplated(implementerResult{Status: "stopped", Need: Need{Kind: needPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
+	blocked := `printf '%s\n' '` + mustTemplated(implementerResult{Status: "stopped", Need: issue.Need{Kind: issue.NeedPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
 	var firstP0Launches atomic.Int32
 	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
 		switch n {
@@ -203,9 +204,9 @@ touch %q
 	t.Cleanup(func() { cancel(); f.s.jobs.Wait() })
 	seedPlan := func(n int) {
 		t.Helper()
-		plan := Plan{Started: time.Now(), Text: "Make the requested edit."}
-		if err := f.s.recordDisplay(ctx, n, func(d *issueDocument) {
-			addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
+		plan := issue.Plan{Started: time.Now(), Text: "Make the requested edit."}
+		if err := f.s.recordDisplay(ctx, n, func(d *issue.Document) {
+			issue.AddRecord(&d.Plans, plan, n, issue.KeyMarker(issue.KindPlan, issue.TimeKey(plan.Started)), renderPlan(plan))
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +281,7 @@ touch %q
 	}
 
 	ledger := f.ledger()
-	if len(ledger) != 1 || ledger[0].Role != config.RoleImplementer || ledger[0].Outcome != outcomeDone || ledger[0].Rounds != 1 {
+	if len(ledger) != 1 || ledger[0].Role != config.RoleImplementer || ledger[0].Outcome != issue.OutcomeDone || ledger[0].Rounds != 1 {
 		t.Fatalf("expected one completed one-round attempt, got %+v", ledger)
 	}
 	a := ledger[0]
@@ -321,14 +322,14 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		21: {"", []string{labelTask}},
 		22: {"", []string{"unselected"}},
 	} {
-		issue := labelled(n, tc.labels...)
+		ghIssue := labelled(n, tc.labels...)
 		if tc.option != "" {
-			issue = prioritised(issue, tc.option)
+			ghIssue = prioritised(ghIssue, tc.option)
 		}
 		if n == 22 {
-			issue.Type = typed(typeEpic) // the parent of #11 and #13
+			ghIssue.Type = typed(typeEpic) // the parent of #11 and #13
 		}
-		f.add(issue)
+		f.add(ghIssue)
 	}
 	outsider := prioritised(labelled(16, design), "p0")
 	outsider.User.Login = "outsider"
@@ -350,9 +351,9 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	defer cancel()
 	f.s.resync(ctx)
 	var blockedReason string
-	for _, issue := range f.s.snapshot().Issues {
-		if issue.Number == 21 {
-			blockedReason = issue.Reason
+	for _, item := range f.s.snapshot().Issues {
+		if item.Number == 21 {
+			blockedReason = item.Reason
 		}
 	}
 	if strings.Contains(blockedReason, "#11") || !strings.Contains(blockedReason, "#13") {
@@ -370,7 +371,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	for n := range launched {
 		order = append(order, n)
 		doc, err := f.s.store.load(n)
-		if err != nil || !slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool { return a.Role == config.RoleDesigner }) {
+		if err != nil || !slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool { return a.Role == config.RoleDesigner }) {
 			t.Errorf("issue %d did not reach the designer: ledger %v, error %v", n, doc.Ledger.Attempts, err)
 		}
 	}
@@ -403,10 +404,10 @@ func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
 	if err := f.reconcileQueued(ctx, n); err != nil {
 		t.Fatal(err)
 	}
-	for _, issue := range f.s.snapshot().Issues {
-		if issue.Number == n {
-			if issue.Action != actWait.String() || !strings.Contains(issue.Reason, "#10") {
-				t.Errorf("design status %+v, want wait for issue 10", issue)
+	for _, item := range f.s.snapshot().Issues {
+		if item.Number == n {
+			if item.Action != actWait.String() || !strings.Contains(item.Reason, "#10") {
+				t.Errorf("design status %+v, want wait for issue 10", item)
 			}
 			return
 		}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -19,7 +20,7 @@ import (
 
 const decisionBranch = "kindling/issue-7"
 
-func decisionDelivery(head string, files map[string]string, sites ...roles.DecisionSite) Attempt {
+func decisionDelivery(head string, files map[string]string, sites ...roles.DecisionSite) issue.Attempt {
 	a := implemented(head, 0)
 	a.Decisions = []roles.DecisionGroup{{Decision: "Extend role registration and dispatch", Sites: sites}}
 	account := spread.CaptureAuthorAccount(a.Decisions, func(site roles.DecisionSite) string {
@@ -29,7 +30,7 @@ func decisionDelivery(head string, files map[string]string, sites ...roles.Decis
 	return a
 }
 
-func recordSpreadHead(f *fixture, a Attempt) {
+func recordSpreadHead(f *fixture, a issue.Attempt) {
 	f.edit(func(st *ghState) { st.PR.Head.SHA = a.Head })
 	f.record(append(f.ledger(), a)...)
 }
@@ -66,7 +67,7 @@ func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o observed
 	if err := runArchReview(f.s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
-	if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() || len(last.SpreadAnswers) != len(answers) {
+	if last := f.lastAttempt(config.RoleArchitecture); !last.ArchJudgment() || len(last.SpreadAnswers) != len(answers) {
 		t.Fatalf("judgment = %+v", last)
 	}
 	if len(h.specs) != len(h.results) {
@@ -486,7 +487,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 
 	st := f.state()
 	o = observed{issue: st.Issue, pr: st.PR, ledger: f.document().Ledger}
-	if err := f.s.observeArchitecture(ctx, &o, pullRequestRecords{}); err != nil {
+	if err := f.s.observeArchitecture(ctx, &o, issue.PullRequestRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	if tokenCalls != 0 {
@@ -497,7 +498,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 }
 
-func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, Attempt, string) {
+func nitExcludedDecision(t *testing.T) (*fixture, map[string]string, issue.Attempt, string) {
 	t.Helper()
 	f, h, _, files := authorSpreadFixture(t, 100)
 	files["d.go"] += "func documentRole() {}\n"
@@ -538,9 +539,9 @@ func TestDecisionSpreadDoesNotReopenNitOnRebase(t *testing.T) {
 	}
 }
 
-func recordNitRestore(f *fixture, nit Attempt) {
+func recordNitRestore(f *fixture, nit issue.Attempt) {
 	f.repo.Run(f.repo.Origin, "branch", "-f", decisionBranch, nit.From)
-	recordSpreadHead(f, kindlingRow(outcomeRestored, withFrom(nit.Head), withHead(nit.From)))
+	recordSpreadHead(f, kindlingRow(issue.OutcomeRestored, withFrom(nit.Head), withHead(nit.From)))
 }
 
 // Walking the abandoned nit would retire both judgments before reaching a

@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -261,7 +262,7 @@ func TestWindowPendingAcrossSettingsUpgrade(t *testing.T) {
 		t.Fatalf("window launched %d specs, want 1", len(h.specs))
 	}
 	doc = f.windowDoc()
-	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != issue.OutcomeStructured {
 		t.Fatalf("upgraded window did not complete: pending %+v, attempt %+v", doc.Pending, summary.Attempt)
 	}
 	if doc.Settings != want {
@@ -300,7 +301,7 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 			t.Fatalf("%s disposition = %+v, want a successful judgment at count 2", path, d)
 		}
 	}
-	if err := f.s.store.grantRunning(7, Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
+	if err := f.s.store.grantRunning(7, issue.Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
 		t.Fatalf("ordinary issue grant at zero cap = %v, want %v", err, errSpendCap)
 	}
 }
@@ -346,7 +347,7 @@ func TestWindowDeferredOverflowAcrossReopen(t *testing.T) {
 		t.Fatalf("first window specs: %+v", h.specs)
 	}
 	doc = f.windowDoc()
-	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != issue.OutcomeStructured {
 		t.Fatalf("first judgment did not complete: %+v", doc)
 	}
 	if got := doc.Dispositions[deferredKey].EligibleSince; got != first {
@@ -385,7 +386,7 @@ func TestWindowDeferredOverflowAcrossReopen(t *testing.T) {
 		t.Fatalf("second window specs: %+v", h.specs)
 	}
 	doc = f.windowDoc()
-	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != outcomeStructured {
+	if summary := doc.Summaries[doc.Cursor]; doc.Pending != nil || summary.Attempt == nil || summary.Attempt.Outcome != issue.OutcomeStructured {
 		t.Fatalf("second judgment did not complete: %+v", doc)
 	}
 }
@@ -469,10 +470,10 @@ func TestWindowStartedRecovery(t *testing.T) {
 				<-done
 			}()
 			waitSwitchMarker(t, f.s.ws.IssueWorktree(windowJob), "ready")
-			wantErr, wantOutcome, wantRaw := sched.ErrSlotInterrupted, outcomeFailed, "null"
+			wantErr, wantOutcome, wantRaw := sched.ErrSlotInterrupted, issue.OutcomeFailed, "null"
 			if tc.completed {
 				cancel()
-				wantErr, wantOutcome, wantRaw = context.Canceled, outcomeStructured, result
+				wantErr, wantOutcome, wantRaw = context.Canceled, issue.OutcomeStructured, result
 			} else {
 				interruptForP0(t, f.s, 8)
 			}
@@ -491,7 +492,7 @@ func TestWindowStartedRecovery(t *testing.T) {
 				t.Fatalf("recovery %+v, specs %d", got, len(h.specs))
 			}
 			wantTokens := agent.Usage{Model: model.ID, Input: 3}
-			wantUsage := []modelUsage{{Tokens: wantTokens, Price: model.Price}}
+			wantUsage := []issue.ModelUsage{{Tokens: wantTokens, Price: model.Price}}
 			a := got.Summaries[got.Cursor].Attempt
 			if a == nil || a.Outcome != wantOutcome || a.Session != "s1" || a.Cost != 3 || a.CostIncomplete != !tc.completed ||
 				!slices.Equal(a.Usage, wantUsage) || !slices.Equal(a.SessionUsage, []agent.Usage{wantTokens}) {
@@ -531,7 +532,7 @@ func TestWindowFailureReasonBounded(t *testing.T) {
 	a.Candidates[0].Candidate = candidate
 	if err := f.s.store.editSpread(func(d *spreadDocument) {
 		d.Pending.Evidence = ev
-		d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
+		d.Pending.Attempt = &issue.Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
 		d.Pending.Raw = json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{a}}))
 	}); err != nil {
 		t.Fatal(err)
@@ -594,7 +595,7 @@ func TestWindowClosedMatch(t *testing.T) {
 	a.Correction = nil
 	a.CoveredBy = new(90)
 	doc := f.windowDoc()
-	if err := f.s.windowController().checkpoint(Attempt{Role: config.RoleArchitecture}, []roles.SpreadAnswer{a}, nil); err != nil {
+	if err := f.s.windowController().checkpoint(issue.Attempt{Role: config.RoleArchitecture}, []roles.SpreadAnswer{a}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.windowPass()
@@ -609,15 +610,15 @@ func TestWindowClosedMatch(t *testing.T) {
 // comment. Losing the comment response cannot create a second issue.
 func TestWindowIntakeMatchRecovery(t *testing.T) {
 	f := newFiling(t)
-	d := draft{Key: "spread-correction", Kind: draftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
+	d := issue.Draft{Key: "spread-correction", Kind: draftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
 	f.add(github.Issue{Number: 90, Title: d.Title, Body: d.Body})
 	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
 	ctx := context.Background()
-	if _, err := f.s.fileDrafts(ctx, 0, 0, note, []draft{d}); err == nil {
+	if _, err := f.s.fileDrafts(ctx, 0, 0, note, []issue.Draft{d}); err == nil {
 		t.Fatal("expected loss of duplicate comment response")
 	}
 	f.reopenStore()
-	stood, err := f.s.fileDrafts(ctx, 0, 0, note, []draft{d})
+	stood, err := f.s.fileDrafts(ctx, 0, 0, note, []issue.Draft{d})
 	if err != nil || len(stood) != 1 || stood[0].Issue.Number != 90 || len(f.created()) != 0 {
 		t.Fatalf("recovered intake match = %+v, error %v, created %d", stood, err, len(f.created()))
 	}
@@ -766,7 +767,7 @@ func TestWindowUndispatchedEndIsSpent(t *testing.T) {
 	f.windowPass()
 	doc := f.windowDoc()
 	a := doc.Summaries[missing].Attempt
-	if doc.Pending != nil || a == nil || a.Outcome != outcomeFailed || a.Head != missing || !strings.Contains(a.Detail, "not dispatched") || a.Profile != "two/c/low" || len(h.specs) != 0 {
+	if doc.Pending != nil || a == nil || a.Outcome != issue.OutcomeFailed || a.Head != missing || !strings.Contains(a.Detail, "not dispatched") || a.Profile != "two/c/low" || len(h.specs) != 0 {
 		t.Fatalf("missing unjudged summary: pending %+v, attempt %+v, specs %d", doc.Pending, a, len(h.specs))
 	}
 	if got := doc.Dispositions[windowKey(hotKey("a.go"))].RetryAfter; got != doc.Sequence+doc.Settings.Window {
@@ -806,7 +807,7 @@ func TestWindowUndispatchedShellIsSpent(t *testing.T) {
 	f.windowPass()
 	doc := f.windowDoc()
 	a := doc.Summaries[end].Attempt
-	if doc.Pending != nil || a == nil || a.Outcome != outcomeFailed || !strings.Contains(a.Detail, "window review not dispatched: window shell:") || len(h.specs) != 0 {
+	if doc.Pending != nil || a == nil || a.Outcome != issue.OutcomeFailed || !strings.Contains(a.Detail, "window review not dispatched: window shell:") || len(h.specs) != 0 {
 		t.Fatalf("shell failure not settled: pending %+v, attempt %+v, specs %d", doc.Pending, a, len(h.specs))
 	}
 	f.windowPass()
@@ -852,7 +853,7 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 					t.Fatalf("window job = %+v", j)
 				}
 			default:
-				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.Attempt = &Attempt{Role: config.RoleArchitecture} }); err != nil {
+				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.Attempt = &issue.Attempt{Role: config.RoleArchitecture} }); err != nil {
 					t.Fatal(err)
 				}
 				f.windowPass()
@@ -933,7 +934,7 @@ func TestWindowBoundaryCitations(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.Evidence = saved
-			check := func(decision string, ids []string, want string) []draft {
+			check := func(decision string, ids []string, want string) []issue.Draft {
 				t.Helper()
 				a := windowAnswer(key, decision)
 				a.Candidates[0].Evidence = ids

@@ -11,9 +11,9 @@ import (
 	"unicode"
 
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
-	"github.com/katl-dev/orchestrator/roles"
 )
 
 // origin marks an issue kindling filed, and identifies the draft it was filed
@@ -65,7 +65,7 @@ const (
 	doneWhenHeading = "**" + doneWhenName + ":**"
 
 	// Leave space for filing's note and origin marker on generated drafts.
-	maxDraftBody = maxCommentBody - 1024
+	maxDraftBody = issue.MaxCommentBody - 1024
 
 	// recentlyClosed is how long a closed issue still counts as a duplicate of
 	// a draft: an older fix would otherwise stop its own regression from being
@@ -76,45 +76,6 @@ const (
 )
 
 var keyRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
-// draft is one issue to file. It is also a designer's result item and what the
-// store keeps for a designer attempt.
-type draft struct {
-	Key            string   `json:"key"`                    // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
-	Title          string   `json:"title"`                  // one line, not empty
-	Body           string   `json:"body"`                   // not empty
-	Kind           string   `json:"kind"`                   // task, design, spike or epic
-	Areas          []string `json:"areas"`                  // each area/<name>
-	Parent         int      `json:"parent"`                 // an open epic by number, or 0
-	ParentDraft    int      `json:"parent_draft,omitempty"` // one-based index of an earlier draft of kind epic, or 0; not with Parent
-	After          []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
-	BlockedBy      []int    `json:"blocked_by"`             // prerequisites, open or closed as completed
-	Blocks         []int    `json:"blocks"`                 // open issues that wait on it
-	KindlingChange bool     `json:"kindling_change"`        // the draft describes a change that touches kindling/
-	// Workflow is a task's intended operator workflow, rendered into the filed
-	// body. omitempty keeps it out of drafts that cannot carry one.
-	Workflow *roles.OperatorWorkflow `json:"workflow,omitempty"`
-	// Defect is one of the defect constants, set only by triage. The json:"-"
-	// tag keeps it out of a designer's result and out of the stored
-	// draft, so a designer's draft can never carry it.
-	Defect    string `json:"-"`
-	OriginKey string `json:"-"`
-	// Generation is the origin generation of the issue filed for the draft; only
-	// triage and closure set it, to the source's plus one.
-	Generation int  `json:"-"`
-	Distinct   bool `json:"-"` // a split or closure draft requires its own issue
-	// NoPlan files a task with labelNoPlan. Set when code files a task whose plan is already settled or unnecessary.
-	NoPlan bool `json:"-"`
-	// Only reviewFollowUps attaches the stored finding to a filing draft.
-	reviewOrigin *reviewFollowUpOrigin
-}
-
-func (d draft) originKey() string {
-	if d.OriginKey != "" {
-		return d.OriginKey
-	}
-	return d.Key
-}
 
 // standing is the issue that stands for a draft.
 type standing struct {
@@ -131,14 +92,14 @@ func (r refusal) Error() string { return string(r) }
 // mergedFilingRefusal uses the ordinary hold path once. After its release a
 // second refusal records the terminal outcome for this merged head, leaving
 // the source open for manual resolution.
-func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(Statement) error) error {
-	if o.ledger.releasedFilingHold(o.pr.Head.SHA) {
-		return s.appendAttempt(ctx, nil, o.issue.Number, Attempt{
-			Role: roleKindling, Outcome: outcomeFilingRefused, Head: o.pr.Head.SHA,
+func (s *Kindling) mergedFilingRefusal(ctx context.Context, o observed, r refusal, hold func(issue.Statement) error) error {
+	if o.ledger.ReleasedFilingHold(o.pr.Head.SHA) {
+		return s.appendAttempt(ctx, nil, o.issue.Number, issue.Attempt{
+			Role: issue.RoleKindling, Outcome: issue.OutcomeFilingRefused, Head: o.pr.Head.SHA,
 			Started: time.Now(), Detail: r.Error(),
 		})
 	}
-	return hold(fixedStatement(causeDrafts, r.Error()))
+	return hold(fixedStatement(issue.CauseDrafts, r.Error()))
 }
 
 // isEpic reports whether i is an epic: its type says so. The label decides
@@ -170,7 +131,7 @@ func (s *Kindling) openIssueByNumber(ctx context.Context, n int) (i github.Issue
 
 // originOf returns the origin of an issue kindling opened, or nil.
 func (s *Kindling) originOf(i github.Issue) (*origin, error) {
-	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.trusts, kindOrigin)
+	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.trusts, issue.KindOrigin)
 }
 
 // filingHooks places source-specific transfers inside the same registration
@@ -194,10 +155,10 @@ type filingHooks struct {
 // pauses filing until the home is requeued. Repeating the call is safe: each
 // step looks for its own earlier effect first, and the corpus each draft is
 // compared with does not depend on what an earlier pass filed.
-func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, hooks ...filingHooks) (_ []standing, resultErr error) {
+func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []issue.Draft, hooks ...filingHooks) (_ []standing, resultErr error) {
 	keys := make([]string, len(drafts))
 	for k, d := range drafts {
-		keys[k] = d.originKey()
+		keys[k] = d.FilingKey()
 	}
 	slices.Sort(keys)
 	registration := filingBatch{source: source, home: home, key: strings.Join(keys, ",")}
@@ -207,8 +168,8 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			if home > 0 {
 				var epic int
 				s.placementMu.Lock()
-				changed, err := s.store.update(home, func(d *issueDocument) bool {
-					if p := d.EpicSplit; p.belongsTo(registration) {
+				changed, err := s.store.update(home, func(d *issue.Document) bool {
+					if p := d.EpicSplit; splitBelongsTo(p, registration) {
 						epic = p.Epic
 						p.Refused = true
 						p.Refusals++
@@ -234,9 +195,9 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	if len(drafts) == 0 && len(hooks) == 0 {
 		return nil, nil
 	}
-	var saved *epicSplit
-	var previous *epicSplit
-	var reviewFilings map[string]reviewFiling
+	var saved *issue.EpicSplit
+	var previous *issue.EpicSplit
+	var reviewFilings map[string]issue.ReviewFiling
 	var savedStanding map[string]int
 	if home > 0 {
 		doc, err := s.store.load(home)
@@ -245,7 +206,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 		reviewFilings = doc.ReviewFilings[source]
 		savedStanding = doc.Filed[source]
-		if doc.EpicSplit.belongsTo(registration) {
+		if splitBelongsTo(doc.EpicSplit, registration) {
 			saved = doc.EpicSplit
 		} else {
 			previous = doc.EpicSplit
@@ -303,13 +264,13 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	for _, d := range drafts {
-		if i, ok := filedFor[d.originKey()]; ok && d.OriginKey != "" && i.State != "open" {
+		if i, ok := filedFor[d.FilingKey()]; ok && d.OriginKey != "" && i.State != "open" {
 			return nil, refusal(fmt.Sprintf("Draft %q was filed as #%d, which has since closed.", d.Key, i.Number))
 		}
 	}
 	batch := map[string]bool{}
 	for _, d := range drafts {
-		batch[d.originKey()] = true
+		batch[d.FilingKey()] = true
 	}
 	// parents holds each issue's parent as the corpus groups by it. An issue
 	// filed for a draft here has the parent the draft resolved to, whether or not
@@ -320,7 +281,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	}
 	homeParent := parents[home]
 	var defaultParent *github.Issue
-	if homeParent != 0 && slices.ContainsFunc(drafts, func(d draft) bool { return d.Parent == 0 && d.ParentDraft == 0 }) {
+	if homeParent != 0 && slices.ContainsFunc(drafts, func(d issue.Draft) bool { return d.Parent == 0 && d.ParentDraft == 0 }) {
 		p, ok := known[homeParent]
 		if !ok || isEpic(p) {
 			// A previous close can already be visible on the issue while
@@ -348,7 +309,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	}
 	// Resolve matches before writing anything. A new parent's temporary
 	// negative number cannot match any existing issue or its parent.
-	savedPlacements := map[string]epicPlacement{}
+	savedPlacements := map[string]issue.EpicPlacement{}
 	if saved != nil {
 		for _, p := range saved.Placements {
 			savedPlacements[p.Key] = p
@@ -366,7 +327,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			resolved[k] = defaultParent
 		}
 		if saved != nil {
-			placement, ok := savedPlacements[d.originKey()]
+			placement, ok := savedPlacements[d.FilingKey()]
 			if !ok || len(savedPlacements) != len(drafts) {
 				return nil, refusal("The pending epic split's batch changed.")
 			}
@@ -393,7 +354,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 			stood[k] = standing{Issue: i, Matched: placement.Matched}
 			if !placement.Matched {
-				endpoints = append(endpoints, filingEndpoint{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic})
+				endpoints = append(endpoints, filingEndpoint{key: d.FilingKey(), number: i.Number, epic: d.Kind == draftEpic})
 			}
 			if resolved[k] != nil {
 				endpoints = append(endpoints, filingEndpoint{number: placement.Parent, epic: isEpic(*resolved[k])})
@@ -412,12 +373,12 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				endpoints = append(endpoints, filingEndpoint{number: parent, epic: true})
 			}
 		}
-		key := d.originKey()
+		key := d.FilingKey()
 		i, filed := filedFor[key]
 		filing := reviewFilings[key]
 		var matchedNumber int
-		if d.reviewOrigin != nil {
-			if filing.Origin.equal(*d.reviewOrigin) {
+		if d.ReviewOrigin != nil {
+			if filing.Origin.Equal(*d.ReviewOrigin) {
 				matchedNumber = filing.Matched
 			}
 			if matchedNumber == 0 && !filed {
@@ -449,7 +410,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if filed && matchedNumber == 0 {
 			stood[k] = standing{Issue: i, Matched: home == 0 && !s.ownedByBatch(i, source, batch)}
 			if !stood[k].Matched {
-				endpoints = append(endpoints, filingEndpoint{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic})
+				endpoints = append(endpoints, filingEndpoint{key: d.FilingKey(), number: i.Number, epic: d.Kind == draftEpic})
 			} else if isEpic(i) && i.State == "open" {
 				destinations[i.Number] = true
 				endpoints = append(endpoints, filingEndpoint{number: i.Number, epic: true})
@@ -487,7 +448,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 		notes[k] = draftNote
 		stood[k].Issue.Number = -k - 1
-		endpoints = append(endpoints, filingEndpoint{key: d.originKey(), epic: d.Kind == draftEpic})
+		endpoints = append(endpoints, filingEndpoint{key: d.FilingKey(), epic: d.Kind == draftEpic})
 	}
 
 	if saved != nil {
@@ -502,7 +463,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				continue
 			}
 			for key, n := range p.Numbers {
-				endpoints = append(endpoints, filingEndpoint{key: p.groupKey(key), number: n, epic: true})
+				endpoints = append(endpoints, filingEndpoint{key: p.GroupKey(key), number: n, epic: true})
 			}
 		}
 	}
@@ -545,9 +506,9 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 		if stood[k].Matched {
 			matched := stood[k].Issue
-			if d.reviewOrigin != nil {
-				if err := s.store.rememberReviewFiling(home, source, d.originKey(), reviewFiling{
-					Origin: *d.reviewOrigin, Matched: matched.Number, Revision: reviewIssueRevision(matched.Title, matched.Body),
+			if d.ReviewOrigin != nil {
+				if err := s.store.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
+					Origin: *d.ReviewOrigin, Matched: matched.Number, Revision: reviewIssueRevision(matched.Title, matched.Body),
 				}); err != nil {
 					return nil, err
 				}
@@ -555,7 +516,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			if home == 0 {
 				// Persist the match before publishing its display.
 				if err := s.store.editSpread(func(doc *spreadDocument) {
-					doc.bind(d.originKey(), matched.Number)
+					doc.bind(d.FilingKey(), matched.Number)
 				}); err != nil {
 					return nil, err
 				}
@@ -572,9 +533,9 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if err != nil {
 			return nil, err
 		}
-		if d.reviewOrigin != nil {
-			if err := s.store.rememberReviewFiling(home, source, d.originKey(), reviewFiling{
-				Origin: *d.reviewOrigin, Revision: reviewIssueRevision(title, body),
+		if d.ReviewOrigin != nil {
+			if err := s.store.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
+				Origin: *d.ReviewOrigin, Revision: reviewIssueRevision(title, body),
 			}); err != nil {
 				return nil, err
 			}
@@ -583,7 +544,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if err != nil {
 			return nil, err
 		}
-		if err := s.store.registerFiling(registration, []filingEndpoint{{key: d.originKey(), number: i.Number, epic: d.Kind == draftEpic}}); err != nil {
+		if err := s.store.registerFiling(registration, []filingEndpoint{{key: d.FilingKey(), number: i.Number, epic: d.Kind == draftEpic}}); err != nil {
 			return nil, err
 		}
 		stood[k] = standing{Issue: i}
@@ -594,12 +555,12 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	} else if home == 0 {
 		if err := s.store.editSpread(func(doc *spreadDocument) {
 			for i, result := range stood {
-				doc.bind(drafts[i].originKey(), result.Issue.Number)
+				doc.bind(drafts[i].FilingKey(), result.Issue.Number)
 			}
 		}); err != nil {
 			return nil, err
 		}
-	} else if err := s.store.edit(home, func(d *issueDocument) {
+	} else if err := s.store.edit(home, func(d *issue.Document) {
 		if d.Filed == nil {
 			d.Filed = make(map[int]map[string]int)
 		}
@@ -607,7 +568,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			d.Filed[source] = make(map[string]int)
 		}
 		for i, result := range stood {
-			d.Filed[source][drafts[i].originKey()] = result.Issue.Number
+			d.Filed[source][drafts[i].FilingKey()] = result.Issue.Number
 		}
 	}); err != nil {
 		return nil, err
@@ -647,7 +608,7 @@ func (s *Kindling) checkDraftCount(count int) error {
 
 // checkDrafts refuses a batch that cannot be filed, before any write. It returns
 // the external issues the drafts name, including completed prerequisites.
-func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) (map[int]github.Issue, error) {
+func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []issue.Draft) (map[int]github.Issue, error) {
 	if err := s.checkDraftCount(len(drafts)); err != nil {
 		return nil, err
 	}
@@ -779,7 +740,7 @@ func duplicateIssue(text issues.Text, corpus map[int]github.Issue, near func(int
 // comparableTo reports whether issue i may be compared with draft d: an admitted
 // author's, open or recently closed, of the same epic-ness, and none of the
 // source, home, the draft's parent and the issues it names in blocked_by or blocks.
-func (s *Kindling) comparableTo(i github.Issue, d draft, source, home, parent int, now time.Time) bool {
+func (s *Kindling) comparableTo(i github.Issue, d issue.Draft, source, home, parent int, now time.Time) bool {
 	switch {
 	case i.PullRequest != nil, i.Number == source, i.Number == home, i.Number == parent:
 		return false
@@ -807,36 +768,23 @@ func issueText(i github.Issue) issues.Text {
 
 // commentDraft gives the matching issue the draft's workflow and Done-when.
 // A repeat identifies the display by its destination and the source draft's marker.
-func (s *Kindling) commentDraft(ctx context.Context, home, source int, d draft, on github.Issue) error {
-	marker, err := encodeMarker(kindDraft, origin{For: source, Key: d.Key})
+func (s *Kindling) commentDraft(ctx context.Context, home, source int, d issue.Draft, on github.Issue) error {
+	marker, err := encodeMarker(issue.KindDraft, origin{For: source, Key: d.Key})
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n", source, neutralise(oneLine(d.Title, 200)))
+	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n", source, issue.Neutralise(issue.OneLine(d.Title, 200)))
 	if home == 0 {
 		home = on.Number
-		body = fmt.Sprintf("**A repository review draft repeats this issue:** %s\n\n", neutralise(oneLine(d.Title, 200)))
+		body = fmt.Sprintf("**A repository review draft repeats this issue:** %s\n\n", issue.Neutralise(issue.OneLine(d.Title, 200)))
 	}
 	if d.Workflow != nil {
 		body += d.Workflow.Markdown()
 	}
-	body += neutralise(doneWhen(d.Body))
-	return s.recordDisplay(ctx, home, func(doc *issueDocument) {
-		doc.setDuplicateDisplay(on.Number, marker, body)
+	body += issue.Neutralise(doneWhen(d.Body))
+	return s.recordDisplay(ctx, home, func(doc *issue.Document) {
+		doc.SetDuplicateDisplay(on.Number, marker, body)
 	})
-}
-
-func (doc *issueDocument) setDuplicateDisplay(destination int, marker, body string) {
-	for i := range doc.Duplicates {
-		d := &doc.Duplicates[i]
-		if d.Destination == destination && d.Marker == marker {
-			if d.Body != body {
-				d.Body, d.Pending = body, true
-			}
-			return
-		}
-	}
-	doc.Duplicates = append(doc.Duplicates, display{Destination: destination, Marker: marker, Body: body, Pending: true})
 }
 
 // doneWhen renders the acceptance section, or the whole body when it lacks
@@ -853,28 +801,28 @@ func hasDoneWhen(body string) bool {
 	return issues.HasSection(body, doneWhenName)
 }
 
-func draftIssueText(source int, note string, d draft) (title, body string, err error) {
-	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey(), Generation: d.Generation})
+func draftIssueText(source int, note string, d issue.Draft) (title, body string, err error) {
+	marker, err := encodeMarker(issue.KindOrigin, origin{For: source, Key: d.FilingKey(), Generation: d.Generation})
 	if err != nil {
 		return "", "", err
 	}
-	body = neutralise(d.Body) + "\n\n"
+	body = issue.Neutralise(d.Body) + "\n\n"
 	if d.Workflow != nil {
 		// Keep the workflow outside the submitted body's acceptance section
 		// and any Markdown fence it leaves open.
 		body = d.Workflow.Markdown() + body
 	}
 	body += fmt.Sprintf("%s\n\n%s\n", note, marker)
-	return neutralise(oneLine(d.Title, 200)), body, nil
+	return issue.Neutralise(issue.OneLine(d.Title, 200)), body, nil
 }
 
-func reviewIssueRevision(title, body string) filedIssueRevision {
-	return filedIssueRevision{Title: title, Body: tracker.BodyRevision(stripMarkers(body))}
+func reviewIssueRevision(title, body string) issue.FiledIssueRevision {
+	return issue.FiledIssueRevision{Title: title, Body: tracker.BodyRevision(stripMarkers(body))}
 }
 
 // createDraft opens the issue for d. A repeat is detected by the next pass,
 // which finds the origin marker in the issue kindling authored.
-func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft) (github.Issue, error) {
+func (s *Kindling) createDraft(ctx context.Context, source int, note string, d issue.Draft) (github.Issue, error) {
 	title, text, err := draftIssueText(source, note, d)
 	if err != nil {
 		return github.Issue{}, err
@@ -882,7 +830,7 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	return s.submitDraft(ctx, d, title, text)
 }
 
-func (s *Kindling) submitDraft(ctx context.Context, d draft, title, text string) (github.Issue, error) {
+func (s *Kindling) submitDraft(ctx context.Context, d issue.Draft, title, text string) (github.Issue, error) {
 	var labels []string
 	typ := ""
 	switch d.Kind {
@@ -938,7 +886,7 @@ func (s *Kindling) logUnsetPriority(number int, option string, err error) {
 	s.log.Error("issue priority was not set", "issue", number, "field", priorityField, "option", option, "err", err)
 }
 
-func (s *Kindling) draftPriority(d draft) priority {
+func (s *Kindling) draftPriority(d issue.Draft) priority {
 	if d.Defect == defectFailsCheck {
 		return p0
 	}
@@ -960,7 +908,7 @@ func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatc
 	}
 	p := doc.EpicSplit
 	switch {
-	case p == nil || p.belongsTo(batch):
+	case p == nil || splitBelongsTo(p, batch):
 		return nil
 	case !p.Refused:
 		return refusal("An interrupted epic split belongs to another filing.")
@@ -970,7 +918,7 @@ func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatc
 		}
 	default:
 		// A repeat finds the unapplied reservation already cleared.
-		if err := s.store.edit(batch.home, func(d *issueDocument) { d.archiveEpicSplit(true) }); err != nil {
+		if err := s.store.edit(batch.home, func(d *issue.Document) { d.ArchiveEpicSplit(true) }); err != nil {
 			return err
 		}
 	}
@@ -982,7 +930,7 @@ func (s *Kindling) settlePreviousEpicSplit(ctx context.Context, batch filingBatc
 // the draft resolved to, and reads each one it added back. An issue that
 // already has a parent keeps it, since someone placed it there, and a matched
 // issue is not changed.
-func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, drafts []draft, stood []standing, resolved []*github.Issue) error {
+func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, drafts []issue.Draft, stood []standing, resolved []*github.Issue) error {
 	s.placementMu.Lock()
 	defer s.placementMu.Unlock()
 	splits, err := s.store.epicSplits()
@@ -990,7 +938,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		return err
 	}
 	active := splits[batch.home]
-	if active != nil && !active.belongsTo(batch) {
+	if active != nil && !splitBelongsTo(active, batch) {
 		return errEpicSplitPending
 	}
 
@@ -1012,7 +960,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		// of this batch was moved or detached while the decision ran.
 		var remaining []int
 		for _, k := range parents[active.Epic] {
-			if drafts[k].originKey() == active.Key {
+			if drafts[k].FilingKey() == active.Key {
 				order = append(order, k)
 			} else {
 				remaining = append(remaining, k)
@@ -1030,7 +978,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 	}
 	for _, k := range order {
 		st, parent := stood[k], resolved[k]
-		pending := active != nil && active.Key == drafts[k].originKey()
+		pending := active != nil && active.Key == drafts[k].FilingKey()
 		child, err := s.gh.Issue(ctx, st.Issue.Number)
 		if err != nil {
 			return err
@@ -1086,7 +1034,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 						return err
 					}
 					// The completed split used this pending child's one split.
-					if doc.completedEpicSplit(batch, parent.Number, drafts[k].originKey()) {
+					if completedEpicSplit(&doc, batch, parent.Number, drafts[k].FilingKey()) {
 						return stillFull
 					}
 				}
@@ -1095,7 +1043,7 @@ func (s *Kindling) putUnderParents(ctx context.Context, batch filingBatch, draft
 		}
 		if pending {
 			// A repeat finds the completed placement and no active reservation.
-			if err := s.store.edit(batch.home, func(d *issueDocument) { d.archiveEpicSplit(false) }); err != nil {
+			if err := s.store.edit(batch.home, func(d *issue.Document) { d.ArchiveEpicSplit(false) }); err != nil {
 				return err
 			}
 			s.wakeSplitWaiters(active.Epic)
@@ -1170,7 +1118,7 @@ type link struct{ waiting, blocker github.Issue }
 // linkDrafts records what each draft waits on and what waits on it, and reads
 // every link back. A link with a closed issue at either end blocks nothing and
 // is dropped, and so is one from an issue to itself, which a match can produce.
-func (s *Kindling) linkDrafts(ctx context.Context, drafts []draft, stood []standing, external map[int]github.Issue) error {
+func (s *Kindling) linkDrafts(ctx context.Context, drafts []issue.Draft, stood []standing, external map[int]github.Issue) error {
 	var links []link
 	for k, d := range drafts {
 		this := stood[k].Issue
@@ -1387,7 +1335,7 @@ func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior
 		if err != nil {
 			return nil, err
 		}
-		for _, n := range doc.Ledger.heldBlockers() {
+		for _, n := range doc.Ledger.HeldBlockers() {
 			if slices.ContainsFunc(blockers, func(b github.Issue) bool { return b.Number == n }) {
 				continue
 			}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -26,13 +27,13 @@ func TestRenderDraftsShowsWorkflow(t *testing.T) {
 		Start: "A runner with leases on disk", Commands: "ssh operator@runner.example seter-runner --check-leases",
 		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
 	}
-	first := draft{
+	first := issue.Draft{
 		Title: "Check leases", Kind: draftTask, Key: "check-leases", Workflow: w,
 		Body: "Check leases on disk.\n\n```text\nmalformed lease",
 	}
-	second := draft{Title: "Choose a format", Kind: draftDesign, Key: "choose-format", Body: "Decide the lease format."}
+	second := issue.Draft{Title: "Choose a format", Kind: draftDesign, Key: "choose-format", Body: "Decide the lease format."}
 	started := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	got := renderDrafts(config.RoleDesigner, attemptDrafts{Started: started, Drafts: []draft{first, second}})
+	got := issue.RenderDrafts(config.RoleDesigner, issue.AttemptDrafts{Started: started, Drafts: []issue.Draft{first, second}})
 	workflow := w.Markdown()
 	if strings.Count(got, workflow) != 1 {
 		t.Fatalf("want exactly one shared workflow rendering:\n%s", got)
@@ -41,7 +42,7 @@ func TestRenderDraftsShowsWorkflow(t *testing.T) {
 		t.Errorf("workflow must follow the first draft key and precede its body and the second heading:\n%s", got)
 	}
 
-	got = renderDrafts(config.RoleDesigner, attemptDrafts{Started: started, Drafts: []draft{second}})
+	got = issue.RenderDrafts(config.RoleDesigner, issue.AttemptDrafts{Started: started, Drafts: []issue.Draft{second}})
 	want := "**Kindling drafts** from the designer attempt of 2026-01-02 03:04. Kindling files the drafts of the merged change before closing this issue.\n\n" +
 		"### 1. Choose a format\n\ndesign (key choose-format)\n\nDecide the lease format.\n\n\n"
 	if got != want {
@@ -101,11 +102,11 @@ func (h *designerHarness) readBrief(t *testing.T, call int) string {
 }
 
 // designResult is a designer's result that ends its turn with drafts.
-func designResult(t *testing.T, drafts ...draft) string {
+func designResult(t *testing.T, drafts ...issue.Draft) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
 		"status": "done", "summary": "Designed it.", "commit_subject": "Design the leases",
-		"commit_body": "", "need": Need{}, "drafts": append([]draft{}, drafts...),
+		"commit_body": "", "need": issue.Need{}, "drafts": append([]issue.Draft{}, drafts...),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -137,9 +138,9 @@ func (f *fixture) runAuthor() error {
 	return runImplement(f.s, context.Background(), jobOf(o), o, action{kind: actImplement})
 }
 
-func (f *fixture) draftComments() []attemptDrafts {
+func (f *fixture) draftComments() []issue.AttemptDrafts {
 	f.t.Helper()
-	var found []attemptDrafts
+	var found []issue.AttemptDrafts
 	for _, r := range f.document().Drafts {
 		if r.Display.ID != 0 {
 			found = append(found, r.Value)
@@ -166,7 +167,7 @@ func branchPushed(f *fixture) bool {
 // marking a designer's fix on a designer-written head as owing code review,
 // which takes the next round away from the design reviewer.
 func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
-	old := draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
+	old := issue.Draft{Key: "deliver-leases", Kind: draftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
 	revised := old
 	revised.KindlingChange = true
 	f, designer := newDesign(t, designResult(t, old), designResult(t, revised))
@@ -175,12 +176,12 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	cfg := f.s.config()
 	f.s.setSlots(1)
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
-	finding := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
+	finding := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	finding.Body = "Draft deliver-leases should be marked as changing Kindling."
-	rejected := reviewResultJSON(outcomeChanges, finding)
-	fresh := blockingAt("docs/design.md", 1, groundDoneWhen, 0)
+	rejected := reviewResultJSON(issue.OutcomeChanges, finding)
+	fresh := blockingAt("docs/design.md", 1, issue.GroundDoneWhen, 0)
 	fresh.Body = "Draft deliver-leases omits expiry without renewal."
-	later := reviewResultJSON(outcomeChanges, fresh)
+	later := reviewResultJSON(issue.OutcomeChanges, fresh)
 	reviewer := &scriptedReviewer{results: []string{rejected, confirmReview(rejected), later, confirmReview(later)}}
 	f.harnesses["one"] = reviewer
 
@@ -195,7 +196,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	step(actImplement)
 	step(actReview)
 	first := f.state().PR.Head.SHA
-	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != outcomeChanges {
+	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != first || answer.Outcome != issue.OutcomeChanges {
 		t.Fatalf("review = %+v, want a rejection on %s", answer, first)
 	}
 	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, `"kindling_change": false`}, nil)
@@ -223,7 +224,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	briefHas(t, reviewer.specs[2].Brief, []string{"Drafts in force", old.Key, `"kindling_change": true`}, []string{`"kindling_change": false`})
 	reviews := f.postedReviews()
 	last := reviews[len(reviews)-1]
-	if last.Verdict != outcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
+	if last.Verdict != issue.OutcomeApprove || len(last.Findings) != 1 || !last.Findings[0].Capped || last.Findings[0].Draft != nil {
 		t.Fatalf("later review = %+v, want approval with a visible follow-up and no review draft", last)
 	}
 	step(actMerge)
@@ -245,8 +246,8 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 // but the attempt, and a pull request that closes the design issue.
 func TestDesignerResultRecordsDrafts(t *testing.T) {
 	epic := schedulerEpic()
-	design := draft{Key: "design-scheduler", Kind: draftDesign, ParentDraft: 1, Title: "Design the scheduler", Body: formBody("Choose the scheduling policy.", "The policy is documented.")}
-	want := []draft{epic, design}
+	design := issue.Draft{Key: "design-scheduler", Kind: draftDesign, ParentDraft: 1, Title: "Design the scheduler", Body: formBody("Choose the scheduling policy.", "The policy is documented.")}
+	want := []issue.Draft{epic, design}
 	f, h := newDesign(t, designResult(t, want...))
 	f.addEpic(20)
 
@@ -257,13 +258,13 @@ func TestDesignerResultRecordsDrafts(t *testing.T) {
 		t.Fatalf("designer received a schema with the retired field: %s", h.schemas)
 	}
 
-	var designer *Attempt
+	var designer *issue.Attempt
 	for _, a := range f.ledger() {
 		if a.Role == config.RoleDesigner {
 			designer = &a
 		}
 	}
-	if designer == nil || designer.Outcome != outcomeDone || designer.Head == "" {
+	if designer == nil || designer.Outcome != issue.OutcomeDone || designer.Head == "" {
 		t.Fatalf("ledger %q, want a done designer attempt that pushed a head", f.outcomes())
 	}
 	comments := f.draftComments()
@@ -304,21 +305,21 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 				t.Fatal("interrupted push returned success")
 			}
 			before := readDocumentAt(t, path, 7)
-			a := before.Ledger.last()
-			if a == nil || a.Outcome != outcomePushing || a.Head == "" || a.Profile != "two/c/low" {
+			a := before.Ledger.Last()
+			if a == nil || a.Outcome != issue.OutcomePushing || a.Head == "" || a.Profile != "two/c/low" {
 				t.Fatalf("attempt at the push boundary = %+v", a)
 			}
-			if writer := before.Ledger.writer(a.Head); writer == nil || *writer != "two/c/low" {
+			if writer := before.Ledger.Writer(a.Head); writer == nil || *writer != "two/c/low" {
 				t.Fatalf("no recorded writer for the staged head %s", a.Head)
 			}
 			if len(before.Running) != 0 {
 				t.Fatalf("staged push still has running attempts: %+v", before.Running)
 			}
-			drafts := before.draftsFor(a.Started)
+			drafts := before.DraftsFor(a.Started)
 			if drafts == nil || len(drafts.Drafts) != 1 || drafts.Drafts[0].Key != want.Key {
 				t.Fatalf("drafts at the push boundary = %+v", drafts)
 			}
-			if branchPushed(f) != tc.land || len(f.commentsOn(7, markerPrefix(kindDrafts))) != 0 {
+			if branchPushed(f) != tc.land || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindDrafts))) != 0 {
 				t.Fatalf("unexpected branch or draft display after the interrupted push")
 			}
 
@@ -355,15 +356,15 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 				t.Fatalf("author ran %d times", h.calls)
 			}
 			got := f.lastAttempt(config.RoleDesigner)
-			posted := len(f.commentsOn(7, markerPrefix(kindDrafts)))
+			posted := len(f.commentsOn(7, issue.MarkerPrefix(issue.KindDrafts)))
 			filed := f.created()
 			if tc.land {
-				if got.Outcome != outcomeDone || strings.Contains(f.outcomes(), outcomePushFailed) || posted != 1 || len(filed) != 1 ||
+				if got.Outcome != issue.OutcomeDone || strings.Contains(f.outcomes(), issue.OutcomePushFailed) || posted != 1 || len(filed) != 1 ||
 					filed[0].Title != want.Title || f.state().Issue.State != "closed" {
 					t.Fatalf("landed push settled as %s with %d displays, filed %+v, issue %s",
 						got.Outcome, posted, filed, f.state().Issue.State)
 				}
-			} else if got.Outcome != outcomePushFailed || got.Head != a.Head || posted != 0 ||
+			} else if got.Outcome != issue.OutcomePushFailed || got.Head != a.Head || posted != 0 ||
 				len(filed) != 0 || f.state().Issue.State != "open" {
 				t.Fatalf("missed push settled as %+v with %d displays, filed %+v, issue %s",
 					got, posted, filed, f.state().Issue.State)
@@ -382,7 +383,7 @@ func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
 			a.Started = time.Now()
 			mergedDesign(f, a)
 			f.postDrafts(a.Started, leaseDraft())
-			f.seed(func(d *issueDocument) { d.Ledger.Writers = map[string]string{"h1": "two/c/low"} })
+			f.seed(func(d *issue.Document) { d.Ledger.Writers = map[string]string{"h1": "two/c/low"} })
 
 			pass := f.must
 			if state == "closed" {
@@ -419,7 +420,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 	for _, tt := range []struct {
 		rounds  int
 		outcome string
-	}{{3, outcomeNoProgress}, {1, outcomeChecksFailed}} {
+	}{{3, issue.OutcomeNoProgress}, {1, issue.OutcomeChecksFailed}} {
 		t.Run(tt.outcome, func(t *testing.T) {
 			bad := leaseDraft()
 			bad.BlockedBy = []int{30}
@@ -453,13 +454,13 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 		long := leaseDraft()
 		long.Body = formBody(strings.Repeat("x", 70000), "it fits.")
 
-		report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []draft{long}, 20, nil)
+		report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{long}, 20, nil)
 		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
 			t.Errorf("report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
 		}
 
 		// Reject excluding workflows from the recorded size or the refusal.
-		var drafts []draft
+		var drafts []issue.Draft
 		for i := 1; i <= 5; i++ {
 			d := named(leaseDraft(), fmt.Sprintf("lease-parser-%d", i), fmt.Sprintf("Parse lease file %d", i))
 			d.Workflow = &roles.OperatorWorkflow{
@@ -476,7 +477,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			t.Errorf("workflow report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
 		}
 
-		if report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []draft{leaseDraft()}, 20, nil); report != "" || err != nil {
+		if report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{leaseDraft()}, 20, nil); report != "" || err != nil {
 			t.Errorf("fileable drafts: report %q, err %v", report, err)
 		}
 	})
@@ -484,7 +485,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 
 // mergedDesign makes issue 7 a design under epic 40 whose pull request merged,
 // after the given designer attempts.
-func mergedDesign(f *fixture, attempts ...Attempt) {
+func mergedDesign(f *fixture, attempts ...issue.Attempt) {
 	f.t.Helper()
 	f.addEpic(40)
 	f.edit(func(st *ghState) {
@@ -495,26 +496,26 @@ func mergedDesign(f *fixture, attempts ...Attempt) {
 	f.record(attempts...)
 }
 
-func (f *fixture) postDrafts(started time.Time, drafts ...draft) {
+func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
 	f.t.Helper()
-	value := attemptDrafts{Started: started, Drafts: drafts}
-	shown := display{Destination: 7, Marker: keyMarker(kindDrafts, timeKey(started)), Body: renderDrafts(config.RoleDesigner, value)}
-	f.edit(func(st *ghState) { shown.setAddress(st.comment(7, "me", shown.text())) })
-	f.seed(func(d *issueDocument) {
-		d.Drafts = append(d.Drafts, displayRecord[attemptDrafts]{Value: value, Display: shown})
+	value := issue.AttemptDrafts{Started: started, Drafts: drafts}
+	shown := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindDrafts, issue.TimeKey(started)), Body: issue.RenderDrafts(config.RoleDesigner, value)}
+	f.edit(func(st *ghState) { shown.SetAddress(st.comment(7, "me", shown.Text())) })
+	f.seed(func(d *issue.Document) {
+		d.Drafts = append(d.Drafts, issue.DisplayRecord[issue.AttemptDrafts]{Value: value, Display: shown})
 	})
 }
 
 // fourDrafts is a design to settle and three tasks, the first two waiting on it.
-func fourDrafts() []draft {
-	format := draft{Key: "decide-format", Title: "Choose the lease format", Kind: draftDesign, Body: formBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
+func fourDrafts() []issue.Draft {
+	format := issue.Draft{Key: "decide-format", Title: "Choose the lease format", Kind: draftDesign, Body: formBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
 	encode := named(leaseDraft(), "encode", "Encode the leases")
 	decode := named(tableDraft(), "decode", "Decode the leases")
 	encode.After, decode.After = []int{1}, []int{1}
-	return []draft{format, encode, decode, budgetDraft()}
+	return []issue.Draft{format, encode, decode, budgetDraft()}
 }
 
-func named(d draft, key, title string) draft {
+func named(d issue.Draft, key, title string) issue.Draft {
 	d.Key, d.Title = key, title
 	return d
 }
@@ -528,7 +529,7 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 	a0, a1 := designDone("h0"), designDone("h1")
 	a0.Started, a1.Started = s0, s1
 	mergedDesign(f, a0, a1)
-	stale := draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: draftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
+	stale := issue.Draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: draftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
 	f.postDrafts(s0, stale)
 	f.postDrafts(s1, fourDrafts()...)
 
@@ -563,7 +564,7 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 	if st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
 		t.Errorf("design issue is %s (%s), want closed as completed", st.Issue.State, st.Issue.StateReason)
 	}
-	closing := f.commentsOn(7, markerPrefix(kindClosing))
+	closing := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))
 	if len(closing) != 1 {
 		t.Fatalf("%d closing comments, want 1", len(closing))
 	}
@@ -603,7 +604,7 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	if err := f.reconcile(); err == nil {
 		t.Fatal("reconcile succeeded though no parent could be read back")
 	}
-	if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || len(f.commentsOn(7, markerPrefix(kindClosing))) != 0 {
+	if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 		t.Fatalf("closed on an unread write: state %s, writes %q", f.state().Issue.State, f.state().Writes)
 	}
 
@@ -621,7 +622,7 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	if got := f.writes("PATCH issues/7"); got != 1 {
 		t.Errorf("%d close writes, want 1", got)
 	}
-	if got := len(f.commentsOn(7, markerPrefix(kindClosing))); got != 1 {
+	if got := len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))); got != 1 {
 		t.Errorf("%d closing comments, want 1", got)
 	}
 }
@@ -652,7 +653,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	f := newFiling(t)
 	design := observed{
 		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
-		drafts: &attemptDrafts{Drafts: []draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
+		drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
 	}
 	fix := &fixInput{head: "h1", asked: true}
 
@@ -751,8 +752,8 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFiling(t)
 			ctx := context.Background()
-			for _, issue := range tt.issues {
-				f.add(issue)
+			for _, ghIssue := range tt.issues {
+				f.add(ghIssue)
 			}
 			if !tt.withoutPoll {
 				f.edit(func(st *ghState) {
@@ -767,7 +768,7 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			task.BlockedBy = tt.blockedBy
 			o := observed{
 				author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
-				drafts: &attemptDrafts{Drafts: []draft{task}},
+				drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{task}},
 			}
 			present := append([]string{`"key": "renew-leases"`}, tt.present...)
 			if len(tt.blockedBy) > 0 {
@@ -803,9 +804,9 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 		a.Started = started
 		mergedDesign(f, a)
 		f.addEpic(41)
-		epic := draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: draftEpic, Parent: 41, Body: formBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
-		design := draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: draftDesign, ParentDraft: 1, Body: formBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
-		task := draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: draftTask, After: []int{1}, Body: formBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
+		epic := issue.Draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: draftEpic, Parent: 41, Body: formBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
+		design := issue.Draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: draftDesign, ParentDraft: 1, Body: formBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
+		task := issue.Draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: draftTask, After: []int{1}, Body: formBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
 		f.postDrafts(started, epic, design, task)
 
 		f.must()
@@ -861,8 +862,8 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 
 	epic := schedulerEpic()
 	retired := underEpic(leaseDraft())
-	nested := draft{Key: "storage", Title: "Durable records", Kind: draftEpic, ParentDraft: 1, Body: formBody("Persist the records.", "Records survive restart.")}
-	design := draft{Key: "format", Title: "Choose the storage format", Kind: draftDesign, ParentDraft: 3, Body: formBody("Choose a format for durable records.", "The format is decided.")}
+	nested := issue.Draft{Key: "storage", Title: "Durable records", Kind: draftEpic, ParentDraft: 1, Body: formBody("Persist the records.", "Records survive restart.")}
+	design := issue.Draft{Key: "format", Title: "Choose the storage format", Kind: draftDesign, ParentDraft: 3, Body: formBody("Choose a format for durable records.", "The format is decided.")}
 	task := budgetDraft()
 	task.After = []int{2, 3, 4}
 
@@ -889,7 +890,7 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 	if _, err := f.s.store.db.Exec("UPDATE issues SET document = ? WHERE number = 7", marshal(t, raw)); err != nil {
 		t.Fatal(err)
 	}
-	marker, err := encodeMarker(kindOrigin, origin{For: 7, Key: epic.Key})
+	marker, err := encodeMarker(issue.KindOrigin, origin{For: 7, Key: epic.Key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -916,7 +917,7 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kept := doc.draftsFor(started); kept == nil || len(kept.Drafts) != 4 ||
+	if kept := doc.DraftsFor(started); kept == nil || len(kept.Drafts) != 4 ||
 		kept.Drafts[2].ParentDraft != 2 || !slices.Equal(kept.Drafts[3].After, []int{2, 3}) {
 		t.Fatalf("unexpected surviving drafts: %+v", kept)
 	}

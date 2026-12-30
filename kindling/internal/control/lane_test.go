@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -21,7 +22,7 @@ import (
 func lanePR(n int, edit ...func(*observed)) observed {
 	o := observed{
 		issue: github.Issue{Number: n, State: "open"}, pr: &github.PR{Number: 70 + n, State: "open"},
-		ci: ciSuccess, behind: true, review: &Review{Head: "h", Verdict: outcomeApprove},
+		ci: ciSuccess, behind: true, review: &issue.Review{Head: "h", Verdict: issue.OutcomeApprove},
 	}
 	o.pr.Head.SHA = "h"
 	for _, e := range edit {
@@ -38,28 +39,28 @@ func maintainers(o *observed)        { o.own = []string{"kindling/main.go"} }
 func maintainerApproves(o *observed) { o.maintainerApproved = true }
 func holdIssue(o *observed)          { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
 func rejectedReview(o *observed) {
-	o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeChanges}
+	o.review = &issue.Review{Head: o.pr.Head.SHA, Verdict: issue.OutcomeChanges}
 }
 func unreviewed(o *observed) { o.review = nil }
 
 func rewriteLaneHead(o *observed) {
 	o.pr.Head.SHA = "h2"
-	o.ledger = Ledger{Attempts: []Attempt{
+	o.ledger = issue.Ledger{Attempts: []issue.Attempt{
 		implemented("h", 1),
 		doneRow(config.RoleResolver, withFrom("h"), withHead("h2")),
 	}}
 }
 
-func prerequisiteOutcome(blocker int, row Attempt) func(*observed) {
+func prerequisiteOutcome(blocker int, row issue.Attempt) func(*observed) {
 	return func(o *observed) {
 		o.blockedBy = []int{blocker}
 		a := row
 		a.Blockers = []int{blocker}
-		o.ledger.Attempts = []Attempt{a}
+		o.ledger.Attempts = []issue.Attempt{a}
 	}
 }
 
-var waitsOnPrerequisite = prerequisiteOutcome(5, kindlingRow(outcomeLinked))
+var waitsOnPrerequisite = prerequisiteOutcome(5, kindlingRow(issue.OutcomeLinked))
 
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
@@ -253,7 +254,7 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"held by pull request label": func(o *observed) {
 			o.pr.Labels = []github.Label{{Name: labelActionNeeded}}
 		},
-		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(outcomeLinked)),
+		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(issue.OutcomeLinked)),
 		"conflicting":               conflicting,
 		"CI failed":                 ciFailing,
 		"changes requested":         rejectedReview,
@@ -336,13 +337,13 @@ func TestOpenPullRequestCap(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cap  int
-		row  Attempt
+		row  issue.Attempt
 		want actionKind
 	}{
-		{"one linked prerequisite wait", 1, kindlingRow(outcomeLinked), actImplement},
-		{"two linked prerequisite waits", 2, kindlingRow(outcomeLinked), actImplement},
-		{"a deferred prerequisite wait", 1, kindlingRow(outcomeDeferred), actImplement},
-		{"a blocker without a waiting outcome", 1, doneRow(roleKindling), actWait},
+		{"one linked prerequisite wait", 1, kindlingRow(issue.OutcomeLinked), actImplement},
+		{"two linked prerequisite waits", 2, kindlingRow(issue.OutcomeLinked), actImplement},
+		{"a deferred prerequisite wait", 1, kindlingRow(issue.OutcomeDeferred), actImplement},
+		{"a blocker without a waiting outcome", 1, doneRow(issue.RoleKindling), actWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			limits := limits
@@ -442,20 +443,20 @@ func TestPlannedAheadExemptions(t *testing.T) {
 		{"ordinary first plan", func(*observed, *config.Limits) {}, actWait},
 		{"replan with PR", func(o *observed, _ *config.Limits) {
 			o.pr = openPR("head", true)
-			o.replan = &Attempt{Triage: &Triage{Action: triageRedo}}
+			o.replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
 		}, actPlan},
 		{"replan without PR", func(o *observed, _ *config.Limits) {
-			o.replan = &Attempt{Triage: &Triage{Action: triageRedo}}
+			o.replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
 		}, actPlan},
 		{"saved plan", func(o *observed, _ *config.Limits) {
-			o.suspended = &suspendedJob{Kind: actPlan.String()}
+			o.suspended = &issue.SuspendedJob{Kind: actPlan.String()}
 		}, actPlan},
 		{"plan before triage", func(o *observed, _ *config.Limits) {
-			o.ledger.Attempts = []Attempt{handoverStop("design")}
+			o.ledger.Attempts = []issue.Attempt{handoverStop("design")}
 		}, actPlanStop},
 		{"triage after planner budget", func(o *observed, limits *config.Limits) {
 			limits.Attempts = 1
-			o.ledger.Attempts = []Attempt{failedRow(config.RolePlanner, "")}
+			o.ledger.Attempts = []issue.Attempt{failedRow(config.RolePlanner, "")}
 		}, actTriage},
 		{"zero planning limit", func(_ *observed, limits *config.Limits) { limits.PlannedAhead = 0 }, actPlan},
 		{"zero pull request cap", func(_ *observed, limits *config.Limits) { limits.OpenPRs = 0 }, actPlan},
@@ -523,7 +524,7 @@ func (f *fixture) stepCapQueue(ctx context.Context) int {
 }
 
 func capMetResult() string {
-	return mustTemplated(implementerResult{Status: outcomeMet, Met: metClaim{
+	return mustTemplated(implementerResult{Status: issue.OutcomeMet, Met: metClaim{
 		Account: "The default branch already contains the change.", Refs: []string{"a.txt"},
 	}})
 }
@@ -621,7 +622,7 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Ledger.lastPlanned() == nil {
+	if doc.Ledger.LastPlanned() == nil {
 		t.Fatalf("issue #8 ledger %+v, want a completed plan", doc.Ledger)
 	}
 }
@@ -695,7 +696,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 		t.Fatalf("pass after first sync = #%d, want #7", n)
 	}
 	f.s.jobs.Wait()
-	if a := f.lastAttempt(config.RolePlanner); a.Outcome != outcomeDone {
+	if a := f.lastAttempt(config.RolePlanner); a.Outcome != issue.OutcomeDone {
 		t.Fatalf("planner attempt = %+v, want a completed plan", a)
 	}
 }
@@ -785,7 +786,7 @@ func TestImplementationCapKeepsFinishedBranchAfterPRFailure(t *testing.T) {
 	}
 	f.s.sched.Done(7)
 	f.s.jobs.Wait()
-	if st, last := f.state(), f.document().Ledger.lastAuthor(config.RoleImplementer); st.FailOn != "" || st.PR != nil || last == nil || last.Outcome != outcomeDone || last.Head == "" {
+	if st, last := f.state(), f.document().Ledger.LastAuthor(config.RoleImplementer); st.FailOn != "" || st.PR != nil || last == nil || last.Outcome != issue.OutcomeDone || last.Head == "" {
 		t.Fatalf("want a delivered branch and failed PR creation. PR = %v, fail = %q, author = %+v", st.PR, st.FailOn, last)
 	}
 	if n := f.stepCapQueue(ctx); n != 8 {
@@ -896,12 +897,12 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 // is running after triage closed the original pull request.
 func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	f, _ := setupReplanFixture(priorityFixture(t), []string{
-		triageResult(t, triageChange, prClose), planResult(t), capMetResult(),
+		triageResult(t, issue.TriageChange, issue.PrClose), planResult(t), capMetResult(),
 	}, "", holdChild, holdChild)
 	f.s.setSlots(4)
 	f.s.config().Limits.OpenPRs = 1
 	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelTask}) })
-	f.seedReplan(outcomeDesign, attemptRow(""))
+	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
 	if f.state().PR.State != "closed" || branchPushed(f) {
@@ -977,11 +978,11 @@ func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
 			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
 			f.add(labelled(8, labelTask, labelNoPlan))
 			head := f.repo.Commit(branchName(7), map[string]string{"change.txt": "change\n"}, "change")
-			f.seed(func(d *issueDocument) {
-				d.Ledger.Attempts = []Attempt{doneRow(config.RoleImplementer, withHead(head))}
+			f.seed(func(d *issue.Document) {
+				d.Ledger.Attempts = []issue.Attempt{doneRow(config.RoleImplementer, withHead(head))}
 				if pending {
-					d.Ledger.Attempts[0].Outcome = outcomePushing
-					d.Push = &pendingPush{End: 1, Outcome: outcomeDone}
+					d.Ledger.Attempts[0].Outcome = issue.OutcomePushing
+					d.Push = &issue.PendingPush{End: 1, Outcome: issue.OutcomeDone}
 				}
 			})
 			f.restartReplan()
@@ -1023,7 +1024,7 @@ func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 			f, ctx := implementationCapFixture(t, 1, h)
-			f.seed(func(d *issueDocument) { d.Suspended = &suspendedJob{Kind: actImplement.String()} })
+			f.seed(func(d *issue.Document) { d.Suspended = &issue.SuspendedJob{Kind: actImplement.String()} })
 			f.add(labelled(8, labelTask, labelNoPlan))
 			if name == "held" {
 				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded}) })
@@ -1235,7 +1236,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 // pull request starts waiting on its prerequisite or closes.
 func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 	for name, edit := range map[string]func(*observed){
-		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(outcomeLinked)),
+		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(issue.OutcomeLinked)),
 		"closes":                  func(o *observed) { o.pr.State = "closed" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1304,7 +1305,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o.review = &Review{Head: head, Verdict: outcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
+		o.review = &issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
 
 		if err := runRecheck(f.s, context.Background(), jobOf(o), o, "two/d/low"); err != nil {
 			t.Fatal(err)
@@ -1314,7 +1315,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 			t.Errorf("the harness ran %d times", len(h.specs))
 		}
 		last := f.lastAttempt(config.RoleRechecker)
-		if last.Outcome != outcomeHolds || !strings.Contains(last.Detail, "No model was asked") || last.Cost != 0 {
+		if last.Outcome != issue.OutcomeHolds || !strings.Contains(last.Detail, "No model was asked") || last.Cost != 0 {
 			t.Errorf("attempt = %+v, want holds without a model", last)
 		}
 		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != head || reviews[0].Carried == nil || !strings.Contains(reviews[0].Carried.Note, "interdiff was empty") {
@@ -1327,7 +1328,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		}
 	})
 	t.Run("not empty", func(t *testing.T) {
-		h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: outcomeStale, Summary: "the change moved"})}}
+		h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: issue.OutcomeStale, Summary: "the change moved"})}}
 		f, _ := reviewFixture(t, h, true, "two/c/low")
 		o, err := f.s.observe(context.Background(), 7)
 		if err != nil {
@@ -1341,7 +1342,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		if len(h.specs) != 1 {
 			t.Errorf("the harness ran %d times, want once", len(h.specs))
 		}
-		if last := f.lastAttempt(config.RoleRechecker); last.Outcome != outcomeStale {
+		if last := f.lastAttempt(config.RoleRechecker); last.Outcome != issue.OutcomeStale {
 			t.Errorf("attempt = %+v, want the model's verdict", last)
 		}
 	})
@@ -1350,7 +1351,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 // A real holds verdict must replace the earlier review's family relation with
 // the rechecker's relation to the writer of the current head.
 func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
-	h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: outcomeHolds, Summary: "the change still holds"})}}
+	h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: issue.OutcomeHolds, Summary: "the change still holds"})}}
 	f, head := reviewFixture(t, h, true, "one/b/low")
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low"}}

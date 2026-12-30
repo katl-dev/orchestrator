@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -38,7 +39,7 @@ func setupUpdateFixture(f *fixture, onBuild func(context.Context, string) error)
 }
 
 func updateBinary(commit string) string {
-	return "/nix/store/" + shortSHA(commit) + "/bin/kindling"
+	return "/nix/store/" + issue.ShortSHA(commit) + "/bin/kindling"
 }
 
 func (f *fixture) checkBuild() {
@@ -51,8 +52,8 @@ func (f *fixture) checkBuild() {
 // Reject aborting rebuild observation or skipping later blockers after a deletion.
 func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	f, merged, _ := updateFixture(t, nil)
-	grant := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{32}}
-	o := observed{ledger: Ledger{Attempts: []Attempt{grant}}}
+	grant := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{32}}
+	o := observed{ledger: issue.Ledger{Attempts: []issue.Attempt{grant}}}
 	ctx := context.Background()
 	need, err := f.s.observeRebuild(ctx, o)
 	if need != nil || err != nil {

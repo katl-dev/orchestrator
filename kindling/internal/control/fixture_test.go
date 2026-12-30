@@ -19,6 +19,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
@@ -288,14 +289,14 @@ func (f *fixture) next() action {
 	return derive(o, f.s.config().Limits)
 }
 
-func (f *fixture) seed(edit func(*issueDocument)) {
+func (f *fixture) seed(edit func(*issue.Document)) {
 	f.t.Helper()
 	if err := f.s.store.edit(7, edit); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
-func (f *fixture) document() issueDocument {
+func (f *fixture) document() issue.Document {
 	f.t.Helper()
 	d, err := f.s.store.load(7)
 	if err != nil {
@@ -304,12 +305,12 @@ func (f *fixture) document() issueDocument {
 	return d
 }
 
-func (f *fixture) record(attempts ...Attempt) {
+func (f *fixture) record(attempts ...issue.Attempt) {
 	f.t.Helper()
-	f.seed(func(d *issueDocument) { d.Ledger.Attempts = attempts })
+	f.seed(func(d *issue.Document) { d.Ledger.Attempts = attempts })
 }
 
-func (f *fixture) ledger() []Attempt {
+func (f *fixture) ledger() []issue.Attempt {
 	f.t.Helper()
 	return f.document().Ledger.Attempts
 }
@@ -317,7 +318,7 @@ func (f *fixture) ledger() []Attempt {
 func (f *fixture) statements() []string {
 	var found []string
 	for _, c := range f.state().Comments[7] {
-		if strings.Contains(c.Body, markerPrefix(kindStatement)) {
+		if strings.Contains(c.Body, issue.MarkerPrefix(issue.KindStatement)) {
 			found = append(found, c.Body)
 		}
 	}
@@ -342,7 +343,7 @@ func (f *fixture) prLabels() []string {
 
 func (f *fixture) pointers() []github.Comment {
 	return slices.DeleteFunc(f.state().Comments[70], func(c github.Comment) bool {
-		return !strings.Contains(c.Body, markerPrefix(kindPointer))
+		return !strings.Contains(c.Body, issue.MarkerPrefix(issue.KindPointer))
 	})
 }
 
@@ -419,7 +420,7 @@ func (f *fixture) approve(head string) {
 }
 
 func (f *fixture) clearReviews() {
-	f.seed(func(d *issueDocument) {
+	f.seed(func(d *issue.Document) {
 		delete(d.PullRequests, 70)
 	})
 	f.edit(func(st *ghState) { delete(st.Comments, 70) })
@@ -429,7 +430,7 @@ func (f *fixture) clearReviews() {
 func (f *fixture) requests() []string {
 	var found []string
 	for _, c := range f.state().Comments[70] {
-		if strings.Contains(c.Body, markerPrefix(kindReady)) {
+		if strings.Contains(c.Body, issue.MarkerPrefix(issue.KindReady)) {
 			found = append(found, c.Body)
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -28,14 +29,14 @@ type reviewJob struct {
 		ChangesSince(ctx context.Context, dir, prev string) (string, error)
 	}
 	text interface {
-		planHistory(ctx context.Context, n int, plan *Plan, head string) planHistory
+		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) planHistory
 		reviewBrief(ctx context.Context, o observed, haveChanges bool) (string, error)
 		checkerBrief(ctx context.Context, o observed, findings []finderFinding, haveChanges bool) (string, error)
 	}
 	// filing previews whether what the review would file can be filed.
 	filing interface {
-		architectureDraftsForHead(ctx context.Context, o *observed) ([]draft, error)
-		checkDrafts(ctx context.Context, source int, drafts []draft) (map[int]github.Issue, error)
+		architectureDraftsForHead(ctx context.Context, o *observed) ([]issue.Draft, error)
+		checkDrafts(ctx context.Context, source int, drafts []issue.Draft) (map[int]github.Issue, error)
 		checkDraftCount(count int) error
 	}
 }
@@ -51,12 +52,12 @@ type reviewing struct {
 	added          map[string]map[int]bool // lines added since the earlier review
 	haveChanges    bool
 	fileFollowUps  bool
-	archDrafts     []draft
+	archDrafts     []issue.Draft
 	checkerProfile string
-	rec, checker   Attempt
+	rec, checker   issue.Attempt
 }
 
-func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	head := o.pr.Head.SHA
 	role := o.reviewRole()
 	previous := ""
@@ -70,7 +71,7 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (jobUpdat
 	// Both are chosen before either runs, so that no finding is paid for
 	// without a profile to check it.
 	r := &reviewing{reviewJob: j, c: c, o: o, fileFollowUps: !o.spike() && !o.design()}
-	r.checkerProfile, err = j.judges.profile(o, config.RoleChecker, o.ledger.lastProfile(config.RoleChecker))
+	r.checkerProfile, err = j.judges.profile(o, config.RoleChecker, o.ledger.LastProfile(config.RoleChecker))
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +81,7 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (jobUpdat
 	if err != nil {
 		return nil, err
 	}
-	r.rec = Attempt{
+	r.rec = issue.Attempt{
 		Role: role, Profile: profile, Head: head, EnvID: r.work.envID(), Started: started,
 		PlanStarted: o.planScope(),
 	}
@@ -89,7 +90,7 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (jobUpdat
 		return failedRepair(ctx, r.rec, err)
 	}
 	if r.rec.Outcome != "" {
-		return completed{r.rec}, nil
+		return issue.Completed{r.rec}, nil
 	}
 	if len(result.Findings) == 0 {
 		return r.verdict(judgeReview(result, nil, o.review, r.added, r.fileFollowUps, o.headFollowUps)), nil
@@ -175,7 +176,7 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 			if len(result.Findings) > 0 || result.OpenDecision {
 				return []string{lowRiskField + ": use null when you return findings or an open decision"}, nil
 			}
-			rec.Outcome, rec.Detail = outcomeLowRisk, reason
+			rec.Outcome, rec.Detail = issue.OutcomeLowRisk, reason
 			return nil, nil
 		}
 		return r.refusals(ctx, o, result.Findings)
@@ -188,14 +189,14 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 
 // check has the checker verify the findings. A checker that fails ends both
 // attempts, so that the finder's spend and result stay recorded.
-func (r *reviewing) check(ctx context.Context, result reviewerResult) (jobUpdate, error) {
+func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Update, error) {
 	o := r.o
 	// The finder's checkpoint keeps its spend while the checker runs.
-	r.checker = Attempt{
+	r.checker = issue.Attempt{
 		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.pr.Head.SHA, EnvID: r.work.envID(), Started: time.Now(),
 		PlanStarted: o.planScope(),
 	}
-	var review Review
+	var review issue.Review
 	checkBrief, err := r.text.checkerBrief(ctx, o, result.Findings, r.haveChanges)
 	if err != nil {
 		return nil, err
@@ -231,29 +232,29 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (jobUpdate
 		if stopping(ctx, err) {
 			return nil, errors.Join(err, ctx.Err())
 		}
-		r.rec.Outcome, r.rec.Detail = outcomeFailed, checkerFailedDetail
+		r.rec.Outcome, r.rec.Detail = issue.OutcomeFailed, issue.CheckerFailedDetail
 		if err != nil {
-			r.checker.Outcome, r.checker.Detail = outcomeFailed, err.Error()
+			r.checker.Outcome, r.checker.Detail = issue.OutcomeFailed, err.Error()
 		}
-		return completed{r.rec, r.checker}, err
+		return issue.Completed{r.rec, r.checker}, err
 	}
 	return r.verdict(review), nil
 }
 
 // verdict completes the review with the attempts that reached it.
-func (r *reviewing) verdict(review Review) jobUpdate {
+func (r *reviewing) verdict(review issue.Review) issue.Update {
 	o, head := r.o, r.o.pr.Head.SHA
 	checked := !r.checker.Started.IsZero()
-	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
-		review.Nits.Status = nitPending
+	if review.Verdict == issue.OutcomeApprove && slices.ContainsFunc(review.Findings, func(f issue.Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
+		review.Nits.Status = issue.NitPending
 	}
 	review.Head, review.Profile, review.PlanStarted = head, r.rec.Profile, o.planScope()
-	_, review.RequirementRevision = o.ledger.requirementDirection()
+	_, review.RequirementRevision = o.ledger.RequirementDirection()
 	review.ReviewerRole = r.rec.Role
 	review.Risky = r.rec.Role == config.RoleRiskyReviewer
-	review.Family, review.Author = r.judges.relation(o.ledger.writer(head), r.rec.Profile)
+	review.Family, review.Author = r.judges.relation(o.ledger.Writer(head), r.rec.Profile)
 	if checked {
-		if family, author := r.judges.relation(o.ledger.writer(head), r.checker.Profile); family == "same" {
+		if family, author := r.judges.relation(o.ledger.Writer(head), r.checker.Profile); family == "same" {
 			review.CheckerSameFamily, review.Author = true, author
 		}
 	}
@@ -268,8 +269,8 @@ func (r *reviewing) verdict(review Review) jobUpdate {
 	r.rec.Outcome = review.Verdict
 	update := recordedReview{pr: o.pr.Number, review: review, rec: r.rec}
 	if checked {
-		r.checker.Outcome = outcomeVerified
-		update.checks = []Attempt{r.checker}
+		r.checker.Outcome = issue.OutcomeVerified
+		update.checks = []issue.Attempt{r.checker}
 	}
 	return update
 }
@@ -278,18 +279,18 @@ func (r *reviewing) verdict(review Review) jobUpdate {
 // retry the comment by its marker without running either again.
 type recordedReview struct {
 	pr     int
-	review Review
-	rec    Attempt
-	checks []Attempt
+	review issue.Review
+	rec    issue.Attempt
+	checks []issue.Attempt
 }
 
-func (r recordedReview) apply(n int, d *issueDocument) error {
-	d.completeAttempt(n, r.rec)
+func (r recordedReview) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
 	for _, a := range r.checks {
-		d.completeAttempt(n, a)
+		d.CompleteAttempt(n, a)
 	}
-	d.editPR(r.pr, func(p *pullRequestRecords) {
-		addRecord(&p.Reviews, r.review, r.pr, keyMarker(kindReview, timeKey(r.rec.Started)), renderReview(r.review))
+	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
+		issue.AddRecord(&p.Reviews, r.review, r.pr, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)), issue.RenderReview(r.review))
 	})
 	return nil
 }
@@ -301,7 +302,7 @@ func (j *reviewJob) refusals(ctx context.Context, o observed, findings []finderF
 	for i, f := range findings {
 		path := fmt.Sprintf("findings[%d]", i)
 		d, _ := findingDraft(draftFinding{number: i + 1, finding: f.templateFinding, elsewhere: f.Elsewhere})
-		drafts := []draft{d}
+		drafts := []issue.Draft{d}
 		if strings.TrimSpace(f.DoneWhen) == "" {
 			problems = append(problems, path+".done_when: state the observable behaviour the follow-up requires")
 		}

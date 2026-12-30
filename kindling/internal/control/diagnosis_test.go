@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -19,13 +20,13 @@ func diagnosisFixture(t *testing.T, results ...string) (*fixture, *scriptedRevie
 	return f, h
 }
 
-func refusedScouts() []Attempt {
+func refusedScouts() []issue.Attempt {
 	at := time.Now().Add(-time.Hour)
 	refusal := failedRow(config.RoleScout, "the site must not overlap", withProfile("two/c/low"), withStarted(at))
 	refusal.Refused = true
 	again := refusal
 	again.Started = at.Add(time.Minute)
-	return []Attempt{refusal, again}
+	return []issue.Attempt{refusal, again}
 }
 
 // A stop kindling caused waits on the issue that fixes it, without the
@@ -33,8 +34,8 @@ func refusedScouts() []Attempt {
 // since no code may remove the label, and deriving the same stop again after
 // the fix.
 func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
-	f, h := diagnosisFixture(t, marshal(t, Triage{
-		Action: triageTask, Reason: "The range rule refuses a function edited in part.",
+	f, h := diagnosisFixture(t, marshal(t, issue.Triage{
+		Action: issue.TriageTask, Reason: "The range rule refuses a function edited in part.",
 		Title: "Accept a partly edited range", Body: formBody("The rule is too strict.", "a mixed range is accepted."),
 		Defect: defectMerged, KindlingChange: true, Guidance: "Cite the whole function.",
 	}))
@@ -77,7 +78,7 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	if next := f.next(); next.kind != actPlan {
 		t.Errorf("after the fix next = %s (%s), want the issue's own work", next.kind, next.reason)
 	}
-	if _, decision := f.document().Ledger.deferral(config.RoleImplementer); decision == nil || decision.Triage.Guidance != "Cite the whole function." {
+	if _, decision := f.document().Ledger.Deferral(config.RoleImplementer); decision == nil || decision.Triage.Guidance != "Cite the whole function." {
 		t.Errorf("the next author is given %+v, want the diagnosis's guidance", decision)
 	}
 	assertNoStatements(t, f)
@@ -91,22 +92,22 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 	for _, tt := range []struct {
 		name, result, cause, want string
 	}{
-		{"unreadable result", "not JSON", causeRefused, "the site must not overlap"},
-		{"unknown action", marshal(t, Triage{Action: triageRedo, Reason: "again"}), causeRefused, "the site must not overlap"},
-		{"blocker that does not exist", marshal(t, Triage{Action: triageExisting, Reason: "#999 fixes the rule", BlockedBy: []int{999}}), causeRefused, "#999 does not exist"},
-		{"for the maintainer", marshal(t, Triage{
-			Action: triageMaintainer, Reason: "The running build lacks the fix.", Summary: "rebuild kindling", Why: "It is installed by hand.", Do: "Run the rebuild.", Category: categoryInstallation,
-		}), causeRefused, "Run the rebuild."},
-		{"cause not found", marshal(t, Triage{Action: triageMaintainer, Reason: "No cause found."}), causeRefused, "correct the rule or the role's instructions"},
-		{"retry that stops again", marshal(t, Triage{Action: triageRetry, Reason: "The cause has passed."}), causeRefused, "the site must not overlap"},
+		{"unreadable result", "not JSON", issue.CauseRefused, "the site must not overlap"},
+		{"unknown action", marshal(t, issue.Triage{Action: issue.TriageRedo, Reason: "again"}), issue.CauseRefused, "the site must not overlap"},
+		{"blocker that does not exist", marshal(t, issue.Triage{Action: issue.TriageExisting, Reason: "#999 fixes the rule", BlockedBy: []int{999}}), issue.CauseRefused, "#999 does not exist"},
+		{"for the maintainer", marshal(t, issue.Triage{
+			Action: issue.TriageMaintainer, Reason: "The running build lacks the fix.", Summary: "rebuild kindling", Why: "It is installed by hand.", Do: "Run the rebuild.", Category: issue.CategoryInstallation,
+		}), issue.CauseRefused, "Run the rebuild."},
+		{"cause not found", marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "No cause found."}), issue.CauseRefused, "correct the rule or the role's instructions"},
+		{"retry that stops again", marshal(t, issue.Triage{Action: issue.TriageRetry, Reason: "The cause has passed."}), issue.CauseRefused, "the site must not overlap"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, h := diagnosisFixture(t, tt.result)
 			f.record(refusedScouts()...)
 
 			for range 5 {
-				if f.ledger()[len(f.ledger())-1].Outcome == outcomeDeferred {
-					f.seed(func(d *issueDocument) { d.Ledger.Attempts = append(d.Ledger.Attempts, refusedScouts()...) })
+				if f.ledger()[len(f.ledger())-1].Outcome == issue.OutcomeDeferred {
+					f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, refusedScouts()...) })
 				}
 				f.must()
 				f.s.jobs.Wait()
@@ -123,7 +124,7 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 			if !strings.Contains(statements[0], tt.want) || !strings.Contains(statements[0], "the site must not overlap") {
 				t.Errorf("statement lacks the stop or %q:\n%s", tt.want, statements[0])
 			}
-			if st := f.document().Ledger.last().Statement; st == nil || st.Cause != tt.cause {
+			if st := f.document().Ledger.Last().Statement; st == nil || st.Cause != tt.cause {
 				t.Errorf("held for %+v, want cause %s", st, tt.cause)
 			}
 		})
@@ -133,7 +134,7 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 // Filing happens after the merge, where nothing else reads blockers. Reject
 // filing again while the fix is open, which would hold the issue at once.
 func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
-	f, h := diagnosisFixture(t, marshal(t, Triage{Action: triageExisting, Reason: "#41 fixes the filing", BlockedBy: []int{41}}))
+	f, h := diagnosisFixture(t, marshal(t, issue.Triage{Action: issue.TriageExisting, Reason: "#41 fixes the filing", BlockedBy: []int{41}}))
 	f.add(github.Issue{Number: 41, Title: "Fix the filing", Body: "Needed."})
 	f.add(github.Issue{Number: 42, Title: "Dropped", State: "closed", StateReason: "not_planned"})
 	started := time.Now().Add(-time.Hour)
@@ -172,20 +173,20 @@ func TestOwnsPath(t *testing.T) {
 		cause string
 		want  bool
 	}{
-		{causeNeed, true},
-		{causeStopped, false},
-		{causeTriage, false},
-		{causeHarness, false},
-		{causeRefused, false},
-		{causeDelivery, false},
-		{causeBudget, false},
-		{causeSpend, true},
-		{causeCeiling, true},
-		{causeManual, false},
-		{causeParent, true},
-		{causeDrafts, false},
-		{causeSpike, false},
-		{causeUnassignedDrafts, true},
+		{issue.CauseNeed, true},
+		{issue.CauseStopped, false},
+		{issue.CauseTriage, false},
+		{issue.CauseHarness, false},
+		{issue.CauseRefused, false},
+		{issue.CauseDelivery, false},
+		{issue.CauseBudget, false},
+		{issue.CauseSpend, true},
+		{issue.CauseCeiling, true},
+		{issue.CauseManual, false},
+		{issue.CauseParent, true},
+		{issue.CauseDrafts, false},
+		{issue.CauseSpike, false},
+		{issue.CauseUnassignedDrafts, true},
 	} {
 		if got := ownsPath(tt.cause); got != tt.want {
 			t.Errorf("ownsPath(%q) = %v, want %v", tt.cause, got, tt.want)
@@ -196,30 +197,30 @@ func TestOwnsPath(t *testing.T) {
 func TestDiagnosable(t *testing.T) {
 	f, _ := diagnosisFixture(t)
 	diagnosis := doneRow(config.RoleDiagnoser)
-	diagnosis.Triage = &Triage{Action: triageRetry}
+	diagnosis.Triage = &issue.Triage{Action: issue.TriageRetry}
 	stopped := operatorStoppedRow(config.RoleDiagnoser)
-	released := kindlingRow(outcomeReleased)
+	released := kindlingRow(issue.OutcomeReleased)
 	for _, tt := range []struct {
 		name  string
 		cause string
 		edit  func(*observed)
 		want  bool
 	}{
-		{"a broken harness", causeHarness, nil, true},
-		{"a broken harness at the ceiling", causeHarness, func(o *observed) { o.spend.outcome = issues.AtCeiling }, false},
-		{"a triager's question", causeTriage, nil, true},
-		{"an attempt's maintainer need", causeNeed, nil, false},
-		{"a sub-issue dropped", causeParent, nil, false},
-		{"drafts without an author", causeUnassignedDrafts, nil, false},
-		{"a spend cap", causeSpend, nil, false},
-		{"a ceiling hold", causeCeiling, nil, false},
-		{"a second stop", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, endedRow("", outcomeDeferred)} }, false},
-		{"a stop after a release", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, released} }, true},
-		{"a diagnosis the operator stopped", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{stopped} }, true},
-		{"the end of a chain of filings", causeBudget, func(o *observed) { o.generation = maxTriageGeneration }, false},
-		{"a closed issue", causeDrafts, func(o *observed) { o.issue.State = "closed" }, false},
-		{"a closure under way", causeTriage, func(o *observed) {
-			o.ledger.Attempts = []Attempt{triageRow(Triage{Action: triageClose})}
+		{"a broken harness", issue.CauseHarness, nil, true},
+		{"a broken harness at the ceiling", issue.CauseHarness, func(o *observed) { o.spend.outcome = issues.AtCeiling }, false},
+		{"a triager's question", issue.CauseTriage, nil, true},
+		{"an attempt's maintainer need", issue.CauseNeed, nil, false},
+		{"a sub-issue dropped", issue.CauseParent, nil, false},
+		{"drafts without an author", issue.CauseUnassignedDrafts, nil, false},
+		{"a spend cap", issue.CauseSpend, nil, false},
+		{"a ceiling hold", issue.CauseCeiling, nil, false},
+		{"a second stop", issue.CauseBudget, func(o *observed) { o.ledger.Attempts = []issue.Attempt{diagnosis, endedRow("", issue.OutcomeDeferred)} }, false},
+		{"a stop after a release", issue.CauseBudget, func(o *observed) { o.ledger.Attempts = []issue.Attempt{diagnosis, released} }, true},
+		{"a diagnosis the operator stopped", issue.CauseBudget, func(o *observed) { o.ledger.Attempts = []issue.Attempt{stopped} }, true},
+		{"the end of a chain of filings", issue.CauseBudget, func(o *observed) { o.generation = maxTriageGeneration }, false},
+		{"a closed issue", issue.CauseDrafts, func(o *observed) { o.issue.State = "closed" }, false},
+		{"a closure under way", issue.CauseTriage, func(o *observed) {
+			o.ledger.Attempts = []issue.Attempt{triageRow(issue.Triage{Action: issue.TriageClose})}
 		}, false},
 	} {
 		o := observed{issue: openIssue()}
@@ -232,7 +233,7 @@ func TestDiagnosable(t *testing.T) {
 	}
 
 	delete(f.s.config().Roles, config.RoleDiagnoser)
-	if f.s.diagnosable(observed{issue: openIssue()}, causeHarness) {
+	if f.s.diagnosable(observed{issue: openIssue()}, issue.CauseHarness) {
 		t.Error("diagnosed without a configured role")
 	}
 }

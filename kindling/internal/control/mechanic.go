@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // mechanic makes one agent attempt at a mechanical change and checks it. A
@@ -16,7 +17,7 @@ type mechanic struct {
 	canResume func(profile string) bool
 	halt      func() error
 	text      interface {
-		checkResultDrafts(ctx context.Context, n int, role string, drafts []draft, limit int, kept []draft) (string, error)
+		checkResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
 	}
 }
 
@@ -33,7 +34,7 @@ type mechanicalTask struct {
 
 // attempt returns the attempt's ledger entry, with outcome done only when the
 // task's check passed, and the follow-ups it drafted.
-func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w workTree, t mechanicalTask) (Attempt, []draft, error) {
+func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w workTree, t mechanicalTask) (issue.Attempt, []issue.Draft, error) {
 	cfg := m.cfg()
 	n, role, nit := o.issue.Number, t.role, t.nit
 	profiles := cfg.Roles[role].Profiles
@@ -41,7 +42,7 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w work
 	if !nit {
 		profile = escalate(o.ledger, role, profiles, 0)
 	}
-	rec := Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.envID(), Started: time.Now(), Nit: nit, Purpose: t.purpose}
+	rec := issue.Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.envID(), Started: time.Now(), Nit: nit, Purpose: t.purpose}
 	if nit {
 		rec.PlanStarted = o.planScope()
 		rec.PR = o.pr.Number
@@ -54,7 +55,7 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w work
 		reload: func(tools []string) (string, error) {
 			return reloadEnvironment(ctx, w, tools)
 		},
-		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
+		attempt: func(rec *issue.Attempt, turn agentTurn) (agentRun, error) {
 			reply, err := slot.ask(ctx, w, rec, jobTurn{
 				text: turn.text, session: turn.resume, fresh: turn.freshBrief, files: t.files, progress: turn.progress,
 			})
@@ -92,18 +93,18 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w work
 	}
 	res, err := r.run(rec, t.brief, "")
 	rec = res.record
-	if (rec.Outcome == outcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != needMaintainer)) ||
-		(nit && rec.Outcome == outcomeMet) {
-		rec.Outcome = outcomeNotMechanical
+	if (rec.Outcome == issue.OutcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != issue.NeedMaintainer)) ||
+		(nit && rec.Outcome == issue.OutcomeMet) {
+		rec.Outcome = issue.OutcomeNotMechanical
 	}
 	if err != nil && !stopping(ctx, err) {
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
-	if role == config.RoleImplementer && rec.Outcome == outcomeDone {
+	if role == config.RoleImplementer && rec.Outcome == issue.OutcomeDone {
 		rec.Decisions = res.result.Decisions
 	}
-	var drafts []draft
-	if keeps && rec.Outcome == outcomeDone {
+	var drafts []issue.Draft
+	if keeps && rec.Outcome == issue.OutcomeDone {
 		drafts = res.result.Drafts
 	}
 	return rec, drafts, err

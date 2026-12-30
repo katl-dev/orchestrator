@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -56,7 +57,7 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 // A display that stays at its first value, writes every pass, or uses the
 // current board value to decide what work to do fails these checks.
 func TestIssueStatusLifecycle(t *testing.T) {
-	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(outcomeApprove)}, "", "printf change > change.txt")
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery, reviewResultJSON(issue.OutcomeApprove)}, "", "printf change > change.txt")
 	f.issueStatus()
 
 	takeSlot(t, f.s, 8)
@@ -152,7 +153,7 @@ func TestIssueStatusWriteFailure(t *testing.T) {
 		st.FailOn = "status update"
 	})
 	f.replanStep(actPlan)
-	if len(h.specs) != 1 || f.document().latestPlan() == nil || !strings.Contains(log.String(), "level=WARN msg=\"show issue status\"") {
+	if len(h.specs) != 1 || f.document().LatestPlan() == nil || !strings.Contains(log.String(), "level=WARN msg=\"show issue status\"") {
 		t.Fatalf("planning calls %d, log %s", len(h.specs), log.String())
 	}
 	f.board("Todo")
@@ -334,7 +335,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 
 // Filing can switch from its empty stage into diagnosis during a pass.
 func TestIssueStatusFilingDiagnosis(t *testing.T) {
-	f, h := diagnosisFixture(t, marshal(t, Triage{Action: triageMaintainer, Reason: "The filing rule needs repair."}))
+	f, h := diagnosisFixture(t, marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "The filing rule needs repair."}))
 	f.issueStatus()
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
@@ -342,7 +343,7 @@ func TestIssueStatusFilingDiagnosis(t *testing.T) {
 	})
 	a := designDone("h1")
 	mergedDesign(f, a)
-	f.postDrafts(a.Started, draft{Key: "invalid key", Kind: draftTask, Title: "Repair the queue", Body: formBody("Fix the queue.", "the queue works.")})
+	f.postDrafts(a.Started, issue.Draft{Key: "invalid key", Kind: draftTask, Title: "Repair the queue", Body: formBody("Fix the queue.", "the queue works.")})
 	f.replanStep(actFileDrafts)
 	f.board("In Progress")
 	if len(h.specs) != 1 {

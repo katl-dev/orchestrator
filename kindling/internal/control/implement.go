@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // implementJob implements the issue, or fixes what CI or the review reported on
@@ -21,7 +22,7 @@ type implementJob struct {
 	text interface {
 		implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error)
 		investigateBrief(ctx context.Context, o observed, fix *fixInput, profile string) (string, []int, error)
-		planHistory(ctx context.Context, n int, plan *Plan, head string) planHistory
+		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) planHistory
 	}
 }
 
@@ -38,7 +39,7 @@ type implementWork struct {
 	implementOrder
 }
 
-func (j implementWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j implementWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), j.cfg().Roles[o.authorRole()].Profiles, j.canResume)
 	_, resuming := resumedDelivery(c)
 	if j.freshAuthor || o.suspended != nil && !resuming {
@@ -65,7 +66,7 @@ func (j implementWork) run(ctx context.Context, c jobContext, o observed) (jobUp
 			return nil, err
 		}
 	}
-	var update jobUpdate
+	var update issue.Update
 	err = c.withSlot(ctx, func(slot jobSlot) (err error) {
 		update, err = j.author.deliver(ctx, c, slot, o, d)
 		return err

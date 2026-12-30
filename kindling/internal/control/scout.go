@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 )
 
@@ -45,9 +46,9 @@ type scoutWork struct {
 	scoutOrder
 }
 
-func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	head := o.pr.Head.SHA
-	rec := Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: j.trigger}
+	rec := issue.Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: j.trigger}
 	work, err := c.open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -109,7 +110,7 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate
 				counts.read(at.Path)
 			}
 		}
-		rec.Outcome = outcomeDone
+		rec.Outcome = issue.OutcomeDone
 		kept, problems := validateCandidates(counts.counts, added, docs, result.Candidates)
 		result.Candidates = kept
 		return problems, counts.err
@@ -120,26 +121,26 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (jobUpdate
 	if err != nil {
 		return failedRepair(ctx, rec, err)
 	}
-	if rec.Outcome != outcomeDone {
-		return completed{rec}, nil
+	if rec.Outcome != issue.OutcomeDone {
+		return issue.Completed{rec}, nil
 	}
 
 	rec.Candidates = len(result.Candidates)
-	report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
+	report := issue.ScoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
 	return scouted{pr: o.pr.Number, report: report, rec: rec}, nil
 }
 
 // scouted stores a finished report with the attempt that produced it.
 type scouted struct {
 	pr     int
-	report scoutReport
-	rec    Attempt
+	report issue.ScoutReport
+	rec    issue.Attempt
 }
 
-func (r scouted) apply(n int, d *issueDocument) error {
-	d.completeAttempt(n, r.rec)
-	d.editPR(r.pr, func(p *pullRequestRecords) {
-		addRecord(&p.Scouts, r.report, r.pr, keyMarker(kindScout, timeKey(r.report.Started)), renderScoutReport(r.report))
+func (r scouted) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	d.EditPR(r.pr, func(p *issue.PullRequestRecords) {
+		issue.AddRecord(&p.Scouts, r.report, r.pr, issue.KeyMarker(issue.KindScout, issue.TimeKey(r.report.Started)), renderScoutReport(r.report))
 	})
 	return nil
 }
@@ -168,8 +169,8 @@ func (j scoutWork) brief(ctx context.Context, o observed, marks []gitws.Mark, ha
 }
 
 func (j *scoutJob) profile(o observed) string {
-	misses := o.ledger.sincePlan(o.planScope(), func(a Attempt) bool {
-		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore && a.class().active(kindJudge)
+	misses := o.ledger.SincePlan(o.planScope(), func(a issue.Attempt) bool {
+		return a.Role == config.RoleArchitecture && a.Outcome == issue.OutcomeMore && a.Class().Active(issue.KindJudge)
 	})
 	return escalate(o.ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
 }

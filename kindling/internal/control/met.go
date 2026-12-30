@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Commit abbreviations may come from SHA-1 or SHA-256 repositories.
@@ -24,10 +26,10 @@ type metChecker struct {
 	}
 }
 
-func (c *metChecker) check(ctx context.Context, work string, claim metClaim, rec *Attempt) error {
-	rec.Met = &MetEvidence{Account: claim.Account, Refs: claim.Refs}
-	rec.Detail = oneLine(claim.Account, 300)
-	rec.Outcome = outcomeMetUnchecked
+func (c *metChecker) check(ctx context.Context, work string, claim metClaim, rec *issue.Attempt) error {
+	rec.Met = &issue.MetEvidence{Account: claim.Account, Refs: claim.Refs}
+	rec.Detail = issue.OneLine(claim.Account, 300)
+	rec.Outcome = issue.OutcomeMetUnchecked
 
 	switch {
 	case strings.TrimSpace(claim.Account) == "" || utf8.RuneCountInString(claim.Account) > 4000:
@@ -60,15 +62,15 @@ func (c *metChecker) check(ctx context.Context, work string, claim metClaim, rec
 		}
 	}
 	if rec.Met.Unchecked == "" {
-		rec.Outcome = outcomeMet
+		rec.Outcome = issue.OutcomeMet
 	}
 	return ctx.Err()
 }
 
-func metClosingBody(a *Attempt) string {
+func metClosingBody(a *issue.Attempt) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "The %s found that the default branch already meets this issue's Done-when, so kindling closes it with no change.\n\n%s\n\nMet by:\n",
-		a.Role, neutralise(a.Met.Account))
+		a.Role, issue.Neutralise(a.Met.Account))
 	for _, ref := range a.Met.Refs {
 		if ticks := strings.Count(ref, "`"); ticks > 0 {
 			fence := strings.Repeat("`", ticks+1)
@@ -82,8 +84,8 @@ func metClosingBody(a *Attempt) string {
 
 func (s *Kindling) closeMet(ctx context.Context, o observed) error {
 	n := o.issue.Number
-	a := o.ledger.last()
-	if err := s.publishClosing(ctx, n, metClosingBody(a), nil, &completion{Decision: a.Started}); err != nil {
+	a := o.ledger.Last()
+	if err := s.publishClosing(ctx, n, metClosingBody(a), nil, &issue.Completion{Decision: a.Started}); err != nil {
 		return err
 	}
 	return s.closeCompletedIssue(ctx, n)

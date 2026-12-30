@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws/gitwstest"
 )
 
@@ -21,7 +22,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	f.fakeDelivery(h)
 	from := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
-	source := Review{Head: from, Profile: "two/d/low", Verdict: outcomeApprove, Summary: "The queue change preserves work."}
+	source := issue.Review{Head: from, Profile: "two/d/low", Verdict: issue.OutcomeApprove, Summary: "The queue change preserves work."}
 	f.seedReview(source)
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	f.edit(func(st *ghState) { st.Behind, st.TrackPR = 1, true })
@@ -38,7 +39,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 		return runRebase(f.s, ctx, jobOf(o), o, action{})
 	})
 	doc := f.document()
-	head, pending := doc.pendingHead()
+	head, pending := doc.PendingHead()
 	if !pending || doc.Push.Carry == nil || head == from || f.issueBranchHead() != from {
 		t.Fatalf("interrupted rebase did not stage a review and a new head: push = %+v, head = %q", doc.Push, head)
 	}
@@ -70,13 +71,13 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	f.fakeDelivery(deliveryHarness{})
 	from := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
-	source := Review{
+	source := issue.Review{
 		Head:    from,
 		Profile: "one/a/low",
-		Verdict: outcomeApprove,
+		Verdict: issue.OutcomeApprove,
 		Summary: "The change preserves the issue graph.",
-		Findings: []Finding{
-			{Path: "file.txt", Line: 1, Severity: severityNit, Body: "Use a more specific example."},
+		Findings: []issue.Finding{
+			{Path: "file.txt", Line: 1, Severity: issue.SeverityNit, Body: "Use a more specific example."},
 			followUpAt("file.txt", 2, tableDraft()),
 		},
 	}
@@ -87,7 +88,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	rebase := func(baseContent string) display {
+	rebase := func(baseContent string) issue.Display {
 		t.Helper()
 		f.repo.Commit("main", map[string]string{"base.txt": baseContent}, "move base")
 		o, err := f.s.observe(ctx, 7)
@@ -137,16 +138,16 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	f := newFixture(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	source := Review{Head: "original", Verdict: outcomeApprove, Risky: true, PlanStarted: started}
+	source := issue.Review{Head: "original", Verdict: issue.OutcomeApprove, Risky: true, PlanStarted: started}
 	f.seedReview(source)
-	f.seedReview(Review{Head: source.Head, Verdict: outcomeApprove, Risky: true, PlanStarted: started.Add(time.Hour)})
-	f.seedReview(Review{Head: source.Head, Verdict: outcomeApprove, PlanStarted: started})
+	f.seedReview(issue.Review{Head: source.Head, Verdict: issue.OutcomeApprove, Risky: true, PlanStarted: started.Add(time.Hour)})
+	f.seedReview(issue.Review{Head: source.Head, Verdict: issue.OutcomeApprove, PlanStarted: started})
 	original := f.document().PullRequests[70].Reviews[0].Display.URL
 	if original == "" {
 		t.Fatal("seeded review has no comment URL")
 	}
 
-	rec := reviewRow(config.RoleRechecker, outcomeHolds, "rebased", withStarted(time.Now()))
+	rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
 	if err := f.s.storeUpdate(context.Background(), &job{issue: 7}, recordedCarry{pr: 70, source: source, head: "rebased", note: "Rebased without conflicts.", rec: rec}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,49 +156,5 @@ func TestCarryReviewLinksToSourceKindAndPlan(t *testing.T) {
 	want := "[review of original](" + original + ")"
 	if body := reviews[len(reviews)-1].Display.Body; !strings.Contains(body, want) {
 		t.Errorf("carried comment = %q, missing %q", body, want)
-	}
-}
-
-func TestRenderReviewCarry(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		carried *carriedReview
-		want    string
-	}{
-		{
-			name: "full review",
-			want: "**Kindling risky-change review** of 0123456789ab by `two/d/low`: **approve**\n\n" +
-				"The review summary.\n\n- **nit** `file.txt:1`: A small finding.",
-		},
-		{
-			name:    "unpublished original",
-			carried: &carriedReview{From: "previous", Origin: "original", Note: "Rebased."},
-			want: "**Kindling risky-change review** of 0123456789ab by `two/d/low`: **approve**\n\n" +
-				"Carried over from previous: Rebased.\n\nThe review of original above still holds.\n",
-		},
-		{
-			name:    "recheck note with a mention and a comment marker",
-			carried: &carriedReview{From: "previous", Origin: "original", URL: "https://gh.test/c/1", Note: "@user kept the change. <!-- marker -->"},
-			want: "**Kindling risky-change review** of 0123456789ab by `two/d/low`: **approve**\n\n" +
-				"Carried over from previous: @\u200buser kept the change. &lt;!-- marker -->\n\n" +
-				"The [review of original](https://gh.test/c/1) still holds.\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			review := Review{
-				Head:    "0123456789abcdef",
-				Profile: "two/d/low",
-				Verdict: outcomeApprove,
-				Summary: "The review summary.",
-				Findings: []Finding{
-					{Path: "file.txt", Line: 1, Severity: severityNit, Body: "A small finding."},
-				},
-				Risky:   true,
-				Carried: tc.carried,
-			}
-			if got := renderReview(review); got != tc.want {
-				t.Errorf("renderReview = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

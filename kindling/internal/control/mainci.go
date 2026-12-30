@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -74,7 +75,7 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 	}
 	body += fmt.Sprintf("\n%s the default branch's checks pass at a commit that has the fix, or this issue says why the failure was not a defect.", doneWhenHeading)
 
-	_, err = s.createDraft(ctx, 0, "_Filed by kindling from the default branch's checks._", draft{
+	_, err = s.createDraft(ctx, 0, "_Filed by kindling from the default branch's checks._", issue.Draft{
 		Key:    key,
 		Title:  fmt.Sprintf("Fix %s failing on the default branch at %s", failed[0].Name, sha[:7]),
 		Body:   body,

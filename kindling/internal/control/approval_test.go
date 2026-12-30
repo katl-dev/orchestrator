@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -142,7 +143,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 	t.Run("the reviewer's approval is still needed", func(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "APPROVED", head, 1)
-		f.seed(func(d *issueDocument) { d.editPR(70, func(p *pullRequestRecords) { p.Reviews = nil }) })
+		f.seed(func(d *issue.Document) { d.EditPR(70, func(p *issue.PullRequestRecords) { p.Reviews = nil }) })
 		if got := f.next(); got.kind != actReview {
 			t.Errorf("next = %v (%s), want the reviewer", got.kind, got.reason)
 		}
@@ -218,7 +219,7 @@ func (f *fixture) push(edit func(dir string)) string {
 
 // attemptAt is an attempt that wrote head from from, started minutes after the
 // reviews' clock.
-func attemptAt(role, from, head string, minutes int) Attempt {
+func attemptAt(role, from, head string, minutes int) issue.Attempt {
 	return doneRow(role, withProfile("claude/sonnet/medium"), withFrom(from), withHead(head), withStarted(reviewClock.Add(time.Duration(minutes)*time.Minute)))
 }
 
@@ -285,8 +286,8 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 	t.Run("request from an earlier build has no change recorded", func(t *testing.T) {
 		f, _ := waitingPR(t)
-		f.seed(func(d *issueDocument) {
-			d.editPR(70, func(p *pullRequestRecords) {
+		f.seed(func(d *issue.Document) {
+			d.EditPR(70, func(p *issue.PullRequestRecords) {
 				for i := range p.MergeRequests {
 					p.MergeRequests[i].Value.Change = ""
 				}

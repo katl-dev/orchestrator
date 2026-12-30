@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"gopkg.in/yaml.v3"
 )
@@ -182,18 +183,18 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 		prefix := fmt.Sprintf("%s%x-", mergeInterruptionKey, hash[:4])
 		prefixes[prefix] = true
 		exact := fmt.Sprintf("%s%d", prefix, job.ID)
-		if issue, ok := filed[exact]; ok {
-			return issue.Number, nil
+		if ghIssue, ok := filed[exact]; ok {
+			return ghIssue.Number, nil
 		}
 		if key == "" {
 			key = exact
 		}
 	}
 	var cause int
-	for k, issue := range filed {
+	for k, ghIssue := range filed {
 		if end := strings.LastIndexByte(k, '-'); end >= 0 && prefixes[k[:end+1]] &&
-			issue.State == "open" && (cause == 0 || issue.Number < cause) {
-			cause = issue.Number
+			ghIssue.State == "open" && (cause == 0 || ghIssue.Number < cause) {
+			cause = ghIssue.Number
 		}
 	}
 	if cause != 0 {
@@ -206,19 +207,19 @@ func (s *Kindling) interruptionCause(ctx context.Context, pr int, group string, 
 		fmt.Fprintf(&body, "\nGroup commit: `%s`.\n", group)
 	}
 	suffix := "\nFind the cause of the interruption and address it.\n\n" + doneWhenHeading + " The affected job completes in a merge group with the fix, or this issue documents why the interruption needs no repository change."
-	limit := maxDraftBody - len(neutralise(body.String())) - len(neutralise(suffix))
+	limit := maxDraftBody - len(issue.Neutralise(body.String())) - len(issue.Neutralise(suffix))
 	s.writeInterruptedJobs(ctx, &body, jobs, limit)
 	body.WriteString(suffix)
 	// The origin key makes a repeat after a lost create response find the
 	// existing issue, including one that has already been closed.
-	issue, err := s.createDraft(ctx, 0, "_Filed by kindling from a merge group. See the merge controller in docs/design/control-plane.md._", draft{
+	ghIssue, err := s.createDraft(ctx, 0, "_Filed by kindling from a merge group. See the merge controller in docs/design/control-plane.md._", issue.Draft{
 		Key:    key,
 		Title:  fmt.Sprintf("Investigate %s interruption in the merge queue", jobs[0].Name),
 		Body:   body.String(),
 		Kind:   draftTask,
 		Defect: defectMerged,
 	})
-	return issue.Number, err
+	return ghIssue.Number, err
 }
 
 func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) error {
@@ -231,7 +232,7 @@ func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) erro
 	// A reconcile may have observed the entry before another recorded it.
 	// Check again under stepMu before writing the cause or the record.
 	for _, r := range doc.PullRequests[pr].Interruptions {
-		if r.matches(head, added) {
+		if r.Matches(head, added) {
 			s.sched.Add(n)
 			return nil
 		}
@@ -240,9 +241,9 @@ func (s *Kindling) recordMergeInterruption(ctx context.Context, o observed) erro
 	if err != nil {
 		return err
 	}
-	if err := s.store.edit(n, func(d *issueDocument) {
-		d.editPR(pr, func(p *pullRequestRecords) {
-			p.Interruptions = append(p.Interruptions, mergeInterruption{Head: head, Added: added, Group: o.interruptedGroup, Cause: cause})
+	if err := s.store.edit(n, func(d *issue.Document) {
+		d.EditPR(pr, func(p *issue.PullRequestRecords) {
+			p.Interruptions = append(p.Interruptions, issue.MergeInterruption{Head: head, Added: added, Group: o.interruptedGroup, Cause: cause})
 		})
 	}); err != nil {
 		return err

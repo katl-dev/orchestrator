@@ -13,20 +13,21 @@ import (
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
 type scoutResult struct {
-	Searched   []string    `json:"searched"`
-	Candidates []Candidate `json:"candidates"`
+	Searched   []string          `json:"searched"`
+	Candidates []issue.Candidate `json:"candidates"`
 }
 
 type archResult struct {
 	Status        string               `json:"status"`
 	More          string               `json:"more"`
 	Summary       string               `json:"summary"`
-	Instances     []Instance           `json:"instances"`
+	Instances     []issue.Instance     `json:"instances"`
 	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
 }
 
@@ -37,34 +38,34 @@ const (
 	maxScoutRangeLines  = 40
 )
 
-func validRange(r Range, lines int) bool {
+func validRange(r issue.Range, lines int) bool {
 	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= maxScoutRangeLines && r.Line <= lines-r.Lines+1
 }
 
 // currentRange maps a cited range onto head and refuses one that grew past
 // the scout limit.
-func currentRange(shifts gitws.LineChanges, r Range) (Range, bool) {
+func currentRange(shifts gitws.LineChanges, r issue.Range) (issue.Range, bool) {
 	line, count, ok := gitdiff.TranslateRange(r.Line, r.Lines, shifts[r.Path])
 	if !ok {
-		return Range{}, false
+		return issue.Range{}, false
 	}
 	r.Line, r.Lines = line, count
 	return r, r.Lines <= maxScoutRangeLines
 }
 
-func currentLocations(shifts gitws.LineChanges, old []Location) []Location {
-	var current []Location
+func currentLocations(shifts gitws.LineChanges, old []issue.Location) []issue.Location {
+	var current []issue.Location
 	for _, at := range old {
-		r, ok := currentRange(shifts, Range{Path: at.Path, Line: at.Line, Lines: 1})
+		r, ok := currentRange(shifts, issue.Range{Path: at.Path, Line: at.Line, Lines: 1})
 		if ok {
-			current = append(current, Location{Path: r.Path, Line: r.Line})
+			current = append(current, issue.Location{Path: r.Path, Line: r.Line})
 		}
 	}
 	return current
 }
 
 // excerpt returns the cited lines of a file at rev.
-func excerpt(ctx context.Context, w *gitws.Workspace, rev string, r Range) (string, error) {
+func excerpt(ctx context.Context, w *gitws.Workspace, rev string, r issue.Range) (string, error) {
 	lines, found, err := w.BlobLines(ctx, rev, r.Path)
 	if err != nil {
 		return "", err
@@ -75,11 +76,7 @@ func excerpt(ctx context.Context, w *gitws.Workspace, rev string, r Range) (stri
 	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
 }
 
-func (r Range) overlaps(other Range) bool {
-	return r.Path == other.Path && r.Line < other.Line+other.Lines && other.Line < r.Line+r.Lines
-}
-
-func validLocation(at Location, lines map[string]int) bool {
+func validLocation(at issue.Location, lines map[string]int) bool {
 	return filepath.IsLocal(at.Path) && at.Line >= 1 && at.Line <= lines[at.Path]
 }
 
@@ -87,7 +84,7 @@ func singleLine(text string) bool {
 	return strings.TrimSpace(text) != "" && !strings.ContainsAny(text, "\r\n")
 }
 
-func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, candidates []Candidate) (kept []Candidate, problems []string) {
+func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, candidates []issue.Candidate) (kept []issue.Candidate, problems []string) {
 	if len(candidates) == 0 {
 		return candidates, nil
 	}
@@ -120,7 +117,7 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 				problems = append(problems, fmt.Sprintf("%s.designs[%d]: cite an existing line in configured documentation", field, j))
 			}
 		}
-		var sites []Site
+		var sites []issue.Site
 		for j, site := range c.Sites {
 			field := fmt.Sprintf("%s.sites[%d]", field, j)
 			cited[site.At.Path] = true
@@ -131,7 +128,7 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 				if !rangeHasLine(site.At, added[site.At.Path], false) {
 					siteProblems = append(siteProblems, field+".at: the site must include a line the change did not add")
 				}
-				if site.At.overlaps(c.Added) {
+				if site.At.Overlaps(c.Added) {
 					siteProblems = append(siteProblems, field+".at: the site must not overlap the candidate's added range")
 				}
 				if len(siteProblems) == before {
@@ -171,7 +168,7 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 }
 
 // A range may include both added and existing lines, so either side may cite it.
-func rangeHasLine(r Range, added map[int]bool, wantAdded bool) bool {
+func rangeHasLine(r issue.Range, added map[int]bool, wantAdded bool) bool {
 	for i := range r.Lines {
 		if added[r.Line+i] == wantAdded {
 			return true
@@ -208,7 +205,7 @@ func formatAddedRanges(added map[int]bool) string {
 // A report can be reused on a later head while the cited code survives.
 // Callers and design citations are supplementary, so omit any that moved
 // beyond what the patch can trace.
-func (s *Kindling) carryScoutReport(ctx context.Context, report *scoutReport, head string) (*scoutReport, error) {
+func (s *Kindling) carryScoutReport(ctx context.Context, report *issue.ScoutReport, head string) (*issue.ScoutReport, error) {
 	paths := map[string]bool{}
 	for _, c := range report.Candidates {
 		paths[c.Added.Path] = true
@@ -257,15 +254,15 @@ type instanceCheck struct {
 	lines        map[string]int
 	added        map[string]map[int]bool
 	since        map[string]map[int]bool
-	earlier      []Instance
-	judgedOnHead []Instance
-	sites        []Range
+	earlier      []issue.Instance
+	judgedOnHead []issue.Instance
+	sites        []issue.Range
 	moreAllowed  bool
 }
 
 func validateInstances(v instanceCheck, res archResult) []string {
 	switch res.Status {
-	case outcomeMore:
+	case issue.OutcomeMore:
 		if !v.moreAllowed {
 			return []string{"status: use judged because this head already had a wider search"}
 		}
@@ -284,7 +281,7 @@ func validateInstances(v instanceCheck, res archResult) []string {
 	var problems []string
 	for i, in := range res.Instances {
 		field := fmt.Sprintf("instances[%d]", i)
-		repeatsConsolidation := func(old Instance) bool {
+		repeatsConsolidation := func(old issue.Instance) bool {
 			return in.Decision == decisionConsolidate && old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
 		}
 		if !validLocation(in.Added, v.lines) || !v.added[in.Added.Path][in.Added.Line] {
@@ -294,10 +291,10 @@ func validateInstances(v instanceCheck, res archResult) []string {
 			problems = append(problems, field+".existing: cite one to five existing locations")
 		}
 		for j, at := range in.Existing {
-			reported := slices.ContainsFunc(v.sites, func(r Range) bool {
+			reported := slices.ContainsFunc(v.sites, func(r issue.Range) bool {
 				return r.Path == at.Path && at.Line >= r.Line && at.Line-r.Line < r.Lines
 			})
-			earlier := slices.ContainsFunc(v.earlier, func(old Instance) bool {
+			earlier := slices.ContainsFunc(v.earlier, func(old issue.Instance) bool {
 				return repeatsConsolidation(old) && slices.Contains(old.Existing, at)
 			})
 			if !validLocation(at, v.lines) || !reported && !earlier {
@@ -328,7 +325,7 @@ func validateInstances(v instanceCheck, res archResult) []string {
 		default:
 			problems = append(problems, field+".decision: use leave, consolidate or issue")
 		}
-		if slices.ContainsFunc(v.judgedOnHead, func(old Instance) bool {
+		if slices.ContainsFunc(v.judgedOnHead, func(old issue.Instance) bool {
 			return old.Added == in.Added && (old.Decision != decisionConsolidate || in.Decision != decisionConsolidate)
 		}) {
 			problems = append(problems, field+".added: this location already has an architectural decision on this head")
@@ -341,15 +338,15 @@ func validateInstances(v instanceCheck, res archResult) []string {
 }
 
 type architectureFollowUp struct {
-	draft    draft
-	instance Instance
+	draft    issue.Draft
+	instance issue.Instance
 	head     string
 }
 
 // architectureFollowUps takes the last judgment about each added line, even
 // when it says to leave the sites apart. Moving a line within the file keeps
 // its decision. An author report settles earlier consolidations only.
-func architectureFollowUps(attempts []Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]architectureFollowUp, error) {
+func architectureFollowUps(attempts []issue.Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]architectureFollowUp, error) {
 	type blob struct{ head, path string }
 	read := map[blob][]string{}
 	lines := func(rev, path string) ([]string, error) {
@@ -370,12 +367,12 @@ func architectureFollowUps(attempts []Attempt, head string, scope time.Time, lin
 		if !a.PlanStarted.Equal(scope) {
 			continue
 		}
-		if a.Role == config.RoleImplementer && a.Outcome == outcomeDone {
+		if a.Role == config.RoleImplementer && a.Outcome == issue.OutcomeDone {
 			for _, id := range a.Consolidated {
 				consolidated[id] = true
 			}
 		}
-		if !a.archJudgment() {
+		if !a.ArchJudgment() {
 			continue
 		}
 		for i, in := range slices.Backward(a.Instances) {
@@ -424,7 +421,7 @@ func architectureFollowUps(attempts []Attempt, head string, scope time.Time, lin
 	return followUps, nil
 }
 
-func architectureDraft(key, head string, in Instance) draft {
+func architectureDraft(key, head string, in issue.Instance) issue.Draft {
 	sum := sha256.Sum256([]byte(key + "\x00" + in.What))
 	clean := func(text string) string {
 		return strings.Map(func(r rune) rune {
@@ -435,7 +432,7 @@ func architectureDraft(key, head string, in Instance) draft {
 		}, text)
 	}
 	what := clean(in.What)
-	title := oneLine(what, 120)
+	title := issue.OneLine(what, 120)
 	if title == "" {
 		title = "Consolidate a duplicated responsibility"
 		what = title
@@ -443,27 +440,27 @@ func architectureDraft(key, head string, in Instance) draft {
 	// The match comment keeps only the Done-when. Put the locations there so
 	// the issue that stands for this draft gets the full list of sites.
 	criterion := fmt.Sprintf("%s One implementation serves the sites at %s and %s (as of %s).",
-		doneWhenHeading, located(in.Added), locations(in.Existing), shortSHA(head))
+		doneWhenHeading, located(in.Added), locations(in.Existing), issue.ShortSHA(head))
 	// Leave room for filing's note, origin marker and fixed body text. Give
 	// each evidence field space so a long divergence cannot crowd out cost.
-	evidenceBytes := max(0, (maxDraftBody-len(neutralise(criterion)))/4-len("…"))
+	evidenceBytes := max(0, (maxDraftBody-len(issue.Neutralise(criterion)))/4-len("…"))
 	evidence := func(text string) string {
-		return truncateBytes(neutralise(strings.Join(strings.Fields(clean(text)), " ")), evidenceBytes)
+		return issue.TruncateBytes(issue.Neutralise(strings.Join(strings.Fields(clean(text)), " ")), evidenceBytes)
 	}
 	body := fmt.Sprintf("The architectural review identified %s (%s, %s risk).\n\nDivergence: %s\n\nCost: %s\n\nReason: %s\n\n%s",
 		evidence(what), in.Relation, in.Risk, evidence(in.Divergence), evidence(in.Cost), evidence(in.Reason), criterion)
-	return draft{
+	return issue.Draft{
 		Key: fmt.Sprintf("architecture-%x", sum[:6]), Title: title, Body: body, Kind: draftTask,
 		KindlingChange: mentionsKindling(title, body),
 		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
 	}
 }
 
-func located(at Location) string {
+func located(at issue.Location) string {
 	return fmt.Sprintf("%s:%d", at.Path, at.Line)
 }
 
-func locations(at []Location) string {
+func locations(at []issue.Location) string {
 	labels := make([]string, 0, len(at))
 	for _, place := range at {
 		labels = append(labels, located(place))
@@ -471,7 +468,7 @@ func locations(at []Location) string {
 	return strings.Join(labels, ", ")
 }
 
-func writeInstances(b *strings.Builder, instances []Instance) {
+func writeInstances(b *strings.Builder, instances []issue.Instance) {
 	for _, in := range instances {
 		fmt.Fprintf(b, "\n- **%s** — %s at %s and %s (%s, %s risk). %s\n  Divergence: %s\n  Cost: %s\n",
 			in.Decision, in.What, located(in.Added), locations(in.Existing), in.Relation, in.Risk, in.Reason, in.Divergence, in.Cost)
@@ -481,9 +478,9 @@ func writeInstances(b *strings.Builder, instances []Instance) {
 	}
 }
 
-func renderScoutReport(report scoutReport) string {
+func renderScoutReport(report issue.ScoutReport) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### Scout report on %s\n\nSearched: %s\n\n%d candidates\n", shortSHA(report.Head), strings.Join(report.Searched, ", "), len(report.Candidates))
+	fmt.Fprintf(&b, "### Scout report on %s\n\nSearched: %s\n\n%d candidates\n", issue.ShortSHA(report.Head), strings.Join(report.Searched, ", "), len(report.Candidates))
 	for _, c := range report.Candidates {
 		fmt.Fprintf(&b, "\n- %s:%d (%d lines) — %s\n", c.Added.Path, c.Added.Line, c.Added.Lines, c.Does)
 		for _, site := range c.Sites {
@@ -496,20 +493,20 @@ func renderScoutReport(report scoutReport) string {
 			fmt.Fprintf(&b, "  Designs: %s\n", locations(c.Designs))
 		}
 	}
-	return neutralise(b.String())
+	return issue.Neutralise(b.String())
 }
 
-func renderArchitecture(a Attempt) string {
-	if a.archRefused() || len(a.SpreadCandidates) > 0 && !a.archJudgment() && a.Outcome != outcomeMore {
+func renderArchitecture(a issue.Attempt) string {
+	if a.ArchRefused() || len(a.SpreadCandidates) > 0 && !a.ArchJudgment() && a.Outcome != issue.OutcomeMore {
 		next := "The head goes to the correctness review without it."
-		if a.mixedArchReview() {
+		if a.MixedArchReview() {
 			next = "The spread candidates remain unjudged. The scout's duplicate candidates retain their normal review policy."
 		}
-		return neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", shortSHA(a.Head), a.Role, a.Detail, next))
+		return issue.Neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", issue.ShortSHA(a.Head), a.Role, a.Detail, next))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "### Architectural review on %s\n\n", shortSHA(a.Head))
-	if a.Outcome == outcomeMore {
+	fmt.Fprintf(&b, "### Architectural review on %s\n\n", issue.ShortSHA(a.Head))
+	if a.Outcome == issue.OutcomeMore {
 		fmt.Fprintf(&b, "Wider search requested: %s\n", a.Detail)
 	} else {
 		fmt.Fprintln(&b, a.Detail)
@@ -517,7 +514,7 @@ func renderArchitecture(a Attempt) string {
 		writeSpreadAnswers(&b, a)
 		writeDiscardedSites(&b, a.SpreadDiscarded)
 	}
-	return neutralise(b.String())
+	return issue.Neutralise(b.String())
 }
 
 // architectureRevision syncs branches once and fetches the PR ref if needed
@@ -577,12 +574,12 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed)
 
 // architectureDraftsForHead previews the drafts while reviewing and selects
 // the same surviving judgments at merge.
-func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) ([]draft, error) {
+func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) ([]issue.Draft, error) {
 	followUps, err := s.architectureFollowUpsForHead(ctx, *o)
 	if err != nil {
 		return nil, err
 	}
-	duplicates := make([]draft, 0, len(followUps))
+	duplicates := make([]issue.Draft, 0, len(followUps))
 	for _, f := range followUps {
 		duplicates = append(duplicates, f.draft)
 	}

@@ -2,66 +2,32 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 var errCeilingReobserve = errors.New("observe settled suspended work before another ceiling grant")
 
 const switchStopDetail = "kindling stopped to switch to a newer build"
 
-type suspendedJob struct {
-	Kind     string `json:"kind"`
-	Work     string `json:"work"`
-	Head     string `json:"head"`
-	Expected string `json:"expected,omitempty"`
-	// Brief is read from records that hold a fix's brief outside State.
-	Brief    string             `json:"brief,omitempty"`
-	Attempts []suspendedAttempt `json:"attempts"`
-	// State is what the job saved under its own keys for its successor.
-	State map[string]json.RawMessage `json:"state,omitempty"`
-}
-
 // predatesState reports a suspended author or rebase recorded before these jobs
 // kept their inputs in State. It cannot be continued, only settled.
-func (sj suspendedJob) predatesState() bool {
+func predatesState(sj issue.SuspendedJob) bool {
 	return sj.State == nil && (sj.Kind == actImplement.String() || sj.Kind == actRebase.String())
 }
 
-type suspendedAttempt struct {
-	Attempt Attempt    `json:"attempt"`
-	Run     *storedRun `json:"run,omitempty"`
-}
-
-// Spend and launch evidence belong to Attempt. Replaying a result never bills it.
-type storedRun struct {
-	// An interrupted launch holds no result. Progress and the fresh-session
-	// Brief apply, and a resume relaunches the interrupted turn instead of
-	// replaying it.
-	Interrupted  bool            `json:"interrupted,omitempty"`
-	Brief        string          `json:"brief,omitempty"`
-	Outcome      string          `json:"outcome,omitempty"`
-	Detail       string          `json:"detail,omitempty"`
-	Session      string          `json:"session,omitempty"`
-	Resume       string          `json:"resume,omitempty"`
-	Result       json.RawMessage `json:"result,omitempty"`
-	SessionUsage []agent.Usage   `json:"session_usage,omitempty"`
-	Progress     *roundProgress  `json:"progress,omitempty"`
-}
-
 // Moving the owned checkpoints out of Running makes a repeated suspension a no-op.
-func (s *issueStore) suspend(n int, owned []time.Time, sj suspendedJob, runs map[time.Time]*storedRun) error {
-	_, err := s.update(n, func(d *issueDocument) bool {
+func (s *issueStore) suspend(n int, owned []time.Time, sj issue.SuspendedJob, runs map[time.Time]*issue.StoredRun) error {
+	_, err := s.update(n, func(d *issue.Document) bool {
 		sj.Attempts = nil
-		d.Running = slices.DeleteFunc(d.Running, func(a Attempt) bool {
+		d.Running = slices.DeleteFunc(d.Running, func(a issue.Attempt) bool {
 			if !slices.ContainsFunc(owned, a.Started.Equal) {
 				return false
 			}
-			sj.Attempts = append(sj.Attempts, suspendedAttempt{Attempt: a, Run: runs[a.Started.UTC()]})
+			sj.Attempts = append(sj.Attempts, issue.SuspendedAttempt{Attempt: a, Run: runs[a.Started.UTC()]})
 			return true
 		})
 		if len(sj.Attempts) == 0 {
@@ -74,9 +40,9 @@ func (s *issueStore) suspend(n int, owned []time.Time, sj suspendedJob, runs map
 }
 
 // Both dispositions consume the suspended record atomically. A repeat finds no record.
-func (s *issueStore) takeSuspended(n int, resume bool) (*suspendedJob, error) {
-	var sj *suspendedJob
-	_, err := s.update(n, func(d *issueDocument) bool {
+func (s *issueStore) takeSuspended(n int, resume bool) (*issue.SuspendedJob, error) {
+	var sj *issue.SuspendedJob
+	_, err := s.update(n, func(d *issue.Document) bool {
 		sj = d.Suspended
 		if sj == nil {
 			return false
@@ -90,7 +56,7 @@ func (s *issueStore) takeSuspended(n int, resume bool) (*suspendedJob, error) {
 			for _, entry := range sj.Attempts {
 				owned = append(owned, entry.Attempt.Started)
 			}
-			d.settle(n, owned, outcomeStopped, switchStopDetail)
+			d.Settle(n, owned, issue.OutcomeStopped, switchStopDetail)
 		}
 		return true
 	})
@@ -136,7 +102,7 @@ func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
 	return s.store.suspend(j.issue, attempts, sj, runs)
 }
 
-func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *suspendedJob) error {
+func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *issue.SuspendedJob) error {
 	if sj == nil {
 		return nil
 	}

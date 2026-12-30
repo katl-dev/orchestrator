@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -39,7 +40,7 @@ const needSchema = `{
 	"additionalProperties": false,
 	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "scope", "do"],
 	"properties": {
-		"kind": {"type": "string", "enum": ["", "` + needEnvironment + `", "` + needHandover + `", "` + needPrerequisite + `", "` + needDesign + `", "` + needSplit + `", "` + needMaintainer + `"]},
+		"kind": {"type": "string", "enum": ["", "` + issue.NeedEnvironment + `", "` + issue.NeedHandover + `", "` + issue.NeedPrerequisite + `", "` + issue.NeedDesign + `", "` + issue.NeedSplit + `", "` + issue.NeedMaintainer + `"]},
 		"summary": {"type": "string"},
 		"what": {"type": "string"},
 		"why": {"type": "string"},
@@ -272,11 +273,11 @@ type recheckerResult struct {
 }
 
 type plannerResult struct {
-	ExcludedOutcome string   `json:"excluded_outcome"`
-	Status          string   `json:"status"`
-	Plan            string   `json:"plan"`
-	Need            Need     `json:"need"`
-	Met             metClaim `json:"met"`
+	ExcludedOutcome string     `json:"excluded_outcome"`
+	Status          string     `json:"status"`
+	Plan            string     `json:"plan"`
+	Need            issue.Need `json:"need"`
+	Met             metClaim   `json:"met"`
 }
 
 type metClaim struct {
@@ -285,14 +286,14 @@ type metClaim struct {
 }
 
 type implementerResult struct {
-	Status        string `json:"status"`
-	Summary       string `json:"summary"`
-	CommitSubject string `json:"commit_subject"`
-	CommitBody    string `json:"commit_body"`
-	Need          Need   `json:"need"`
+	Status        string     `json:"status"`
+	Summary       string     `json:"summary"`
+	CommitSubject string     `json:"commit_subject"`
+	CommitBody    string     `json:"commit_body"`
+	Need          issue.Need `json:"need"`
 	// Drafts is what the drafting schema adds: the designer's issues, or the
 	// follow-ups of an implementer or a fixer.
-	Drafts       draftSet              `json:"drafts,omitempty"`
+	Drafts       issue.DraftSet        `json:"drafts,omitempty"`
 	Met          metClaim              `json:"met,omitzero"`
 	Decisions    []roles.DecisionGroup `json:"decisions,omitzero"`
 	Consolidated []string              `json:"consolidated,omitempty"`
@@ -300,7 +301,7 @@ type implementerResult struct {
 
 var toolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
-func validateNeed(role string, n Need) []string {
+func validateNeed(role string, n issue.Need) []string {
 	var problems []string
 	for _, field := range []struct {
 		name, value string
@@ -317,22 +318,22 @@ func validateNeed(role string, n Need) []string {
 	if strings.ContainsAny(n.Summary, "\r\n") {
 		problems = append(problems, "summary must be one line")
 	}
-	if (n.Kind == needEnvironment || n.Kind == needHandover) &&
+	if (n.Kind == issue.NeedEnvironment || n.Kind == issue.NeedHandover) &&
 		role != config.RoleImplementer && role != config.RoleDesigner && role != config.RoleFixer {
 		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
 	}
-	if n.Kind == needSplit && role != config.RolePlanner {
+	if n.Kind == issue.NeedSplit && role != config.RolePlanner {
 		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
 	}
-	if n.Kind == needMaintainer && n.Category == categoryRequirement {
-		if n.Scope != requirementLocal && n.Scope != requirementReserved {
+	if n.Kind == issue.NeedMaintainer && n.Category == issue.CategoryRequirement {
+		if n.Scope != issue.RequirementLocal && n.Scope != issue.RequirementReserved {
 			problems = append(problems, "requirement needs scope local or reserved")
 		}
 	} else if n.Scope != "" {
 		problems = append(problems, "scope must be null outside a maintainer requirement need")
 	}
 	switch n.Kind {
-	case needEnvironment:
+	case issue.NeedEnvironment:
 		if len(n.Tools) == 0 {
 			problems = append(problems, "environment needs at least one tool")
 		}
@@ -341,7 +342,7 @@ func validateNeed(role string, n Need) []string {
 				problems = append(problems, fmt.Sprintf("%q is not a command name", name))
 			}
 		}
-	case needHandover:
+	case issue.NeedHandover:
 		if strings.TrimSpace(n.State) == "" {
 			problems = append(problems, "handover needs the worktree state")
 		}
@@ -350,18 +351,18 @@ func validateNeed(role string, n Need) []string {
 		default:
 			problems = append(problems, "handover must suggest retry, design or split")
 		}
-	case needSplit:
+	case issue.NeedSplit:
 		if strings.TrimSpace(n.State) == "" {
 			problems = append(problems, "split needs what remains in state")
 		}
-	case needMaintainer:
+	case issue.NeedMaintainer:
 		if !slices.Contains(statementCategories, n.Category) {
 			problems = append(problems, "maintainer needs a valid category")
 		}
 		if strings.TrimSpace(n.Do) == "" {
 			problems = append(problems, "maintainer needs steps in do")
 		}
-	case needPrerequisite, needDesign:
+	case issue.NeedPrerequisite, issue.NeedDesign:
 	default:
 		problems = append(problems, fmt.Sprintf("unknown need kind %q", n.Kind))
 	}
@@ -369,25 +370,16 @@ func validateNeed(role string, n Need) []string {
 }
 
 type investigatorResult struct {
-	Status        string     `json:"status"` // done or stopped
-	Answer        string     `json:"answer"` // answered or inconclusive
-	Summary       string     `json:"summary"`
-	CommitSubject string     `json:"commit_subject"`
-	CommitBody    string     `json:"commit_body"`
-	Followups     []Followup `json:"followups"`
-	Need          Need       `json:"need"`
+	Status        string           `json:"status"` // done or stopped
+	Answer        string           `json:"answer"` // answered or inconclusive
+	Summary       string           `json:"summary"`
+	CommitSubject string           `json:"commit_subject"`
+	CommitBody    string           `json:"commit_body"`
+	Followups     []issue.Followup `json:"followups"`
+	Need          issue.Need       `json:"need"`
 }
 
-type Followup struct {
-	Key    string `json:"key"`    // a slug that stays the same when the Investigator runs again
-	Kind   string `json:"kind"`   // task, design or spike
-	Title  string `json:"title"`  // one line, at most 120 characters
-	Body   string `json:"body"`   // at most 4,000 characters, containing the required line
-	Blocks []int  `json:"blocks"` // dependants of the spike that must wait for it
-	After  []int  `json:"after"`  // one-based positions of earlier follow-ups that must land first
-}
-
-func validateFollowups(spawned bool, dependants []int, f []Followup) []string {
+func validateFollowups(spawned bool, dependants []int, f []issue.Followup) []string {
 	var problems []string
 	if len(f) > 5 {
 		problems = append(problems, "at most five follow-ups are allowed")
@@ -425,8 +417,8 @@ func validateFollowups(spawned bool, dependants []int, f []Followup) []string {
 	return problems
 }
 
-func followupDraft(f Followup, areas []string, blocks []int) draft {
-	return draft{Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind, Areas: areas, Blocks: blocks, After: slices.Clone(f.After)}
+func followupDraft(f issue.Followup, areas []string, blocks []int) issue.Draft {
+	return issue.Draft{Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind, Areas: areas, Blocks: blocks, After: slices.Clone(f.After)}
 }
 
 // draftItem is draftItemSchema with the kinds a draft may have.

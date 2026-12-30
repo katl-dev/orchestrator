@@ -460,8 +460,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case strings.Contains(body["query"].(string), "status { id }"):
 			st.Writes = append(st.Writes, "status read")
 			st.save(g.file)
-			issue, _ := st.find(int(n.(float64)))
-			value := map[string]any{"id": "content", "state": strings.ToUpper(issue.State), "status": map[string]string{"id": st.IssueStatusID}}
+			ghIssue, _ := st.find(int(n.(float64)))
+			value := map[string]any{"id": "content", "state": strings.ToUpper(ghIssue.State), "status": map[string]string{"id": st.IssueStatusID}}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": value}}})
 		case vars["branch"] != nil:
 			pr := g.pull(st)

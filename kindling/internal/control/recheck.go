@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // recheckJob asks a cheap model whether the review of a head still holds for
@@ -27,9 +28,9 @@ type recheckJob struct {
 	}
 }
 
-func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	head, reviewed := o.pr.Head.SHA, o.review.Head
-	profile, err := j.judges.profile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
+	profile, err := j.judges.profile(o, config.RoleRechecker, o.ledger.LastProfile(config.RoleRechecker))
 	if err != nil {
 		return nil, err
 	}
@@ -42,15 +43,15 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (jobUpda
 	if err != nil {
 		return nil, err
 	}
-	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.envID(), Started: started, PlanStarted: o.planScope()}
+	rec := issue.Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.envID(), Started: started, PlanStarted: o.planScope()}
 	before, err := j.git.Git(ctx, work.dir(), nil, "diff", j.base()+"..."+reviewed)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		// Without the reviewed change there is nothing to compare: review in full.
-		rec.Outcome, rec.Detail = outcomeFailed, "reviewed head unavailable: "+err.Error()
-		return completed{rec}, nil
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, "reviewed head unavailable: "+err.Error()
+		return issue.Completed{rec}, nil
 	}
 	changes, err := j.git.Interdiff(ctx, work.dir(), j.base(), reviewed, head)
 	if err != nil {
@@ -58,11 +59,11 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (jobUpda
 	}
 	if changes == "" {
 		if o.replacesRole(config.RoleReviewer) {
-			rec.Purpose = purposeCeilingRecovery
+			rec.Purpose = issue.PurposeCeilingRecovery
 		}
 		// Nothing differs between the reviewed change and the rebased one, so
 		// there is nothing for a model to judge.
-		rec.Outcome, rec.Detail = outcomeHolds, "No model was asked: the interdiff was empty."
+		rec.Outcome, rec.Detail = issue.OutcomeHolds, "No model was asked: the interdiff was empty."
 	} else {
 		brief, err := j.text.recheckBrief(ctx, o)
 		if err != nil {
@@ -76,17 +77,17 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (jobUpda
 			return nil, err
 		}
 	}
-	if rec.Outcome != outcomeHolds {
-		return completed{rec}, nil
+	if rec.Outcome != issue.OutcomeHolds {
+		return issue.Completed{rec}, nil
 	}
-	// carryReview copies the source review, so the family relation of this
+	// CarryReview copies the source review, so the family relation of this
 	// head's author goes on the copy, not on the original review.
 	src := *o.review
 	finding := fmt.Sprintf("`%s` found that kindling's rebase onto the base kept the change.", rec.Profile)
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
 	} else {
-		src.Family, src.Author = j.judges.relation(o.ledger.writer(head), rec.Profile)
+		src.Family, src.Author = j.judges.relation(o.ledger.Writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
 	return recordedCarry{pr: o.pr.Number, source: src, head: head, note: note, rec: rec}, nil
@@ -97,19 +98,19 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (jobUpda
 // whose create response was lost.
 type recordedCarry struct {
 	pr     int
-	source Review
+	source issue.Review
 	head   string
 	note   string
-	rec    Attempt
+	rec    issue.Attempt
 }
 
-func (r recordedCarry) apply(n int, d *issueDocument) error {
-	d.completeAttempt(n, r.rec)
-	d.carryReview(pushReview{PR: r.pr, Source: r.source, Note: r.note}, r.head, keyMarker(kindReview, timeKey(r.rec.Started)))
+func (r recordedCarry) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
+	d.CarryReview(issue.PushReview{PR: r.pr, Source: r.source, Note: r.note}, r.head, issue.KeyMarker(issue.KindReview, issue.TimeKey(r.rec.Started)))
 	return nil
 }
 
-func askRecheck(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t jobTurn) error {
+func askRecheck(ctx context.Context, slot jobSlot, w workTree, rec *issue.Attempt, t jobTurn) error {
 	run, err := slot.ask(ctx, w, rec, t)
 	if err != nil {
 		return err
@@ -118,7 +119,7 @@ func askRecheck(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t j
 	if run.outcome == "" {
 		var result recheckerResult
 		if err := json.Unmarshal(run.result, &result); err != nil {
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
 			rec.Outcome, rec.Detail = result.Verdict, result.Summary
 		}

@@ -10,19 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 	"golang.org/x/sys/unix"
 )
-
-type executionEvidence struct {
-	Commit         string `json:"commit"`
-	Tree           string `json:"tree"`
-	Shell          string `json:"shell"`
-	Machine        string `json:"machine"`
-	Harness        string `json:"harness,omitempty"`
-	HarnessVersion string `json:"harness_version,omitempty"`
-}
 
 type machineRecord struct {
 	Hostname        string `json:"hostname"`
@@ -36,23 +28,23 @@ type machineRecord struct {
 	CacheFilesystem string `json:"cache_filesystem"`
 }
 
-func (s *Kindling) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (executionEvidence, error) {
+func (s *Kindling) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (issue.ExecutionEvidence, error) {
 	head, err := s.ws.Head(ctx, work)
 	if err != nil {
-		return executionEvidence{}, err
+		return issue.ExecutionEvidence{}, err
 	}
 	// Persist the machine first so a launch record always resolves its digest.
 	machine, err := s.store.recordMachine(observeMachine(ctx, cache))
 	if err != nil {
-		return executionEvidence{}, err
+		return issue.ExecutionEvidence{}, err
 	}
-	evidence := executionEvidence{
+	evidence := issue.ExecutionEvidence{
 		Commit: head, Tree: env.Tree, Shell: env.ID, Machine: machine,
 		Harness: harness, HarnessVersion: version,
 	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
-		return executionEvidence{}, err
+		return issue.ExecutionEvidence{}, err
 	}
 	return evidence, os.WriteFile(path, append(data, '\n'), 0o600)
 }

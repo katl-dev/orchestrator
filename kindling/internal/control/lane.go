@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -36,7 +37,7 @@ func (o observed) owned() bool {
 // has just been rebased keeps its place in the lane. A head under diagnosed
 // recovery counts only once its full review approves it.
 func (o observed) approved() bool {
-	if o.review == nil || o.review.Verdict != outcomeApprove {
+	if o.review == nil || o.review.Verdict != issue.OutcomeApprove {
 		return false
 	}
 	head := o.pr.Head.SHA
@@ -48,7 +49,7 @@ func (o observed) approved() bool {
 // refused. Diagnosed recovery owes a full review and never carries one.
 func (o observed) carriesRebasedReview(head string) bool {
 	return !o.rereview && o.review != nil && o.review.Head != head &&
-		o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope())
+		o.ledger.RewriteOf(head, o.review.Head) && !o.ledger.RecheckRefused(head, o.planScope())
 }
 
 // laneEntry is o's place in the merge order, false without an open pull request.
@@ -60,7 +61,7 @@ func (o observed) laneEntry() (laneEntry, bool) {
 		return laneEntry{}, false
 	}
 	owned := o.owned() && !o.waitsOnBlockers() && o.waitForInterruption == 0
-	resolvingScope := o.ledger.scopeDiagnosis() != nil && o.ledger.ceilingRemainder() == nil
+	resolvingScope := o.ledger.ScopeDiagnosis() != nil && o.ledger.CeilingRemainder() == nil
 	return laneEntry{
 		pr:      o.pr.Number,
 		owned:   owned,
@@ -73,7 +74,7 @@ func (o observed) laneEntry() (laneEntry, bool) {
 // atCap reports whether a first implementation must wait for the cap on open
 // pull requests, and the wait that says so.
 func atCap(o observed, limits config.Limits) (action, bool) {
-	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs || (o.pr == nil && o.suspended.implementing()) {
+	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs || (o.pr == nil && continuesImplementation(o.suspended)) {
 		return action{}, false
 	}
 	return action{kind: actWait, reason: fmt.Sprintf("%d open pull requests or first implementations yet to open one (limits.open_prs is %d)", o.openPRs, limits.OpenPRs)}, true
@@ -97,7 +98,7 @@ func atPlannedAhead(o observed, limits config.Limits) (action, bool) {
 	return action{kind: actWait, reason: fmt.Sprintf("%d first implementations of equal or higher priority waiting for a place (limits.planned_ahead is %d)", waiting, limits.PlannedAhead)}, true
 }
 
-func (j *suspendedJob) implementing() bool {
+func continuesImplementation(j *issue.SuspendedJob) bool {
 	return j != nil && j.Kind == actImplement.String()
 }
 
@@ -126,7 +127,7 @@ func (s *Kindling) settleImplementationLocked(o observed, act action) {
 		return
 	}
 	n := o.issue.Number
-	if act.kind == actOpenPR || (act.kind == actImplement && o.suspended.implementing()) {
+	if act.kind == actOpenPR || (act.kind == actImplement && continuesImplementation(o.suspended)) {
 		s.setLaneLocked(n, laneEntry{owned: true})
 		return
 	}
@@ -149,7 +150,7 @@ func (s *Kindling) markCappedLocked(n int) {
 
 func (s *Kindling) settleReadyImplementationLocked(o observed, ready bool) {
 	n := o.issue.Number
-	if !ready || o.pr != nil || o.p0 || o.suspended.implementing() || len(o.blockedBy) > 0 ||
+	if !ready || o.pr != nil || o.p0 || continuesImplementation(o.suspended) || len(o.blockedBy) > 0 ||
 		(s.selected != nil && !s.selected[n]) {
 		s.removeReadyImplementationLocked(n)
 		return
@@ -342,7 +343,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 			continue
 		}
 		fresh := peer.overlap
-		if peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.raised() {
+		if peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.Raised() {
 			continue
 		}
 		fresh.Ready = mergeReady(s.cascade().derive(peer, s.config().Limits))

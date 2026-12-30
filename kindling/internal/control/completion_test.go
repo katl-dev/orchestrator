@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -18,8 +19,8 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			const prose = "[Report](https://github.com/o/r/blob/main/docs/spikes/7-report.md) merged in #9000."
 			var f *fixture
-			var c completion
-			marker := legacyMarker(kindClosing, "{}")
+			var c issue.Completion
+			marker := legacyMarker(issue.KindClosing, "{}")
 			var body string
 			switch name {
 			case "met":
@@ -34,8 +35,8 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				f.replanStep(actAssessClosure)
 				decision, _ := (observed{ledger: f.document().Ledger}).pendingClosure()
 				c.Decision = decision.Started
-				f.seed(func(d *issueDocument) { d.MovedRequirements = &Closing{Moved: []int{30}} })
-				marker, body = keyMarker(kindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
+				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
+				marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nA replacement exists.\n\n"+prose
 			case "spike":
 				f = newFiling(t, "kind/spike")
 				a := doneRow(config.RoleInvestigator, withHead("h1"), withStarted(time.Now()),
@@ -45,17 +46,17 @@ func TestLegacyCompletionIgnoresReportLinksInProse(t *testing.T) {
 				c.PR = 70
 				body = fmt.Sprintf("**Investigation answered.** %s\n\n[Report](https://github.com/o/r/blob/main/%s) merged in #70.\n", a.Detail, a.Report)
 			}
-			account := display{Destination: 7, Marker: marker, Body: body}
+			account := issue.Display{Destination: 7, Marker: marker, Body: body}
 			f.edit(func(st *ghState) {
 				st.setIssueState(7, "closed", "completed")
-				account.setAddress(st.comment(7, "me", account.text()))
+				account.SetAddress(st.comment(7, "me", account.Text()))
 			})
-			f.seed(func(d *issueDocument) { d.Closing = &account })
+			f.seed(func(d *issue.Document) { d.Closing = &account })
 			f.s.setSlots(0)
 			f.reopenIssue()
 			f.must()
 			l := f.document().Ledger
-			if f.state().Issue.State != "open" || !l.hasCompletion(c) || l.completedPR(71) {
+			if f.state().Issue.State != "open" || !l.HasCompletion(c) || l.CompletedPR(71) {
 				t.Fatalf("legacy account recorded the wrong completion: %s, writes %v", f.outcomes(), f.state().Writes)
 			}
 		})
@@ -69,8 +70,8 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 		for _, address := range []string{"saved address", "lost address"} {
 			t.Run(kind+"/"+address, func(t *testing.T) {
 				var f *fixture
-				var c completion
-				marker := legacyMarker(kindClosing, "{}")
+				var c issue.Completion
+				marker := legacyMarker(issue.KindClosing, "{}")
 				var body string
 				switch kind {
 				case "merge":
@@ -88,27 +89,27 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 					f.replanStep(actAssessClosure)
 					decision, _ := (observed{ledger: f.document().Ledger}).pendingClosure()
 					c.Decision = decision.Started
-					f.seed(func(d *issueDocument) { d.MovedRequirements = &Closing{Moved: []int{30}} })
-					marker, body = keyMarker(kindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
+					f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
+					marker, body = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**\n\nThe requirements go elsewhere."
 				}
-				account := display{Destination: 7, Marker: marker, Body: body}
+				account := issue.Display{Destination: 7, Marker: marker, Body: body}
 				var id int64
 				f.edit(func(st *ghState) {
-					posted := st.comment(7, "me", account.text())
+					posted := st.comment(7, "me", account.Text())
 					id = posted.ID
 					if address == "saved address" {
-						account.setAddress(posted)
+						account.SetAddress(posted)
 					} else {
 						account.Pending = true
 					}
 				})
-				f.seed(func(d *issueDocument) { d.Closing = &account })
+				f.seed(func(d *issue.Document) { d.Closing = &account })
 				f.restartReplan()
 				f.must()
 				accounts := f.closings()
 				doc := f.document()
-				if f.state().Issue.State != "closed" || !doc.Ledger.hasCompletion(c) || len(accounts) != 1 ||
-					doc.Closing.ID != id || !strings.Contains(accounts[0], keyMarker(kindClosing, c.key())) {
+				if f.state().Issue.State != "closed" || !doc.Ledger.HasCompletion(c) || len(accounts) != 1 ||
+					doc.Closing.ID != id || !strings.Contains(accounts[0], issue.KeyMarker(issue.KindClosing, c.Key())) {
 					t.Fatalf("legacy close did not reuse its comment: %q, writes %v", accounts, f.state().Writes)
 				}
 			})
@@ -116,10 +117,10 @@ func TestLegacyClosingPublicationReusesComment(t *testing.T) {
 	}
 }
 
-func metAttempt() Attempt {
-	return Attempt{
-		Role: config.RolePlanner, Outcome: outcomeMet, Started: time.Now(),
-		Met: &MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
+func metAttempt() issue.Attempt {
+	return issue.Attempt{
+		Role: config.RolePlanner, Outcome: issue.OutcomeMet, Started: time.Now(),
+		Met: &issue.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
 	}
 }
 
@@ -140,7 +141,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var f *fixture
-			var c completion
+			var c issue.Completion
 			switch tc.name {
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
@@ -178,7 +179,7 @@ func TestIssueCompletionRespectsReopening(t *testing.T) {
 			}
 			f.must()
 			doc := f.document()
-			if f.state().Issue.State != "closed" || doc.Completing != nil || !doc.Ledger.hasCompletion(c) {
+			if f.state().Issue.State != "closed" || doc.Completing != nil || !doc.Ledger.HasCompletion(c) {
 				t.Fatalf("closure did not settle: state %s, ledger %s, writes %v", f.state().Issue.State, f.outcomes(), f.state().Writes)
 			}
 			f.reopenIssue()
@@ -208,7 +209,7 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 			if err := f.reconcile(); err == nil {
 				t.Fatal("injected close failure passed")
 			}
-			if d := f.document(); d.Completing == nil || d.Ledger.hasCompletion(completion{Decision: a.Started}) {
+			if d := f.document(); d.Completing == nil || d.Ledger.HasCompletion(issue.Completion{Decision: a.Started}) {
 				t.Fatalf("failed request did not leave a pending close: %+v", d.Completing)
 			}
 			if name == "lost response and reopened" {
@@ -228,7 +229,7 @@ func TestRecoverIssueCompletionAfterCloseFailure(t *testing.T) {
 			if st := f.state(); st.Issue.State != state || f.writes("PATCH issues/7") != writes || len(f.closings()) != 1 {
 				t.Fatalf("after recovery: state %s, writes %v, closing accounts %v", st.Issue.State, st.Writes, f.closings())
 			}
-			if d := f.document(); d.Completing != nil || !d.Ledger.hasCompletion(completion{Decision: a.Started}) {
+			if d := f.document(); d.Completing != nil || !d.Ledger.HasCompletion(issue.Completion{Decision: a.Started}) {
 				t.Fatal("recovery did not record the completion")
 			}
 			if state == "closed" {
@@ -283,7 +284,7 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 			pr := openPR(a.Head, false)
 			pr.State, pr.Merged, pr.Head.Ref = "closed", true, branchName(7)
 			f.edit(func(st *ghState) { st.PR = pr })
-			f.seed(func(d *issueDocument) { d.Ledger.Attempts = append(d.Ledger.Attempts, a) })
+			f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, a) })
 			f.postDrafts(a.Started, leaseDraft())
 			if closed {
 				f.closeBeforeFiling()
@@ -299,7 +300,7 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 				f.must()
 			}
 			accounts := f.closings()
-			if d := f.document(); !d.Ledger.completedPR(pr.Number) || f.state().Issue.State != "closed" ||
+			if d := f.document(); !d.Ledger.CompletedPR(pr.Number) || f.state().Issue.State != "closed" ||
 				len(f.created()) != 1 || len(accounts) != 2 ||
 				!strings.Contains(accounts[0], "already meets") || !strings.Contains(accounts[1], "merged in #70") {
 				t.Fatalf("later merge did not file and close independently: %s, writes %v, accounts %q", f.outcomes(), f.state().Writes, accounts)
@@ -314,16 +315,16 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	f := newFiling(t, labelNoPlan)
 	head := f.repo.Commit(branchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
 	started := time.Now().Add(-time.Minute)
-	pl := Plan{Started: started, Text: "Old guidance"}
-	d := triageRow(Triage{Action: triageChange, PRDisposition: prKeep}, withStarted(started.Add(-time.Minute)))
-	d.TriageTarget = &triageTarget{PR: 70}
+	pl := issue.Plan{Started: started, Text: "Old guidance"}
+	d := triageRow(issue.Triage{Action: issue.TriageChange, PRDisposition: issue.PrKeep}, withStarted(started.Add(-time.Minute)))
+	d.TriageTarget = &issue.TriageTarget{PR: 70}
 	mergedDesign(f, d,
-		Attempt{Role: roleKindling, Outcome: outcomeReplanned, Replan: &replanCompletion{TriageStarted: d.Started}},
+		issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReplanned, Replan: &issue.ReplanCompletion{TriageStarted: d.Started}},
 		doneRow(config.RolePlanner, withStarted(started)),
 		doneRow(config.RoleImplementer, withHead(head), withStarted(started.Add(time.Second))))
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
-	f.seed(func(d *issueDocument) {
-		addRecord(&d.Plans, pl, 7, keyMarker(kindPlan, timeKey(started)), renderPlan(pl))
+	f.seed(func(d *issue.Document) {
+		issue.AddRecord(&d.Plans, pl, 7, issue.KeyMarker(issue.KindPlan, issue.TimeKey(started)), renderPlan(pl))
 	})
 	f.postDrafts(started.Add(time.Second), leaseDraft())
 	f.must()
@@ -345,40 +346,40 @@ func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 // planner row alone also cannot make a stored plan from the old cycle current.
 func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 	start := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
-	oldPlan := Plan{Started: start.Add(2 * time.Hour), Text: "Old guidance"}
-	newPlan := Plan{Started: start, Text: "New guidance"}
+	oldPlan := issue.Plan{Started: start.Add(2 * time.Hour), Text: "Old guidance"}
+	newPlan := issue.Plan{Started: start, Text: "New guidance"}
 	oldPlanner := doneRow(config.RolePlanner, withStarted(oldPlan.Started))
 	newPlanner := doneRow(config.RolePlanner, withStarted(newPlan.Started))
-	earlyCompletion := Attempt{
-		Role: roleKindling, Outcome: outcomeCompleted, Completion: &completion{PR: 70}, Started: start.Add(time.Hour),
+	earlyCompletion := issue.Attempt{
+		Role: issue.RoleKindling, Outcome: issue.OutcomeCompleted, Completion: &issue.Completion{PR: 70}, Started: start.Add(time.Hour),
 	}
 	lateCompletion := earlyCompletion
 	lateCompletion.Started = start.Add(3 * time.Hour)
 
 	tests := []struct {
 		name     string
-		attempts []Attempt
-		plans    []Plan
-		wantPlan *Plan
+		attempts []issue.Attempt
+		plans    []issue.Plan
+		wantPlan *issue.Plan
 		wantNext actionKind
 	}{
 		{
 			name:     "completion retires a plan with a later timestamp",
-			attempts: []Attempt{oldPlanner, earlyCompletion},
-			plans:    []Plan{oldPlan},
+			attempts: []issue.Attempt{oldPlanner, earlyCompletion},
+			plans:    []issue.Plan{oldPlan},
 			wantNext: actPlan,
 		},
 		{
 			name:     "a new plan with an earlier timestamp stays current",
-			attempts: []Attempt{oldPlanner, lateCompletion, newPlanner},
-			plans:    []Plan{oldPlan, newPlan},
+			attempts: []issue.Attempt{oldPlanner, lateCompletion, newPlanner},
+			plans:    []issue.Plan{oldPlan, newPlan},
 			wantPlan: &newPlan,
 			wantNext: actImplement,
 		},
 		{
 			name:     "a planner row without its plan leaves the old plan retired",
-			attempts: []Attempt{oldPlanner, earlyCompletion, newPlanner},
-			plans:    []Plan{oldPlan},
+			attempts: []issue.Attempt{oldPlanner, earlyCompletion, newPlanner},
+			plans:    []issue.Plan{oldPlan},
 			wantNext: actPlan,
 		},
 	}
@@ -386,9 +387,9 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFiling(t)
 			f.record(tt.attempts...)
-			f.seed(func(d *issueDocument) {
+			f.seed(func(d *issue.Document) {
 				for _, p := range tt.plans {
-					addRecord(&d.Plans, p, 7, keyMarker(kindPlan, timeKey(p.Started)), renderPlan(p))
+					issue.AddRecord(&d.Plans, p, 7, issue.KeyMarker(issue.KindPlan, issue.TimeKey(p.Started)), renderPlan(p))
 				}
 			})
 			o, err := f.s.observe(context.Background(), 7)
@@ -413,9 +414,9 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 	for _, name := range []string{"merge", "obsolete", "met"} {
 		t.Run(name, func(t *testing.T) {
 			var f *fixture
-			marker := legacyMarker(kindClosing, "{}")
+			marker := legacyMarker(issue.KindClosing, "{}")
 			body, reason := "The pull request merged in #70 and creates no issues.", "completed"
-			var c completion
+			var c issue.Completion
 			switch name {
 			case "obsolete":
 				f, _ = closureFixture(t, moveQueueRequirements(), false)
@@ -425,8 +426,8 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				decision, _ := (observed{ledger: doc.Ledger}).pendingClosure()
 				c.Decision = decision.Started
 				f.s.setSlots(0)
-				f.seed(func(d *issueDocument) { d.MovedRequirements = &Closing{Moved: []int{30}} })
-				marker, body, reason = keyMarker(kindClosing, "obsolete"), "**Closing as not planned.**", "not_planned"
+				f.seed(func(d *issue.Document) { d.MovedRequirements = &issue.Closing{Moved: []int{30}} })
+				marker, body, reason = issue.KeyMarker(issue.KindClosing, "obsolete"), "**Closing as not planned.**", "not_planned"
 			case "met":
 				f = newFiling(t)
 				a := metAttempt()
@@ -437,17 +438,17 @@ func TestLegacyIssueCompletionSurvivesReopen(t *testing.T) {
 				mergedDesign(f)
 				c.PR = 70
 			}
-			account := display{Destination: 7, Marker: marker, Body: body}
+			account := issue.Display{Destination: 7, Marker: marker, Body: body}
 			f.edit(func(st *ghState) {
 				st.setIssueState(7, "closed", reason)
-				account.setAddress(st.comment(7, "me", account.text()))
+				account.SetAddress(st.comment(7, "me", account.Text()))
 			})
-			f.seed(func(d *issueDocument) { d.Closing = &account })
+			f.seed(func(d *issue.Document) { d.Closing = &account })
 			f.reopenIssue()
 			f.restartReplan()
 			f.must()
 			f.must()
-			if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || !f.document().Ledger.hasCompletion(c) {
+			if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || !f.document().Ledger.HasCompletion(c) {
 				t.Fatalf("legacy completion did not settle: %s, writes %v", f.outcomes(), f.state().Writes)
 			}
 			requireNext(t, f, actPlan)
@@ -463,12 +464,12 @@ func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
 	prior.Started = prior.Started.Add(-time.Minute)
 	prior.Met.Closed = true
 	f.record(prior)
-	account := display{Destination: 7, Marker: legacyMarker(kindClosing, "{}"), Body: metClosingBody(&prior)}
+	account := issue.Display{Destination: 7, Marker: legacyMarker(issue.KindClosing, "{}"), Body: metClosingBody(&prior)}
 	f.edit(func(st *ghState) {
 		st.setIssueState(7, "closed", "completed")
-		account.setAddress(st.comment(7, "me", account.text()))
+		account.SetAddress(st.comment(7, "me", account.Text()))
 	})
-	f.seed(func(d *issueDocument) { d.Closing = &account })
+	f.seed(func(d *issue.Document) { d.Closing = &account })
 	f.reopenIssue()
 	requireNext(t, f, actPlan)
 
@@ -476,7 +477,7 @@ func TestLegacyClosedMetAccountDoesNotCompleteLaterDecision(t *testing.T) {
 	f.record(prior, next)
 	f.must()
 	if f.state().Issue.State != "closed" || f.writes("PATCH issues/7") != 1 || len(f.closings()) != 2 ||
-		!f.document().Ledger.hasCompletion(completion{Decision: next.Started}) {
+		!f.document().Ledger.HasCompletion(issue.Completion{Decision: next.Started}) {
 		t.Fatalf("later decision did not close the issue independently: %s, writes %v", f.outcomes(), f.state().Writes)
 	}
 }

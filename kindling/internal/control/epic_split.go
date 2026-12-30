@@ -12,66 +12,29 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-const purposeEpicSplit = "epic-split"
-
 var errEpicSplitPending = errors.New("waiting for epic split placement")
 
-type epicPlacement struct {
-	Key     string `json:"key"`
-	Child   int    `json:"child"`
-	Parent  int    `json:"parent"`
-	Matched bool   `json:"matched,omitempty"`
-}
-
-// epicSplit is the reservation and the immutable grouping request. Once a
-// plan starts applying, its origin keys and bindings survive every retry.
-type epicSplit struct {
-	Source      int                  `json:"source"`
-	Batch       string               `json:"batch"`
-	Key         string               `json:"key"`
-	Epic        int                  `json:"epic"`
-	Placements  []epicPlacement      `json:"placements"`
-	Snapshot    issues.SplitSnapshot `json:"snapshot"`
-	Brief       string               `json:"brief"`
-	Groups      []issues.SplitGroup  `json:"groups,omitempty"`
-	Plan        issues.SplitPlan     `json:"plan"`
-	Failure     string               `json:"failure,omitempty"`
-	Applying    bool                 `json:"applying,omitempty"`
-	Refused     bool                 `json:"refused,omitempty"`
-	Refusals    int                  `json:"refusals,omitempty"`
-	LastRefusal string               `json:"last_refusal,omitempty"`
-	Numbers     map[string]int       `json:"numbers"`
-	Moved       []int                `json:"moved,omitempty"`
-	Attached    []int                `json:"attached,omitempty"`
-}
-
-func (p *epicSplit) belongsTo(batch filingBatch) bool {
+func splitBelongsTo(p *issue.EpicSplit, batch filingBatch) bool {
 	return p != nil && p.Source == batch.source && p.Batch == batch.key
 }
 
-// archiveEpicSplit clears the reservation and preserves the split's bindings.
-func (d *issueDocument) archiveEpicSplit(refused bool) {
-	d.EpicSplit.Refused = refused
-	d.CompletedEpicSplits = append(d.CompletedEpicSplits, *d.EpicSplit)
-	d.EpicSplit = nil
-}
-
-func (d *issueDocument) completedEpicSplit(batch filingBatch, epic int, key string) bool {
+func completedEpicSplit(d *issue.Document, batch filingBatch, epic int, key string) bool {
 	for i := range d.CompletedEpicSplits {
 		p := &d.CompletedEpicSplits[i]
-		if p.belongsTo(batch) && !p.Refused && p.Epic == epic && p.Key == key {
+		if splitBelongsTo(p, batch) && !p.Refused && p.Epic == epic && p.Key == key {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *issueStore) epicSplits() (map[int]*epicSplit, error) {
-	splits := map[int]*epicSplit{}
+func (s *issueStore) epicSplits() (map[int]*issue.EpicSplit, error) {
+	splits := map[int]*issue.EpicSplit{}
 	err := s.transact(func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT number, json_extract(document, '$.epic_split') FROM issues WHERE json_type(document, '$.epic_split') = 'object'")
 		if err != nil {
@@ -84,7 +47,7 @@ func (s *issueStore) epicSplits() (map[int]*epicSplit, error) {
 			if err := rows.Scan(&n, &raw); err != nil {
 				return err
 			}
-			var split epicSplit
+			var split issue.EpicSplit
 			if err := json.Unmarshal(raw, &split); err != nil {
 				return err
 			}
@@ -201,7 +164,7 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 	return snap, b.String(), nil
 }
 
-func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, drafts []draft, stood []standing, resolved []*github.Issue, k, epic int, members []github.Issue) error {
+func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, drafts []issue.Draft, stood []standing, resolved []*github.Issue, k, epic int, members []github.Issue) error {
 	if batch.home == 0 {
 		// Repository review drafts have no named parent or home. They cannot
 		// normally encounter a full epic.
@@ -211,11 +174,11 @@ func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, draf
 	if err != nil {
 		return err
 	}
-	p := &epicSplit{Source: batch.source, Batch: batch.key, Key: drafts[k].originKey(), Epic: epic, Snapshot: snap, Numbers: map[string]int{}}
+	p := &issue.EpicSplit{Source: batch.source, Batch: batch.key, Key: drafts[k].FilingKey(), Epic: epic, Snapshot: snap, Numbers: map[string]int{}}
 	var pending strings.Builder
 	places := 0
 	for j, st := range stood {
-		placement := epicPlacement{Key: drafts[j].originKey(), Child: st.Issue.Number, Matched: st.Matched}
+		placement := issue.EpicPlacement{Key: drafts[j].FilingKey(), Child: st.Issue.Number, Matched: st.Matched}
 		if resolved[j] != nil && !st.Matched {
 			placement.Parent = resolved[j].Number
 		}
@@ -232,7 +195,7 @@ func (s *Kindling) requestEpicSplit(ctx context.Context, batch filingBatch, draf
 		p.Placements = append(p.Placements, placement)
 	}
 	p.Brief = fmt.Sprintf("Group the full epic for the pending filing. /work is the default branch, read-only. Places needed by this batch: %d.\nPending work:\n%s\nCurrent draft: %s\n%s\n\n%s", places, pending.String(), drafts[k].Title, drafts[k].Body, brief)
-	if err := s.store.edit(batch.home, func(d *issueDocument) { d.EpicSplit = p }); err != nil {
+	if err := s.store.edit(batch.home, func(d *issue.Document) { d.EpicSplit = p }); err != nil {
 		return err
 	}
 	s.sched.Add(batch.home)
@@ -246,7 +209,7 @@ type epicSplitJob struct {
 	base func() string
 }
 
-func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (jobUpdate, error) {
+func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
 	p := o.epicSplit
 	if p == nil || p.Groups != nil || p.Failure != "" {
 		return nil, nil
@@ -261,7 +224,7 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (jobUp
 	}
 	cfg := j.cfg()
 	role := config.RoleDesigner
-	rec := Attempt{Role: role, Profile: escalate(o.ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.envID(), Purpose: purposeEpicSplit}
+	rec := issue.Attempt{Role: role, Profile: escalate(o.ledger, role, cfg.Roles[role].Profiles, 0), Started: time.Now(), EnvID: work.envID(), Purpose: issue.PurposeEpicSplit}
 	var groups []issues.SplitGroup
 	var plan issues.SplitPlan
 	read := func(run jobReply) ([]string, error) {
@@ -281,7 +244,7 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (jobUp
 			return []string{err.Error()}, nil
 		}
 		if result.Status == "stopped" {
-			rec.stop(translateNeed(*result.Need))
+			rec.Stop(translateNeed(*result.Need))
 			return nil, nil
 		}
 		checked, err := issues.ValidateEpicSplit(p.Snapshot, result.Groups)
@@ -289,7 +252,7 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (jobUp
 			return []string{err.Error()}, nil
 		}
 		groups, plan = result.Groups, checked
-		rec.Outcome, rec.Detail = outcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
+		rec.Outcome, rec.Detail = issue.OutcomeDone, fmt.Sprintf("Group %d children into %d epics under #%d.", len(plan.Moves), len(groups), p.Epic)
 		return nil, nil
 	}
 	turn := jobTurn{
@@ -304,30 +267,30 @@ func (j *epicSplitJob) run(ctx context.Context, c jobContext, o observed) (jobUp
 		if stopping(ctx, err) {
 			return nil, err
 		}
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 	}
-	rec.Detail = oneLine(rec.Detail, 800)
+	rec.Detail = issue.OneLine(rec.Detail, 800)
 	return groupedEpic{request: *p, rec: rec, groups: groups, plan: plan}, nil
 }
 
 // groupedEpic stores a grouping, or why there is none, on the request it
 // answers if that is still the active one.
 type groupedEpic struct {
-	request epicSplit
-	rec     Attempt
+	request issue.EpicSplit
+	rec     issue.Attempt
 	groups  []issues.SplitGroup
 	plan    issues.SplitPlan
 }
 
-func (r groupedEpic) apply(n int, d *issueDocument) error {
-	d.completeAttempt(n, r.rec)
+func (r groupedEpic) Apply(n int, d *issue.Document) error {
+	d.CompleteAttempt(n, r.rec)
 	// The home may have closed and resync archived the request while the
 	// Designer ran.
 	active := d.EpicSplit
-	if !active.belongsTo(filingBatch{source: r.request.Source, key: r.request.Batch}) || active.Key != r.request.Key {
+	if !splitBelongsTo(active, filingBatch{source: r.request.Source, key: r.request.Batch}) || active.Key != r.request.Key {
 		return nil
 	}
-	if r.rec.Outcome == outcomeDone && len(r.groups) > 0 {
+	if r.rec.Outcome == issue.OutcomeDone && len(r.groups) > 0 {
 		active.Groups, active.Plan = r.groups, r.plan
 	} else {
 		active.Failure = "Epic grouping refused: " + r.rec.Detail
@@ -335,13 +298,9 @@ func (r groupedEpic) apply(n int, d *issueDocument) error {
 	return nil
 }
 
-func (p *epicSplit) groupKey(group string) string {
-	return fmt.Sprintf("epic-split:%d:%s:%s", p.Epic, p.Key, group)
-}
-
 // finishAbandonedSplit verifies the saved hierarchy without placing the old
 // batch's pending child. The caller holds placementMu.
-func (s *Kindling) finishAbandonedSplit(ctx context.Context, home int, p *epicSplit) error {
+func (s *Kindling) finishAbandonedSplit(ctx context.Context, home int, p *issue.EpicSplit) error {
 	batch := filingBatch{source: p.Source, home: home, key: p.Batch}
 	applyErr := s.applyEpicSplit(ctx, batch, p)
 	// Applying the split reactivates the old batch to bind its groups.
@@ -363,17 +322,17 @@ func (s *Kindling) finishAbandonedSplit(ctx context.Context, home int, p *epicSp
 		return err
 	}
 	// A repeat finds no active split for this batch after archival.
-	_, err := s.store.update(home, func(d *issueDocument) bool {
-		if !d.EpicSplit.belongsTo(batch) {
+	_, err := s.store.update(home, func(d *issue.Document) bool {
+		if !splitBelongsTo(d.EpicSplit, batch) {
 			return false
 		}
-		d.archiveEpicSplit(false)
+		d.ArchiveEpicSplit(false)
 		return true
 	})
 	return err
 }
 
-func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epicSplit) error {
+func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *issue.EpicSplit) error {
 	if !p.Applying {
 		members, err := s.gh.SubIssues(ctx, p.Epic)
 		if err != nil {
@@ -399,7 +358,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 			return refusal(err.Error())
 		}
 		p.Plan, p.Applying = plan, true
-		if err := s.store.edit(batch.home, func(d *issueDocument) { d.EpicSplit = p }); err != nil {
+		if err := s.store.edit(batch.home, func(d *issue.Document) { d.EpicSplit = p }); err != nil {
 			return err
 		}
 	}
@@ -419,7 +378,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 		return err
 	}
 	for _, group := range p.Groups {
-		key := p.groupKey(group.Key)
+		key := p.GroupKey(group.Key)
 		if err := s.store.registerFiling(batch, []filingEndpoint{{key: key, epic: true}}); err != nil {
 			return err
 		}
@@ -427,7 +386,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 		if n := p.Numbers[group.Key]; n != 0 {
 			i, err = s.gh.Issue(ctx, n)
 		} else if i.Number == 0 {
-			i, err = s.createDraft(ctx, batch.source, fmt.Sprintf("_Opened by kindling to group work under #%d._", p.Epic), draft{Key: group.Key, OriginKey: key, Title: group.Title, Body: group.Body, Kind: draftEpic, Distinct: true})
+			i, err = s.createDraft(ctx, batch.source, fmt.Sprintf("_Opened by kindling to group work under #%d._", p.Epic), issue.Draft{Key: group.Key, OriginKey: key, Title: group.Title, Body: group.Body, Kind: draftEpic, Distinct: true})
 		}
 		if err != nil {
 			if github.IsRefused(err) || github.IsNotFound(err) {
@@ -439,7 +398,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 			return err
 		}
 		p.Numbers[group.Key] = i.Number
-		if err := s.store.edit(batch.home, func(d *issueDocument) { d.EpicSplit = p }); err != nil {
+		if err := s.store.edit(batch.home, func(d *issue.Document) { d.EpicSplit = p }); err != nil {
 			return err
 		}
 		// Members must move before their new group takes a place at the epic.
@@ -465,7 +424,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 			}
 			if !slices.Contains(p.Moved, move.Child.Number) {
 				p.Moved = append(p.Moved, move.Child.Number)
-				if err := s.store.edit(batch.home, func(d *issueDocument) { d.EpicSplit = p }); err != nil {
+				if err := s.store.edit(batch.home, func(d *issue.Document) { d.EpicSplit = p }); err != nil {
 					return err
 				}
 			}
@@ -499,7 +458,7 @@ func (s *Kindling) applyEpicSplit(ctx context.Context, batch filingBatch, p *epi
 		}
 		if !slices.Contains(p.Attached, i.Number) {
 			p.Attached = append(p.Attached, i.Number)
-			if err := s.store.edit(batch.home, func(d *issueDocument) { d.EpicSplit = p }); err != nil {
+			if err := s.store.edit(batch.home, func(d *issue.Document) { d.EpicSplit = p }); err != nil {
 				return err
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -88,7 +89,7 @@ func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 	})
 	t.Run("task filed by triage", func(t *testing.T) {
 		f := newFiling(t)
-		f.record(f.triagedDefect(triageTask, defectNone))
+		f.record(f.triagedDefect(issue.TriageTask, defectNone))
 		f.must()
 		if got := f.createdLabels(); slices.Contains(got, labelNoPlan) {
 			t.Errorf("labels %v include %s", got, labelNoPlan)
@@ -96,8 +97,8 @@ func TestOtherDraftsAreNotLabelledNoPlan(t *testing.T) {
 	})
 }
 
-func handoverStop(suggest string) Attempt {
-	return stoppedRow(config.RoleImplementer, Need{Kind: needHandover, Suggest: suggest, Summary: "Out of context", What: "The queue work is half done.", Why: "The scope is wider than it looks.", State: "Two files edited."}, withProfile("two/c/low"))
+func handoverStop(suggest string) issue.Attempt {
+	return stoppedRow(config.RoleImplementer, issue.Need{Kind: issue.NeedHandover, Suggest: suggest, Summary: "Out of context", What: "The queue work is half done.", Why: "The scope is wider than it looks.", State: "Two files edited."}, withProfile("two/c/low"))
 }
 
 // An unplanned issue gets one plan for each stop that means it did not
@@ -106,40 +107,40 @@ func handoverStop(suggest string) Attempt {
 func TestUnplannedStopsGoToOnePlan(t *testing.T) {
 	impl1 := implemented("h1", 1)
 	prerequisite := attemptRow(config.RoleImplementer)
-	prerequisite.stop(Need{Kind: needPrerequisite, Summary: "needs x", What: "x", Why: "y"})
+	prerequisite.Stop(issue.Need{Kind: issue.NeedPrerequisite, Summary: "needs x", What: "x", Why: "y"})
 	design := attemptRow(config.RoleImplementer)
-	design.stop(Need{Kind: needDesign, Summary: "needs a design", What: "x", Why: "y"})
+	design.Stop(issue.Need{Kind: issue.NeedDesign, Summary: "needs a design", What: "x", Why: "y"})
 	maintainer := attemptRow(config.RoleImplementer)
-	maintainer.stop(Need{Kind: needMaintainer, Summary: "needs you", What: "x", Why: "y", Do: "act", Category: "access"})
-	plannerSpent := []Attempt{failedRow(config.RolePlanner, ""), failedRow(config.RolePlanner, ""), failedRow(config.RolePlanner, "")}
-	implFailed := []Attempt{failedRow(config.RoleImplementer, ""), failedRow(config.RoleImplementer, "")}
-	pushFailed := []Attempt{impl(outcomePushFailed, "", 1), impl(outcomePushFailed, "", 1)}
+	maintainer.Stop(issue.Need{Kind: issue.NeedMaintainer, Summary: "needs you", What: "x", Why: "y", Do: "act", Category: "access"})
+	plannerSpent := []issue.Attempt{failedRow(config.RolePlanner, ""), failedRow(config.RolePlanner, ""), failedRow(config.RolePlanner, "")}
+	implFailed := []issue.Attempt{failedRow(config.RoleImplementer, ""), failedRow(config.RoleImplementer, "")}
+	pushFailed := []issue.Attempt{impl(issue.OutcomePushFailed, "", 1), impl(issue.OutcomePushFailed, "", 1)}
 
 	for _, tt := range []struct {
 		name string
 		o    observed
 		want actionKind
 	}{
-		{"handover suggests design", observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{handoverStop("design")}}}, actPlanStop},
-		{"handover suggests split", observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{handoverStop("split")}}}, actPlanStop},
+		{"handover suggests design", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{handoverStop("design")}}}, actPlanStop},
+		{"handover suggests split", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{handoverStop("split")}}}, actPlanStop},
 		// Without a pull request only a no-plan issue reaches the implementer unplanned.
-		{"spent attempts", observed{issue: openIssue(), noPlan: true, ledger: Ledger{Attempts: []Attempt{
-			impl(outcomeChecksFailed, "", 1), impl(outcomeNoProgress, "", 1), impl(outcomeChecksFailed, "", 1),
+		{"spent attempts", observed{issue: openIssue(), noPlan: true, ledger: issue.Ledger{Attempts: []issue.Attempt{
+			impl(issue.OutcomeChecksFailed, "", 1), impl(issue.OutcomeNoProgress, "", 1), impl(issue.OutcomeChecksFailed, "", 1),
 		}}}, actPlanStop},
-		{"review rounds", rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)), actPlanStop},
-		{"review asks for a design", rejected(nil, impl1, reviewed(outcomeDesign)), actPlanStop},
+		{"review rounds", rejected(nil, impl1, reviewed(issue.OutcomeChanges), impl1, reviewed(issue.OutcomeChanges), impl1, reviewed(issue.OutcomeChanges)), actPlanStop},
+		{"review asks for a design", rejected(nil, impl1, reviewed(issue.OutcomeDesign)), actPlanStop},
 
-		{"the same handover on a planned issue", observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{planned(), handoverStop("design")}}}, actTriage},
-		{"the same rounds on a planned issue", rejected(inForce, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)), actTriage},
-		{"the same design review on a planned issue", rejected(inForce, impl1, reviewed(outcomeDesign)), actTriage},
-		{"prerequisite", observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{prerequisite}}}, actTriage},
-		{"design need", observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{design}}}, actTriage},
-		{"maintainer need", observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{maintainer}}}, actEscalate},
-		{"harness failures", observed{issue: openIssue(), ledger: Ledger{Attempts: implFailed}}, actEscalate},
-		{"push failures", observed{issue: openIssue(), ledger: Ledger{Attempts: pushFailed}}, actEscalate},
-		{"a planner that spent its attempts", observed{issue: openIssue(), ledger: Ledger{Attempts: append(slices.Clone(plannerSpent), handoverStop("design"))}}, actTriage},
-		{"a design issue", observed{issue: openIssue(), author: config.RoleDesigner, ledger: Ledger{Attempts: []Attempt{
-			endedRow(config.RoleDesigner, outcomeChecksFailed), endedRow(config.RoleDesigner, outcomeChecksFailed), endedRow(config.RoleDesigner, outcomeChecksFailed),
+		{"the same handover on a planned issue", observed{issue: openIssue(), plan: inForce, ledger: issue.Ledger{Attempts: []issue.Attempt{planned(), handoverStop("design")}}}, actTriage},
+		{"the same rounds on a planned issue", rejected(inForce, impl1, reviewed(issue.OutcomeChanges), impl1, reviewed(issue.OutcomeChanges), impl1, reviewed(issue.OutcomeChanges)), actTriage},
+		{"the same design review on a planned issue", rejected(inForce, impl1, reviewed(issue.OutcomeDesign)), actTriage},
+		{"prerequisite", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{prerequisite}}}, actTriage},
+		{"design need", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{design}}}, actTriage},
+		{"maintainer need", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{maintainer}}}, actEscalate},
+		{"harness failures", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: implFailed}}, actEscalate},
+		{"push failures", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: pushFailed}}, actEscalate},
+		{"a planner that spent its attempts", observed{issue: openIssue(), ledger: issue.Ledger{Attempts: append(slices.Clone(plannerSpent), handoverStop("design"))}}, actTriage},
+		{"a design issue", observed{issue: openIssue(), author: config.RoleDesigner, ledger: issue.Ledger{Attempts: []issue.Attempt{
+			endedRow(config.RoleDesigner, issue.OutcomeChecksFailed), endedRow(config.RoleDesigner, issue.OutcomeChecksFailed), endedRow(config.RoleDesigner, issue.OutcomeChecksFailed),
 		}}}, actTriage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -156,25 +157,25 @@ type failedDelivery struct {
 	name    string
 	prOnly  bool
 	limits  func(*config.Limits)
-	stop    func(head string) []Attempt
+	stop    func(head string) []issue.Attempt
 	verdict string
 }
 
 func deliveryStops() []failedDelivery {
 	return []failedDelivery{
-		{name: "handover suggests design", stop: func(string) []Attempt { return []Attempt{handoverStop("design")} }},
-		{name: "handover suggests split", stop: func(string) []Attempt { return []Attempt{handoverStop("split")} }},
+		{name: "handover suggests design", stop: func(string) []issue.Attempt { return []issue.Attempt{handoverStop("design")} }},
+		{name: "handover suggests split", stop: func(string) []issue.Attempt { return []issue.Attempt{handoverStop("split")} }},
 		{
-			name: "spent attempts", limits: func(l *config.Limits) { l.Attempts = 1 }, verdict: outcomeChanges,
-			stop: func(head string) []Attempt {
+			name: "spent attempts", limits: func(l *config.Limits) { l.Attempts = 1 }, verdict: issue.OutcomeChanges,
+			stop: func(head string) []issue.Attempt {
 				if head == "" {
-					return []Attempt{endedRow(config.RoleImplementer, outcomeChecksFailed, withProfile("two/c/low"))}
+					return []issue.Attempt{endedRow(config.RoleImplementer, issue.OutcomeChecksFailed, withProfile("two/c/low"))}
 				}
 				return nil
 			},
 		},
-		{name: "review rounds", prOnly: true, limits: func(l *config.Limits) { l.ReviewRounds = 1 }, verdict: outcomeChanges},
-		{name: "review asks for a design", prOnly: true, verdict: outcomeDesign},
+		{name: "review rounds", prOnly: true, limits: func(l *config.Limits) { l.ReviewRounds = 1 }, verdict: issue.OutcomeChanges},
+		{name: "review asks for a design", prOnly: true, verdict: issue.OutcomeDesign},
 	}
 }
 
@@ -204,14 +205,14 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				if stop.limits != nil {
 					stop.limits(&f.s.config().Limits)
 				}
-				var attempts []Attempt
+				var attempts []issue.Attempt
 				head := ""
 				if withPR {
 					head = f.approvedPR(write(t, "old-pr.txt"))
 					f.clearReviews()
-					f.seedReview(Review{Head: head, Verdict: stop.verdict, Profile: "two/d/low", Summary: priorReviewText})
+					f.seedReview(issue.Review{Head: head, Verdict: stop.verdict, Profile: "two/d/low", Summary: priorReviewText})
 					attempts = append(attempts,
-						doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), func(a *Attempt) { a.Session = "old-session" }),
+						doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head), func(a *issue.Attempt) { a.Session = "old-session" }),
 						reviewRow(config.RoleReviewer, stop.verdict, head))
 				}
 				if stop.stop != nil {
@@ -220,9 +221,9 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				f.record(attempts...)
 
 				f.replanStep(actPlanStop)
-				entry := f.document().Ledger.last()
-				if entry.Role != roleKindling || entry.Outcome != outcomeReplanned || entry.Triage == nil || entry.Replan == nil ||
-					!entry.Replan.TriageStarted.Equal(entry.Started) || (entry.Triage.PRDisposition == prKeep) != withPR {
+				entry := f.document().Ledger.Last()
+				if entry.Role != issue.RoleKindling || entry.Outcome != issue.OutcomeReplanned || entry.Triage == nil || entry.Replan == nil ||
+					!entry.Replan.TriageStarted.Equal(entry.Started) || (entry.Triage.PRDisposition == issue.PrKeep) != withPR {
 					t.Fatalf("entry = %+v", entry)
 				}
 				if got := f.state().Issue.Body; got != "Original scope" {
@@ -263,7 +264,7 @@ func TestUnplannedStopGetsOnePlanThenOneAttempt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if rounds, _ := o.ledger.rejections(o.planScope(), config.RoleImplementer); rounds != 0 {
+				if rounds, _ := o.ledger.Rejections(o.planScope(), config.RoleImplementer); rounds != 0 {
 					t.Errorf("review rounds after the plan = %d, want 0", rounds)
 				}
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -50,16 +51,16 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 	peerHead = f.repo.Commit(branchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
 	peer := openPR(peerHead, false)
 	peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", branchName(6)
-	issue := openIssue()
-	issue.Number, issue.User.Login = 6, "a"
+	ghIssue := openIssue()
+	ghIssue.Number, ghIssue.User.Login = 6, "a"
 	f.edit(func(st *ghState) {
 		st.PR.Base.Ref = "main"
-		st.Others = map[int]otherIssue{6: {Issue: issue}}
+		st.Others = map[int]otherIssue{6: {Issue: ghIssue}}
 		st.OtherPRs = []github.PR{*peer}
 	})
-	if err := f.s.store.edit(6, func(d *issueDocument) {
-		d.editPR(peer.Number, func(p *pullRequestRecords) {
-			p.Reviews = append(p.Reviews, displayRecord[Review]{Value: Review{Head: peerHead, Verdict: outcomeApprove}})
+	if err := f.s.store.edit(6, func(d *issue.Document) {
+		d.EditPR(peer.Number, func(p *issue.PullRequestRecords) {
+			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: peerHead, Verdict: issue.OutcomeApprove}})
 		})
 	}); err != nil {
 		f.t.Fatal(err)

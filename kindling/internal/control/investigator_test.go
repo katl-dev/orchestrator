@@ -8,11 +8,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func spikeFollowups() []Followup {
-	return []Followup{
+func spikeFollowups() []issue.Followup {
+	return []issue.Followup{
 		{Key: "measure-cache", Kind: draftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
 		{Key: "state-retention", Kind: draftDesign, Title: "Define retention for journey logs", Body: "**Done when:** The design states how long logs are kept."},
 	}
@@ -24,17 +25,17 @@ func TestValidateSpikeFollowups(t *testing.T) {
 	for _, tc := range []struct {
 		name, problem string
 		spawned       bool
-		edit          func([]Followup) []Followup
+		edit          func([]issue.Followup) []issue.Followup
 	}{
-		{"unknown dependant", "#11", false, func(f []Followup) []Followup { f[0].Blocks = []int{11}; return f }},
-		{"own position", "position 2", false, func(f []Followup) []Followup { f[1].After = []int{2}; return f }},
-		{"zero position", "position 0", false, func(f []Followup) []Followup { f[1].After = []int{0}; return f }},
-		{"earlier position", "", false, func(f []Followup) []Followup { f[1].After = []int{1}; return f }},
-		{"missing criterion", doneWhenHeading, false, func(f []Followup) []Followup { f[0].Body = "No criterion."; return f }},
-		{"six entries", "at most five", false, func(f []Followup) []Followup { return append(f, f[0], f[0], f[0], f[0]) }},
-		{"long title", "120 characters", false, func(f []Followup) []Followup { f[0].Title = strings.Repeat("é", 121); return f }},
-		{"filed spike", "another spike", true, func(f []Followup) []Followup { f[0].Kind = draftSpike; return f }},
-		{"maintainer spike", "", false, func(f []Followup) []Followup { f[0].Kind = draftSpike; return f }},
+		{"unknown dependant", "#11", false, func(f []issue.Followup) []issue.Followup { f[0].Blocks = []int{11}; return f }},
+		{"own position", "position 2", false, func(f []issue.Followup) []issue.Followup { f[1].After = []int{2}; return f }},
+		{"zero position", "position 0", false, func(f []issue.Followup) []issue.Followup { f[1].After = []int{0}; return f }},
+		{"earlier position", "", false, func(f []issue.Followup) []issue.Followup { f[1].After = []int{1}; return f }},
+		{"missing criterion", doneWhenHeading, false, func(f []issue.Followup) []issue.Followup { f[0].Body = "No criterion."; return f }},
+		{"six entries", "at most five", false, func(f []issue.Followup) []issue.Followup { return append(f, f[0], f[0], f[0], f[0]) }},
+		{"long title", "120 characters", false, func(f []issue.Followup) []issue.Followup { f[0].Title = strings.Repeat("é", 121); return f }},
+		{"filed spike", "another spike", true, func(f []issue.Followup) []issue.Followup { f[0].Kind = draftSpike; return f }},
+		{"maintainer spike", "", false, func(f []issue.Followup) []issue.Followup { f[0].Kind = draftSpike; return f }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := validateFollowups(tc.spawned, []int{10}, tc.edit(spikeFollowups()))
@@ -49,9 +50,9 @@ func TestValidateSpikeFollowups(t *testing.T) {
 	}
 }
 
-func spikeResult(f []Followup) string {
+func spikeResult(f []issue.Followup) string {
 	return mustJSON(investigatorResult{
-		Status: outcomeDone, Answer: "answered", Summary: "The experiment established the limit.",
+		Status: issue.OutcomeDone, Answer: "answered", Summary: "The experiment established the limit.",
 		CommitSubject: "Record the experiment", Followups: f,
 	})
 }
@@ -66,7 +67,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 	invalid[0].Blocks = []int{11}
 	for _, tc := range []struct {
 		name, script, repair, problem string
-		first                         []Followup
+		first                         []issue.Followup
 	}{
 		{"invalid follow-up", writeReport, "", "outside the brief's dependants", invalid},
 		{"no report", "touch elsewhere.md", writeReport, "Found 0 matching files", followups},
@@ -97,8 +98,8 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !h.specs[0].Web || !strings.Contains(h.specs[1].Brief, tc.problem) {
 				t.Fatalf("launches = %+v, want a web-enabled attempt and same-session repair for %q", h.specs, tc.problem)
 			}
-			got := f.document().Ledger.last()
-			if got == nil || got.Outcome != outcomeDone || got.Report != report || got.Answer != "answered" ||
+			got := f.document().Ledger.Last()
+			if got == nil || got.Outcome != issue.OutcomeDone || got.Report != report || got.Answer != "answered" ||
 				!slices.Equal(got.Dependants, []int{10}) || len(got.Followups) != 1 || !slices.Equal(got.Followups[0].Blocks, []int{10}) {
 				t.Fatalf("attempt = %+v, want the repaired investigation", got)
 			}
@@ -136,12 +137,12 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		st.TrackPR = true
 		st.Edges = map[int][]int{10: {7}, 11: {7}}
 	})
-	f.record(Attempt{
-		Role: config.RoleInvestigator, Outcome: outcomeDone, Profile: "two/c/low", Head: head,
+	f.record(issue.Attempt{
+		Role: config.RoleInvestigator, Outcome: issue.OutcomeDone, Profile: "two/c/low", Head: head,
 		Answer: "answered", Followups: spikeFollowups()[:1], Dependants: []int{10, 11}, Report: report,
 	})
-	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Findings: []Finding{{
-		Path: report, Line: 3, Severity: severityBlocking, Ground: groundDoneWhen,
+	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges, Findings: []issue.Finding{{
+		Path: report, Line: 3, Severity: issue.SeverityBlocking, Ground: issue.GroundDoneWhen,
 		Body: "Follow-up 1 must also block #11.",
 	}}})
 	ctx := context.Background()
@@ -165,7 +166,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	if newHead == head || !strings.Contains(f.repo.Run(f.repo.Origin, "show", newHead+":"+report), "Blocks #10 and #11.") {
 		t.Fatal("the corrected dependency did not reach a new report commit")
 	}
-	got := f.document().Ledger.author(newHead, config.RoleInvestigator)
+	got := f.document().Ledger.Author(newHead, config.RoleInvestigator)
 	if got == nil || len(got.Followups) != 1 || !slices.Equal(got.Followups[0].Blocks, []int{10, 11}) {
 		t.Fatalf("recorded investigation = %+v, want one follow-up blocking #10 and #11", got)
 	}

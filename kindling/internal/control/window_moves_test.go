@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -48,8 +49,8 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 	f.windowPass()
 	doc := f.windowDoc()
 	filing := spreadReviewKey(windowAnswer(hotKey("b.go"), "issue"), end)
-	issue := doc.Filed[filing]
-	if doc.Cursor != end || doc.Pending != nil || issue == 0 || doc.Dispositions[windowKey(hotKey("b.go"))].Issue != issue {
+	number := doc.Filed[filing]
+	if doc.Cursor != end || doc.Pending != nil || number == 0 || doc.Dispositions[windowKey(hotKey("b.go"))].Issue != number {
 		t.Fatalf("delayed result did not settle at its own end: %+v", doc)
 	}
 
@@ -59,10 +60,10 @@ func TestWindowDispositionsFollowMoves(t *testing.T) {
 		f.windowPass()
 		doc := f.windowDoc()
 		left, right := doc.Dispositions[windowKey(hotKey("m.go"))], doc.Dispositions[windowKey(hotKey("n.go"))]
-		if left.Judged != (spread.Level{Count: 2, Denominator: 4}) || left.Reason == "" || right.Issue != issue {
+		if left.Judged != (spread.Level{Count: 2, Denominator: 4}) || left.Reason == "" || right.Issue != number {
 			t.Fatalf("dispositions lost at %s: %+v", doc.Cursor, doc.Dispositions)
 		}
-		if _, stale := doc.Dispositions[windowKey(hotKey("a.go"))]; stale || doc.Filed[filing] != issue {
+		if _, stale := doc.Dispositions[windowKey(hotKey("a.go"))]; stale || doc.Filed[filing] != number {
 			t.Fatalf("old key kept or filing rekeyed: %+v", doc)
 		}
 		if len(h.specs) != 1 || len(f.created()) != 1 {
@@ -142,7 +143,7 @@ func TestWindowDeferredOverflowFollowsMoves(t *testing.T) {
 		h.results = append(h.results, hotAnswers(answers))
 		f.windowPass()
 		doc = f.windowDoc()
-		if attempt := doc.Summaries[doc.Cursor].Attempt; doc.Pending != nil || attempt == nil || attempt.Outcome != outcomeStructured {
+		if attempt := doc.Summaries[doc.Cursor].Attempt; doc.Pending != nil || attempt == nil || attempt.Outcome != issue.OutcomeStructured {
 			t.Fatalf("window %d did not settle the leave answers", doc.Sequence)
 		}
 		f.reopenStore()
@@ -213,7 +214,7 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 			}
 			h.results = []string{hotAnswers(map[string]string{"s.go": first})}
 			f.windowPass()
-			issue := f.windowDoc().Dispositions[windowKey(hotKey("s.go"))].Issue
+			number := f.windowDoc().Dispositions[windowKey(hotKey("s.go"))].Issue
 
 			if split {
 				write(map[string]string{"s.go": "kept 2\n", "p.go": part})
@@ -229,7 +230,7 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 					ended = d
 				}
 			}
-			if ended.Judged.Count != 2 || ended.Issue != issue || len(h.specs) != 1 {
+			if ended.Judged.Count != 2 || ended.Issue != number || len(h.specs) != 1 {
 				t.Fatalf("ended record = %+v, %d reviews", ended, len(h.specs))
 			}
 			if split && (len(ended.Related) != 2 || ended.Related[0].Path != "p.go" || ended.Related[1].Path != "s.go") {
@@ -240,7 +241,7 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 			f.windowPass()
 			answer := windowAnswer(hotKey("s.go"), "leave")
 			if split {
-				answer.Decision, answer.CoveredBy = "issue", new(issue)
+				answer.Decision, answer.CoveredBy = "issue", new(number)
 			}
 			h.results = append(h.results, mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{answer}}))
 			write(map[string]string{"s.go": "fresh 2\n"})
@@ -249,8 +250,8 @@ func TestWindowEndedNamesBeginFresh(t *testing.T) {
 				t.Fatalf("ended name was not judged afresh: %d reviews", len(h.specs))
 			}
 			if split {
-				if !strings.Contains(h.specs[1].Brief, fmt.Sprintf("Possible coverage #%d:", issue)) || len(f.created()) != 1 ||
-					f.windowDoc().Dispositions[windowKey(hotKey("s.go"))].Issue != issue {
+				if !strings.Contains(h.specs[1].Brief, fmt.Sprintf("Possible coverage #%d:", number)) || len(f.created()) != 1 ||
+					f.windowDoc().Dispositions[windowKey(hotKey("s.go"))].Issue != number {
 					t.Fatalf("split source's issue was not offered as a match: %+v", f.windowDoc().Dispositions)
 				}
 			}
@@ -489,7 +490,7 @@ func TestUnitContextAnnotatesDueReview(t *testing.T) {
 			if err := runArchReview(f.s, context.Background(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
-			if last := f.lastAttempt(config.RoleArchitecture); !last.archJudgment() || len(h.specs) != 1 {
+			if last := f.lastAttempt(config.RoleArchitecture); !last.ArchJudgment() || len(h.specs) != 1 {
 				t.Fatalf("judgment = %+v, %d calls", last, len(h.specs))
 			}
 			_, note, shown := strings.Cut(h.specs[0].Brief, unitContextText)
@@ -549,7 +550,7 @@ func TestUnitContextUsesRenderedEvidenceBudget(t *testing.T) {
 			if err := runArchReview(f.s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
-			if len(h.specs) != 1 || !f.lastAttempt(config.RoleArchitecture).archJudgment() {
+			if len(h.specs) != 1 || !f.lastAttempt(config.RoleArchitecture).ArchJudgment() {
 				t.Fatalf("expected one completed review, got %d", len(h.specs))
 			}
 			const heading = "\n## Repeated edits and author decisions"

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -263,7 +264,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			s.log.Error("read issue state", "issue", n, "err", err)
 			continue
 		}
-		completed := doc.Ledger.completedPR(pr.Number)
+		completed := doc.Ledger.CompletedPR(pr.Number)
 		if _, open := localByNumber[n]; open {
 			landed[n] = landed[n] || !completed
 			continue
@@ -360,12 +361,12 @@ func (s *Kindling) resync(ctx context.Context) {
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 		}
-		if pr := openPR[n]; !held(i, pr) && !doc.Ledger.raised() {
+		if pr := openPR[n]; !held(i, pr) && !doc.Ledger.Raised() {
 			if pr != nil {
 				capCandidates[n] = pr.Number
 			} else if err == nil {
-				last := doc.Ledger.lastAuthor(s.issueAuthor(i))
-				if doc.Suspended.implementing() || doc.Push != nil || (last != nil && last.Outcome == outcomeDone && last.Head != "") {
+				last := doc.Ledger.LastAuthor(s.issueAuthor(i))
+				if continuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == issue.OutcomeDone && last.Head != "") {
 					capCandidates[n] = 0
 				}
 			}
@@ -374,12 +375,12 @@ func (s *Kindling) resync(ctx context.Context) {
 			started[n] = true
 		}
 		if err == nil && !membership.homes[n] && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
-			doc.Push == nil && doc.Completing == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
+			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
-			o := observed{issue: i, ledger: doc.Ledger.withoutSpentDiagnosis(), blockedBy: blockedBy[n]}
+			o := observed{issue: i, ledger: doc.Ledger.WithoutSpentDiagnosis(), blockedBy: blockedBy[n]}
 			if stop := o.releasedPrerequisite(); stop != nil {
-				for _, b := range stop.Need.namedIssues(n) {
+				for _, b := range stop.Need.NamedIssues(n) {
 					if _, open := localByNumber[b]; open {
 						o.namedOpen = append(o.namedOpen, b)
 					}
@@ -613,7 +614,7 @@ func (s *Kindling) reconciled(n int) {
 // marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(labelActionNeeded)
+	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(labelActionNeeded)
 }
 
 // ancestor is an issue read by the lineage walk, with its open blockers.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -41,7 +42,7 @@ func (*fakeTree) refresh(context.Context) (string, error) { return "", nil }
 // Reject losing the brief of a job suspended before state was keyed, which
 // would hand its agent one rebuilt from whatever CI shows now.
 func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
-	var old suspendedJob
+	var old issue.SuspendedJob
 	if err := json.Unmarshal([]byte(`{"kind":"fix","work":"w","head":"h","brief":"original","attempts":[]}`), &old); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestResumeReadsAnOlderSuspendedBrief(t *testing.T) {
 // a head would carry is no longer recorded.
 func TestRestoreNitsWithoutItsReviewStagesNothing(t *testing.T) {
 	f := newFixture(t)
-	update := &restoredNits{pr: 70, rec: Attempt{Role: roleKindling, From: "edited", Head: "approved", Started: time.Now()}}
+	update := &restoredNits{pr: 70, rec: issue.Attempt{Role: issue.RoleKindling, From: "edited", Head: "approved", Started: time.Now()}}
 
 	err := f.s.storeUpdate(t.Context(), &job{issue: 7}, update)
 
@@ -77,8 +78,8 @@ func nitsUnderTest() (*nitsJob, observed) {
 		cfg: get, base: func() string { return "origin/main" }, git: nitsGit{},
 		mechanic: &mechanic{cfg: get, canResume: func(string) bool { return true }, halt: func() error { return nil }},
 	}
-	o := observed{issue: openIssue(), pr: openPR("approved", true), review: &Review{
-		Findings: []Finding{{Location: Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
+	o := observed{issue: openIssue(), pr: openPR("approved", true), review: &issue.Review{
+		Findings: []issue.Finding{{Location: issue.Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
 	}}
 	return j, o
 }
@@ -101,7 +102,7 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 		j, o := nitsUnderTest()
 		c := &fakeContext{
 			resuming: resuming, tree: &fakeTree{unloadable: "broken"},
-			ask: func(*Attempt, jobTurn) (jobReply, error) { return jobReply{}, errSwitching },
+			ask: func(*issue.Attempt, jobTurn) (jobReply, error) { return jobReply{}, errSwitching },
 		}
 
 		update, err := j.run(t.Context(), c, o)
@@ -120,7 +121,7 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 func TestStoppedNitsStoreNothing(t *testing.T) {
 	j, o := nitsUnderTest()
 	ctx, cancel := context.WithCancel(t.Context())
-	c := &fakeContext{ask: func(*Attempt, jobTurn) (jobReply, error) {
+	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
 		cancel()
 		return jobReply{}, context.Canceled
 	}}
@@ -137,8 +138,8 @@ func TestStoppedNitsStoreNothing(t *testing.T) {
 func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleResolver: {Profiles: []string{"two/c/low"}}}}
 	m := &mechanic{cfg: func() *config.Config { return cfg }, canResume: func(string) bool { return true }, halt: func() error { return nil }}
-	c := &fakeContext{ask: func(*Attempt, jobTurn) (jobReply, error) {
-		return jobReply{result: json.RawMessage(`{"status":"done"}`), progress: &roundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
+	c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) {
+		return jobReply{result: json.RawMessage(`{"status":"done"}`), progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
 	}}
 	tree := &fakeTree{}
 
@@ -146,7 +147,7 @@ func TestReplayedReloadRestoresTheShell(t *testing.T) {
 		role: config.RoleResolver, check: func() (bool, string, error) { return true, "", nil },
 	})
 
-	if err != nil || rec.Outcome != outcomeDone {
+	if err != nil || rec.Outcome != issue.OutcomeDone {
 		t.Fatalf("attempt = %+v, %v", rec, err)
 	}
 	if len(tree.staged) != 1 || !tree.staged[0] {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 var (
@@ -29,40 +30,25 @@ func dollarsForRisk(d issues.DollarsByRisk, risky bool) float64 {
 	return d.Ordinary
 }
 
-// The document owns each identity in exactly one of these three locations.
-// Moving a checkpoint between them does not change the spend.
-func (d issueDocument) recordedSpend() float64 {
-	total := d.Ledger.recordedSpend()
-	for _, a := range d.Running {
-		total += a.Cost
-	}
-	if d.Suspended != nil {
-		for _, entry := range d.Suspended.Attempts {
-			total += entry.Attempt.Cost
-		}
-	}
-	return total
-}
-
-func (d issueDocument) spend(limits config.Limits, risky bool) issueSpend {
+func documentSpend(d issue.Document, limits config.Limits, risky bool) issueSpend {
 	ceiling := dollarsForRisk(limits.RescopeAt, risky)
 	if d.Ledger.Ceiling != nil {
 		ceiling = d.Ledger.Ceiling.Dollars
 	}
-	total, cap := d.recordedSpend(), dollarsForRisk(limits.SpendCap, risky)
+	total, cap := d.RecordedSpend(), dollarsForRisk(limits.SpendCap, risky)
 	return issueSpend{total: total, ceiling: ceiling, cap: cap, risky: risky, outcome: issues.AssessSpend(total, ceiling, cap)}
 }
 
-func (d issueDocument) admitsAttempt(started time.Time, limits config.Limits, risky bool) bool {
-	return d.hasRunning(started) || d.spend(limits, risky).outcome != issues.AtCap
+func admitsAttempt(d issue.Document, started time.Time, limits config.Limits, risky bool) bool {
+	return d.HasRunning(started) || documentSpend(d, limits, risky).outcome != issues.AtCap
 }
 
 // bindCeiling records the initial allowance or its one transition to risky.
 // Once recorded, the risky class makes repeated marks a no-op.
-func (d *issueDocument) bindCeiling(limits config.Limits, risky bool) bool {
+func bindCeiling(d *issue.Document, limits config.Limits, risky bool) bool {
 	ceiling := d.Ledger.Ceiling
 	if ceiling == nil {
-		d.Ledger.Ceiling = &issueCeiling{Dollars: dollarsForRisk(limits.RescopeAt, risky), Risky: risky}
+		d.Ledger.Ceiling = &issue.Ceiling{Dollars: dollarsForRisk(limits.RescopeAt, risky), Risky: risky}
 		return true
 	}
 	if risky && !ceiling.Risky {
@@ -76,15 +62,15 @@ func (d *issueDocument) bindCeiling(limits config.Limits, risky bool) bool {
 // An existing unbound ledger gets its ceiling on the first observation. An
 // empty allowance is bound only when the first grant is checkpointed.
 // The first risk mark is persisted before deriving the next action.
-func (s *issueStore) observeSpend(n int, doc issueDocument, limits config.Limits, risky bool) (issueSpend, error) {
+func (s *issueStore) observeSpend(n int, doc issue.Document, limits config.Limits, risky bool) (issueSpend, error) {
 	ceiling := doc.Ledger.Ceiling
 	legacy := ceiling == nil && (len(doc.Running) > 0 || doc.Suspended != nil ||
-		slices.ContainsFunc(doc.Ledger.sinceRelease(), func(a Attempt) bool {
-			return a.Role != roleKindling && !a.failedPreparation()
+		slices.ContainsFunc(doc.Ledger.SinceRelease(), func(a issue.Attempt) bool {
+			return a.Role != issue.RoleKindling && !a.FailedPreparation()
 		}))
 	if legacy || (ceiling != nil && risky && !ceiling.Risky) {
-		_, err := s.update(n, func(d *issueDocument) bool {
-			changed := d.bindCeiling(limits, risky)
+		_, err := s.update(n, func(d *issue.Document) bool {
+			changed := bindCeiling(d, limits, risky)
 			doc = *d
 			return changed
 		})
@@ -92,35 +78,35 @@ func (s *issueStore) observeSpend(n int, doc issueDocument, limits config.Limits
 			return issueSpend{}, err
 		}
 	}
-	return doc.spend(limits, risky), nil
+	return documentSpend(doc, limits, risky), nil
 }
 
 // grantRunning binds the first grant and its checkpoint in one store write.
 // Later launches of this identity are part of the existing bounded attempt.
 // A different attempt in the same job must pass admission again.
-func (s *issueStore) grantRunning(n int, a Attempt, limits config.Limits, risky bool) error {
+func (s *issueStore) grantRunning(n int, a issue.Attempt, limits config.Limits, risky bool) error {
 	var denied error
-	_, err := s.update(n, func(d *issueDocument) bool {
-		if !d.admitsAttempt(a.Started, limits, risky) {
+	_, err := s.update(n, func(d *issue.Document) bool {
+		if !admitsAttempt(*d, a.Started, limits, risky) {
 			denied = errSpendCap
 			return false
 		}
-		if a.Role == config.RoleRequirementJudge && !d.hasRunning(a.Started) {
-			stop := d.Ledger.last()
+		if a.Role == config.RoleRequirementJudge && !d.HasRunning(a.Started) {
+			stop := d.Ledger.Last()
 			if a.Requirement == nil || !localRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||
-				d.Ledger.requirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior Attempt) bool {
+				d.Ledger.RequirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior issue.Attempt) bool {
 				return prior.Role == config.RoleRequirementJudge
 			}) {
 				denied = errRequirementGrant
 				return false
 			}
-			if d.spend(limits, risky).outcome == issues.AtCeiling {
+			if documentSpend(*d, limits, risky).outcome == issues.AtCeiling {
 				denied = errRequirementCeiling
 				return false
 			}
 		}
-		d.bindCeiling(limits, risky)
-		d.checkpoint(a)
+		bindCeiling(d, limits, risky)
+		d.Checkpoint(a)
 		return true
 	})
 	if denied != nil {
@@ -131,10 +117,10 @@ func (s *issueStore) grantRunning(n int, a Attempt, limits config.Limits, risky 
 
 func (sp issueSpend) hold() action {
 	reason := fmt.Sprintf("recorded issue spend $%.2f has reached the $%.2f cap (fixed ceiling $%.2f)", sp.total, sp.cap, sp.ceiling)
-	return escalation(causeSpend, reason, reason)
+	return escalation(issue.CauseSpend, reason, reason)
 }
 
-func attemptPurpose(a Attempt) string {
+func attemptPurpose(a issue.Attempt) string {
 	switch {
 	case a.Role == config.RoleRequirementJudge:
 		return config.RoleRequirementJudge

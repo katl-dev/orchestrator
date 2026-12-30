@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
-	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // rounds is the inner loop of one author attempt: the agent works, the
@@ -19,9 +19,9 @@ type rounds struct {
 	role     string
 	reloads  int
 	reload   func(tools []string) (report string, err error)
-	handover func(*Attempt) (Need, bool, error)
+	handover func(*issue.Attempt) (issue.Need, bool, error)
 	max      int
-	attempt  func(*Attempt, agentTurn) (agentRun, error)
+	attempt  func(*issue.Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
 	validate     func(implementerResult, json.RawMessage) (string, error)
@@ -42,27 +42,14 @@ type rounds struct {
 	decode func(json.RawMessage) (implementerResult, []string)
 }
 
-type roundProgress struct {
-	PreviousReport     string                  `json:"previous_report,omitempty"`
-	LastReload         string                  `json:"last_reload,omitempty"`
-	UsedReloads        int                     `json:"used_reloads,omitempty"`
-	RepairedLegacyNeed bool                    `json:"repaired_legacy_need,omitempty"`
-	PreviousRefused    bool                    `json:"previous_refused,omitempty"`
-	Max                int                     `json:"max"`
-	RefusalRound       bool                    `json:"refusal_round,omitempty"`
-	ReloadLimit        int                     `json:"reload_limit,omitempty"`
-	ReloadedResult     *string                 `json:"reloaded_result,omitempty"`
-	DecisionAccount    *spread.DecisionAccount `json:"decision_account,omitempty"`
-}
-
 type roundsResult struct {
-	record Attempt
+	record issue.Attempt
 	result implementerResult
 	raw    json.RawMessage
 	report string // the last failing check report
 }
 
-func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err error) {
+func (r rounds) run(rec issue.Attempt, brief, resume string) (res roundsResult, err error) {
 	res = roundsResult{record: rec}
 	canResume := func() bool { return r.canResume != nil && r.canResume(res.record.Profile) }
 	defer func() {
@@ -71,7 +58,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		}
 		a := &res.record
 		switch a.Outcome {
-		case outcomeTimeout, outcomeNoProgress, outcomeChecksFailed:
+		case issue.OutcomeTimeout, issue.OutcomeNoProgress, issue.OutcomeChecksFailed:
 			if canResume() && a.Session != "" {
 				need, ok, haltErr := r.handover(a)
 				if haltErr != nil {
@@ -87,16 +74,16 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			if state == "" {
 				state = "no check ran"
 			}
-			a.Need = &Need{
-				Kind: needHandover, Built: true, Suggest: "retry",
-				Summary: oneLine("ended "+a.Outcome+": "+a.Detail, 120),
+			a.Need = &issue.Need{
+				Kind: issue.NeedHandover, Built: true, Suggest: "retry",
+				Summary: issue.OneLine("ended "+a.Outcome+": "+a.Detail, 120),
 				What:    a.Detail, Why: "Kindling built this handover because it obtained none from the session.",
 				State: state,
 			}
 		}
 	}()
 
-	progress := roundProgress{Max: r.max, RefusalRound: r.refusalRound, ReloadLimit: r.reloads}
+	progress := issue.RoundProgress{Max: r.max, RefusalRound: r.refusalRound, ReloadLimit: r.reloads}
 	turn := agentTurn{text: brief, resume: resume}
 	if res.record.Rounds == 0 {
 		res.record.Rounds = 1
@@ -129,7 +116,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		if r.decode != nil {
 			res.result, refusal = r.decode(run.result)
 		} else if err := json.Unmarshal(run.result, &res.result); err != nil {
-			res.record.Outcome, res.record.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+			res.record.Outcome, res.record.Detail = issue.OutcomeFailed, "result does not match the schema: "+err.Error()
 			return res, nil
 		}
 		session := run.session
@@ -143,13 +130,13 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			}
 			return agentTurn{text: fresh}
 		}
-		if len(refusal) == 0 && res.result.Status == outcomeStopped {
+		if len(refusal) == 0 && res.result.Status == issue.OutcomeStopped {
 			refusal = validateNeed(r.role, res.result.Need)
 			if len(refusal) > 0 && r.decode == nil {
 				// For roles using the legacy result shape, need repair only resumes
 				// an existing session and does not spend a round.
 				if progress.RepairedLegacyNeed || !canResume() || session == "" {
-					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(refusal, "; ")
+					res.record.Outcome, res.record.Detail = issue.OutcomeFailed, "need refused: "+strings.Join(refusal, "; ")
 					res.record.Refused = true
 					return res, nil
 				}
@@ -158,17 +145,17 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 				continue
 			}
 		}
-		if len(refusal) == 0 && res.result.Status == outcomeStopped {
+		if len(refusal) == 0 && res.result.Status == issue.OutcomeStopped {
 			need := res.result.Need
-			if need.Kind != needEnvironment {
-				res.record.stop(need)
+			if need.Kind != issue.NeedEnvironment {
+				res.record.Stop(need)
 				return res, nil
 			}
 			if progress.UsedReloads >= progress.ReloadLimit || r.reload == nil {
 				tools := strings.Join(need.Tools, ", ")
-				res.record.stop(Need{
-					Kind:    needPrerequisite,
-					Summary: oneLine("tools still missing from the development shell: "+tools, 120),
+				res.record.Stop(issue.Need{
+					Kind:    issue.NeedPrerequisite,
+					Summary: issue.OneLine("tools still missing from the development shell: "+tools, 120),
 					What:    tools + "\n\n" + progress.LastReload,
 					Why:     "This attempt has no development shell reloads left.",
 				})
@@ -189,22 +176,22 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		}
 		switch {
 		case len(refusal) > 0:
-		case res.result.Status == outcomeDone:
+		case res.result.Status == issue.OutcomeDone:
 			// The checkpoint accompanies this result through a switch.
 			// A replay must use the text from before validation and checks.
 			if r.decisionWork != "" && checkpoint.DecisionAccount == nil {
 				account := captureDecisionAccount(r.decisionWork, res.result.Decisions)
 				checkpoint.DecisionAccount = &account
 			}
-		case res.result.Status == outcomeMet:
+		case res.result.Status == issue.OutcomeMet:
 			if res.record.Role == config.RoleImplementer {
-				res.record.Outcome = outcomeMet
+				res.record.Outcome = issue.OutcomeMet
 			} else {
-				res.record.Outcome, res.record.Detail = outcomeFailed, "unexpected result status met"
+				res.record.Outcome, res.record.Detail = issue.OutcomeFailed, "unexpected result status met"
 			}
 			return res, nil
 		default:
-			res.record.Outcome, res.record.Detail = outcomeFailed, "unexpected author result status"
+			res.record.Outcome, res.record.Detail = issue.OutcomeFailed, "unexpected author result status"
 			return res, nil
 		}
 
@@ -241,23 +228,23 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		switch {
 		case passed:
 			res.record.DecisionAccount = checkpoint.DecisionAccount
-			res.record.Outcome = outcomeDone
+			res.record.Outcome = issue.OutcomeDone
 			return res, nil
 		case r.giveUp != nil && r.giveUp() != "":
-			res.record.Outcome, res.record.Detail = outcomeChecksFailed, r.giveUp()
+			res.record.Outcome, res.record.Detail = issue.OutcomeChecksFailed, r.giveUp()
 			return res, nil
 		case report == progress.PreviousReport:
 			what := "check"
 			if refused {
 				what = "result validation"
 			}
-			res.record.Outcome, res.record.Detail = outcomeNoProgress, "the same "+what+" failure twice in a row"
+			res.record.Outcome, res.record.Detail = issue.OutcomeNoProgress, "the same "+what+" failure twice in a row"
 			return res, nil
 		case res.record.Rounds >= progress.Max || (r.decode != nil && refused && repairing):
-			res.record.Outcome, res.record.Detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
+			res.record.Outcome, res.record.Detail = issue.OutcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
 			if refused {
 				res.record.Refused = true
-				res.record.Detail = fmt.Sprintf("result validation refused the result after %d rounds: %s", res.record.Rounds, oneLine(report, 300))
+				res.record.Detail = fmt.Sprintf("result validation refused the result after %d rounds: %s", res.record.Rounds, issue.OneLine(report, 300))
 			}
 			return res, nil
 		}

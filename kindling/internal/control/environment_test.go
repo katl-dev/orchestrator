@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
@@ -67,7 +68,7 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 			t.Fatalf("execution evidence files = %v, %v, want two", paths, err)
 		}
 		for _, path := range paths {
-			var got executionEvidence
+			var got issue.ExecutionEvidence
 			if err := json.Unmarshal([]byte(f.read(path)), &got); err != nil {
 				t.Fatal(err)
 			}

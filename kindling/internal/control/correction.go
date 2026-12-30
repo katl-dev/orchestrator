@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -62,7 +63,7 @@ func (s *issueStore) headCorrections() (map[string]SpreadCorrection, error) {
 		if err := rows.Scan(&mergesJSON, &filedJSON); err != nil {
 			return nil, err
 		}
-		var merges map[int]spreadMerge
+		var merges map[int]issue.SpreadMerge
 		var filed map[int]map[string]int
 		if err := json.Unmarshal([]byte(mergesJSON), &merges); err != nil {
 			return nil, err
@@ -72,13 +73,13 @@ func (s *issueStore) headCorrections() (map[string]SpreadCorrection, error) {
 		}
 		for pr, merge := range merges {
 			for key, cohort := range merge.Cohorts {
-				issue := filed[pr][key]
-				if issue == 0 {
+				number := filed[pr][key]
+				if number == 0 {
 					continue
 				}
 				for _, identity := range cohort {
 					id := fmt.Sprintf("head:%d:%s:%s", pr, key, identity.ID)
-					head[id] = SpreadCorrection{Issue: issue, SourcePR: pr, Finding: spread.Finding{
+					head[id] = SpreadCorrection{Issue: number, SourcePR: pr, Finding: spread.Finding{
 						Revision: merge.Revision, Key: identity.Key, Head: identity.Kind,
 					}}
 				}
@@ -165,7 +166,7 @@ func (scan *correctionScan) mergedWork(ctx context.Context, n int) ([]github.PR,
 		return nil, err
 	}
 	for _, pr := range merged {
-		if issue, ok := prIssue(pr, scan.s.gh.Repo); ok && issue == n {
+		if number, ok := prIssue(pr, scan.s.gh.Repo); ok && number == n {
 			if pr.MergeCommitSHA == "" {
 				detail, err := scan.s.gh.PR(ctx, pr.Number)
 				if github.IsNotFound(err) {
@@ -224,7 +225,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 	if err != nil {
 		return result, err
 	}
-	design := doc.Ledger.lastDesigned() != nil || i.HasLabel(scan.s.config().Issues.DesignLabel)
+	design := doc.Ledger.LastDesigned() != nil || i.HasLabel(scan.s.config().Issues.DesignLabel)
 	if i.State != "closed" {
 		result.state = correctionOpen
 		if !design {
@@ -262,11 +263,11 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 
 	// Use the same authored draft set as filing, and resolve each origin key
 	// via the design's filing record so matched tasks count as implementation.
-	drafts := doc.draftsInForce()
+	drafts := doc.DraftsInForce()
 	documentation := map[int]bool{}
 	for _, m := range merges {
 		pr := m.pr
-		merged, _, _ := doc.mergedAuthorDrafts(pr.Head.SHA, config.RoleDesigner)
+		merged, _, _ := doc.MergedAuthorDrafts(pr.Head.SHA, config.RoleDesigner)
 		branch, managed := prIssue(pr, scan.s.gh.Repo)
 		if merged == nil && (!managed || branch != n) {
 			continue
@@ -286,7 +287,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 			if d.Kind != draftTask {
 				continue
 			}
-			if task := doc.Filed[n][d.originKey()]; task != 0 {
+			if task := doc.Filed[n][d.FilingKey()]; task != 0 {
 				result.tasks = append(result.tasks, task)
 			} else {
 				missing = true
@@ -297,15 +298,15 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 	slices.Sort(result.tasks)
 	result.tasks = slices.Compact(result.tasks)
 	for _, task := range result.tasks {
-		issue, err := scan.issue(ctx, task)
+		ghIssue, err := scan.issue(ctx, task)
 		if err != nil {
 			return result, err
 		}
-		if issue.Number == 0 {
+		if ghIssue.Number == 0 {
 			missing = true
 			continue
 		}
-		if issue.State != "closed" {
+		if ghIssue.State != "closed" {
 			result.state, result.detail = correctionOpen, "implementation tasks still open"
 			result.openTasks = append(result.openTasks, task)
 		}

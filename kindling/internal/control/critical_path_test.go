@@ -13,19 +13,19 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func askCriticalPath(s *Kindling, issue string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodGet, "/critical-path/"+issue, nil)
-	r.SetPathValue("issue", issue)
+func askCriticalPath(s *Kindling, number string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/critical-path/"+number, nil)
+	r.SetPathValue("issue", number)
 	w := httptest.NewRecorder()
 	s.serveCriticalPath(w, r)
 	return w
 }
 
-func readCriticalPath(t *testing.T, s *Kindling, issue int) CriticalPath {
+func readCriticalPath(t *testing.T, s *Kindling, number int) CriticalPath {
 	t.Helper()
-	w := askCriticalPath(s, strconv.Itoa(issue))
+	w := askCriticalPath(s, strconv.Itoa(number))
 	if w.Code != http.StatusOK {
-		t.Fatalf("critical path for #%d: %d %s", issue, w.Code, w.Body)
+		t.Fatalf("critical path for #%d: %d %s", number, w.Code, w.Body)
 	}
 	var result CriticalPath
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
@@ -34,15 +34,15 @@ func readCriticalPath(t *testing.T, s *Kindling, issue int) CriticalPath {
 	return result
 }
 
-func requireCriticalPath(t *testing.T, s *Kindling, issue int, want ...int) []IssueState {
+func requireCriticalPath(t *testing.T, s *Kindling, number int, want ...int) []IssueState {
 	t.Helper()
-	result := readCriticalPath(t, s, issue)
+	result := readCriticalPath(t, s, number)
 	var got []int
 	for _, row := range result.Path {
 		got = append(got, row.Number)
 	}
 	if !slices.Equal(got, want) || len(result.Cycles) != 0 {
-		t.Fatalf("path for #%d = %v, cycles %v, want path %v", issue, got, result.Cycles, want)
+		t.Fatalf("path for #%d = %v, cycles %v, want path %v", number, got, result.Cycles, want)
 	}
 	return result.Path
 }

@@ -7,6 +7,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // Set by the Kindling package. The store reference keeps the tree file with
@@ -61,7 +63,7 @@ func (s *Kindling) resolveBuild(ctx context.Context) (string, error) {
 			return "", err
 		}
 		if commit == "" {
-			s.setBuildWarning(fmt.Sprintf("build tree %s matches no commit on %s; the rebuild rule is off", shortSHA(s.builtTree), ref))
+			s.setBuildWarning(fmt.Sprintf("build tree %s matches no commit on %s; the rebuild rule is off", issue.ShortSHA(s.builtTree), ref))
 			return "", nil
 		}
 		s.built = commit
@@ -69,7 +71,7 @@ func (s *Kindling) resolveBuild(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		s.setBuildWarning(fmt.Sprintf("mirror lacks the build commit %s; the rebuild rule is off", shortSHA(s.built)))
+		s.setBuildWarning(fmt.Sprintf("mirror lacks the build commit %s; the rebuild rule is off", issue.ShortSHA(s.built)))
 		return "", nil
 	}
 	s.setBuildWarning("")

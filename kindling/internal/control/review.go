@@ -6,36 +6,19 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
-)
-
-func (r Review) matchesRequirement(l Ledger) bool {
-	_, revision := l.requirementDirection()
-	return r.RequirementRevision.Equal(revision)
-}
-
-const checkerFailedDetail = "checker failed"
-
-const (
-	severityBlocking = "blocking"
-	severityNit      = "nit"
-	severityFollowUp = "follow-up"
-
-	// The grounds Kindling records for blocking findings.
-	groundDoneWhen   = "done_when"
-	groundRegression = "regression"
-	groundRule       = "rule"
 )
 
 // judgeReview decides the verdict and drafts from the checker's verified facts.
 // The caller sets Head and Profile.
-func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, added map[string]map[int]bool, fileFollowUps bool, authorDrafts []draft) Review {
-	review := Review{Summary: result.Summary}
+func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Review, added map[string]map[int]bool, fileFollowUps bool, authorDrafts []issue.Draft) issue.Review {
+	review := issue.Review{Summary: result.Summary}
 	var dispositions []reviewpolicy.Disposition
 	type group struct {
 		first        int
 		members      []draftFinding
-		coveredSites []Location
+		coveredSites []issue.Location
 	}
 	var groups []group
 	groupIndex := map[string]int{}
@@ -44,7 +27,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 		check := checks[i]
 		body := f.Effect + "\n\n" + f.Evidence
 		if !check.Holds {
-			review.Refuted = append(review.Refuted, refutedFinding{Location: f.At, Body: body, Reason: check.Reason})
+			review.Refuted = append(review.Refuted, issue.RefutedFinding{Location: f.At, Body: body, Reason: check.Reason})
 			continue
 		}
 		carries, _ := strconv.Atoi(deref(f.Carries)) // validated as null or an earlier finding number
@@ -62,39 +45,39 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 		if carries > 0 {
 			prior := earlier.Findings[carries-1]
 			carriesBlock = prior.Disposition == reviewpolicy.Block ||
-				prior.Disposition == "" && prior.Severity == severityBlocking
+				prior.Disposition == "" && prior.Severity == issue.SeverityBlocking
 		}
 		d := reviewpolicy.LaterRound(j.Decided, carriesBlock, where)
 		dispositions = append(dispositions, d.Disposition)
-		finding := Finding{
+		finding := issue.Finding{
 			Location: f.At, Body: body, Carries: carries, Capped: d.Capped, Disposition: d.Disposition,
-			Verified: &verifiedFinding{
+			Verified: &issue.VerifiedFinding{
 				Question: j.Verified.Question, Origin: j.Verified.Origin, Trigger: j.Verified.Trigger,
 				Consequence: j.Verified.Consequence, Title: f.Title, DoneWhen: f.DoneWhen,
 			},
 		}
 		for _, site := range j.Verified.Elsewhere {
-			finding.Verified.Elsewhere = append(finding.Verified.Elsewhere, Location{Path: site.Path(), Line: site.Line()})
+			finding.Verified.Elsewhere = append(finding.Verified.Elsewhere, issue.Location{Path: site.Path(), Line: site.Line()})
 		}
 		switch d.Disposition {
 		case reviewpolicy.Block:
-			finding.Severity = severityBlocking
+			finding.Severity = issue.SeverityBlocking
 			switch j.Verified.Question {
 			case reviewpolicy.DoneWhen:
-				finding.Ground = groundDoneWhen
+				finding.Ground = issue.GroundDoneWhen
 			case reviewpolicy.Rule:
-				finding.Ground = groundRule
+				finding.Ground = issue.GroundRule
 			default:
-				finding.Ground = groundRegression
+				finding.Ground = issue.GroundRegression
 			}
 		case reviewpolicy.FollowUp, reviewpolicy.ArchitectureFollowUp:
-			finding.Severity = severityFollowUp
+			finding.Severity = issue.SeverityFollowUp
 		case reviewpolicy.Nit:
-			finding.Severity, finding.Edits = severityNit, f.Edit
+			finding.Severity, finding.Edits = issue.SeverityNit, f.Edit
 		case reviewpolicy.Structure:
-			finding.Severity = severityNit
+			finding.Severity = issue.SeverityNit
 		}
-		if fileFollowUps && finding.Severity == severityFollowUp {
+		if fileFollowUps && finding.Severity == issue.SeverityFollowUp {
 			var at int
 			finding.CoveredBy, at = duplicateCoverage(check.Duplicate, result.Findings, coverage)
 			if finding.CoveredBy == "" {
@@ -121,7 +104,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *Review, 
 		d, evidence := findingDraft(group.members...)
 		evidence.CoveredSites = group.coveredSites
 		key := d.Key
-		for suffix := 2; slices.ContainsFunc(authorDrafts, func(a draft) bool { return a.Key == d.Key }); suffix++ {
+		for suffix := 2; slices.ContainsFunc(authorDrafts, func(a issue.Draft) bool { return a.Key == d.Key }); suffix++ {
 			d.Key = fmt.Sprintf("%s-%d", key, suffix)
 		}
 		review.Findings[group.first].Draft = &d
@@ -151,15 +134,7 @@ func duplicateCoverage(duplicate string, findings []finderFinding, coverage map[
 type draftFinding struct {
 	number    int
 	finding   templateFinding
-	elsewhere []Location
-}
-
-// A missing DraftEvidence in a stored review means the filing text was
-// rendered without a record of whether it retained the verified finding.
-type reviewDraftEvidence struct {
-	Members      int        `json:"members"`
-	CoveredSites []Location `json:"covered_sites,omitempty"` // sites of duplicate findings represented by the draft
-	Exclusion    string     `json:"exclusion,omitempty"`
+	elsewhere []issue.Location
 }
 
 // findingDraft renders one issue for the findings that a single change fixes.
@@ -175,17 +150,17 @@ type reviewDraftEvidence struct {
 // preserves author-supplied draft text and metadata. This path builds the body
 // from verified findings. Revisit if both sources need the same body layout
 // or a third role produces drafts.
-func findingDraft(members ...draftFinding) (draft, reviewDraftEvidence) {
+func findingDraft(members ...draftFinding) (issue.Draft, issue.ReviewDraftEvidence) {
 	var criteria strings.Builder
 	criteria.WriteString(doneWhenHeading)
 	kindlingChange := false
 	for _, member := range members {
 		// Filing copies only the Done-when when a draft matches an open issue.
-		sites := append([]Location{member.finding.At}, member.elsewhere...)
+		sites := append([]issue.Location{member.finding.At}, member.elsewhere...)
 		fmt.Fprintf(&criteria, "\n- %s (Sites: %s)", strings.TrimSpace(member.finding.DoneWhen), locations(sites))
 		kindlingChange = kindlingChange || mentionsKindling(member.finding.Effect, member.finding.Evidence)
 	}
-	required := neutralise(criteria.String())
+	required := issue.Neutralise(criteria.String())
 	var body strings.Builder
 	// Share the remaining space across effects and evidence from every member.
 	// The caller checks the result in case the sites and criteria alone overflow.
@@ -197,17 +172,17 @@ func findingDraft(members ...draftFinding) (draft, reviewDraftEvidence) {
 		for _, prose := range []string{member.finding.Effect, member.finding.Evidence} {
 			missing = missing || strings.TrimSpace(prose) == ""
 			if budget > 0 {
-				quoted := strings.ReplaceAll(neutralise(prose), "\n", "\n> ")
+				quoted := strings.ReplaceAll(issue.Neutralise(prose), "\n", "\n> ")
 				truncated = truncated || len(quoted) > budget
-				fmt.Fprintf(&body, "> %s\n\n", truncateBytes(quoted, budget))
+				fmt.Fprintf(&body, "> %s\n\n", issue.TruncateBytes(quoted, budget))
 			}
 		}
 	}
 	body.WriteString(required)
 	first := members[0]
-	d := draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
+	d := issue.Draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
 	d.KindlingChange = kindlingChange || mentionsKindling(d.Title, required)
-	evidence := reviewDraftEvidence{Members: len(members)}
+	evidence := issue.ReviewDraftEvidence{Members: len(members)}
 	switch {
 	case missing:
 		evidence.Exclusion = "missing-finding-text"
@@ -217,16 +192,12 @@ func findingDraft(members ...draftFinding) (draft, reviewDraftEvidence) {
 	return d, evidence
 }
 
-func (f Finding) filesFollowUp() bool {
-	return f.Severity == severityFollowUp && f.Draft != nil
-}
-
 // followUpDrafts returns the stored drafts in finding order. A grouped draft
 // is stored once, with the first finding it covers.
-func followUpDrafts(findings []Finding) []draft {
-	var drafts []draft
+func followUpDrafts(findings []issue.Finding) []issue.Draft {
+	var drafts []issue.Draft
 	for _, f := range findings {
-		if f.filesFollowUp() {
+		if f.FilesFollowUp() {
 			drafts = append(drafts, *f.Draft)
 		}
 	}

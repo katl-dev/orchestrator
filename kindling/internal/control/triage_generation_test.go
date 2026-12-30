@@ -6,12 +6,13 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 func (f *fixture) markOrigin(o origin) {
 	f.t.Helper()
-	marker, err := encodeMarker(kindOrigin, o)
+	marker, err := encodeMarker(issue.KindOrigin, o)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -32,8 +33,8 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 		{"recorded generation", origin{For: 9, Key: "triage-1", Generation: 1}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, h := replanFixture(t, []string{marshal(t, Triage{
-				Action: triageTask, Title: "Adapt the lease parser", Defect: defectNone,
+			f, h := replanFixture(t, []string{marshal(t, issue.Triage{
+				Action: issue.TriageTask, Title: "Adapt the lease parser", Defect: defectNone,
 				Reason:    "The source needs a lease parser that accepts typed needs.",
 				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 				BlockedBy: []int{30},

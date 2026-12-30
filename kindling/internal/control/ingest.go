@@ -8,17 +8,9 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// ingestion checkpoints the match before publishing comments or applying
-// labels. Matched is -1 until decided, 0 for distinct, or the duplicate's
-// issue number.
-type ingestion struct {
-	Asked   *display `json:"asked,omitempty"`
-	Matched int      `json:"matched"`
-	Done    bool     `json:"done,omitempty"`
-}
 
 func (s *Kindling) hasIngestKind(i github.Issue) bool {
 	cfg := s.config().Issues
@@ -45,7 +37,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 		return
 	}
 	known := map[int]github.Issue{}
-	candidates := map[int]*ingestion{}
+	candidates := map[int]*issue.Ingestion{}
 	for _, i := range all {
 		if i.PullRequest != nil {
 			continue
@@ -82,7 +74,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 				continue
 			}
 			if state == nil {
-				state = &ingestion{Matched: -1}
+				state = &issue.Ingestion{Matched: -1}
 			}
 		}
 		candidates[i.Number] = state
@@ -98,7 +90,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 			if _, pending := candidates[m]; pending && m > n {
 				continue
 			}
-			if s.comparableTo(other, draft{Kind: draftTask}, n, n, parent, now) {
+			if s.comparableTo(other, issue.Draft{Kind: draftTask}, n, n, parent, now) {
 				corpus[m] = other
 			}
 		}
@@ -114,7 +106,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 	}
 }
 
-func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *ingestion, corpus map[int]github.Issue, parent int) error {
+func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue.Ingestion, corpus map[int]github.Issue, parent int) error {
 	n := i.Number
 	if state.Matched == -1 {
 		if !issues.HasSection(stripMarkers(i.Body), doneWhenName) {
@@ -122,11 +114,11 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *inges
 				return s.publishPending(ctx, n)
 			}
 			const request = "Please add a `## Done when` section describing how to verify the work. Kindling will pick up the issue when it is present."
-			return s.recordDisplay(ctx, n, func(doc *issueDocument) {
+			return s.recordDisplay(ctx, n, func(doc *issue.Document) {
 				if doc.Ingest == nil {
-					doc.Ingest = &ingestion{Matched: -1}
+					doc.Ingest = &issue.Ingestion{Matched: -1}
 				}
-				setDisplay(&doc.Ingest.Asked, n, keyMarker(kindIngest, "done-when"), request)
+				issue.SetDisplay(&doc.Ingest.Asked, n, issue.KeyMarker(issue.KindIngest, "done-when"), request)
 			})
 		}
 		matched, ok := duplicateIssue(issueText(i), corpus, func(m int) bool {
@@ -136,7 +128,7 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *inges
 		if ok && matched.State == "open" {
 			state.Matched = matched.Number
 		}
-		if err := s.store.edit(n, func(doc *issueDocument) {
+		if err := s.store.edit(n, func(doc *issue.Document) {
 			doc.Ingest = state
 		}); err != nil {
 			return err
@@ -169,16 +161,16 @@ func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *inges
 }
 
 func (s *Kindling) finishIngest(n int) error {
-	return s.store.edit(n, func(doc *issueDocument) { doc.Ingest.Done = true })
+	return s.store.edit(n, func(doc *issue.Document) { doc.Ingest.Done = true })
 }
 
 func (s *Kindling) ingestDuplicate(ctx context.Context, i github.Issue, matched int) error {
 	// The source number makes the display on the matched issue unique. The
 	// store and publisher detect repeats using destination and marker.
-	marker := keyMarker(kindIngest, fmt.Sprintf("duplicate-%d", i.Number))
-	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, neutralise(oneLine(i.Title, 200)), neutralise(doneWhen(stripMarkers(i.Body))))
-	return s.recordDisplay(ctx, i.Number, func(doc *issueDocument) {
-		doc.setDuplicateDisplay(matched, marker, body)
-		doc.setDuplicateDisplay(i.Number, marker, fmt.Sprintf("Kindling found this issue repeats #%d.", matched))
+	marker := issue.KeyMarker(issue.KindIngest, fmt.Sprintf("duplicate-%d", i.Number))
+	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, issue.Neutralise(issue.OneLine(i.Title, 200)), issue.Neutralise(doneWhen(stripMarkers(i.Body))))
+	return s.recordDisplay(ctx, i.Number, func(doc *issue.Document) {
+		doc.SetDuplicateDisplay(matched, marker, body)
+		doc.SetDuplicateDisplay(i.Number, marker, fmt.Sprintf("Kindling found this issue repeats #%d.", matched))
 	})
 }

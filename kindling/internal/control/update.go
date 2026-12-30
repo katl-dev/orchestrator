@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
@@ -57,7 +58,7 @@ func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
 		return
 	}
 	s.updating = true
-	s.log.Info("building a newer kindling", "commit", shortSHA(commit))
+	s.log.Info("building a newer kindling", "commit", issue.ShortSHA(commit))
 	s.jobs.Go(func() { s.update(ctx, commit) })
 }
 
@@ -117,7 +118,7 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 	}
 	if err != nil {
 		s.updateFailed = time.Now()
-		s.updateError = fmt.Sprintf("the update to %s failed and is retried after %s: %v", shortSHA(commit), updateRetry, err)
+		s.updateError = fmt.Sprintf("the update to %s failed and is retried after %s: %v", issue.ShortSHA(commit), updateRetry, err)
 		s.updateFailures = append(s.updateFailures, updateFailure{at: s.updateFailed, commit: commit})
 		s.log.Error(s.updateError)
 		s.mu.Unlock()
@@ -126,12 +127,12 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 	s.updateFailures = nil
 	if !s.updateDueLocked() {
 		s.mu.Unlock()
-		s.log.Info("the kindling switch waits until the update is due", "commit", shortSHA(commit))
+		s.log.Info("the kindling switch waits until the update is due", "commit", issue.ShortSHA(commit))
 		return
 	}
 	s.next, s.nextCommit = binary, commit
 	s.mu.Unlock()
-	s.log.Info("draining to switch to a newer kindling", "commit", shortSHA(commit), "binary", binary)
+	s.log.Info("draining to switch to a newer kindling", "commit", issue.ShortSHA(commit), "binary", binary)
 	s.drainForSwitch()
 }
 
@@ -186,10 +187,10 @@ func (s *Kindling) rebuildAfterDrain(ctx context.Context) {
 		return
 	}
 
-	s.log.Info("building a newer kindling after draining", "commit", shortSHA(head))
+	s.log.Info("building a newer kindling after draining", "commit", issue.ShortSHA(head))
 	binary, err := s.buildUpdate(ctx, head)
 	if err != nil {
-		s.log.Error("the kindling build after draining failed", "commit", shortSHA(head), "err", err)
+		s.log.Error("the kindling build after draining failed", "commit", issue.ShortSHA(head), "err", err)
 		return
 	}
 	s.mu.Lock()

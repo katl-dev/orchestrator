@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
 // modelJob is one bounded piece of work on an issue that needs a model. It
@@ -19,7 +20,7 @@ import (
 // because it is what finished before the failure. When stopping reports true
 // for an error, run returns it with a nil update.
 type modelJob interface {
-	run(ctx context.Context, c jobContext, o observed) (jobUpdate, error)
+	run(ctx context.Context, c jobContext, o observed) (issue.Update, error)
 }
 
 // jobContext is what the loop lends a running job.
@@ -40,7 +41,7 @@ type jobContext interface {
 	save(key string, state any)
 	// stamp marks an attempt that is recorded without a launch with the
 	// purpose of the job's grant, which a launch would have given it.
-	stamp(rec *Attempt)
+	stamp(rec *issue.Attempt)
 	// withSlot calls fn while the job holds a slot, waiting for one if the
 	// job was admitted without.
 	withSlot(ctx context.Context, fn func(jobSlot) error) error
@@ -50,7 +51,7 @@ type jobContext interface {
 type jobSlot interface {
 	// ask runs one agent turn and adds its spend to rec. It records the launch
 	// before the agent starts and the spend before it returns.
-	ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn) (jobReply, error)
+	ask(ctx context.Context, w workTree, rec *issue.Attempt, t jobTurn) (jobReply, error)
 }
 
 type jobTurn struct {
@@ -70,7 +71,7 @@ type jobTurn struct {
 	instructions *turnInstructions // nil for the role's configured ones
 	// progress is stored with the turn and returned when it is replayed. The
 	// job may keep updating it until the next turn.
-	progress *roundProgress
+	progress *issue.RoundProgress
 }
 
 // compactionLimit fails an attempt that compacts more than max times.
@@ -98,9 +99,9 @@ type jobReply struct {
 	outcome  string // "" when the agent returned a result, else failed or timeout
 	detail   string
 	result   json.RawMessage
-	session  string         // "" when the session cannot be continued
-	progress *roundProgress // that of the replayed or interrupted turn
-	launched bool           // a launch of rec is recorded, whether or not ask failed
+	session  string               // "" when the session cannot be continued
+	progress *issue.RoundProgress // that of the replayed or interrupted turn
+	launched bool                 // a launch of rec is recorded, whether or not ask failed
 }
 
 // run is the reply as rounds reads a launch.
@@ -109,31 +110,14 @@ func (r jobReply) run() agentRun {
 }
 
 // briefState keys the brief of a job's agent, which records written before
-// keyed state hold in suspendedJob.Brief.
+// keyed state hold in issue.SuspendedJob.Brief.
 const briefState = "brief"
-
-// jobUpdate is what a job decided, as a change to its issue's document. apply
-// runs inside a store transaction, so it does no I/O. An error means that the
-// document no longer supports the change, and nothing is stored.
-type jobUpdate interface {
-	apply(n int, d *issueDocument) error
-}
-
-// completed stores attempts that produced no other record.
-type completed []Attempt
-
-func (c completed) apply(n int, d *issueDocument) error {
-	for _, a := range c {
-		d.completeAttempt(n, a)
-	}
-	return nil
-}
 
 // failedRepair is what a job returns when askChecked fails. A repair turn that
 // could not run has failed its attempt; the loop settles any other error.
-func failedRepair(ctx context.Context, rec Attempt, err error) (jobUpdate, error) {
-	if !stopping(ctx, err) && rec.Outcome == outcomeFailed {
-		return completed{rec}, err
+func failedRepair(ctx context.Context, rec issue.Attempt, err error) (issue.Update, error) {
+	if !stopping(ctx, err) && rec.Outcome == issue.OutcomeFailed {
+		return issue.Completed{rec}, err
 	}
 	return nil, err
 }
@@ -141,7 +125,7 @@ func failedRepair(ctx context.Context, rec Attempt, err error) (jobUpdate, error
 // askChecked asks once and gives a result that read refuses one repair turn.
 // read takes the reply into the caller's record and returns what makes the
 // result unusable. A second refusal fails rec.
-func askChecked(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t jobTurn, read func(jobReply) ([]string, error)) error {
+func askChecked(ctx context.Context, slot jobSlot, w workTree, rec *issue.Attempt, t jobTurn, read func(jobReply) ([]string, error)) error {
 	reply, err := slot.ask(ctx, w, rec, t)
 	if err != nil {
 		return err
@@ -154,7 +138,7 @@ func askChecked(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t j
 }
 
 // askRepair gives the refused reply to t one correction turn and reads it again.
-func askRepair(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t jobTurn, what string,
+func askRepair(ctx context.Context, slot jobSlot, w workTree, rec *issue.Attempt, t jobTurn, what string,
 	reply jobReply, problems []string, read func(jobReply) ([]string, error),
 ) error {
 	if len(problems) == 0 {
@@ -168,7 +152,7 @@ func askRepair(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t jo
 	// its own session.
 	fresh := rec.Role == config.RoleRequirementJudge
 	if !fresh && reply.session == "" {
-		rec.Outcome, rec.Detail = outcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
 		rec.Refused = true
 		return nil
 	}
@@ -182,13 +166,13 @@ func askRepair(ctx context.Context, slot jobSlot, w workTree, rec *Attempt, t jo
 	reply, err := slot.ask(ctx, w, rec, repair)
 	if err != nil {
 		if !stopping(ctx, err) {
-			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+			rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
 		}
 		return err
 	}
 	problems, err = read(reply)
 	if err == nil && len(problems) > 0 {
-		rec.Outcome, rec.Detail = outcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
+		rec.Outcome, rec.Detail = issue.OutcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
 		rec.Refused = true
 	}
 	return err
@@ -210,10 +194,10 @@ func (s *Kindling) perform(m modelJob, o observed) func(context.Context, *job) e
 // author's delivery the pull request. A repeat finds
 // the attempts already completed, repeats a push only under its lease and finds
 // each published display by its marker.
-func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) error {
+func (s *Kindling) storeUpdate(ctx context.Context, j *job, update issue.Update) error {
 	var refused error
-	if _, err := s.store.update(j.issue, func(d *issueDocument) bool {
-		refused = update.apply(j.issue, d)
+	if _, err := s.store.update(j.issue, func(d *issue.Document) bool {
+		refused = update.Apply(j.issue, d)
 		return refused == nil
 	}); err != nil {
 		return err
@@ -237,7 +221,7 @@ func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) er
 	if !ok {
 		return nil
 	}
-	pr, ok := delivered.pullRequest()
+	pr, ok := delivered.PullRequest()
 	if !ok {
 		return nil
 	}
@@ -245,7 +229,7 @@ func (s *Kindling) storeUpdate(ctx context.Context, j *job, update jobUpdate) er
 	if err := s.ws.Drop(ctx, j.issue); err != nil {
 		s.log.Warn("drop kept work", "issue", j.issue, "err", err)
 	}
-	return s.ensurePR(ctx, j, j.issue, pr.text.Title, pr.text.Summary, pr.kept)
+	return s.ensurePR(ctx, j, j.issue, pr.Text.Title, pr.Text.Summary, pr.Kept)
 }
 
 // jobRun lends the loop's services to one running job.
@@ -298,7 +282,7 @@ func (r jobRun) resume(key string, state any) bool {
 
 func (r jobRun) save(key string, state any) { r.j.save(key, state) }
 
-func (r jobRun) stamp(rec *Attempt) { r.j.stampPurpose(rec) }
+func (r jobRun) stamp(rec *issue.Attempt) { r.j.stampPurpose(rec) }
 
 func (r jobRun) withSlot(ctx context.Context, fn func(jobSlot) error) error {
 	held := func() error {
@@ -320,7 +304,7 @@ type heldSlot struct {
 	released bool
 }
 
-func (h *heldSlot) ask(ctx context.Context, w workTree, rec *Attempt, t jobTurn) (jobReply, error) {
+func (h *heldSlot) ask(ctx context.Context, w workTree, rec *issue.Attempt, t jobTurn) (jobReply, error) {
 	if h.released {
 		return jobReply{}, errSlotReleased
 	}
