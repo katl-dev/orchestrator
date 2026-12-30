@@ -38,6 +38,9 @@ type fixture struct {
 	filer *filing.Filer
 	logs  logSink
 	self  string // the account kindling acts as
+
+	childLimit int          // set by fillEpic
+	woken      map[int]bool // the issues the Filer queued
 }
 
 // logSink takes the records at level and above that the Filer logs.
@@ -57,7 +60,7 @@ func newFiling(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	t.Parallel()
 	dir := t.TempDir()
-	f := &fixture{t: t, file: filepath.Join(dir, "state.json"), dir: filepath.Join(dir, "store"), logs: logSink{out: io.Discard}, self: "me"}
+	f := &fixture{t: t, file: filepath.Join(dir, "state.json"), dir: filepath.Join(dir, "store"), logs: logSink{out: io.Discard}, self: "me", woken: map[int]bool{}}
 	i := github.Issue{Number: 7, ID: 7000, State: "open", User: github.User{Login: "me"}}
 	for _, l := range labels {
 		i.Labels = append(i.Labels, github.Label{Name: l})
@@ -89,7 +92,7 @@ func newFiling(t *testing.T, labels ...string) *fixture {
 
 func (f *fixture) construct(log *slog.Logger) {
 	f.filer = filing.New(filing.Deps{
-		Config: func() *config.Config { return f.cfg }, Log: log, GitHub: f.gh, Repo: func() string { return "o/r" },
+		Config: func() *config.Config { return f.cfg }, Log: log, GitHub: f.gh, Repo: func() string { return f.gh.Repo },
 		Store: f.store, Repository: noRepository{},
 		Self: func() string { return f.self }, Trusts: f.trusts,
 		Selects: func(i github.Issue) bool { return f.trusts(i.User.Login) },
@@ -106,16 +109,28 @@ func (f *fixture) construct(log *slog.Logger) {
 			}
 			return i, err
 		},
-		OpenPRs:    func(context.Context) (map[int]*github.PR, error) { return nil, nil },
+		OpenPRs:    f.openPRs,
 		Display:    func(_ context.Context, n int, edit func(*issue.Document)) error { return f.store.Edit(n, edit) },
-		Wake:       func(int) {},
-		ChildLimit: func() int { return 0 },
+		Wake:       func(n int) { f.woken[n] = true },
+		ChildLimit: func() int { return f.childLimit },
 		LinkWrites: new(atomic.Uint64),
 	})
 }
 
 func (f *fixture) trusts(login string) bool {
 	return login == f.self || login == "a" || login == "b"
+}
+
+// openPRs returns the open delivery pull request of each issue.
+func (f *fixture) openPRs(ctx context.Context) (map[int]*github.PR, error) {
+	prs, err := f.gh.OpenPRs(ctx)
+	byIssue := map[int]*github.PR{}
+	for _, pr := range prs {
+		if n, ok := issue.PRIssue(pr, f.gh.Repo); ok {
+			byIssue[n] = &pr
+		}
+	}
+	return byIssue, err
 }
 
 // noRepository is for tests that file from a home issue only.

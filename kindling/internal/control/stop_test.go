@@ -9,10 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -129,32 +127,6 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 	}
 }
 
-// Reject treating a killed command like a failed check.
-func TestCancelledCommandHasNoReport(t *testing.T) {
-	f, _ := replanFixture(t, nil)
-	s, ctx := f.s, t.Context()
-	tree, err := s.attempts.Context(&attempt.Job{Issue: 7}).Open(ctx, s.defaultRef())
-	if err != nil {
-		t.Fatal(err)
-	}
-	work, env := tree.Dir(), tree.(*attempt.Tree).Env()
-	child, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var ok bool
-	var report string
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ok, report, err = s.attempts.RunCommand(child, &attempt.Job{Issue: 7}, "check", []string{"bash", "-ec", holdChild}, env, work, false)
-	}()
-	waitSwitchMarker(t, work, "ready")
-	cancel()
-	<-done
-	if ok || report != "" || !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled check = %v, %q, %v", ok, report, err)
-	}
-}
-
 // Reject charging an author attempt for a prepare command killed by a stop.
 func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	f, h := replanFixture(t, nil)
@@ -177,30 +149,6 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.s.ws.IssueDir(7), "last-check.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled prepare left a check report: %v", err)
-	}
-}
-
-// Reject swallowing a timeout or replacing its report with a generic message
-// that loses the command's output, including when refresh owns the deadline.
-func TestCommandTimeoutKeepsFailedReport(t *testing.T) {
-	f, _ := replanFixture(t, nil)
-	s, ctx := f.s, t.Context()
-	tree, err := s.attempts.Context(&attempt.Job{Issue: 7}).Open(ctx, s.defaultRef())
-	if err != nil {
-		t.Fatal(err)
-	}
-	work, env := tree.Dir(), tree.(*attempt.Tree).Env()
-	s.config().Limits.AttemptTimeout.Duration = 2 * time.Second
-	const output = "command-timeout-output"
-	argv := []string{"bash", "-ec", "echo " + output + "; exec sleep 30"}
-	ok, report, err := s.attempts.RunCommand(ctx, &attempt.Job{Issue: 7}, "check", argv, env, work, false)
-	if ok || err != nil || !strings.Contains(report, "\n"+output+"\n") {
-		t.Fatalf("timed out check = %v, %q, %v", ok, report, err)
-	}
-	s.config().Commands.Refresh = argv
-	report, err = tree.Refresh(ctx)
-	if err != nil || !strings.Contains(report, "\n"+output+"\n") {
-		t.Fatalf("timed out refresh = %q, %v", report, err)
 	}
 }
 

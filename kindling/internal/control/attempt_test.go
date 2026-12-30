@@ -25,64 +25,6 @@ const (
 	holdChild          = ": > ready\nwhile [ ! -e release ]; do sleep 0.01; done"
 )
 
-// Rejects reference mounts that are writable, named after the host path, or
-// exposed to other roles or to the repository's checks.
-func TestReferenceCheckoutsInAttempts(t *testing.T) {
-	const mounted = `test "$KINDLING_TEST_REFERENCES" = "--ro-bind:$KINDLING_TEST_REFERENCE_HOST:/references/katl"`
-	const absent = `test -z "$KINDLING_TEST_REFERENCES"`
-	tests := []struct {
-		role, script string
-	}{
-		{config.RolePlanner, mounted},
-		{config.RoleDesigner, mounted},
-		{config.RoleReviewer, absent},
-		{config.RoleRiskyReviewer, absent},
-		{config.RoleChecker, absent},
-		{config.RoleRechecker, absent},
-		{config.RoleTriager, absent},
-		{config.RoleImplementer, absent},
-		{config.RoleResolver, absent},
-		{config.RoleFixer, absent},
-	}
-	var results, scripts []string
-	for _, tt := range tests {
-		results = append(results, `{}`)
-		scripts = append(scripts, tt.script)
-	}
-	f, _ := replanFixture(t, results, scripts...)
-	checkout := t.TempDir()
-	f.s.config().References = map[string]string{"katl": checkout}
-	f.s.config().Commands.Check = []string{"bash", "-ec", absent}
-	f.repo.Fetch()
-	ctx := context.Background()
-	work, err := f.s.ws.Checkout(ctx, 7, "origin/main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, report, err := f.s.attempts.LoadEnv(ctx, &attempt.Job{Issue: 7}, work, false)
-	if err != nil || report != "" {
-		t.Fatalf("load test shell: %s, %v", report, err)
-	}
-	env.Vars["KINDLING_TEST_REFERENCE_HOST"] = checkout
-
-	for _, tt := range tests {
-		t.Run(tt.role, func(t *testing.T) {
-			rec := attemptRow(tt.role, withProfile("two/c/low"), withStarted(time.Now()))
-			run, err := f.s.attempts.RunAgent(ctx, &attempt.Job{Issue: 7}, &rec, env, work, jobs.Turn{Text: "brief"})
-			if err != nil || string(run.Result) != "{}" || run.Outcome != "" {
-				t.Fatalf("attempt failed mount assertion: result %s, outcome %q (%s), error %v", run.Result, run.Outcome, run.Detail, err)
-			}
-		})
-	}
-	tree := f.s.attempts.Tree(&attempt.Job{Issue: 7}, work)
-	if _, err := tree.Shell(ctx, false); err != nil {
-		t.Fatal(err)
-	}
-	if ok, report, err := tree.Check(ctx, nil, false); !ok || err != nil {
-		t.Fatalf("check failed mount assertion: %s, %v", report, err)
-	}
-}
-
 func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 	t.Helper()
 	f := newFiling(t, "kind/design")

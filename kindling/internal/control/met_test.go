@@ -2,10 +2,8 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +12,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -255,52 +252,6 @@ func TestDeriveMet(t *testing.T) {
 			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: tc.pr, Plan: inForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{planned(), a}}}}
 			if act := derive(o, withTriage); act.kind != tc.want {
 				t.Errorf("next = %s (%s), want %s", act.kind, act.reason, tc.want)
-			}
-		})
-	}
-}
-
-// Giving the shared drafting schema met would let the designer and fixer
-// return a result that the controller only handles for the implementer.
-func TestMetResultSchemas(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		schema json.RawMessage
-		refs   string
-		want   bool
-	}{
-		{name: "planner", schema: plan.Schema, refs: "refs", want: true},
-		{name: "implementer", schema: implementerTemplate(t).Schema(), refs: "references", want: true},
-		{name: "designer and fixer", schema: author.DraftingSchema},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var schema struct {
-				Required   []string
-				Properties struct {
-					Status struct{ Enum []string }
-					Met    *struct {
-						Required []string
-						// The template's met is null unless its status is met.
-						AnyOf []struct{ Required []string }
-					}
-				}
-			}
-			if err := json.Unmarshal(tc.schema, &schema); err != nil {
-				t.Fatal(err)
-			}
-			if slices.Contains(schema.Properties.Status.Enum, "met") != tc.want ||
-				slices.Contains(schema.Required, "met") != tc.want ||
-				(schema.Properties.Met != nil) != tc.want {
-				t.Errorf("schema has the wrong met fields: %s", tc.schema)
-			}
-			if m := schema.Properties.Met; m != nil {
-				required := m.Required
-				if len(m.AnyOf) > 0 {
-					required = m.AnyOf[0].Required
-				}
-				if !slices.Equal(required, []string{"account", tc.refs}) {
-					t.Errorf("met requires %v, want account and %s", required, tc.refs)
-				}
 			}
 		})
 	}

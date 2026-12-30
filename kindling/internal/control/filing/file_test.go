@@ -420,7 +420,10 @@ func TestOldClosedIssueIsNoMatch(t *testing.T) {
 	got := f.mustFile(d)
 
 	if got[0].Matched || f.writes("POST issues") != 1 {
-		t.Errorf("standing %+v, writes %q", got[0], f.state().Writes)
+		t.Fatalf("standing %+v, writes %q", got[0], f.state().Writes)
+	}
+	if body := f.issue(got[0].Issue.Number).Body; strings.Contains(body, "This resembles #50") {
+		t.Errorf("body reports resemblance to an issue closed long ago: %q", body)
 	}
 }
 

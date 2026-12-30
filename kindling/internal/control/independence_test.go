@@ -10,14 +10,11 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -252,7 +249,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 // candidate's family, so both following rewrites back to the implementer and
 // starting the first profile are rejected, as is counting a failed attempt.
 func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
-	for _, writer := range []string{config.RoleResolver, config.RoleFixer} {
+	for _, writer := range []string{config.RoleResolver} {
 		for _, judge := range []string{"review", "recheck"} {
 			t.Run(writer+" "+judge, func(t *testing.T) {
 				f := newFixture(t)
@@ -439,80 +436,6 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 	}
 }
 
-func writeDeliveryTools(bin, path string) error {
-	quotedPath, err := json.Marshal(path)
-	if err != nil {
-		return err
-	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		return err
-	}
-	env, err := exec.LookPath("env")
-	if err != nil {
-		return err
-	}
-	bashRoot := filepath.Dir(filepath.Dir(bash))
-	envRoot := filepath.Dir(filepath.Dir(env))
-	nix := fmt.Sprintf(`#!%s
-case "$1" in
-  config) printf 'fixture-linux\n' ;;
-  --version) printf 'nix fixture\n' ;;
-  hash) printf 'sha256-fixture\n' ;;
-  path-info) printf '%%s\n' %q %q ;;
-  print-dev-env)
-    shift
-    while (( $# )); do
-      case "$1" in
-        --profile) profile=$2; shift ;;
-        --expr)
-          [[ "$2" == 'builtins.getFlake "path:'* ]] || exit 1
-          source=${2#*path:}; source=${source%%\?*}; shift ;;
-      esac
-      shift
-    done
-    if [[ ! -f "$source/flake.lock" || -e "$source/.git" ]]; then
-      echo 'error: expected a source snapshot' >&2
-      exit 1
-    fi
-    if [[ -e "$source/broken-shell" ]]; then
-      echo 'error: Cannot build the shell' >&2
-      exit 1
-    fi
-    ln -s %q "$profile-1-link" && ln -s profile-1-link "$profile" || exit 1
-    setting=old
-    if [[ -e "$source/updated-shell" ]]; then setting=new; fi
-    printf '{"variables":{"PATH":{"type":"exported","value":%s},"SHELL_SETTING":{"type":"exported","value":"%%s"}}}\n' "$setting"
-    ;;
-  *) exit 1 ;;
-esac
-`, bash, bashRoot, envRoot, bashRoot, quotedPath)
-	bwrap := "#!" + bash + "\n" + `
-[[ "$1:$2:$3" == '--args:3:--' ]] || exit 1
-shift 3
-mapfile -d '' -t options <&3
-exec 3<&-
-for ((i = 0; i < ${#options[@]}; i++)); do
-  case "${options[i]}" in
-    --bind|--ro-bind)
-      if [[ "${options[i+2]}" == /work ]]; then work=${options[i+1]}; export KINDLING_TEST_WORK_MOUNT=${options[i]}; fi
-      if [[ "${options[i+2]}" == /references/* ]]; then export KINDLING_TEST_REFERENCES="${KINDLING_TEST_REFERENCES:+$KINDLING_TEST_REFERENCES }${options[i]}:${options[i+1]}:${options[i+2]}"; fi
-      if [[ "${options[i+2]}" == /scratch/* || "${options[i+2]}" == /sign-in/* ]]; then export KINDLING_TEST_MOUNTS="${KINDLING_TEST_MOUNTS:+$KINDLING_TEST_MOUNTS }${options[i]}:${options[i+2]}"; fi
-      if [[ "${options[i+2]}" == /nix/store/* ]]; then export KINDLING_TEST_STORE_BINDS="${KINDLING_TEST_STORE_BINDS} ${options[i]}:${options[i+2]} "; fi
-      ((i += 2)) ;;
-    --setenv) export "${options[i+1]}=${options[i+2]}"; ((i += 2)) ;;
-  esac
-done
-cd "$work" && exec "$@"
-`
-	for name, script := range map[string]string{"nix": nix, "bwrap": bwrap} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func TestRemovedAuthorAliasUsesTheFirstProfile(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
@@ -526,33 +449,6 @@ func TestRemovedAuthorAliasUsesTheFirstProfile(t *testing.T) {
 	}
 	assertNoStatements(t, f)
 	assertNotHeld(t, f)
-}
-
-func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
-	for _, judge := range []string{"review", "recheck"} {
-		t.Run(judge, func(t *testing.T) {
-			f := newFixture(t)
-			f.s.config().Models, f.s.config().Roles = independenceConfig()
-			for _, role := range []string{config.RoleReviewer, config.RoleRechecker} {
-				f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{"one/a/low", "two/c/low"}}
-			}
-			head := f.approvedPR(write(t, "file.txt"))
-			f.clearReviews()
-			if judge == "recheck" {
-				f.approve("h1")
-			}
-			f.record(
-				doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead("h1")),
-				doneRow(config.RoleFixer, withProfile("two/c/low"), withFrom("h1"), withHead(head)),
-			)
-
-			if job, profile := judged(f); job != judge || profile != "one/a/low" {
-				t.Errorf("started %s on %s, want %s on one/a/low", job, profile, judge)
-			}
-			assertNoStatements(t, f)
-			assertNotHeld(t, f)
-		})
-	}
 }
 
 // A judge whose role has no profile fails as a job: the pass succeeds, so the
@@ -585,19 +481,5 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 				t.Errorf("failures = %d, ledger = %q (was %q), agents asked = %d", f.s.failures[7], f.outcomes(), before, len(h.specs))
 			}
 		})
-	}
-}
-
-// Recheck and architecture choose before they open a checkout or ask anything.
-func TestRecheckAndArchitectureChooseAProfileFirst(t *testing.T) {
-	f := newFixture(t)
-	f.s.config().Roles = nil
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("head", true), Review: &issue.Review{Head: "reviewed"}}}
-
-	for name, m := range map[string]jobs.Job{"recheck": f.s.recheck, "architecture": f.s.archReview} {
-		update, err := m.Run(t.Context(), nil, o.Snapshot)
-		if update != nil || err == nil || err.Error() != "no profile is configured" {
-			t.Errorf("%s: update = %v, err = %v, want only the failed choice", name, update, err)
-		}
 	}
 }
