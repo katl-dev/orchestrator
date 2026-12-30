@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -360,7 +361,7 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actAssessClosure, reason: closure.Triage.Reason, job: c.jobs.closure}
 	case assessment != nil && assessment.Outcome == issue.ClosureStands:
 		reason := closure.TriageTarget.Stop + "\n\nThe designer found that the issue still stands. " + assessment.Detail
-		return c.triageStep(triageOrder{reason: reason, followClosure: true, final: !triageable(o.Snapshot, limits)})
+		return c.triageStep(triage.Order{Reason: reason, FollowClosure: true, Final: !triageable(o.Snapshot, limits)})
 	case assessment != nil:
 		return action{kind: actApplyClosure, reason: assessment.Detail}
 	// A merged pull request's issue waits only on a blocker its diagnosis linked.

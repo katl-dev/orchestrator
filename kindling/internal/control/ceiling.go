@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 )
 
 func ceilingDiagnoserSchema() (json.RawMessage, error) {
@@ -302,7 +303,7 @@ func (c cascade) ceilingAction(o observed, act action, limits config.Limits) act
 		return act
 	}
 	if scope := o.Ledger.ScopeDiagnosis(); scope != nil {
-		return c.triageStep(triageOrder{restricted: true, allowFiling: triageable(o.Snapshot, limits), reason: scope.Triage.Reason})
+		return c.triageStep(triage.Order{Restricted: true, AllowFiling: triageable(o.Snapshot, limits), Reason: scope.Triage.Reason})
 	}
 	if d != nil {
 		return ceilingHold(o, "The diagnosis allowance is spent. "+d.Detail+" "+refused)

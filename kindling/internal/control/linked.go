@@ -11,7 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (s *Kindling) writeLinkedWork(ctx context.Context, b *strings.Builder, n int) error {
+func (s *Kindling) WriteLinkedWork(ctx context.Context, b *strings.Builder, n int) error {
 	deps, err := s.readDirectDependencies(ctx, n)
 	if err != nil {
 		return err

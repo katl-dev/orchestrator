@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
 
@@ -92,7 +93,7 @@ var resultSchemas = map[string]json.RawMessage{
 	"rechecker":    recheck.Schema,
 	"risk-judge":   risk.Schema,
 	"investigator": investigatorSchema,
-	"triager":      triagerSchema,
+	"triager":      triage.Schema,
 	"diagnoser":    diagnoserSchema,
 }
 

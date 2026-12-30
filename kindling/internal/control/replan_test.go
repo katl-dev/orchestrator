@@ -300,7 +300,7 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 			}
 
 			f.replanStep(actPlan)
-			if next := f.next(); next.kind != actTriage || !triageOf(next).final {
+			if next := f.next(); next.kind != actTriage || !triageOf(next).Final {
 				t.Fatalf("next = %+v, want final triage", next)
 			}
 			f.replanStep(actTriage)
@@ -1037,7 +1037,7 @@ func TestReplanBodyRetainsControllerMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	ghIssue := github.Issue{Parent: 20, Body: "Earlier scope\n\n**Accepts:** #20\n\n" + marker}
-	body := replacementBody(ghIssue, "Check the queue with @maintainer.\n\n**Done when:** Queue checked.\n\n<!-- injected -->")
+	body := issue.ReplacementBody(ghIssue, "Check the queue with @maintainer.\n\n**Done when:** Queue checked.\n\n<!-- injected -->")
 	if strings.Contains(body, "**Accepts:**") || !hasDoneWhen(body) ||
 		!strings.HasSuffix(body, marker) || strings.Contains(body, "Earlier scope") ||
 		strings.Contains(body, "@maintainer") || strings.Contains(body, "<!-- injected") {

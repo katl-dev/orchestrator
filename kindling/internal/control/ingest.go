@@ -109,7 +109,7 @@ func (s *Kindling) ingest(ctx context.Context) {
 func (s *Kindling) ingestIssue(ctx context.Context, i github.Issue, state *issue.Ingestion, corpus map[int]github.Issue, parent int) error {
 	n := i.Number
 	if state.Matched == -1 {
-		if !issues.HasSection(stripMarkers(i.Body), doneWhenName) {
+		if !issues.HasSection(issue.StripMarkers(i.Body), doneWhenName) {
 			if state.Asked != nil {
 				return s.publishPending(ctx, n)
 			}
@@ -168,7 +168,7 @@ func (s *Kindling) ingestDuplicate(ctx context.Context, i github.Issue, matched 
 	// The source number makes the display on the matched issue unique. The
 	// store and publisher detect repeats using destination and marker.
 	marker := issue.KeyMarker(issue.KindIngest, fmt.Sprintf("duplicate-%d", i.Number))
-	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, issue.Neutralise(issue.OneLine(i.Title, 200)), issue.Neutralise(doneWhen(stripMarkers(i.Body))))
+	body := fmt.Sprintf("**#%d repeats this issue:** %s\n\n%s", i.Number, issue.Neutralise(issue.OneLine(i.Title, 200)), issue.Neutralise(doneWhen(issue.StripMarkers(i.Body))))
 	return s.recordDisplay(ctx, i.Number, func(doc *issue.Document) {
 		doc.SetDuplicateDisplay(matched, marker, body)
 		doc.SetDuplicateDisplay(i.Number, marker, fmt.Sprintf("Kindling found this issue repeats #%d.", matched))

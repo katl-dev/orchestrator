@@ -70,7 +70,7 @@ func TestAcceptReviewedDesignIssue(t *testing.T) {
 		briefHas(t, h.readBrief(t, 2), []string{"docs/design.md"}, nil)
 
 		next := f.next()
-		if next.kind != actTriage || !triageOf(next).final || !strings.Contains(next.reason, "designer attempt") {
+		if next.kind != actTriage || !triageOf(next).Final || !strings.Contains(next.reason, "designer attempt") {
 			t.Errorf("after the limit: next = %s (%s), want a final triage naming designer attempts", next.kind, next.reason)
 		}
 	})

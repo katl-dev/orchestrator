@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,13 +27,6 @@ const labelNoPlan = "kindling/no-plan"
 // changed paths and never decides anything from it.
 const labelMaintainerMerge = "kindling/maintainer-merge"
 
-var markerRE = regexp.MustCompile(`<!-- kindling:([a-z]+) (key:[A-Za-z0-9_.:-]+|[A-Za-z0-9+/=]+) -->`)
-
-// stripMarkers removes kindling's markers from text a model will read.
-func stripMarkers(text string) string {
-	return strings.TrimSpace(markerRE.ReplaceAllString(text, ""))
-}
-
 // encodeMarker hides data in an HTML comment. Base64 keeps "--" and anything
 // else a model wrote from ending the comment early.
 func encodeMarker(kind string, v any) (string, error) {
@@ -51,7 +43,7 @@ func trustedMarkers(comments []github.Comment, trusted func(login string) bool, 
 		if !trusted(c.User.Login) {
 			continue
 		}
-		for _, m := range markerRE.FindAllStringSubmatch(c.Body, -1) {
+		for _, m := range issue.MarkerRE.FindAllStringSubmatch(c.Body, -1) {
 			if m[1] == kind {
 				visit(m[2], c)
 			}

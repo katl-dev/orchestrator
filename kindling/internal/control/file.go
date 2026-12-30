@@ -755,7 +755,7 @@ func (s *Kindling) ownedByBatch(i github.Issue, source int, batch map[string]boo
 }
 
 func issueText(i github.Issue) issues.Text {
-	return issues.Text{Title: i.Title, Body: stripMarkers(i.Body)}
+	return issues.Text{Title: i.Title, Body: issue.StripMarkers(i.Body)}
 }
 
 // commentDraft gives the matching issue the draft's workflow and Done-when.
@@ -809,7 +809,7 @@ func draftIssueText(source int, note string, d issue.Draft) (title, body string,
 }
 
 func reviewIssueRevision(title, body string) issue.FiledIssueRevision {
-	return issue.FiledIssueRevision{Title: title, Body: tracker.BodyRevision(stripMarkers(body))}
+	return issue.FiledIssueRevision{Title: title, Body: tracker.BodyRevision(issue.StripMarkers(body))}
 }
 
 // createDraft opens the issue for d. A repeat is detected by the next pass,
@@ -1331,7 +1331,7 @@ func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior
 			if slices.ContainsFunc(blockers, func(b github.Issue) bool { return b.Number == n }) {
 				continue
 			}
-			b, err := s.recordedIssue(ctx, n)
+			b, err := s.RecordedIssue(ctx, n)
 			if err != nil {
 				return nil, fmt.Errorf("read recorded blocker #%d of #%d: %w", n, i.Number, err)
 			}

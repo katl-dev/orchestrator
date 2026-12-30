@@ -1862,7 +1862,7 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 			}
 			f.replanStep(actDiagnose)
 			next := f.next()
-			if !next.restricted || triageOf(next).allowFiling == (name == "no filing" || name == "generation") {
+			if !next.restricted || triageOf(next).AllowFiling == (name == "no filing" || name == "generation") {
 				t.Fatalf("wrong choices: %+v", next)
 			}
 			f.replanStep(actTriage)
@@ -2281,7 +2281,7 @@ func TestCeilingSplitPreservesEditsDuringWrites(t *testing.T) {
 				if err := f.reconcile(); err == nil {
 					t.Fatal("expected a lost replacement response")
 				}
-				want := replacementScope(pending.Triage.ReplacementBody) + "\n\n" + marker
+				want := issue.ReplacementScope(pending.Triage.ReplacementBody) + "\n\n" + marker
 				if st := f.state(); st.Issue.Body != want || st.PR.State != "open" {
 					t.Fatalf("lost response did not leave the replacement and open PR: %v", st.Writes)
 				}
@@ -2374,7 +2374,7 @@ func (g *splitEditGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // Reject accepting an edited replacement on either path, including a title
 // change missed by the body check or an extra marker missed by the scope check.
 func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
-	rewrittenBody := replacementScope(replanDecision(issue.TriageSplit, "").ReplacementBody)
+	rewrittenBody := issue.ReplacementScope(replanDecision(issue.TriageSplit, "").ReplacementBody)
 	marker, err := encodeMarker(issue.KindStatement, issue.Statement{Summary: "Unrelated statement."})
 	if err != nil {
 		t.Fatal(err)
@@ -2384,7 +2384,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 		apply func(*github.Issue)
 	}{
 		{"body text", func(i *github.Issue) {
-			editedBody := replacementScope(formBody("Third version.", "A different outcome."))
+			editedBody := issue.ReplacementScope(formBody("Third version.", "A different outcome."))
 			i.Body = strings.Replace(i.Body, rewrittenBody, editedBody, 1)
 		}},
 		{"title only", func(i *github.Issue) { i.Title += " (edited)" }},
@@ -2410,7 +2410,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 						st.update(filed[0].Number, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 					})
 				}
-				if body := f.issue(7).Body; stripMarkers(body) != rewrittenBody {
+				if body := f.issue(7).Body; issue.StripMarkers(body) != rewrittenBody {
 					t.Fatalf("issue body before edit = %q, want rewritten body %q", body, rewrittenBody)
 				}
 				f.edit(func(st *ghState) { edit.apply(&st.Issue) })

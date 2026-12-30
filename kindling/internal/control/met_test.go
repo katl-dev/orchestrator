@@ -169,7 +169,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	f.reopenIssue()
 	f.replanStep(actPlan)
 	briefHas(t, h.specs[1].Brief, nil, []string{oldGuidance})
-	if next := f.next(); next.kind != actTriage || !triageOf(next).final {
+	if next := f.next(); next.kind != actTriage || !triageOf(next).Final {
 		t.Fatalf("after replanning, next = %+v, want final triage", next)
 	}
 	f.replanStep(actTriage)

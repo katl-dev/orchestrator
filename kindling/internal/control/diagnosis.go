@@ -26,7 +26,7 @@ import (
 // The diagnoser's result is the part of a Triage that its actions use, so
 // unblock carries out either role's decision.
 //
-// Deliberate duplication: triagerSchema states the same fields. A shared
+// Deliberate duplication: triage.Schema states the same fields. A shared
 // schema would offer this role the replanning fields that it may not use. Join
 // them if the diagnoser gains those actions.
 var diagnoserSchema = json.RawMessage(strings.ReplaceAll(`{
@@ -268,12 +268,12 @@ func (s *Kindling) diagnosisBrief(ctx context.Context, o issue.Snapshot, st issu
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	if err := s.writeLinkedWork(ctx, &b, o.Issue.Number); err != nil {
+	if err := s.WriteLinkedWork(ctx, &b, o.Issue.Number); err != nil {
 		return "", err
 	}
 	fmt.Fprintf(&b, "\n# Task\n\nKindling is about to ask the maintainer to unblock issue #%d. Find the cause and decide what follows. /work holds the default branch, read-only.\n\n## What the maintainer would be told\n\n**%s.** %s\n\n%s\n\n%s\n",
 		o.Issue.Number, issue.Neutralise(st.Summary), issue.Neutralise(st.Blocks), issue.Neutralise(st.Why), issue.Neutralise(st.Do))
-	s.writeStop(&b, o)
+	s.WriteStop(&b, o)
 
 	b.WriteString("\n## The running kindling\n\n")
 	if built == "" {
@@ -291,7 +291,7 @@ func (s *Kindling) diagnosisBrief(ctx context.Context, o issue.Snapshot, st issu
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(&b, "- /launch/%s\n", name)
 	}
-	if err := s.writeOpenIssues(ctx, &b, o.Issue.Number); err != nil {
+	if err := s.WriteOpenIssues(ctx, &b, o.Issue.Number); err != nil {
 		return "", err
 	}
 	return b.String(), nil

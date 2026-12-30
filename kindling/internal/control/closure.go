@@ -54,10 +54,6 @@ var closureSchema = json.RawMessage(strings.ReplaceAll(`{
   }
 }`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
 
-func closureScope(i github.Issue) string {
-	return tracker.BodyRevision(fmt.Sprintf("%d\n%d\n%s\n%s", i.Parent, i.SubIssues.Total, i.Title, stripMarkers(i.Body)))
-}
-
 // closureJob has the designer assess a triager's recommendation to close an
 // issue. applyClosure carries the assessment out.
 type closureJob struct {
@@ -65,7 +61,7 @@ type closureJob struct {
 	base func() string
 	text interface {
 		IssueText(ctx context.Context, o issue.Snapshot) (string, error)
-		writeLinkedWork(ctx context.Context, b *strings.Builder, n int) error
+		WriteLinkedWork(ctx context.Context, b *strings.Builder, n int) error
 	}
 }
 
@@ -73,7 +69,7 @@ func (j *closureJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) 
 	n := o.Issue.Number
 	decision, _ := o.PendingClosure()
 	t, target := decision.Triage, decision.TriageTarget
-	if target == nil || closureScope(o.Issue) != target.SourceScope {
+	if target == nil || issue.ClosureScope(o.Issue) != target.SourceScope {
 		return issue.Completed{refusedDecision(sourceChanged.Error())}, nil
 	}
 	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Evidence) == "" ||
@@ -90,7 +86,7 @@ func (j *closureJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) 
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	if err := j.text.writeLinkedWork(ctx, &b, n); err != nil {
+	if err := j.text.WriteLinkedWork(ctx, &b, n); err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(&b, "\n# Task\n\nAssess the proposed closure in closure mode. /work holds the default branch, read-only.\n\n## Triage finding\n\n%s\n\n%s\n", t.Reason, t.Evidence)
@@ -192,7 +188,7 @@ func validateClosure(r issue.ClosureResult, source github.Issue) error {
 	}
 	coveredIssues, coveredDrafts := map[int]bool{}, map[string]bool{}
 	quotes := map[string]bool{}
-	visible := stripMarkers(source.Body)
+	visible := issue.StripMarkers(source.Body)
 	for _, row := range r.Account {
 		quote := strings.TrimSpace(row.Quote)
 		if quote == "" || quotes[quote] || !strings.Contains(visible, quote) {
@@ -212,7 +208,7 @@ func validateClosure(r issue.ClosureResult, source github.Issue) error {
 	}
 	for _, move := range r.Replacements {
 		if !coveredIssues[move.Issue] || strings.TrimSpace(move.Revision) == "" ||
-			replacementScope(move.Body) == "" || !hasDoneWhen(move.Body) {
+			issue.ReplacementScope(move.Body) == "" || !hasDoneWhen(move.Body) {
 			return refusal(fmt.Sprintf("Destination #%d needs one integrated body with a Done when and a body revision.", move.Issue))
 		}
 		delete(coveredIssues, move.Issue)
@@ -265,7 +261,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		return refusal("The designer could not establish that the issue should close. " + assessment.Detail)
 	}
 	target, n := decision.TriageTarget, o.Issue.Number
-	if target == nil || closureScope(o.Issue) != target.SourceScope {
+	if target == nil || issue.ClosureScope(o.Issue) != target.SourceScope {
 		return sourceChanged
 	}
 	doc, err := s.store.Load(n)
@@ -316,7 +312,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		}
 		for k, move := range r.Replacements {
 			i := destinations[k]
-			if err := s.replaceIssueBody(ctx, i, replacementBody(i, move.Body)); err != nil {
+			if err := s.replaceIssueBody(ctx, i, issue.ReplacementBody(i, move.Body)); err != nil {
 				return err
 			}
 		}
@@ -350,7 +346,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 			return err
 		}
 		for k, move := range r.Replacements {
-			if i := verified[k]; i.Body != replacementBody(i, move.Body) {
+			if i := verified[k]; i.Body != issue.ReplacementBody(i, move.Body) {
 				return refusal(fmt.Sprintf("The replacement for #%d is no longer visible.", i.Number))
 			}
 		}
@@ -399,7 +395,7 @@ func (s *Kindling) closureDestinations(ctx context.Context, moves []issue.Closur
 		if !admitted {
 			return nil, refusal(fmt.Sprintf("The body of #%d is withheld, so its requirements cannot be preserved.", i.Number))
 		}
-		body := replacementBody(i, move.Body)
+		body := issue.ReplacementBody(i, move.Body)
 		if len(body) > issue.MaxCommentBody {
 			return nil, refusal(fmt.Sprintf("The replacement for #%d exceeds GitHub's body limit.", i.Number))
 		}
@@ -520,7 +516,7 @@ func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *issue.T
 		return false, err
 	}
 	i.Parent = s.gh.ParentOf(i)
-	if closureScope(i) != target.SourceScope {
+	if issue.ClosureScope(i) != target.SourceScope {
 		return false, sourceChangedDuringTransfer
 	}
 	return true, nil
