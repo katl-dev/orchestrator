@@ -14,9 +14,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -48,11 +50,11 @@ func (f *fixture) lastAttempt(role string) ledger.Attempt {
 // but the attempt, a comment posted for an attempt with none, and a pull
 // request that closes the issue or uses its title or a squash suffix.
 func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
-	want := []issue.Draft{leaseDraft(), tableDraft()}
+	want := []issue.Draft{filingtest.LeaseDraft(), filingtest.TableDraft()}
 
 	t.Run("with follow-ups", func(t *testing.T) {
 		f, _ := newImplementer(t, doneResult(t, want...))
-		f.edit(func(st *ghState) { st.Issue.Title = "Lease expiry fails" })
+		f.edit(func(st *githubtest.State) { st.Issue.Title = "Lease expiry fails" })
 
 		if err := f.runAuthor(); err != nil {
 			t.Fatal(err)
@@ -97,7 +99,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 // Reject losing the commit subject when a later pass opens the pull request.
 func TestDeliveryRecoversPROpenWithCommitSubject(t *testing.T) {
 	f, h := newImplementer(t, doneResult(t))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Title, st.TrackPR, st.FailOn = "Lease expiry fails", true, "POST pulls"
 	})
 	if err := f.runAuthor(); err == nil || !strings.Contains(err.Error(), "POST repos/o/r/pulls: HTTP 500") {
@@ -134,7 +136,7 @@ func TestLaterDeliveryUpdatesPRTitle(t *testing.T) {
 // Wrong implementations: truncating the result to the cap, accepting four, or
 // checking the cap only at merge.
 func TestFollowUpsOverTheCapGoBackInTheTurn(t *testing.T) {
-	four := []issue.Draft{leaseDraft(), tableDraft(), budgetDraft(), named(leaseDraft(), "extra-thing", "Extra")}
+	four := []issue.Draft{filingtest.LeaseDraft(), filingtest.TableDraft(), filingtest.BudgetDraft(), named(filingtest.LeaseDraft(), "extra-thing", "Extra")}
 	three := four[:3]
 	f, h := newImplementer(t, doneResult(t, four...), doneResult(t, three...))
 
@@ -168,30 +170,30 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	head := f.approvedPR(write(t, "docs/change.md"))
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	f.addEpic(40)
-	f.edit(func(st *ghState) { st.Parent = 40 })
+	f.edit(func(st *githubtest.State) { st.Parent = 40 })
 	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead(head), withStarted(started)))
-	lease := leaseDraft()
+	lease := filingtest.LeaseDraft()
 	lease.Workflow = &roles.OperatorWorkflow{
 		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
 		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
 	}
-	f.postDrafts(started, lease, tableDraft())
+	f.postDrafts(started, lease, filingtest.TableDraft())
 
 	f.must() // the open pull request is merged by the queue, not filed from
-	if f.writes("POST issues") != 0 || !merged(f.state()) {
+	if f.writes("POST issues") != 0 || !githubtest.MergeRequested(f.state()) {
 		t.Fatalf("filed before the merge: %q", f.state().Writes)
 	}
 
 	// The first pass files the issues, then fails reading the parents back, so the
 	// repeats must find what it filed instead of filing again.
-	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged, st.HideParent = "closed", true, 40 })
+	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged, st.HideParent = "closed", true, 40 })
 	if err := f.reconcile(); err == nil {
 		t.Fatal("reconcile succeeded though no parent could be read back")
 	}
 	if f.state().Issue.State != "open" {
 		t.Fatal("the issue closed before the follow-ups were read back")
 	}
-	f.edit(func(st *ghState) { st.HideParent = 0 })
+	f.edit(func(st *githubtest.State) { st.HideParent = 0 })
 	f.must()
 	f.must()
 	f.must()
@@ -268,8 +270,8 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	f := newFiling(t)
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
-	f.postDrafts(started, leaseDraft())
-	f.edit(func(st *ghState) {
+	f.postDrafts(started, filingtest.LeaseDraft())
+	f.edit(func(st *githubtest.State) {
 		pr := &github.PR{Number: 70, State: "closed"}
 		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
 		st.PR = pr
@@ -295,7 +297,7 @@ func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	fix := func(h int, head string) ledger.Attempt {
 		return doneRow(config.RoleFixer, withHead(head), withStarted(at(h)))
 	}
-	a, b, c, d := named(leaseDraft(), "a", "A"), named(tableDraft(), "b", "B"), named(budgetDraft(), "c", "C"), named(leaseDraft(), "d", "D")
+	a, b, c, d := named(filingtest.LeaseDraft(), "a", "A"), named(filingtest.TableDraft(), "b", "B"), named(filingtest.BudgetDraft(), "c", "C"), named(filingtest.LeaseDraft(), "d", "D")
 	d.After = []int{1}
 	b.After = []int{1}
 
@@ -348,9 +350,9 @@ func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
 		doneRow(config.RoleImplementer, withHead("h1"), withStarted(at(13)), func(a *ledger.Attempt) { a.Unchanged = true }),
 		doneRow(config.RoleImplementer, withHead("newer"), withStarted(at(14))),
 	)
-	a, b, c := leaseDraft(), tableDraft(), budgetDraft()
-	d := named(leaseDraft(), "renew-leases", "Renew expiring leases")
-	d.Body = formBody("Extend leases that are still used.", "a used lease gets extended before it expires.")
+	a, b, c := filingtest.LeaseDraft(), filingtest.TableDraft(), filingtest.BudgetDraft()
+	d := named(filingtest.LeaseDraft(), "renew-leases", "Renew expiring leases")
+	d.Body = filingtest.FormBody("Extend leases that are still used.", "a used lease gets extended before it expires.")
 	d.After = []int{1}
 	f.postDrafts(at(9), a)
 	f.postDrafts(at(10), b)
@@ -393,10 +395,10 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 				triageRow(ledger.Triage{Action: ledger.TriageRedo}),
 				ledger.Attempt{Role: "kindling", Outcome: ledger.OutcomeReplanned, Replan: &ledger.ReplanCompletion{}},
 			)
-			f.postReview("h1", followUpAt("a.go", 1, tableDraft()))
-			f.postReview("later", followUpAt("b.go", 1, budgetDraft()))
+			f.postReview("h1", followUpAt("a.go", 1, filingtest.TableDraft()))
+			f.postReview("later", followUpAt("b.go", 1, filingtest.BudgetDraft()))
 			if tc.hasDrafts {
-				f.postDrafts(started, leaseDraft())
+				f.postDrafts(started, filingtest.LeaseDraft())
 			}
 
 			pass := f.must
@@ -411,7 +413,7 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			pass()
 			before := len(f.state().Writes)
 			pass()
-			if filed := f.created(); len(filed) != 1 || filed[0].Title != tableDraft().Title {
+			if filed := f.created(); len(filed) != 1 || filed[0].Title != filingtest.TableDraft().Title {
 				t.Fatalf("filed %+v, want only the review of the merged head", filed)
 			}
 			if tc.hasDrafts {
@@ -419,7 +421,7 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 				statements := f.statements()
 				assertHeld(t, f)
 				if st.Issue.State != tc.state || len(st.Writes) != before ||
-					len(statements) != 1 || !strings.Contains(statements[0], leaseDraft().Key) ||
+					len(statements) != 1 || !strings.Contains(statements[0], filingtest.LeaseDraft().Key) ||
 					!strings.Contains(statements[0], "Pull request: #70") ||
 					!strings.Contains(statements[0], "No recorded author wrote the merged head") {
 					t.Fatalf("unassigned follow-up was not handed over: %q", st.Writes)
@@ -443,15 +445,15 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 	f := newFiling(t)
 	started := time.Now()
 	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
-	f.postDrafts(started, leaseDraft())
+	f.postDrafts(started, filingtest.LeaseDraft())
 	f.must()
 	f.reopenIssue()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Number, st.PR.Head.SHA = 71, "unrecorded"
 	})
 	rec := reviewRow(config.RoleReviewer, ledger.OutcomeApprove, "unrecorded", withStarted(time.Now()))
 	if err := f.s.storeUpdate(t.Context(), &attempt.Job{Issue: 7}, publishedReview{pr: 71, rec: rec, review: issue.Review{
-		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, tableDraft())},
+		Head: "unrecorded", Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{followUpAt("a.go", 1, filingtest.TableDraft())},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +462,7 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 
 	assertNotHeld(t, f)
 	filed := f.created()
-	if len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != tableDraft().Title ||
+	if len(filed) != 2 || filed[0].Title != filingtest.LeaseDraft().Title || filed[1].Title != filingtest.TableDraft().Title ||
 		f.state().Issue.State != "closed" || len(f.closings()) != 2 {
 		t.Fatalf("second merge did not file and close independently: filed %v, writes %v", filed, f.state().Writes)
 	}
@@ -470,13 +472,13 @@ func TestUnrecordedMergedHeadIgnoresCompletedFollowups(t *testing.T) {
 // which would be refused only at merge.
 func TestFixerMayNotReuseAKeyInForce(t *testing.T) {
 	f := newFiling(t)
-	kept := []issue.Draft{leaseDraft()}
+	kept := []issue.Draft{filingtest.LeaseDraft()}
 
-	report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{named(tableDraft(), "lease-parser", "Render")}, 3, kept)
+	report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{named(filingtest.TableDraft(), "lease-parser", "Render")}, 3, kept)
 	if err != nil || !strings.Contains(report, "lease-parser") {
 		t.Errorf("reused key: report %q, err %v; want one naming the key", report, err)
 	}
-	if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{tableDraft()}, 3, kept); report != "" || err != nil {
+	if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleFixer, []issue.Draft{filingtest.TableDraft()}, 3, kept); report != "" || err != nil {
 		t.Errorf("fresh key: report %q, err %v", report, err)
 	}
 }
@@ -489,7 +491,7 @@ func (h followUpDelivery) Decode(stream io.Reader, emit func(agent.Event) error)
 	inner := h.deliveryHarness
 	return inner.Decode(stream, func(e agent.Event) error {
 		if e.Kind == agent.EventResult {
-			drafts, err := json.Marshal([]issue.Draft{leaseDraft()})
+			drafts, err := json.Marshal([]issue.Draft{filingtest.LeaseDraft()})
 			if err != nil {
 				return err
 			}
@@ -559,7 +561,7 @@ func (f *fixture) postReview(head string, findings ...issue.Finding) {
 
 func (f *fixture) seedReview(value issue.Review) {
 	shown := issue.Display{Destination: 70, Marker: issue.KeyMarker(issue.KindReview, fmt.Sprintf("seed-%d", len(f.postedReviews()))), Body: issue.RenderReview(value)}
-	f.edit(func(st *ghState) { shown.SetAddress(st.comment(70, "me", shown.Text())) })
+	f.edit(func(st *githubtest.State) { shown.SetAddress(st.AddComment(70, "me", shown.Text())) })
 	f.seed(func(d *issue.Document) {
 		d.EditPR(70, func(p *issue.PullRequestRecords) {
 			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: value, Display: shown})
@@ -573,14 +575,14 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 	t.Helper()
 	f := newFiling(t)
 	f.addEpic(40)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		pr := &github.PR{Number: 70, State: "closed", Merged: true}
 		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
 		st.PR, st.Parent = pr, 40
 	})
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	f.record(doneRow(config.RoleImplementer, withProfile("claude/sonnet/medium"), withHead("h1"), withStarted(started)))
-	f.postDrafts(started, leaseDraft())
+	f.postDrafts(started, filingtest.LeaseDraft())
 	return f
 }
 
@@ -589,15 +591,15 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 	t.Run("merged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", nitAt("a.go", 4), followUpAt("a.go", 3, tableDraft()))
+		f.postReview("h1", nitAt("a.go", 4), followUpAt("a.go", 3, filingtest.TableDraft()))
 
 		// The first pass files the issues, then fails reading the parents back, so
 		// the repeats must find what it filed instead of filing again.
-		f.edit(func(st *ghState) { st.HideParent = 40 })
+		f.edit(func(st *githubtest.State) { st.HideParent = 40 })
 		if err := f.reconcile(); err == nil {
 			t.Fatal("reconcile succeeded though no parent could be read back")
 		}
-		f.edit(func(st *ghState) { st.HideParent = 0 })
+		f.edit(func(st *githubtest.State) { st.HideParent = 0 })
 		f.must()
 		f.must()
 
@@ -631,8 +633,8 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 
 	t.Run("closed unmerged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		f.postReview("h1", followUpAt("a.go", 3, tableDraft()))
-		f.edit(func(st *ghState) { st.PR.Merged = false })
+		f.postReview("h1", followUpAt("a.go", 3, filingtest.TableDraft()))
+		f.edit(func(st *githubtest.State) { st.PR.Merged = false })
 
 		f.must()
 
@@ -645,7 +647,7 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 // Wrong implementations: the union of the reviews' follow-ups, and the last
 // review whatever its head.
 func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
-	x, y, z := named(leaseDraft(), "x", "X"), named(tableDraft(), "y", "Y"), named(budgetDraft(), "z", "Z")
+	x, y, z := named(filingtest.LeaseDraft(), "x", "X"), named(filingtest.TableDraft(), "y", "Y"), named(filingtest.BudgetDraft(), "z", "Z")
 	review := func(head string, d issue.Draft) issue.Review {
 		return issue.Review{Head: head, Findings: []issue.Finding{followUpAt("a.go", 1, d)}}
 	}
@@ -708,8 +710,8 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 func TestFixerMayNotTakeTheSetInForceOverTheCap(t *testing.T) {
 	f := newFiling(t)
 	ctx := context.Background()
-	kept := []issue.Draft{leaseDraft(), named(tableDraft(), "second", "Second"), named(tableDraft(), "third", "Third")}
-	extra := named(tableDraft(), "fourth", "Fourth")
+	kept := []issue.Draft{filingtest.LeaseDraft(), named(filingtest.TableDraft(), "second", "Second"), named(filingtest.TableDraft(), "third", "Third")}
+	extra := named(filingtest.TableDraft(), "fourth", "Fourth")
 
 	report, err := f.s.CheckResultDrafts(ctx, 7, config.RoleFixer, []issue.Draft{extra}, 3, kept)
 	if err != nil || !strings.Contains(report, "the limit is 3") {
@@ -748,7 +750,7 @@ func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	if err := f.s.appendAttempt(ctx, nil, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
 		t.Fatal(err)
 	}
-	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
+	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
 
 	o, err := f.s.observe(ctx, 7)
 	if err != nil {
@@ -784,7 +786,7 @@ func (h refusedThenCleanDelivery) Decode(stream io.Reader, emit func(agent.Event
 			*h.results++
 			drafts := []issue.Draft{}
 			if *h.results == 2 {
-				drafts = append(drafts, leaseDraft())
+				drafts = append(drafts, filingtest.LeaseDraft())
 			}
 			raw, err := json.Marshal(drafts)
 			if err != nil {
@@ -818,7 +820,7 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 	if err := f.s.appendAttempt(ctx, nil, 7, doneRow(config.RoleImplementer, withHead("h0"), withStarted(started))); err != nil {
 		t.Fatal(err)
 	}
-	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
+	f.postDrafts(started, named(filingtest.TableDraft(), "one", "One"), named(filingtest.BudgetDraft(), "two", "Two"), named(filingtest.TableDraft(), "three", "Three"))
 	o, err := f.s.observe(ctx, 7)
 	if err != nil {
 		t.Fatal(err)

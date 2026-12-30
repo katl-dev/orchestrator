@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 const (
@@ -19,7 +20,7 @@ const (
 // head sets the default branch's head and the jobs its runs have.
 func (f *fixture) head(sha string, jobs ...github.Job) {
 	f.t.Helper()
-	f.edit(func(st *ghState) { st.MainSHA, st.MainJobs = sha, jobs })
+	f.edit(func(st *githubtest.State) { st.MainSHA, st.MainJobs = sha, jobs })
 }
 
 func failedJob(name string) github.Job {
@@ -35,7 +36,7 @@ func (f *fixture) watch() {
 
 func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 	f := newFiling(t)
-	f.edit(func(st *ghState) { st.MainLog = "setup\nerror: GOFLAGS overlaps\n```\nclosing fence\n" })
+	f.edit(func(st *githubtest.State) { st.MainLog = "setup\nerror: GOFLAGS overlaps\n```\nclosing fence\n" })
 	f.head(redHead,
 		github.Job{Name: "Checks", Status: "completed", Conclusion: "success"},
 		failedJob("Publish control plane image"),
@@ -49,7 +50,7 @@ func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 		t.Fatalf("filed %d issues, want 1 for every failed job of the commit", len(got))
 	}
 	ghIssue := got[0]
-	assertFiledPriority(t, ghIssue, "p0")
+	githubtest.AssertPriority(t, ghIssue, "p0")
 	for _, l := range []string{issue.LabelTask, issue.LabelBug} {
 		if !ghIssue.HasLabel(l) {
 			t.Errorf("labels = %v, want %s", ghIssue.Labels, l)
@@ -85,8 +86,8 @@ func TestDefaultBranchFailureIsFiledOncePerRedPeriod(t *testing.T) {
 
 	// Once the issue is closed, the same red commit is not filed again, and a
 	// newer one is.
-	f.edit(func(st *ghState) {
-		st.update(first[0].Number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(first[0].Number, func(i *github.Issue) { i.State = "closed" })
 	})
 	f.head(redHead, failedJob("Checks"))
 	f.s.mainHandled = ""

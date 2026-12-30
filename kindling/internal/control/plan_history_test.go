@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 const planHistoryHeading = "## Merges since the plan"
@@ -74,7 +75,7 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	r.Run(r.Origin, "rebase", "main", issue.BranchName(7))
 	r.Run(r.Origin, "checkout", "-q", "main")
 	rebased := r.Run(r.Origin, "rev-parse", issue.BranchName(7))
-	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = rebased })
 	fix()
 	briefHas(t, h.specs[3].Brief, []string{laterLine + "\n" + duringLine}, []string{issue.ShortSHA(other)})
 
@@ -191,7 +192,7 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 	r.Fetch()
 
 	for _, planBase := range []string{"", base} {
-		o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: openPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}
+		o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, PR: githubtest.OpenPR(head, true), Plan: &issue.Plan{Base: planBase, Text: "Edit a.txt."}}}
 		// The review reads the history itself, so its baseline is a text that
 		// has none.
 		all := func(text reviewText, o observed) []string {

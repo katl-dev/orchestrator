@@ -7,6 +7,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject choosing review by label, skipping risk or architecture observation,
@@ -51,7 +52,7 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 			if tt.verdict != "" {
 				f.seedReview(issue.Review{Head: head, Verdict: tt.verdict})
 			}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: cfg.Issues.DesignLabel})
 				st.MergeQueueOn = true
 			})
@@ -89,7 +90,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 	author.Turns = []ledger.ExecutionEvidence{{}}
 	f.record(author)
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Risky: true})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.DesignLabel})
 		st.TrackPR = true
 	})

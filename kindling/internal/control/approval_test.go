@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 var reviewClock = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
@@ -69,7 +70,7 @@ func TestReviewVerdicts(t *testing.T) {
 // reviewed adds a review of the pull request to GitHub's state.
 func (f *fixture) reviewedBy(login, state, commit string, minutes int) {
 	f.t.Helper()
-	f.edit(func(st *ghState) { st.PRReviews = append(st.PRReviews, review(login, state, commit, minutes)) })
+	f.edit(func(st *githubtest.State) { st.PRReviews = append(st.PRReviews, review(login, state, commit, minutes)) })
 }
 
 func (f *fixture) mergedHead() string { return f.state().MergedSHA }
@@ -80,7 +81,7 @@ func waitingPR(t *testing.T) (*fixture, string) {
 	f := newFixture(t)
 	head := f.approvedPR(write(t, "kindling/main.go"))
 	f.must()
-	if merged(f.state()) || len(f.requests()) != 1 {
+	if githubtest.MergeRequested(f.state()) || len(f.requests()) != 1 {
 		t.Fatalf("writes = %q, %d requests", f.state().Writes, len(f.requests()))
 	}
 	return f, head
@@ -90,12 +91,12 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 	t.Run("an approval of the head leads to a merge guarded by it", func(t *testing.T) {
 		f, head := waitingPR(t)
 		f.must()
-		if merged(f.state()) {
+		if githubtest.MergeRequested(f.state()) {
 			t.Fatal("merged without an approval")
 		}
 		f.reviewedBy("a", "APPROVED", head, 1)
 		f.must()
-		if st := f.state(); !merged(st) || f.mergedHead() != head || len(f.requests()) != 1 {
+		if st := f.state(); !githubtest.MergeRequested(st) || f.mergedHead() != head || len(f.requests()) != 1 {
 			t.Errorf("writes = %q, merged %q, %d requests", st.Writes, f.mergedHead(), len(f.requests()))
 		}
 	})
@@ -105,7 +106,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f.reviewedBy("me", "APPROVED", head, 2)
 		f.must()
 		f.must()
-		if st := f.state(); merged(st) || len(f.requests()) != 1 {
+		if st := f.state(); githubtest.MergeRequested(st) || len(f.requests()) != 1 {
 			t.Errorf("writes = %q", st.Writes)
 		}
 	})
@@ -113,7 +114,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f, head := waitingPR(t)
 		f.reviewedBy("a", "COMMENTED", head, 1)
 		f.must()
-		if merged(f.state()) {
+		if githubtest.MergeRequested(f.state()) {
 			t.Error("merged on a comment")
 		}
 	})
@@ -128,7 +129,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
 		}
 		f.must()
-		if merged(f.state()) {
+		if githubtest.MergeRequested(f.state()) {
 			t.Error("merged after a request for changes")
 		}
 	})
@@ -137,7 +138,7 @@ func TestKindlingMergesItselfOnlyAfterTheMaintainerApproves(t *testing.T) {
 		f.reviewedBy("a", "APPROVED", head, 1)
 		f.reviewedBy("a", "DISMISSED", head, 2)
 		f.must()
-		if merged(f.state()) {
+		if githubtest.MergeRequested(f.state()) {
 			t.Error("merged after the approval was dismissed")
 		}
 	})
@@ -163,7 +164,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		r.Run(r.Origin, "commit", "-q", "--amend", "-m", "rewritten")
 		head := r.Run(r.Origin, "rev-parse", "HEAD")
 		r.Run(r.Origin, "checkout", "-q", "main")
-		f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+		f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 		return head
 	}
 	t.Run("kept", func(t *testing.T) {
@@ -176,7 +177,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		f.record(implemented(head, 1), rebasedRow(head, rebased))
 		f.approve(rebased)
 		f.must()
-		if st := f.state(); !merged(st) || f.mergedHead() != rebased || len(f.requests()) != 1 {
+		if st := f.state(); !githubtest.MergeRequested(st) || f.mergedHead() != rebased || len(f.requests()) != 1 {
 			t.Errorf("writes = %q, merged %q, %d requests", st.Writes, f.mergedHead(), len(f.requests()))
 		}
 	})
@@ -188,7 +189,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		f.approve(changed)
 		f.must()
 		f.must()
-		if st := f.state(); merged(st) || len(f.requests()) != 2 {
+		if st := f.state(); githubtest.MergeRequested(st) || len(f.requests()) != 2 {
 			t.Errorf("writes = %q, %d requests", st.Writes, len(f.requests()))
 		}
 		if !strings.Contains(f.requests()[1], "kindling/other.go") {
@@ -197,7 +198,7 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 		// Approving the new head is then enough.
 		f.reviewedBy("a", "APPROVED", changed, 2)
 		f.must()
-		if !merged(f.state()) || f.mergedHead() != changed {
+		if !githubtest.MergeRequested(f.state()) || f.mergedHead() != changed {
 			t.Errorf("writes = %q", f.state().Writes)
 		}
 	})
@@ -214,7 +215,7 @@ func (f *fixture) push(edit func(dir string)) string {
 	r.Run(r.Origin, "commit", "-q", "-m", "push")
 	head := r.Run(r.Origin, "rev-parse", "HEAD")
 	r.Run(r.Origin, "checkout", "-q", "main")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 	return head
 }
 
@@ -235,7 +236,7 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 
 	request := review("a", "CHANGES_REQUESTED", head, 1)
 	request.Body = "Rename the helper, then document it."
-	f.edit(func(st *ghState) { st.PRReviews = append(st.PRReviews, request) })
+	f.edit(func(st *githubtest.State) { st.PRReviews = append(st.PRReviews, request) })
 
 	// The head conflicted with the default branch, and a resolver changed the
 	// diff without addressing the review.
@@ -272,12 +273,12 @@ func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
 	f.must()
 	f.reviewedBy("b", "APPROVED", answer, 90)
 	f.must()
-	if merged(f.state()) {
+	if githubtest.MergeRequested(f.state()) {
 		t.Fatal("merged while a request for changes stands")
 	}
 	f.reviewedBy("a", "APPROVED", answer, 91)
 	f.must()
-	if !merged(f.state()) || f.mergedHead() != answer {
+	if !githubtest.MergeRequested(f.state()) || f.mergedHead() != answer {
 		t.Errorf("writes = %q, merged %q", f.state().Writes, f.mergedHead())
 	}
 }
@@ -294,7 +295,7 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 				}
 			})
 		})
-		f.edit(func(st *ghState) { st.comment(70, "a", "please rename it") })
+		f.edit(func(st *githubtest.State) { st.AddComment(70, "a", "please rename it") })
 		if got := f.next(); got.kind != actImplement || fixOf(got) == nil || !fixOf(got).Asked {
 			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
 		}
@@ -302,7 +303,7 @@ func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
 
 	t.Run("request for the diff before a resolver rewrite", func(t *testing.T) {
 		f, head := waitingPR(t)
-		f.edit(func(st *ghState) { st.comment(70, "a", "please rename it") })
+		f.edit(func(st *githubtest.State) { st.AddComment(70, "a", "please rename it") })
 		resolved := f.push(write(t, "kindling/resolved.go"))
 		f.record(append(f.ledger(), attemptAt("resolver", head, resolved, 30))...)
 		f.approve(resolved)

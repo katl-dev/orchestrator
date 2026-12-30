@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject copying arbitrary labels, using inherited priority, and treating a
@@ -17,13 +18,13 @@ import (
 func TestMirrorLabels(t *testing.T) {
 	f := newFixture(t, issue.LabelTask, issue.LabelBug, "area/x", "area/y", issue.LabelNoPlan, "kindling/skip", "kind/other", "priority/p3")
 	f.addOpenPR()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.CIStatus = "in_progress"
-		st.Issue.FieldValues = fakePriorityValue("p1")
+		st.Issue.FieldValues = githubtest.PriorityValue("p1")
 		st.PR.Labels = labelsNamed("area/y", "priority/p0", "priority/custom")
 	})
 	f.s.rankBy(rankKeys(
-		[]github.Issue{f.state().Issue, prioritised(labelled(8, issue.LabelTask), "p0")},
+		[]github.Issue{f.state().Issue, githubtest.Prioritised(labelled(8, issue.LabelTask), "p0")},
 		map[int]bool{7: true, 8: true}, nil, map[int][]int{8: {7}},
 	))
 	if !f.s.ranks.Urgent(7) {
@@ -52,10 +53,10 @@ func TestMirrorLabels(t *testing.T) {
 	checkLabels(issue.LabelTask, issue.LabelBug, "area/x", "area/y", "priority/p1", "priority/custom")
 	f.removeLabel("area/x")
 	f.removeLabel("area/y")
-	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p2") })
+	f.edit(func(st *githubtest.State) { st.Issue.FieldValues = githubtest.PriorityValue("p2") })
 	f.must()
 	checkLabels(issue.LabelTask, issue.LabelBug, "area/y", "priority/p2", "priority/custom")
-	f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
+	f.edit(func(st *githubtest.State) { st.Issue.FieldValues = nil })
 	f.must()
 	checkLabels(issue.LabelTask, issue.LabelBug, "area/y", "priority/custom")
 }
@@ -68,7 +69,7 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 		deselect            func(*fixture)
 	}{
 		{"design loses priority", "kind/design", "priority/p1", func(f *fixture) {
-			f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
+			f.edit(func(st *githubtest.State) { st.Issue.FieldValues = nil })
 		}},
 		{"task loses selection label", issue.LabelTask, issue.LabelTask, func(f *fixture) {
 			f.removeLabel(issue.LabelTask)
@@ -77,9 +78,9 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := priorityFixture(t, tc.kind, "area/x")
 			f.addOpenPR()
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.CIStatus = "in_progress"
-				st.Issue.FieldValues = fakePriorityValue("p1")
+				st.Issue.FieldValues = githubtest.PriorityValue("p1")
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -119,7 +120,7 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 			// needs a further label repair and was already queued.
 			f.removeLabel("area/x")
 			f.s.resync(ctx)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kindling/skip"})
 			})
 			reconcile()
@@ -135,12 +136,12 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask, "area/x")
 	f.addOpenPR()
-	f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
+	f.edit(func(st *githubtest.State) { st.AddPRLabel(issue.LabelActionNeeded, "a") })
 	f.must()
 	f.closePR()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.OtherPRs = []github.PR{*st.PR}
-		st.PR = openPR(st.PR.Head.SHA, true)
+		st.PR = githubtest.OpenPR(st.PR.Head.SHA, true)
 		st.PR.Number, st.PR.Head.Ref = 71, issue.BranchName(7)
 	})
 	f.removeLabel(issue.LabelTask)
@@ -164,9 +165,9 @@ func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
 func TestMirrorLabelsUnresolvedPriority(t *testing.T) {
 	f := newFixture(t, "area/x")
 	f.addOpenPR()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.CIStatus = "in_progress"
-		st.Issue.FieldValues = fakePriorityValue("p1")
+		st.Issue.FieldValues = githubtest.PriorityValue("p1")
 		st.PR.Labels = labelsNamed("priority/p1")
 		st.StripFieldNames = true
 		st.FailFieldLookup = true
@@ -180,15 +181,15 @@ func TestMirrorLabelsUnresolvedPriority(t *testing.T) {
 	if len(f.state().Writes) != before {
 		t.Fatalf("unresolved priority caused repeated writes: %v", f.state().Writes[before:])
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.FailFieldLookup = false
-		st.Issue.FieldValues = fakePriorityValue("p2")
+		st.Issue.FieldValues = githubtest.PriorityValue("p2")
 	})
 	f.must()
 	if pr := f.state().PR; pr.HasLabel("priority/p1") || !pr.HasLabel("priority/p2") {
 		t.Fatalf("resolved priority did not update display: %v", f.prLabels())
 	}
-	f.edit(func(st *ghState) { st.Issue.FieldValues = nil })
+	f.edit(func(st *githubtest.State) { st.Issue.FieldValues = nil })
 	f.must()
 	if f.state().PR.HasLabel("priority/p2") {
 		t.Fatalf("cleared priority did not clear display: %v", f.prLabels())
@@ -205,7 +206,7 @@ func TestMirrorLabelsConfiguredKinds(t *testing.T) {
 		SpikeLabel:  "investigate",
 	}
 	f.addOpenPR()
-	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+	f.edit(func(st *githubtest.State) { st.CIStatus = "in_progress" })
 	f.must()
 	for _, label := range []string{"decision", "design-kind", "investigate", issue.LabelEpic} {
 		if !f.state().PR.HasLabel(label) {
@@ -236,9 +237,9 @@ func TestMirrorLabelsPriorityKind(t *testing.T) {
 			f := newFixture(t, tc.label)
 			f.s.config().Issues = tc.issues
 			f.addOpenPR()
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.CIStatus = "in_progress"
-				st.Issue.FieldValues = fakePriorityValue("p2")
+				st.Issue.FieldValues = githubtest.PriorityValue("p2")
 			})
 			if tc.copied {
 				// Simulate a copy kindling actually added through GitHub.
@@ -277,7 +278,7 @@ func TestMirrorLabelsInterruptedWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "area/x")
 			f.addOpenPR()
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.CIStatus = "in_progress"
 				st.FailOn = "POST issues/70/labels"
 				st.Lost = tc.lost
@@ -293,7 +294,7 @@ func TestMirrorLabelsInterruptedWrite(t *testing.T) {
 				t.Fatal("missing copy after retry")
 			}
 			f.removeLabel("area/x")
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.FailAt = len(st.Writes) + 1
 				st.Lost = true
 			})
@@ -313,7 +314,7 @@ func TestMirrorLabelsInterruptedWrite(t *testing.T) {
 func TestMirrorLabelsKeepsMaintainerAddAfterFailedAdd(t *testing.T) {
 	f := newFixture(t, "area/x")
 	f.addOpenPR()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.CIStatus = "in_progress"
 		st.FailOn = "POST issues/70/labels"
 	})
@@ -326,7 +327,7 @@ func TestMirrorLabelsKeepsMaintainerAddAfterFailedAdd(t *testing.T) {
 	if got := f.document().PullRequests[70].Labels; !slices.Equal(got, []string{"area/x"}) {
 		t.Fatalf("copy record after failed add = %v", got)
 	}
-	f.edit(func(st *ghState) { st.addPRLabel("area/x", "maintainer") })
+	f.edit(func(st *githubtest.State) { st.AddPRLabel("area/x", "maintainer") })
 	f.must()
 	f.removeLabel("area/x")
 	f.must()
@@ -343,13 +344,13 @@ func TestMirrorLabelsKeepsMaintainerAddAfterFailedAdd(t *testing.T) {
 func TestMirrorLabelsChecksLatestAddAfterEventReadFailure(t *testing.T) {
 	f := newFixture(t, "area/x", "area/y")
 	f.addOpenPR()
-	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
+	f.edit(func(st *githubtest.State) { st.CIStatus = "in_progress" })
 	f.must()
 	f.removePRLabel("area/x")
-	f.edit(func(st *ghState) { st.addPRLabel("area/x", "maintainer") })
+	f.edit(func(st *githubtest.State) { st.AddPRLabel("area/x", "maintainer") })
 	f.removeLabel("area/x")
 	f.removeLabel("area/y")
-	f.edit(func(st *ghState) { st.FailOn = "GET issues/70/events" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/70/events" })
 	if err := f.reconcile(); err == nil {
 		t.Fatal("expected failed event read")
 	}
@@ -374,7 +375,7 @@ func TestMirrorLabelsHeld(t *testing.T) {
 	for _, onIssue := range []bool{false, true} {
 		f := newSerialFixture(t, issue.LabelTask, "area/x")
 		f.addOpenPR()
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.PR.Labels = labelsNamed("area/old", "priority/p0")
 			if onIssue {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
@@ -399,20 +400,20 @@ func TestMirrorLabelsHeld(t *testing.T) {
 func TestPRLabelProjectionsSkipIneligiblePR(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
-		makeIneligible func(*ghState)
+		makeIneligible func(*githubtest.State)
 	}{
-		{"held issue", func(st *ghState) {
+		{"held issue", func(st *githubtest.State) {
 			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 			st.PR.Labels = labelsNamed(stagePrefix + "Action needed")
 		}},
-		{"closed PR", func(st *ghState) { st.PR.State = "closed" }},
-		{"closed issue", func(st *ghState) { st.Issue.State = "closed" }},
+		{"closed PR", func(st *githubtest.State) { st.PR.State = "closed" }},
+		{"closed issue", func(st *githubtest.State) { st.Issue.State = "closed" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := waitingPR(t)
-			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(issue.LabelTask, "area/x") })
+			f.edit(func(st *githubtest.State) { st.Issue.Labels = labelsNamed(issue.LabelTask, "area/x") })
 			f.must()
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				// Remove projected labels and arrange the stage display so it needs no repair.
 				st.PR.Labels = nil
 				tc.makeIneligible(st)

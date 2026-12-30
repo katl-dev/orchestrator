@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -84,7 +85,7 @@ func TestSpreadHistoryWindow(t *testing.T) {
 	f.s.config().Architecture = config.Architecture{
 		Code: []string{"**/*.go"}, Tests: []string{"**/*_test.go"}, Docs: []string{"**/*.md"},
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		p := github.PR{Number: 70, State: "closed", MergedAt: new("2026-12-01T00:00:00Z"), MergeCommitSHA: squash}
 		p.Head.Ref, p.Base.Ref = issue.BranchName(7), "main"
 		st.OtherPRs = []github.PR{p}
@@ -303,7 +304,7 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	pr := func(number, closes, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
 		p.Head.Ref, p.Base.Ref = issue.BranchName(closes), "main"
-		defaultPRHeadRepo(&p)
+		githubtest.DefaultPRHeadRepo(&p)
 		return p
 	}
 	for _, order := range []string{"ascending", "descending"} {

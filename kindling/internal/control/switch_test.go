@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -621,7 +622,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 			}
 			if moved {
 				head := f.repo.Commit(issue.BranchName(7), map[string]string{"new.txt": "moved"}, "move PR head")
-				f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+				f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 			} else if err := os.RemoveAll(work); err != nil {
 				t.Fatal(err)
 			}
@@ -804,7 +805,7 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 	}
 
 	f.restartReplan()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
@@ -1143,7 +1144,7 @@ func TestSwitchSettlesClosedIssueOutsideOpenGraph(t *testing.T) {
 			Attempt: attemptRow(config.RoleImplementer, withStarted(time.Now()), withCost(3)),
 		}}}
 	})
-	f.edit(func(st *ghState) { st.Issue.State = "closed" })
+	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	f.restartReplan()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

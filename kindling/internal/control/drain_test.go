@@ -17,10 +17,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 type drainGitHub struct {
-	fakeGitHub
+	githubtest.GitHub
 	readIssue func(string)
 }
 
@@ -28,7 +29,7 @@ func (g drainGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodGet && path.Dir(r.URL.Path) == "/repos/o/r/issues" {
 		g.readIssue(path.Base(r.URL.Path))
 	}
-	return g.fakeGitHub.RoundTrip(r)
+	return g.GitHub.RoundTrip(r)
 }
 
 // Reject taking queued issues after a drain or cancelling a pass already in
@@ -50,7 +51,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			var mu sync.Mutex
 			var reads []string
 			transport := drainGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
+				GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
 				readIssue: func(n string) {
 					mu.Lock()
 					reads = append(reads, n)
@@ -67,12 +68,12 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			f.transport.use(transport)
 
 			const backlog = 100
-			f.edit(func(st *ghState) {
-				st.Others = map[int]otherIssue{}
+			f.edit(func(st *githubtest.State) {
+				st.Others = map[int]githubtest.OtherIssue{}
 				for n := 8; n < 7+maxPasses; n++ {
 					i := openIssue()
 					i.Number = n
-					st.Others[n] = otherIssue{Issue: i}
+					st.Others[n] = githubtest.OtherIssue{Issue: i}
 				}
 			})
 			for n := 7; n < 7+backlog; n++ {
@@ -122,7 +123,7 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		hold, release := context.WithCancel(t.Context())
 		defer release()
 		transport := drainGitHub{
-			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
+			GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
 			readIssue: func(n string) {
 				reads <- n
 				<-hold.Done()
@@ -174,12 +175,12 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 	f := newFixture(t)
 	s := f.s
 	const count = maxPasses + 2
-	f.edit(func(st *ghState) {
-		st.Others = map[int]otherIssue{}
+	f.edit(func(st *githubtest.State) {
+		st.Others = map[int]githubtest.OtherIssue{}
 		for n := 8; n < 7+count; n++ {
 			i := openIssue()
 			i.Number = n
-			st.Others[n] = otherIssue{Issue: i}
+			st.Others[n] = githubtest.OtherIssue{Issue: i}
 		}
 	})
 	s.selected = map[int]bool{}
@@ -195,7 +196,7 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		reads := make(chan string, count)
 		release := make(chan struct{})
 		transport := drainGitHub{
-			fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
+			GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
 			readIssue: func(n string) {
 				reads <- n
 				<-release

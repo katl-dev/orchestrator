@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // updateFixture is a kindling one merge behind the default branch. Builds
@@ -63,8 +64,8 @@ func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	}
 
 	f.add(github.Issue{Number: 39, State: "closed"})
-	f.edit(func(st *ghState) {
-		pr := openPR(merged, false)
+	f.edit(func(st *githubtest.State) {
+		pr := githubtest.OpenPR(merged, false)
 		pr.Head.Ref, pr.State = issue.BranchName(39), "closed"
 		pr.Merged, pr.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*pr}

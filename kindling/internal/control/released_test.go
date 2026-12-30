@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 var blockedNeed = &ledger.Need{
@@ -23,27 +24,6 @@ func stoppedBy(role string, need *ledger.Need) []ledger.Attempt {
 		triageRow(ledger.Triage{Action: ledger.TriageMaintainer}),
 		kindlingRow(ledger.OutcomeEscalated),
 		kindlingRow(ledger.OutcomeReleased),
-	}
-}
-
-func TestReleasedPrerequisite(t *testing.T) {
-	other := &ledger.Need{Kind: ledger.NeedDesign, Summary: "Blocked by #30: x"}
-	mechanical := stoppedBy(config.RoleResolver, blockedNeed)
-	mechanical[0].Outcome = ledger.OutcomeNotMechanical
-	for _, tc := range []struct {
-		name     string
-		attempts []ledger.Attempt
-		want     bool
-	}{
-		{"planner prerequisite", stoppedBy(config.RolePlanner, blockedNeed), true},
-		{"resolver prerequisite", mechanical, true},
-		{"another kind of need", stoppedBy(config.RolePlanner, other), false},
-		{"not the last entry", append(stoppedBy(config.RolePlanner, blockedNeed), failedRow(config.RoleImplementer, "")), false},
-		{"an attempt between the stop and the hold", append([]ledger.Attempt{stoppedRow(config.RoleImplementer, *blockedNeed, withDetail("")), failedRow(config.RoleImplementer, "")}, stoppedBy(config.RolePlanner, other)[1:]...), false},
-	} {
-		if got := (ledger.Ledger{Attempts: tc.attempts}).ReleasedPrerequisite() != nil; got != tc.want {
-			t.Errorf("%s: found = %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }
 
@@ -87,7 +67,7 @@ func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 		kindlingRow(ledger.OutcomeReleased),
 	}
 	operatorStop := operatorStoppedRow(config.RoleImplementer)
-	pr := openPR("h1", false)
+	pr := githubtest.OpenPR("h1", false)
 	for _, tc := range []struct {
 		name     string
 		pr       *github.PR
@@ -131,11 +111,11 @@ func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	head := f.seedReplan(ledger.OutcomeApprove, stoppedRow(config.RoleImplementer, need, withDetail("")))
 	f.add(github.Issue{Number: 30})
 	f.replanStep(actUnblock)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool {
 			return l.Name == issue.LabelActionNeeded
 		})
@@ -143,12 +123,12 @@ func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	f.replanStep(actRelease)
 	f.must()
 	f.s.jobs.Wait()
-	if didMerge := merged(f.state()); didMerge || len(h.specs) != 0 {
+	if didMerge := githubtest.MergeRequested(f.state()); didMerge || len(h.specs) != 0 {
 		t.Fatalf("while #30 was open, merged = %t and agent runs = %d", didMerge, len(h.specs))
 	}
 	requireNext(t, f, actWait)
 
-	f.edit(func(st *ghState) { st.update(30, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(30, func(i *github.Issue) { i.State = "closed" }) })
 	f.replanStep(actMerge)
 	if f.mergedHead() != head || len(h.specs) != 0 {
 		t.Fatalf("merged %q, want %q, with %d agent runs, want zero", f.mergedHead(), head, len(h.specs))
@@ -207,7 +187,7 @@ func TestReleasedPrerequisiteObservation(t *testing.T) {
 	})
 	t.Run("a blocker GitHub already records", func(t *testing.T) {
 		f, _ := releasedFixture(t)
-		f.edit(func(st *ghState) { st.Blockers = []github.Issue{{Number: 31, State: "open"}} })
+		f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{{Number: 31, State: "open"}} })
 		if got := f.next(); got.kind != actWait || !strings.Contains(got.reason, "blocked by #31") {
 			t.Fatalf("next = %v (%s), want wait on #31", got.kind, got.reason)
 		}
@@ -232,7 +212,7 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 			f.record(history[:len(history)-1]...)
 			f.markOrigin(issue.Origin{For: 9, Key: "triage", Generation: tc.generation})
 			if tc.cycle {
-				f.edit(func(st *ghState) { st.Edges = map[int][]int{31: {7}} })
+				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{31: {7}} })
 			}
 
 			f.replanStep(actRelease)
@@ -247,7 +227,7 @@ func TestLinkReleasedPrerequisite(t *testing.T) {
 				if got := f.document().Ledger.Last(); got.Outcome != ledger.OutcomeLinked || !slices.Equal(got.Blockers, []int{31}) {
 					t.Fatalf("last attempt = %+v, want the link to #31", got)
 				}
-				f.edit(func(st *ghState) { st.update(31, func(i *github.Issue) { i.State = "closed" }) })
+				f.edit(func(st *githubtest.State) { st.Update(31, func(i *github.Issue) { i.State = "closed" }) })
 				requireNext(t, f, actPlan)
 			}
 			assertNotHeld(t, f)

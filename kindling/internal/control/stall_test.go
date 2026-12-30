@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func stallIssue(n int, labels ...string) github.Issue {
@@ -81,7 +82,7 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	if blocked.ready {
 		t.Error("a selected parent with no blockers hid the stall")
 	}
-	openPRs := map[int]*github.PR{25: openPR("head", false)}
+	openPRs := map[int]*github.PR{25: githubtest.OpenPR("head", false)}
 	progress := s.stallsOf(list, local, edges, selected, openPRs, running)
 	if !progress.ready || len(progress.deadEnds) != 0 || len(progress.cycles) != 0 {
 		t.Errorf("in-flight work should make the selection ready with no reported blockage, got %+v", progress)
@@ -107,8 +108,8 @@ func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0)
 	f.add(labelled(13, issue.LabelTask))
-	f.edit(func(st *ghState) {
-		pr := openPR("head", false)
+	f.edit(func(st *githubtest.State) {
+		pr := githubtest.OpenPR("head", false)
 		pr.Head.Ref = issue.BranchName(13)
 		pr.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 		st.PR = pr
@@ -196,7 +197,7 @@ func TestResyncSelectsSpikeBehindDesign(t *testing.T) {
 	f.add(labelled(13, "kind/design"))
 	f.add(labelled(14, "kind/spike"))
 	f.add(labelled(15, "kind/spike"))
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13}, 13: {14}, 14: {15}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}, 13: {14}, 14: {15}} })
 
 	f.s.resync(context.Background())
 	if !f.s.selected[14] || !f.s.selected[15] || len(f.s.snapshot().DeadEnds) != 0 {

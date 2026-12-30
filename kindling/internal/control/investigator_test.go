@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func spikeFollowups() []ledger.Followup {
@@ -135,8 +136,8 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	f.fakeDelivery(h)
 
 	head := f.repo.Commit(issue.BranchName(7), map[string]string{report: "## Follow-ups\n\nMeasure cache eviction. Blocks #10.\n"}, "Record the experiment")
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.Head.Ref = issue.BranchName(7)
 		st.TrackPR = true
 		st.Edges = map[int][]int{10: {7}, 11: {7}}

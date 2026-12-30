@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // slotOrder runs the contenders through a single slot and returns the order
@@ -114,7 +115,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		{
 			// The prioritised issues are the newest, and 9 has higher priority.
 			name:     "priority before none, highest first",
-			selected: []github.Issue{labelled(3), prioritised(labelled(8), "p2"), prioritised(labelled(9), "p1"), labelled(4)},
+			selected: []github.Issue{labelled(3), githubtest.Prioritised(labelled(8), "p2"), githubtest.Prioritised(labelled(9), "p1"), labelled(4)},
 			ready:    []int{3, 8, 9, 4},
 			want:     []int{9, 8, 3, 4},
 		},
@@ -129,7 +130,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		},
 		{
 			name:      "started outranks priority, which outranks dependants",
-			selected:  []github.Issue{labelled(1), prioritised(labelled(2), "p1"), labelled(3), labelled(4)},
+			selected:  []github.Issue{labelled(1), githubtest.Prioritised(labelled(2), "p1"), labelled(3), labelled(4)},
 			started:   map[int]bool{3: true},
 			blockedBy: map[int][]int{4: {1}},
 			ready:     []int{1, 2, 3},

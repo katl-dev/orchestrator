@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func TestKindlingAsksTheMaintainerToApproveItself(t *testing.T) {
@@ -41,18 +42,18 @@ func TestKindlingAsksTheMaintainerToApproveItself(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.edit(func(st *ghState) { st.Issue.Title = tt.title })
+			f.edit(func(st *githubtest.State) { st.Issue.Title = tt.title })
 			f.approvedPR(tt.edit(t))
 			f.must()
 			st := f.state()
 			if tt.path == "" {
-				if !merged(st) || f.prLabelled() || len(f.requests()) != 0 {
+				if !githubtest.MergeRequested(st) || f.prLabelled() || len(f.requests()) != 0 {
 					t.Fatalf("writes = %q", st.Writes)
 				}
 				return
 			}
 			assertNotHeld(t, f)
-			if merged(st) || !f.prLabelled() || len(f.requests()) != 1 {
+			if githubtest.MergeRequested(st) || !f.prLabelled() || len(f.requests()) != 1 {
 				t.Fatalf("writes = %q", st.Writes)
 			}
 			for _, want := range []string{"`" + tt.path + "`", "approving review", "gh pr merge 70 --repo o/r --squash", "closes #7", "rebuild"} {
@@ -76,7 +77,7 @@ func TestKindlingMergesItselfWithoutSelfPaths(t *testing.T) {
 
 	f.must()
 
-	if st := f.state(); !merged(st) || f.prLabelled() || len(f.requests()) != 0 {
+	if st := f.state(); !githubtest.MergeRequested(st) || f.prLabelled() || len(f.requests()) != 0 {
 		t.Fatalf("writes = %q", st.Writes)
 	}
 }
@@ -90,17 +91,17 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	}
 	t.Run("removing the label makes nothing mergeable", func(t *testing.T) {
 		f, _ := waiting(t)
-		f.edit(func(st *ghState) { st.PR.Labels = nil })
+		f.edit(func(st *githubtest.State) { st.PR.Labels = nil })
 		f.must()
 		f.must()
-		if merged(f.state()) || !f.prLabelled() || len(f.requests()) != 1 {
+		if githubtest.MergeRequested(f.state()) || !f.prLabelled() || len(f.requests()) != 1 {
 			t.Errorf("writes = %q", f.state().Writes)
 		}
 	})
 	t.Run("a pull request that stops changing kindling loses the label", func(t *testing.T) {
 		f := newFixture(t)
 		f.approvedPR(write(t, "docs/a.md"))
-		f.edit(func(st *ghState) { st.PR.Labels = []github.Label{{Name: labelMaintainerMerge}} })
+		f.edit(func(st *githubtest.State) { st.PR.Labels = []github.Label{{Name: labelMaintainerMerge}} })
 		f.must()
 		if f.prLabelled() {
 			t.Error("label kept")
@@ -108,7 +109,7 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	})
 	t.Run("it is still rebased when behind", func(t *testing.T) {
 		f, _ := waiting(t)
-		f.edit(func(st *ghState) { st.Behind = 1 })
+		f.edit(func(st *githubtest.State) { st.Behind = 1 })
 		if got := f.next(); got.kind != actRebase {
 			t.Errorf("next = %v (%s)", got.kind, got.reason)
 		}
@@ -120,7 +121,7 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 		r.Run(r.Origin, "commit", "-q", "--amend", "-m", "rebased")
 		rebased := r.Run(r.Origin, "rev-parse", "HEAD")
 		r.Run(r.Origin, "checkout", "-q", "main")
-		f.edit(func(st *ghState) { st.PR.Head.SHA = rebased; st.Comments[7] = nil })
+		f.edit(func(st *githubtest.State) { st.PR.Head.SHA = rebased; st.Comments[7] = nil })
 		f.record(implemented(head, 1), rebasedRow(head, rebased))
 		f.approve(rebased)
 		f.must()
@@ -131,7 +132,7 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 		// A head the author changed is a new thing to read.
 		again := implemented(rebased, 1)
 		again.Started = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
-		f.edit(func(st *ghState) { st.Comments[7] = nil })
+		f.edit(func(st *githubtest.State) { st.Comments[7] = nil })
 		f.record(again)
 		f.must()
 		if len(f.requests()) != 2 {
@@ -149,8 +150,8 @@ func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := waiting(t)
-			f.edit(func(st *ghState) {
-				st.comment(70, tt.author, "please rename it")
+			f.edit(func(st *githubtest.State) {
+				st.AddComment(70, tt.author, "please rename it")
 				if tt.old {
 					st.Comments[70][len(st.Comments[70])-1].CreatedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 				}
@@ -170,7 +171,7 @@ func TestAskingToMergeRepeats(t *testing.T) {
 			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
 				f := newFixture(t)
 				f.approvedPR(write(t, "kindling/main.go"))
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					// Keep fault injection on the three writes required for approval.
 					st.PR.Labels = append(st.PR.Labels, github.Label{Name: "kindling/status/Needs approval"})
 					st.FailAt, st.Lost = len(st.Writes)+at, lost
@@ -180,7 +181,7 @@ func TestAskingToMergeRepeats(t *testing.T) {
 				}
 				f.must()
 				f.must()
-				if merged(f.state()) || !f.prLabelled() || len(f.requests()) != 1 {
+				if githubtest.MergeRequested(f.state()) || !f.prLabelled() || len(f.requests()) != 1 {
 					t.Errorf("%d requests, writes %q", len(f.requests()), f.state().Writes)
 				}
 			})
@@ -205,7 +206,7 @@ func TestHandOverRepeats(t *testing.T) {
 				f.initStore()
 				f.addOpenPR()
 				f.record(failedImpl("", 1), failedImpl("", 1))
-				f.edit(func(st *ghState) { st.FailAt, st.Lost = at, lost })
+				f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = at, lost })
 				if err := f.reconcile(); err == nil {
 					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
 				}
@@ -289,7 +290,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 	byHand := func(t *testing.T) *fixture {
 		f := newFixture(t)
 		f.addOpenPR()
-		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
+		f.edit(func(st *githubtest.State) { st.AddPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		assertOutcomes(t, f, "escalated")
 		return f
@@ -307,21 +308,21 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		f := newFixture(t, issue.LabelActionNeeded)
 		f.addOpenPR()
 		f.must()
-		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
+		f.edit(func(st *githubtest.State) { st.AddPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		assertOutcomes(t, f, "escalated")
 		f.removeLabel(issue.LabelActionNeeded)
 		return f
 	}
 	merge := func(f *fixture) {
-		f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+		f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
 	}
 	// Another pull request on the branch hides the recorded one from the observation.
 	replace := func(f *fixture) { f.replacePR(71) }
 	replaceWithHold := func(f *fixture) {
 		f.t.Helper()
 		replace(f)
-		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
+		f.edit(func(st *githubtest.State) { st.AddPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		hold := f.document().Ledger.Last()
 		if got := coveredPRs(hold); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
@@ -329,9 +330,9 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		}
 	}
 	removeOldLabel := func(f *fixture) {
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			old := &st.OtherPRs[0]
-			old.Labels = st.dropLabel(old.Number, old.Labels, issue.LabelActionNeeded, "a")
+			old.Labels = st.DropLabel(old.Number, old.Labels, issue.LabelActionNeeded, "a")
 		})
 	}
 	for _, tt := range []struct {
@@ -364,7 +365,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		{"original pull request is missing", byHand, func(f *fixture) {
 			replaceWithHold(f)
 			f.closePR()
-			f.edit(func(st *ghState) { st.OtherPRs = nil })
+			f.edit(func(st *githubtest.State) { st.OtherPRs = nil })
 		}},
 		{"raised by kindling, closed", byKindling, (*fixture).closePR},
 		{"raised by kindling, merged", byKindling, merge},
@@ -381,12 +382,12 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 				t.Fatalf("next = %v (%s), want none while the pull request carries the label", act.kind, act.reason)
 			}
 
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				pr := st.PR
 				if len(st.OtherPRs) > 0 && st.OtherPRs[0].HasLabel(issue.LabelActionNeeded) {
 					pr = &st.OtherPRs[0]
 				}
-				pr.Labels = st.dropLabel(pr.Number, pr.Labels, issue.LabelActionNeeded, "a")
+				pr.Labels = st.DropLabel(pr.Number, pr.Labels, issue.LabelActionNeeded, "a")
 			})
 			f.must()
 			assertOutcomes(t, f, before+" released")
@@ -411,7 +412,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 			f := newFixture(t)
 			f.addOpenPR()
 			f.record(failedImpl("", 1), failedImpl("", 1))
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.FailOn, st.Lost = tt.failOn, tt.lost
 				if tt.lost {
 					st.EventTime = time.Now().UTC().Truncate(time.Second)
@@ -426,7 +427,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 			}
 
 			f.removeLabel(issue.LabelActionNeeded)
-			f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/70/labels", false })
+			f.edit(func(st *githubtest.State) { st.FailOn, st.Lost = "POST issues/70/labels", false })
 			f.must()
 			assertOutcomes(t, f, "failed failed escalated")
 			if !f.s.queued(7) {
@@ -435,7 +436,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 			if number, pr := f.writes("POST issues/7/labels"), f.writes("POST issues/70/labels"); number != 1 || pr != tt.posts {
 				t.Errorf("%d issue and %d pull request label writes, want 1 and %d", number, pr, tt.posts)
 			}
-			f.edit(func(st *ghState) { st.FailOn = "" })
+			f.edit(func(st *githubtest.State) { st.FailOn = "" })
 			f.must()
 			assertOutcomes(t, f, "failed failed escalated released")
 			assertNotHeld(t, f)
@@ -445,7 +446,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 		f := newFixture(t)
 		f.addOpenPR()
 		f.record(failedImpl("", 1), failedImpl("", 1))
-		f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
+		f.edit(func(st *githubtest.State) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 		f.must()
 		// Both labels landed and the write that records the hold did not.
 		f.seed(func(d *issue.Document) { d.Ledger.Last().Outcome = ledger.OutcomeRaised })
@@ -466,7 +467,7 @@ func TestLaterHoldAddsItsLabels(t *testing.T) {
 	f := newFixture(t)
 	f.addOpenPR()
 	f.record(failedImpl("", 1), failedImpl("", 1))
-	f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
+	f.edit(func(st *githubtest.State) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 	f.must()
 	f.removeLabel(issue.LabelActionNeeded)
 	f.removePRLabel(issue.LabelActionNeeded)
@@ -494,7 +495,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 		t.Run("closed="+strconv.FormatBool(closed), func(t *testing.T) {
 			f := newFixture(t)
 			f.addOpenPR()
-			f.edit(func(st *ghState) { st.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}} })
+			f.edit(func(st *githubtest.State) { st.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}} })
 			if closed {
 				f.closePR()
 				if act := f.next(); act.kind != actPlan {
@@ -556,7 +557,7 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 			case "transitive cycle":
 				f.add(github.Issue{Number: 8})
 				f.add(github.Issue{Number: 9})
-				f.edit(func(st *ghState) { st.Edges = map[int][]int{9: {8}, 8: {7}} })
+				f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{9: {8}, 8: {7}} })
 			}
 			f.record(
 				stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "cannot finish linking leases"}),

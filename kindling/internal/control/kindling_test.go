@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func TestSettleReconcileEpicSplitWait(t *testing.T) {
@@ -69,7 +70,7 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 	f.s.self = "kindling-bot"
 	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	f.s.config().Issues.Labels = []string{issue.LabelTask}
-	f.edit(func(st *ghState) { st.ListGraph = true })
+	f.edit(func(st *githubtest.State) { st.ListGraph = true })
 	logins := []string{"kindling-bot", "a", "b", "other"}
 	for index, login := range logins {
 		n := 8 + index
@@ -77,7 +78,7 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 		i.User.Login = login
 		i.Body = "Body written by " + login
 		f.add(i)
-		f.edit(func(st *ghState) { st.comment(n, "other", "Outsider comment") })
+		f.edit(func(st *githubtest.State) { st.AddComment(n, "other", "Outsider comment") })
 	}
 
 	ctx := context.Background()
@@ -328,7 +329,7 @@ func TestStatusReportsCurrentBlockers(t *testing.T) {
 	blocked.blockedBy[0] = 50 // The status owns the numbers from the recorded decision.
 	s.setBlocked(github.Issue{Number: 8}, []github.Issue{blocker}, nil, nil)
 
-	ci := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 9, State: "open"}, PR: openPR("abc", false), CI: issue.CIPending}, blockedBy: []int{blocker.Number}}
+	ci := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 9, State: "open"}, PR: githubtest.OpenPR("abc", false), CI: issue.CIPending}, blockedBy: []int{blocker.Number}}
 	s.setStatus(ci, derive(ci, config.Limits{}))
 
 	st := s.snapshot()

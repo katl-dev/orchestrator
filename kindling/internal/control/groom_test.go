@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // An earlier issue filed under the same slug must not consume the new
@@ -17,11 +18,11 @@ import (
 func TestGroomFilesFollowupFromReopenedSpike(t *testing.T) {
 	f := newFiling(t, "kind/spike")
 	f.add(github.Issue{Number: 10, Title: "Write an installer"})
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{10: {7}} })
 	mergeReport := func(number int, head string, followup ledger.Followup) {
-		pr := openPR(head, false)
+		pr := githubtest.OpenPR(head, false)
 		pr.Number, pr.Merged, pr.State, pr.Head.Ref = number, true, "closed", issue.BranchName(7)
-		f.edit(func(st *ghState) { st.PR = pr })
+		f.edit(func(st *githubtest.State) { st.PR = pr })
 		inv := doneRow(config.RoleInvestigator, withHead(head), withStarted(time.Now()))
 		inv.Answer, inv.Report = "answered", "docs/spikes/7-registry.md"
 		inv.Dependants, inv.Followups = []int{10}, []ledger.Followup{followup}
@@ -33,12 +34,12 @@ func TestGroomFilesFollowupFromReopenedSpike(t *testing.T) {
 	if st := f.state(); st.Issue.State != "closed" || !slices.Contains(st.Edges[10], 100) {
 		t.Fatalf("first report did not file and link: edges %v, writes %v", st.Edges, st.Writes)
 	}
-	f.edit(func(st *ghState) { st.setIssueState(100, "closed", "completed") })
+	f.edit(func(st *githubtest.State) { st.SetIssueState(100, "closed", "completed") })
 	f.reopenIssue()
 	followup.Title = "Add DNS support to the installer"
 	followup.Body = "**Done when:** The installer resolves internal names."
 	mergeReport(71, "second-report", followup)
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/10/dependencies/blocked_by" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/10/dependencies/blocked_by" })
 	if err := f.reconcile(); err == nil || f.writes("POST issues") != 2 || f.state().Issue.State != "open" {
 		t.Fatalf("new work was not filed before the link failure: %v, writes %v", err, f.state().Writes)
 	}
@@ -59,7 +60,7 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 			f := newFiling(t, "kind/spike", "area/runner")
 			f.add(github.Issue{Number: 10, Title: "Write an installer"})
 			f.add(github.Issue{Number: 11, Title: "Package a CLI"})
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Edges = map[int][]int{10: {7}, 11: {7}}
 				if failure == "hidden link" {
 					st.HideEdges = 10
@@ -68,10 +69,10 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 				}
 			})
 
-			pr := openPR("report-head", true)
+			pr := githubtest.OpenPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
 			pr.Head.Ref = issue.BranchName(7)
-			f.edit(func(st *ghState) { st.PR = pr })
+			f.edit(func(st *githubtest.State) { st.PR = pr })
 			investigation := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
 			investigation.Answer = "answered"
 			investigation.Followups = spikeFollowups()
@@ -88,7 +89,7 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 				len(f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))) != 0 {
 				t.Fatalf("after failure, created = %v, issue = %s, outcome = %s", created, f.state().Issue.State, last.Outcome)
 			}
-			f.edit(func(st *ghState) { st.HideEdges = 0 })
+			f.edit(func(st *githubtest.State) { st.HideEdges = 0 })
 			f.must()
 
 			a, b := created[0].Number, created[1].Number
@@ -134,8 +135,8 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 			followup := spikeFollowups()[0]
 			followup.Blocks = tc.blocks
 			f.add(github.Issue{Number: 10, Title: followup.Title, Body: followup.Body})
-			f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
-			pr := openPR("report-head", true)
+			f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{10: {7}} })
+			pr := githubtest.OpenPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
 			o := observed{
 				Snapshot: issue.Snapshot{
@@ -187,9 +188,9 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f := newFiling(t, "kind/spike")
 	f.add(github.Issue{Number: 10, Title: "Waiting issue"})
 	f.fillBlockers(10, 16)
-	pr := openPR("report-head", true)
+	pr := githubtest.OpenPR("report-head", true)
 	pr.Merged, pr.State, pr.Head.Ref = true, "closed", issue.BranchName(7)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges[10] = append(st.Edges[10], 7)
 		st.PR = pr
 	})
@@ -208,7 +209,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	filedBeforeRelease := f.writes("POST issues")
 	wantBlockers := 100
 	if slotFreed {
-		f.edit(func(st *ghState) { st.Edges[10] = st.Edges[10][1:] })
+		f.edit(func(st *githubtest.State) { st.Edges[10] = st.Edges[10][1:] })
 		wantBlockers--
 	}
 	f.removeLabel(issue.LabelActionNeeded)

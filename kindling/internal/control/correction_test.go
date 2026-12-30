@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -18,7 +19,7 @@ import (
 )
 
 func correctionPR(number int, commit, branch string) github.PR {
-	p := openPR("checked-head", false)
+	p := githubtest.OpenPR("checked-head", false)
 	p.Number, p.State, p.Merged, p.MergeCommitSHA = number, "closed", true, commit
 	p.Base.Ref, p.Head.Ref = "main", branch
 	return *p
@@ -46,8 +47,8 @@ func TestWindowCorrectionStatus(t *testing.T) {
 	f.windowPass()
 	f.repo.Run(f.repo.Origin, "mv", "a.go", "renamed.go")
 	correction := f.repo.Commit("main", nil, "move the affected file")
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, correction, "manual-correction"))
 		st.RenderedWork = map[string]any{"closedByPullRequestsReferences": map[string]any{
 			"nodes": []any{map[string]any{"number": 91, "repository": map[string]any{"nameWithOwner": "o/r"}}},
@@ -117,7 +118,7 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 	id := window.ID(hotKey("a.go"))
 	binding := window.CorrectionID(end, id)
 	f.add(github.Issue{Number: 90, State: "closed"})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		pr := correctionPR(91, "off-default", issue.BranchName(90))
 		pr.Base.Ref = "release"
 		st.OtherPRs = append(st.OtherPRs, pr)
@@ -165,7 +166,7 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.OtherPRs = []github.PR{correctionPR(101, "design", issue.BranchName(90)), correctionPR(102, "first", issue.BranchName(91))}
 	})
 	positions := map[string]int{"first": 2, "finding": 3, "design": 4}
@@ -180,11 +181,11 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 		return r
 	}
 	check(window.CorrectionOpen, 2, 2)
-	f.edit(func(st *ghState) { st.update(92, func(i *github.Issue) { i.State = "closed" }) })
+	f.edit(func(st *githubtest.State) { st.Update(92, func(i *github.Issue) { i.State = "closed" }) })
 	if r := check(window.CorrectionUnmatched, 2, 2); r.detail != "partial implementation" {
 		t.Fatalf("partial range %+v", r)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.OtherPRs = append(st.OtherPRs, correctionPR(103, "last", issue.BranchName(92)))
 	})
 	check(window.CorrectionAwaitingHistory, 2, 2)
@@ -223,7 +224,7 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 				matched = f.windowStep("a.go", 19)
 			}
 			docs := f.windowStep("design.md", 1)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.OtherPRs = []github.PR{
 					correctionPR(100, revision, issue.BranchName(matchedTask)),
 					correctionPR(101, docs, issue.BranchName(design)),
@@ -238,9 +239,9 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			}
 			first := f.windowStep("a.go", 20)
 			last := f.windowStep("a.go", 21)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				for _, n := range []int{design, firstTask, matchedTask} {
-					st.update(n, func(i *github.Issue) { i.State = "closed" })
+					st.Update(n, func(i *github.Issue) { i.State = "closed" })
 				}
 				st.OtherPRs = append(st.OtherPRs,
 					correctionPR(102, first, issue.BranchName(firstTask)),
@@ -302,7 +303,7 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 	}
 	f.add(github.Issue{Number: 92, State: "closed"})
 	merge := f.windowStep("source.go", 2)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.OtherPRs = []github.PR{correctionPR(93, merge, issue.BranchName(92))}
 	})
 	f.reserveSpread()
@@ -347,23 +348,23 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 	before := f.windowStep("unclassified", 1)
 	f.reserveSpread()
 	first := f.windowStep("a.go", 10)
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, issue.BranchName(number)))
 	})
 	f.reserveSpread()
 	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionFilling || c.First != first {
 		t.Fatalf("first merge did not begin filling: %+v", c)
 	}
-	f.edit(func(st *ghState) { st.update(number, func(i *github.Issue) { i.State = "open" }) })
+	f.edit(func(st *githubtest.State) { st.Update(number, func(i *github.Issue) { i.State = "open" }) })
 	f.windowStep("unclassified", 2)
 	f.reserveSpread()
 	if c := f.windowDoc().Corrections[id]; c.State != window.CorrectionOpen {
 		t.Fatalf("reopened task did not pause comparison: %+v", c)
 	}
 	last := f.windowStep("a.go", 11)
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(92, last, issue.BranchName(number)))
 	})
 	f.reserveSpread()
@@ -399,8 +400,8 @@ func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs,
 			correctionPR(91, first, issue.BranchName(number)),
 			correctionPR(92, last, issue.BranchName(number)))
@@ -432,8 +433,8 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	history := strings.Fields(string(raw))
 
 	merge := f.windowStep("a.go", 4)
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs,
 			correctionPR(91, first, issue.BranchName(number)),
 			correctionPR(92, merge, issue.BranchName(number)))
@@ -465,8 +466,8 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
 	f, id, number := filedHotWindow(t)
 	merge := f.windowStep("a.go", 4)
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, issue.BranchName(number)))
 	})
 	f.configure(func(c *config.Config) { c.Spread.Window = 6 })
@@ -494,8 +495,8 @@ func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
 // consecutive mirror snapshots.
 func TestWindowCorrectionMergeMissingFromHistory(t *testing.T) {
 	f, id, number := filedHotWindow(t)
-	f.edit(func(st *ghState) {
-		st.update(number, func(i *github.Issue) { i.State = "closed" })
+	f.edit(func(st *githubtest.State) {
+		st.Update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "missing-default-commit", issue.BranchName(number)))
 	})
 	f.windowStep("a.go", 4)
@@ -533,7 +534,7 @@ func TestWindowCorrectionResetKeepsLinkOnly(t *testing.T) {
 				k.Next != (spread.Level{}) {
 				t.Fatalf("reset did not preserve only the link: %+v", k)
 			}
-			f.edit(func(st *ghState) { st.update(number, func(i *github.Issue) { i.State = "closed" }) })
+			f.edit(func(st *githubtest.State) { st.Update(number, func(i *github.Issue) { i.State = "closed" }) })
 			f.windowStep("a.go", 5)
 			f.reserveSpread()
 			doc = f.windowDoc()

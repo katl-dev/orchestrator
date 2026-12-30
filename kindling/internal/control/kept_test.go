@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // keptCommit returns the commit issue 7's kept ref names, or "" without one.
@@ -383,7 +384,7 @@ func TestMissedPushKeepsWork(t *testing.T) {
 func TestFailedPublicationAfterPushDropsKeptWork(t *testing.T) {
 	f, _ := replanFixture(t, []string{replanDelivery}, "printf 'delivered\\n' > delivery.txt")
 	f.seedReplan("", attemptRow(""))
-	f.edit(func(st *ghState) { st.FailAt = len(st.Writes) + 1 })
+	f.edit(func(st *githubtest.State) { st.FailAt = len(st.Writes) + 1 })
 	if err := f.runAuthor(); err == nil {
 		t.Fatal("the failed publication was not reported")
 	}
@@ -404,7 +405,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	before := f.approvedPR(write(t, "file.txt"))
 	kept := f.keepUnfinished(before)
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
-	f.edit(func(st *ghState) { st.Behind = 1 })
+	f.edit(func(st *githubtest.State) { st.Behind = 1 })
 
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)

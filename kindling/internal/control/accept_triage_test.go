@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject skipping final triage, carrying out one of its ordinary decisions,
@@ -42,7 +43,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				f.edit(func(st *ghState) { st.Issue.Body += "\n\n" + marker })
+				f.edit(func(st *githubtest.State) { st.Issue.Body += "\n\n" + marker })
 			} else {
 				f.seed(func(d *issue.Document) {
 					d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleTriager),
@@ -233,7 +234,7 @@ func TestRetryGuidanceReachesAuthorResolvingConflict(t *testing.T) {
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.seedReplan(ledger.OutcomeApprove, stoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing."}))
 	f.repo.Commit("main", map[string]string{"old-pr.txt": "default branch\n"}, "change the same file")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Mergeable = new(bool)
 		st.PR.MergeableState = "dirty"
 	})
@@ -337,7 +338,7 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
 			f.add(github.Issue{Number: 40, Title: "Waits on reports"})
 			f.add(github.Issue{Number: 50, State: "closed", Title: "Drop retry backoff reporting", Body: "Backoff is no longer reported."})
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Issue.Body = closureSource + "\n- " + backoffRequirement
 				st.Edges = map[int][]int{7: {8}, 40: {7}}
 			})
@@ -364,7 +365,7 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 				t.Errorf("got %d model calls, want only triage and closure assessment: %s", len(h.specs), f.outcomes())
 			}
 			st := f.state()
-			destination, _ := st.find(30)
+			destination, _ := st.Find(30)
 			created := f.created()
 			closing := f.commentsOn(7, issue.MarkerPrefix(issue.KindClosing))
 			if tc.evidence == "" {

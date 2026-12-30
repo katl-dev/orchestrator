@@ -7,9 +7,11 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func splitResults(t *testing.T, count int) []string {
@@ -49,8 +51,8 @@ func applySplit(f *fixture) int {
 }
 
 func closeSplitPart(f *fixture, part int, reason string) {
-	f.edit(func(st *ghState) {
-		st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", reason })
+	f.edit(func(st *githubtest.State) {
+		st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", reason })
 	})
 }
 
@@ -63,7 +65,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 			if scenario == "first part closes before completion" {
 				f.replanStep(actPlan)
 				splitTriageStep(f, false)
-				f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "POST issues" })
+				f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "POST issues" })
 				if err := f.reconcile(); err == nil || len(f.created()) != 1 {
 					t.Fatalf("expected an interrupted split with a filed part, got %v and %v", err, f.created())
 				}
@@ -102,7 +104,7 @@ func TestLandedSplitsAllowThirdPlannerSplit(t *testing.T) {
 			}
 			splitTriageStep(f, false)
 			if scenario == "restart during third split" {
-				f.edit(func(st *ghState) { st.Lost, st.FailOn = true, "POST issues/7/dependencies/blocked_by" })
+				f.edit(func(st *githubtest.State) { st.Lost, st.FailOn = true, "POST issues/7/dependencies/blocked_by" })
 				if err := f.reconcile(); err == nil || len(f.created()) != 3 {
 					t.Fatalf("expected an interrupted third filing, got %v and %v", err, f.created())
 				}
@@ -162,13 +164,13 @@ func TestSplitCreditUsesCurrentPartState(t *testing.T) {
 			f.replanStep(actUnblock)
 			switch state {
 			case "missing":
-				f.edit(func(st *ghState) { delete(st.Others, part) })
+				f.edit(func(st *githubtest.State) { delete(st.Others, part) })
 			case "open", "reopened":
 				if next := f.next(); state == "reopened" && (next.kind != actTriage || triageOf(next).Final) {
 					t.Fatalf("with the part completed, next = %+v, want ordinary triage", next)
 				}
-				f.edit(func(st *ghState) {
-					st.update(part, func(i *github.Issue) { i.State, i.StateReason = "open", "" })
+				f.edit(func(st *githubtest.State) {
+					st.Update(part, func(i *github.Issue) { i.State, i.StateReason = "open", "" })
 				})
 			}
 			expectSplitHold(f)
@@ -186,7 +188,7 @@ func TestDeletedLastSplitPartDoesNotBlock(t *testing.T) {
 				closeSplitPart(f, applySplit(f), "completed")
 			}
 			part := applySplit(f)
-			f.edit(func(st *ghState) { delete(st.Others, part) })
+			f.edit(func(st *githubtest.State) { delete(st.Others, part) })
 			if next := f.next(); next.kind != actPlan {
 				t.Fatalf("next = %s (%s), want to resume planning", next.kind, next.reason)
 			}
@@ -201,7 +203,7 @@ func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
 		for _, restart := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/restart=%t", action, restart), func(t *testing.T) {
 				decision := ledger.Triage{
-					Action: action, Title: "Add lease records", Body: formBody("Represent leases.", "the queue records leases."),
+					Action: action, Title: "Add lease records", Body: filingtest.FormBody("Represent leases.", "the queue records leases."),
 					Reason: "The queue needs lease records.", Defect: issue.DefectNone,
 				}
 				const existing = 30
@@ -289,7 +291,7 @@ func TestLandedSplitObservation(t *testing.T) {
 			closeSplitPart(f, applySplit(f), "completed")
 			f.replanStep(actPlan)
 			failedRead := fmt.Sprintf("GET issues/%d", first)
-			f.edit(func(st *ghState) { st.FailOn = failedRead })
+			f.edit(func(st *githubtest.State) { st.FailOn = failedRead })
 			if scenario == "generation bound" {
 				f.markOrigin(issue.Origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 				expectSplitHold(f)

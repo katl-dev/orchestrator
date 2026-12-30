@@ -14,9 +14,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -30,14 +32,14 @@ func nitFixture(t *testing.T, h *scriptedReviewer) (*fixture, string) {
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
-	f.edit(func(st *ghState) { st.TrackPR = true })
+	f.edit(func(st *githubtest.State) { st.TrackPR = true })
 	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(head), withStarted(time.Now()), func(a *ledger.Attempt) { a.Session = "author-session" }))
 	return f, head
 }
 
 func requireNitFiling(t *testing.T, f *fixture, head string, titles ...string) {
 	t.Helper()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Head.SHA, st.PR.State, st.PR.Merged = head, "closed", true
 	})
 	f.must()
@@ -76,8 +78,8 @@ func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
 // with the optional implementer's result, or replacing the original author's
 // decision account during a cosmetic rewrite.
 func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
-	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
-	unwanted := tableDraft()
+	raw := reviewResultJSON(ledger.OutcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, filingtest.LeaseDraft()))
+	unwanted := filingtest.TableDraft()
 	unwanted.Key, unwanted.Title = "unwanted-nit-draft", "An unrelated nit draft"
 	h := &scriptedReviewer{
 		results: []string{raw, confirmReview(raw), doneResult(t, unwanted)},
@@ -95,14 +97,14 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 		},
 	}}
 	f.seed(func(d *issue.Document) {
-		d.AddAttemptDrafts(7, author, []issue.Draft{tableDraft()})
+		d.AddAttemptDrafts(7, author, []issue.Draft{filingtest.TableDraft()})
 		d.Ledger.Attempts[len(d.Ledger.Attempts)-1].Decisions = decisions
 	})
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
 	requireNext(t, f, actNits)
-	if merged(f.state()) {
+	if githubtest.MergeRequested(f.state()) {
 		t.Fatal("merged with unsettled nits")
 	}
 	f.must()
@@ -137,7 +139,7 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	if f.mergedHead() != fixed {
 		t.Fatalf("merged %s, want nit head %s", f.mergedHead(), fixed)
 	}
-	requireNitFiling(t, f, fixed, leaseDraft().Title, tableDraft().Title)
+	requireNitFiling(t, f, fixed, filingtest.LeaseDraft().Title, filingtest.TableDraft().Title)
 }
 
 func (f *fixture) seedPendingNit(head string) {
@@ -283,7 +285,7 @@ func TestNitEditDoesNotStartFirstScout(t *testing.T) {
 	f.repo.Commit("main", map[string]string{"a.go": code}, "add answer")
 	start := f.repo.Commit("comment-only", map[string]string{"a.go": code + "\n// Another comment.\n"}, "add comment")
 	f.repo.Run(f.repo.Origin, "branch", "-f", issue.BranchName(7), start)
-	f.edit(func(st *ghState) { st.PR.Head.SHA = start })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = start })
 	f.record(doneRow(config.RoleImplementer, withProfile("two/d/low"), withHead(start)))
 	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
 	f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
@@ -635,7 +637,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 					}
 				}
 			})
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.MainSHA = fixed
 				st.MainJobs = []github.Job{{Name: "validate", Status: "completed", Conclusion: "failure"}}
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(bool), "dirty"
@@ -650,7 +652,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			if f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) != start || f.document().Ledger.RewriteOf(start, fixed) {
 				t.Fatal("the original head must be restored without a rewrite edge")
 			}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 0, nil, ""
 			})
 			requireNext(t, f, actMerge)

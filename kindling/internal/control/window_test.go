@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 
@@ -355,7 +356,7 @@ func TestWindowRecoveryLostCreate(t *testing.T) {
 		t.Fatalf("pending: %+v", p)
 	}
 	h.results = []string{mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(hotKey("a.go"), "issue")}})}
-	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
+	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
 	if err := f.s.windowController().Reconcile(context.Background()); err == nil {
 		t.Fatal("expected lost create response")
 	}
@@ -467,7 +468,7 @@ func TestWindowIntakeMatchRecovery(t *testing.T) {
 	f := newFiling(t)
 	d := issue.Draft{Key: "spread-correction", Kind: issue.DraftTask, Title: "Centralize shared resolver selection", Body: "The resolver choice belongs at the shared boundary.\n\n**Done when:** Both callers use the same shared resolver."}
 	f.add(github.Issue{Number: 90, Title: d.Title, Body: d.Body})
-	f.edit(func(st *ghState) { st.FailAt, st.Lost = 1, true })
+	f.edit(func(st *githubtest.State) { st.FailAt, st.Lost = 1, true })
 	ctx := context.Background()
 	if _, err := f.s.filer.File(ctx, 0, 0, note, []issue.Draft{d}); err == nil {
 		t.Fatal("expected loss of duplicate comment response")
@@ -695,7 +696,7 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 				f.windowPass()
 			}
 			f.must()
-			if !merged(f.state()) {
+			if !githubtest.MergeRequested(f.state()) {
 				t.Fatal("window delayed ready merge")
 			}
 			cancel()

@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 const (
@@ -176,7 +177,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 	}
 
 	// A failed display write must stay pending even for an unselected issue.
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/8/comments" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/8/comments" })
 	lock, pending, err := f.s.openStore()
 	if err != nil {
 		t.Fatal(err)

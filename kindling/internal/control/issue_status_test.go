@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func (f *fixture) issueStatus() {
@@ -73,12 +75,12 @@ func TestIssueStatusLifecycle(t *testing.T) {
 	if got := statusMutations(f.state().Writes[before:]); len(got) != 0 {
 		t.Fatalf("repeated mutations %v", got)
 	}
-	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
+	f.edit(func(st *githubtest.State) { st.IssueStatusID = "option-In Review" })
 	f.must()
 	f.board("Todo")
 	requireNext(t, f, actPlan)
 
-	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
+	f.edit(func(st *githubtest.State) { st.IssueStatusID = "option-In Review" })
 	f.s.sched.End(8, false)
 	f.replanStep(actPlan)
 	f.board("In Progress")
@@ -93,8 +95,8 @@ func TestIssueStatusLifecycle(t *testing.T) {
 	}
 	f.replanStep(actMerge)
 	// The fake records the merge request. Observe its completed PR next.
-	f.edit(func(st *ghState) {
-		if !merged(st) {
+	f.edit(func(st *githubtest.State) {
+		if !githubtest.MergeRequested(st) {
 			t.Fatal("merge request missing")
 		}
 		st.PR.State, st.PR.Merged, st.PR.Head.SHA = "closed", true, st.MergedSHA
@@ -120,7 +122,7 @@ func TestIssueStatusMatchesPRStage(t *testing.T) {
 		f, _ := replanFixture(t, []string{replanDelivery}, "printf fixed > fix.txt")
 		f.issueStatus()
 		f.approvedPR(write(t, "change.txt"))
-		f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+		f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
 		f.replanStep(actImplement)
 		f.board("In Progress")
 		if !f.state().PR.HasLabel(stagePrefix + "Fixing CI") {
@@ -132,7 +134,7 @@ func TestIssueStatusMatchesPRStage(t *testing.T) {
 		f.issueStatus()
 		f.approvedPR(write(t, "change.txt"))
 		f.s.config().Merge.Queue = true
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.MergeQueueOn, st.Queued = true, true
 			st.PR.NodeID = "PR_70"
 		})
@@ -150,7 +152,7 @@ func TestIssueStatusWriteFailure(t *testing.T) {
 	f.issueStatus()
 	var log bytes.Buffer
 	f.logs.capture(&log, slog.LevelInfo)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.IssueStatusID = "option-Todo"
 		st.FailOn = "status update"
 	})
@@ -166,7 +168,7 @@ func TestIssueStatusBlocked(t *testing.T) {
 	f := newFiling(t, "kindling")
 	f.issueStatus()
 	f.add(github.Issue{Number: 8})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.User.Login = "me"
 		st.ListGraph = true
 		st.Edges = map[int][]int{7: {8}}
@@ -182,7 +184,7 @@ func TestIssueStatusBlocked(t *testing.T) {
 	if got := statusMutations(f.state().Writes[before:]); len(got) != 0 {
 		t.Fatalf("repeated blocked mutations %v", got)
 	}
-	f.edit(func(st *ghState) { st.IssueStatusID = "option-In Review" })
+	f.edit(func(st *githubtest.State) { st.IssueStatusID = "option-In Review" })
 	f.s.resync(context.Background())
 	f.board("Todo")
 }
@@ -201,7 +203,7 @@ func TestIssueStatusHeldAndDisabled(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			st.IssueStatusID = "option-In Review"
 		})
 		labels := f.labels()
@@ -226,7 +228,7 @@ func TestIssueStatusConfiguration(t *testing.T) {
 		f := newSerialFixture(t)
 		f.issueStatus()
 		f.s.config().IssueStatus.InReview = tc.name
-		f.edit(func(st *ghState) { st.MissingIssueStatus = tc.missing })
+		f.edit(func(st *githubtest.State) { st.MissingIssueStatus = tc.missing })
 		err := f.s.CheckIssueStatus(context.Background())
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Fatalf("status %q, missing %q: got %v, want %q", tc.name, tc.missing, err, tc.want)
@@ -238,7 +240,7 @@ func TestIssueStatusConfiguration(t *testing.T) {
 func TestIssueStatusPreviewUnavailable(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t), replanDelivery}, "", "printf change > change.txt")
 	f.issueStatus()
-	f.edit(func(st *ghState) { st.StatusSchemaError = true })
+	f.edit(func(st *githubtest.State) { st.StatusSchemaError = true })
 	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +248,7 @@ func TestIssueStatusPreviewUnavailable(t *testing.T) {
 	if len(h.specs) != 1 || len(statusMutations(f.state().Writes)) != 0 {
 		t.Fatalf("planning calls %d, writes %v", len(h.specs), f.state().Writes)
 	}
-	f.edit(func(st *ghState) { st.StatusSchemaError = false })
+	f.edit(func(st *githubtest.State) { st.StatusSchemaError = false })
 	f.must()
 	f.s.jobs.Wait()
 	f.board("In Progress")
@@ -255,7 +257,7 @@ func TestIssueStatusPreviewUnavailable(t *testing.T) {
 func TestIssueStatusPreviewNullConnection(t *testing.T) {
 	f := newFixture(t)
 	f.issueStatus()
-	f.edit(func(st *ghState) { st.StatusUnavailable = true })
+	f.edit(func(st *githubtest.State) { st.StatusUnavailable = true })
 	if err := f.s.CheckIssueStatus(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -299,10 +301,10 @@ func TestIssueStatusRunningReview(t *testing.T) {
 		t.Fatal("review did not start")
 	}
 	f.board("In Review")
-	f.edit(func(st *ghState) { st.IssueStatusID = "option-Todo" })
+	f.edit(func(st *githubtest.State) { st.IssueStatusID = "option-Todo" })
 	f.must()
 	f.board("In Review")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.IssueStatusID = "option-Todo"
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
@@ -318,7 +320,7 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 	f.approvedPR(write(t, "change.txt"))
 	f.repo.Commit("main", map[string]string{"change.txt": "conflicting change\n"}, "move base")
 	f.add(github.Issue{Number: 30})
-	f.edit(func(st *ghState) { st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty" })
+	f.edit(func(st *githubtest.State) { st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty" })
 	takeSlot(t, f.s, 8)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -340,13 +342,13 @@ func TestIssueStatusConflictSlotWait(t *testing.T) {
 func TestIssueStatusFilingDiagnosis(t *testing.T) {
 	f, h := diagnosisFixture(t, marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "The filing rule needs repair."}))
 	f.issueStatus()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/design"})
 		st.IssueStatusID = "option-In Review"
 	})
 	a := designDone("h1")
 	mergedDesign(f, a)
-	f.postDrafts(a.Started, issue.Draft{Key: "invalid key", Kind: issue.DraftTask, Title: "Repair the queue", Body: formBody("Fix the queue.", "the queue works.")})
+	f.postDrafts(a.Started, issue.Draft{Key: "invalid key", Kind: issue.DraftTask, Title: "Repair the queue", Body: filingtest.FormBody("Fix the queue.", "the queue works.")})
 	f.replanStep(actFileDrafts)
 	f.board("In Progress")
 	if len(h.specs) != 1 {

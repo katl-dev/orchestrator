@@ -14,10 +14,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func (s *Kindling) setBuildCommit(commit string) {
@@ -27,11 +29,11 @@ func (s *Kindling) setBuildCommit(commit string) {
 }
 
 func (f *fixture) closeBeforeFiling() {
-	f.edit(func(st *ghState) {
-		st.setIssueState(7, "closed", "completed")
+	f.edit(func(st *githubtest.State) {
+		st.SetIssueState(7, "closed", "completed")
 		st.Issue.User.Login = "me"
 		st.ListGraph = true
-		st.update(40, func(i *github.Issue) {
+		st.Update(40, func(i *github.Issue) {
 			i.Labels = []github.Label{{Name: issue.LabelEpic}}
 		})
 	})
@@ -62,11 +64,11 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			f := newFiling(t)
 			started := time.Now()
 			mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
-			f.postDrafts(started, leaseDraft())
-			reviewDraft := tableDraft()
+			f.postDrafts(started, filingtest.LeaseDraft())
+			reviewDraft := filingtest.TableDraft()
 			f.postReview("h1", followUpAt("a.go", 1, reviewDraft))
 			if name == "partially filed" {
-				if _, err := f.s.filer.File(ctx, 70, 7, note, []issue.Draft{leaseDraft()}); err != nil {
+				if _, err := f.s.filer.File(ctx, 70, 7, note, []issue.Draft{filingtest.LeaseDraft()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -82,7 +84,7 @@ func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
 			if err := f.reconcileRecovery(); err != nil {
 				t.Fatal(err)
 			}
-			if filed := f.created(); len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != reviewDraft.Title {
+			if filed := f.created(); len(filed) != 2 || filed[0].Title != filingtest.LeaseDraft().Title || filed[1].Title != reviewDraft.Title {
 				t.Fatalf("filed %+v, want the author and reviewer drafts once each", filed)
 			}
 			if f.parentOf(100) != 40 || f.parentOf(101) != 40 {
@@ -107,9 +109,9 @@ func TestResyncPublishesPendingClosingAccount(t *testing.T) {
 	f := newFiling(t)
 	started := time.Now()
 	mergedDesign(f, doneRow(config.RoleImplementer, withHead("h1"), withStarted(started)))
-	f.postDrafts(started, leaseDraft())
+	f.postDrafts(started, filingtest.LeaseDraft())
 	f.closeBeforeFiling()
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/7/comments" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/7/comments" })
 	if err := f.reconcileRecovery(); err == nil || len(f.created()) != 1 || len(f.closings()) != 0 {
 		t.Fatalf("expected filing with an interrupted closing comment: writes %q", f.state().Writes)
 	}
@@ -130,9 +132,9 @@ func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
 			f.closeBeforeFiling()
 			switch name {
 			case "no PR":
-				f.edit(func(st *ghState) { st.PR = nil })
+				f.edit(func(st *githubtest.State) { st.PR = nil })
 			case "unmerged PR":
-				f.edit(func(st *ghState) { st.PR.Merged = false })
+				f.edit(func(st *githubtest.State) { st.PR.Merged = false })
 			}
 			f.s.resync(context.Background())
 			if f.s.queueLen() != 0 || len(f.state().Writes) != 0 || len(f.created()) != 0 {
@@ -267,9 +269,9 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			f.repo.Commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
 			f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-q", "-m", "merge blocker", issue.BranchName(9))
 			merged := f.repo.Run(f.repo.Origin, "rev-parse", "main")
-			f.edit(func(st *ghState) {
-				st.update(9, func(i *github.Issue) { i.State = "closed" })
-				pr := openPR(prHead, false)
+			f.edit(func(st *githubtest.State) {
+				st.Update(9, func(i *github.Issue) { i.State = "closed" })
+				pr := githubtest.OpenPR(prHead, false)
 				pr.Number, pr.Head.Ref, pr.State = 71, issue.BranchName(9), "closed"
 				pr.Merged, pr.MergeCommitSHA = true, merged
 				st.OtherPRs = []github.PR{*pr}
@@ -336,11 +338,11 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 	} {
 		i := labelled(tc.number, tc.labels...)
 		if tc.option != "" {
-			i.FieldValues = fakePriorityValue(tc.option)
+			i.FieldValues = githubtest.PriorityValue(tc.option)
 		}
 		f.add(i)
 	}
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{16: {11}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{16: {11}} })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -365,7 +367,7 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 	f.add(labelled(25, issue.LabelTask))
 	f.add(labelled(30, issue.LabelTask))
 	f.add(labelled(13, issue.LabelTask, "kindling/skip"))
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13}, 25: {13}, 30: {13}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}, 25: {13}, 30: {13}} })
 
 	ctx := context.Background()
 	f.s.resync(ctx)
@@ -396,8 +398,8 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 		}
 	}
 
-	f.edit(func(st *ghState) {
-		pr := *openPR("h1", true)
+	f.edit(func(st *githubtest.State) {
+		pr := *githubtest.OpenPR("h1", true)
 		pr.Head.Ref = issue.BranchName(25)
 		st.OtherPRs = []github.PR{pr}
 	})
@@ -416,9 +418,9 @@ func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(13, issue.LabelTask, "kindling/skip"))
 	f.add(github.Issue{Number: 25, State: "closed", Labels: []github.Label{{Name: issue.LabelTask}}})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{7: {13}}
-		pr := *openPR("h1", true)
+		pr := *githubtest.OpenPR("h1", true)
 		pr.Head.Ref = issue.BranchName(7)
 		pr.Head.Repo = new(struct {
 			FullName string `json:"full_name"`
@@ -441,7 +443,7 @@ func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
 func TestResyncKeepsReportWhenLineageUnreadable(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(13, "kindling/skip"))
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13}} })
 	ctx := context.Background()
 	f.s.resync(ctx)
 	before := f.s.snapshot()
@@ -449,7 +451,7 @@ func TestResyncKeepsReportWhenLineageUnreadable(t *testing.T) {
 		t.Fatalf("initial report: stalled = %v, dead ends = %+v", before.Stalled, before.DeadEnds)
 	}
 
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = nil
 		st.Parents = map[int]int{7: 99} // the fake has no issue 99 to read
 	})
@@ -465,7 +467,7 @@ func TestResyncSpellsOutDependencyCycle(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.add(labelled(3, issue.LabelTask))
 	f.add(labelled(5, issue.LabelTask))
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{3: {5}, 5: {7}, 7: {3}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{3: {5}, 5: {7}, 7: {3}} })
 
 	f.s.resync(context.Background())
 	st := f.s.snapshot()
@@ -483,7 +485,7 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.s.setSlots(0) // reconcile only asks for a slot
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
-	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base })
+	f.edit(func(st *githubtest.State) { st.Issue.UpdatedAt = base })
 	f.add(github.Issue{Number: 11, Labels: []github.Label{{Name: issue.LabelTask}}, UpdatedAt: base})
 	f.add(github.Issue{Number: 12, Labels: []github.Label{{Name: issue.LabelTask}}, UpdatedAt: base})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -506,10 +508,12 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 
 	first := resync()
 	unchanged := resync()
-	f.edit(func(st *ghState) { st.update(11, func(i *github.Issue) { i.UpdatedAt = base.Add(time.Minute) }) })
+	f.edit(func(st *githubtest.State) {
+		st.Update(11, func(i *github.Issue) { i.UpdatedAt = base.Add(time.Minute) })
+	})
 	changed := resync()
-	f.edit(func(st *ghState) {
-		pr := *openPR("h1", true)
+	f.edit(func(st *githubtest.State) {
+		pr := *githubtest.OpenPR("h1", true)
 		pr.Head.Ref = issue.BranchName(12)
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
@@ -549,9 +553,9 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	f.addOpenPR()
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
 	f.add(github.Issue{Number: 12, Labels: labelsNamed(issue.LabelTask), UpdatedAt: base})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.UpdatedAt = base
-		pr := *openPR("h1", true)
+		pr := *githubtest.OpenPR("h1", true)
 		pr.Number = 71
 		pr.Head.Ref = issue.BranchName(12)
 		st.OtherPRs = []github.PR{pr}
@@ -596,13 +600,13 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	check("initial hold on issue", 7)
 	check("hold display settles", 7)
 	check("unchanged issue hold")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = labelsNamed(issue.LabelTask, issue.LabelActionNeeded, "area/runner")
 		st.Issue.UpdatedAt = base.Add(time.Minute)
 	})
 	check("issue labels changed during hold", 7)
 	check("unchanged issue after label change")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = labelsNamed(issue.LabelTask, "area/runner")
 		st.Issue.UpdatedAt = base.Add(2 * time.Minute)
 	})
@@ -611,19 +615,19 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 		t.Fatal("issue label was not mirrored to the pull request on release")
 	}
 
-	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
+	f.edit(func(st *githubtest.State) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
 	check("hold on pull request only", 7)
 	check("unchanged pull request hold")
 	f.removePRLabel(issue.LabelActionNeeded)
 	check("pull request hold removed", 7)
-	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
+	f.edit(func(st *githubtest.State) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
 	check("hold on pull request reapplied", 7)
 	check("unchanged reapplied pull request hold")
-	f.edit(func(st *ghState) { st.PR = nil })
+	f.edit(func(st *githubtest.State) { st.PR = nil })
 	check("held pull request disappeared from the listing", 7)
 
 	f.s.config().Issues.Labels = nil
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Type = typed(issue.TypeEpic)
 		st.Issue.SubIssues.Total = 1
 		st.Issue.Labels = labelsNamed(issue.LabelEpic, issue.LabelActionNeeded)
@@ -635,7 +639,7 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	check("sweep of unchanged hold", 7)
 
 	f.s.swept = time.Now().Add(-sweepInterval)
-	f.edit(func(st *ghState) { st.FailOn = "GET issues/7" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues/7" })
 	if err := resync("failed sweep of unchanged hold", 7); err == nil || !strings.Contains(err.Error(), "GET repos/o/r/issues/7: HTTP 500") {
 		t.Fatalf("reconcile #7: %v, want HTTP 500 on issue read", err)
 	}
@@ -649,7 +653,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.addOpenPR()
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
-	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base })
+	f.edit(func(st *githubtest.State) { st.Issue.UpdatedAt = base })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -685,7 +689,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = labelsNamed(issue.LabelTask, issue.LabelActionNeeded)
 		st.Issue.UpdatedAt = base.Add(time.Minute)
 	})
@@ -701,7 +705,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	assertOutcomes(t, f, "escalated")
 
 	f.removeLabel(issue.LabelActionNeeded)
-	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base.Add(2 * time.Minute) })
+	f.edit(func(st *githubtest.State) { st.Issue.UpdatedAt = base.Add(2 * time.Minute) })
 	reconcile("hold removed")
 	assertOutcomes(t, f, "escalated released")
 }
@@ -715,8 +719,8 @@ func TestFirstSyncEndsWhileBetterRankedIssuesKeepReturning(t *testing.T) {
 	for _, n := range []int{11, 12} {
 		f.add(github.Issue{Number: n, Labels: []github.Label{{Name: issue.LabelTask}}})
 	}
-	f.edit(func(st *ghState) {
-		pr := *openPR("h1", true)
+	f.edit(func(st *githubtest.State) {
+		pr := *githubtest.OpenPR("h1", true)
 		pr.Head.Ref = issue.BranchName(12)
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
@@ -776,7 +780,7 @@ func TestResyncQueuesAnOpenIssueWhosePullRequestMerged(t *testing.T) {
 		return f.s.queued(7)
 	}
 	// TrackPR keeps the merged pull request out of the open list.
-	listed := func(st *ghState) { st.Issue.User.Login, st.ListGraph, st.TrackPR = "me", true, true }
+	listed := func(st *githubtest.State) { st.Issue.User.Login, st.ListGraph, st.TrackPR = "me", true, true }
 
 	f := newFiling(t, "kindling")
 	mergedDesign(f)

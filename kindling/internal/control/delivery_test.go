@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject a check that never reports its activity, or keeps reporting it after
@@ -74,7 +75,7 @@ func TestDeliveryCheckReportsAndRestoresActivity(t *testing.T) {
 }
 
 type publicationGitHub struct {
-	fakeGitHub
+	githubtest.GitHub
 	recordWrite func(*http.Request) error
 }
 
@@ -84,7 +85,7 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	return g.fakeGitHub.RoundTrip(r)
+	return g.GitHub.RoundTrip(r)
 }
 
 // Reject activity set only in the push or the ledger write, which can label
@@ -157,9 +158,9 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
 			n := o.Issue.Number
 			if !tc.createPR {
-				o.PR = openPR("original", true)
+				o.PR = githubtest.OpenPR("original", true)
 				o.PR.Head.Ref = issue.BranchName(n)
-				f.edit(func(st *ghState) { st.PR = o.PR })
+				f.edit(func(st *githubtest.State) { st.PR = o.PR })
 				o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: ledger.OutcomeApprove}
 			}
 			request := tc.request
@@ -180,7 +181,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			}
 			writes := make(map[string]string)
 			transport := publicationGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
+				GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
 				recordWrite: func(r *http.Request) error {
 					writes[r.Method+" "+r.URL.Path] = activity()
 					return nil

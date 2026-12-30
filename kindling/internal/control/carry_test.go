@@ -10,9 +10,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject carrying the review only after the original rebase job pushes.
@@ -27,7 +29,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	source := issue.Review{Head: from, Profile: "two/d/low", Verdict: ledger.OutcomeApprove, Summary: "The queue change preserves work."}
 	f.seedReview(source)
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
-	f.edit(func(st *ghState) { st.Behind, st.TrackPR = 1, true })
+	f.edit(func(st *githubtest.State) { st.Behind, st.TrackPR = 1, true })
 
 	o, err := f.s.observe(t.Context(), 7)
 	if err != nil {
@@ -52,7 +54,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	if got := f.issueBranchHead(); got != head || f.document().Push != nil {
 		t.Fatalf("recovered branch = %q, want settled rebase at %s", got, head)
 	}
-	f.edit(func(st *ghState) { st.Behind, st.CIStatus = 0, "in_progress" })
+	f.edit(func(st *githubtest.State) { st.Behind, st.CIStatus = 0, "in_progress" })
 	f.must()
 	f.s.jobs.Wait()
 
@@ -80,7 +82,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		Summary: "The change preserves the issue graph.",
 		Findings: []issue.Finding{
 			{Path: "file.txt", Line: 1, Severity: issue.SeverityNit, Body: "Use a more specific example."},
-			followUpAt("file.txt", 2, tableDraft()),
+			followUpAt("file.txt", 2, filingtest.TableDraft()),
 		},
 	}
 	f.seedReview(source)
@@ -104,7 +106,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		if head == o.PR.Head.SHA {
 			t.Fatal("rebase did not move the remote head")
 		}
-		f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+		f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
 
 		reviews := f.document().PullRequests[70].Reviews
 		carried := reviews[len(reviews)-1]

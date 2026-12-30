@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Both jobs must record the evidence and let reconcile close the issue
@@ -86,7 +87,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			requireNext(t, f, actCloseMet)
 			if tc.failClose {
 				// The first new write publishes the comment. Fail the close.
-				f.edit(func(st *ghState) { st.FailAt = len(st.Writes) + 2 })
+				f.edit(func(st *githubtest.State) { st.FailAt = len(st.Writes) + 2 })
 				if err := f.reconcile(); err == nil {
 					t.Fatal("failed close was not reported")
 				}
@@ -147,7 +148,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	for _, blocker := range blockers {
 		f.add(blocker)
 	}
-	f.edit(func(st *ghState) { st.Blockers = blockers })
+	f.edit(func(st *githubtest.State) { st.Blockers = blockers })
 	f.seed(func(d *issue.Document) {
 		for i := 1; i <= 7; i++ {
 			if i == 5 || i == 7 {
@@ -243,7 +244,7 @@ func TestDeriveMet(t *testing.T) {
 		want   actionKind
 	}{
 		{name: "close", want: actCloseMet},
-		{name: "open PR", pr: openPR("h1", true), want: actTriage},
+		{name: "open PR", pr: githubtest.OpenPR("h1", true), want: actTriage},
 		{name: "reopened", closed: true, want: actPlan},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

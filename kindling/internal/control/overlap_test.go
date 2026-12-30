@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject using the reduced spread paths or cached readiness as merge evidence.
@@ -86,7 +87,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 				}
 				f.repo.Run(f.repo.Origin, "branch", "other", "main")
-				peer := openPR(head, true)
+				peer := githubtest.OpenPR(head, true)
 				peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", issue.BranchName(6)
 				if tc.advanceHead {
 					head = f.repo.Commit(issue.BranchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
@@ -98,13 +99,13 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				}
 				// Record an observation before the peer becomes unready or
 				// disappears, to exercise the fresh-read requirement.
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.PR.Base.Ref = "main"
 					st.MergeQueueOn = queued
 					if tc.listed {
 						st.ListGraph, st.Issue.User.Login = true, "me"
 					}
-					st.Others = map[int]otherIssue{6: {Issue: ghIssue}}
+					st.Others = map[int]githubtest.OtherIssue{6: {Issue: ghIssue}}
 					st.OtherPRs = []github.PR{*peer}
 				})
 				if !tc.unreviewed {
@@ -142,23 +143,23 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					f.s.noteLane(&o)
 				}
 				if tc.advanceHead {
-					f.edit(func(st *ghState) { st.OtherPRs[0].Head.SHA = head })
+					f.edit(func(st *githubtest.State) { st.OtherPRs[0].Head.SHA = head })
 				}
 				if tc.edit != nil && !tc.initialEdit {
 					tc.edit(peer, &ghIssue)
-					f.edit(func(st *ghState) {
-						st.Others[6] = otherIssue{Issue: ghIssue}
+					f.edit(func(st *githubtest.State) {
+						st.Others[6] = githubtest.OtherIssue{Issue: ghIssue}
 						st.OtherPRs = []github.PR{*peer}
 					})
 				}
 				if tc.stale {
-					f.edit(func(st *ghState) { st.OtherPRs[0].Head.SHA = f.repo.Run(f.repo.Origin, "rev-parse", "main") })
+					f.edit(func(st *githubtest.State) { st.OtherPRs[0].Head.SHA = f.repo.Run(f.repo.Origin, "rev-parse", "main") })
 				}
 				if tc.unavailable {
-					f.edit(func(st *ghState) { delete(st.Others, 6) })
+					f.edit(func(st *githubtest.State) { delete(st.Others, 6) })
 				}
 				if tc.pending {
-					f.edit(func(st *ghState) {
+					f.edit(func(st *githubtest.State) {
 						st.MainSHA = head
 						st.MainJobs = []github.Job{{Status: "in_progress"}}
 					})
@@ -166,8 +167,8 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				if tc.blocked {
 					blocker := openIssue()
 					blocker.Number = 5
-					f.edit(func(st *ghState) {
-						st.Others[5] = otherIssue{Issue: blocker}
+					f.edit(func(st *githubtest.State) {
+						st.Others[5] = githubtest.OtherIssue{Issue: blocker}
 						st.Edges = map[int][]int{6: {5}}
 					})
 					if err := f.s.store.Edit(6, func(d *issue.Document) {
@@ -179,10 +180,10 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					}
 				}
 				if tc.behind {
-					f.edit(func(st *ghState) { st.BehindHeads = map[string]int{head: 1} })
+					f.edit(func(st *githubtest.State) { st.BehindHeads = map[string]int{head: 1} })
 				}
 				if tc.inQueue {
-					f.edit(func(st *ghState) { st.OtherQueued = map[int]bool{peer.Number: true} })
+					f.edit(func(st *githubtest.State) { st.OtherQueued = map[int]bool{peer.Number: true} })
 				}
 				if tc.top {
 					f.s.rankBy(map[int]rankKey{7: {number: 7, priority: p0}})
@@ -190,7 +191,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				f.must()
 				st := f.state()
 				if tc.wait {
-					if merged(st) || st.Enqueued != 0 || !strings.Contains(f.s.status[7].Reason, "older ready overlapping PR #60") {
+					if githubtest.MergeRequested(st) || st.Enqueued != 0 || !strings.Contains(f.s.status[7].Reason, "older ready overlapping PR #60") {
 						t.Fatalf("move did not yield: %+v, writes %v", f.s.status[7], st.Writes)
 					}
 					if !f.s.queued(6) {
@@ -199,7 +200,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					if tc.name == "source test" || tc.name == "listed source test" {
 						// The next pass must stop waiting when the peer
 						// ceases to qualify, even on the same mover head.
-						f.edit(func(st *ghState) {
+						f.edit(func(st *githubtest.State) {
 							if queued {
 								st.OtherQueued = map[int]bool{peer.Number: true}
 							} else {
@@ -208,7 +209,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						})
 						f.must()
 						st = f.state()
-						if queued && st.Enqueued != 1 || !queued && !merged(st) {
+						if queued && st.Enqueued != 1 || !queued && !githubtest.MergeRequested(st) {
 							t.Fatalf("move kept waiting after peer delivered: %+v", f.s.status[7])
 						}
 						if tc.listed && !queued {
@@ -220,7 +221,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 							}
 						}
 					}
-				} else if queued && st.Enqueued != 1 || !queued && !merged(st) {
+				} else if queued && st.Enqueued != 1 || !queued && !githubtest.MergeRequested(st) {
 					t.Fatalf("move did not deliver: %+v, writes %v", f.s.status[7], st.Writes)
 				}
 				if tc.twoMoves {

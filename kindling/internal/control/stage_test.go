@@ -7,6 +7,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // A generic wait label would hide the difference between CI and a prerequisite.
@@ -23,7 +24,7 @@ func TestPRStage(t *testing.T) {
 	} {
 		o := tt.o
 		o.Issue = openIssue()
-		o.PR = openPR("h1", true)
+		o.PR = githubtest.OpenPR("h1", true)
 		a := derive(o, testLimits)
 		if got := prStage(o, a); got != tt.want {
 			t.Errorf("%s: got %q, want %q", a.reason, got, tt.want)
@@ -40,11 +41,11 @@ func TestPRStageReconciles(t *testing.T) {
 		t.Fatalf("approval stage missing: %v", f.prLabels())
 	}
 
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "keep"}, github.Label{Name: "kindling/status/Ready to merge"})
 	})
 	f.must()
-	if merged(f.state()) || !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, approval, "keep"}) {
+	if githubtest.MergeRequested(f.state()) || !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, approval, "keep"}) {
 		t.Fatalf("after repair: %v", f.prLabels())
 	}
 	writes := len(f.state().Writes)
@@ -53,7 +54,9 @@ func TestPRStageReconciles(t *testing.T) {
 		t.Fatalf("repeated writes: %v", f.state().Writes[writes:])
 	}
 
-	f.edit(func(st *ghState) { st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded}) })
+	f.edit(func(st *githubtest.State) {
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
+	})
 	f.must()
 	if !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, "keep", issue.LabelActionNeeded}) {
 		t.Fatalf("held: %v", f.prLabels())
@@ -63,9 +66,9 @@ func TestPRStageReconciles(t *testing.T) {
 func TestStageWriteFailureDoesNotPreventMerge(t *testing.T) {
 	f := newFixture(t)
 	f.approvedPR(write(t, "docs/a.md"))
-	f.edit(func(st *ghState) { st.FailOn = "POST issues/70/labels" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/70/labels" })
 	f.must()
-	if st := f.state(); st.FailOn != "" || !merged(st) {
+	if st := f.state(); st.FailOn != "" || !githubtest.MergeRequested(st) {
 		t.Fatalf("writes: %v", st.Writes)
 	}
 }

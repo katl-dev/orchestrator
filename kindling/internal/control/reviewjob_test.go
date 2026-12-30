@@ -19,6 +19,7 @@ import (
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -121,7 +122,7 @@ func storedReview(t *testing.T, findings []templateFinding, checks []templateChe
 	// A design takes no follow-ups, so this is an ordinary issue's review, and
 	// it needs nothing of the loop beyond these.
 	job := reviewjob.New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), run, loopless{}, loopless{}, loopless{})
-	o := issue.Snapshot{Issue: openIssue(), PR: openPR("merged-head", true), Review: earlier}
+	o := issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("merged-head", true), Review: earlier}
 	update, err := job.Run(t.Context(), run, o)
 	if err != nil {
 		t.Fatal(err)

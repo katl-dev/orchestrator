@@ -13,9 +13,11 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -103,8 +105,8 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			})
 			f.repo.Commit("main", map[string]string{"a.go": "package example\n\n" + existing}, "existing responsibility")
 			head := f.repo.Commit("kindling/issue-7", map[string]string{"b.go": "package example\n\n" + added}, "duplicate responsibility")
-			f.edit(func(st *ghState) {
-				st.PR = openPR(head, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(head, true)
 				st.PR.Head.Ref = "kindling/issue-7"
 			})
 			author := implemented(head, 0)
@@ -204,8 +206,8 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 			f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "name lookup")
 			const branch = "kindling/issue-7"
 			head := f.repo.Commit(branch, map[string]string{"b.go": "package fixture\n\nfunc appName() {}\nfunc stationName() {}\n"}, "add callers")
-			f.edit(func(st *ghState) {
-				st.PR = openPR(head, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(head, true)
 				st.PR.Head.Ref = branch
 			})
 			f.record(implemented(head, 0))
@@ -275,8 +277,8 @@ func TestScoutSiteFiltering(t *testing.T) {
 				"a.go": pkg + existing + "var anotherAddedSite = true\n",
 				"b.go": pkg + added + stable + droppedExcerpt + "var alsoNew = true\n",
 			}, "add another resolver")
-			f.edit(func(st *ghState) {
-				st.PR = openPR(head, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(head, true)
 				st.PR.Head.Ref = "kindling/issue-7"
 			})
 			f.record(implemented(head, 0))
@@ -389,7 +391,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR(tt.head, true),
+					PR:     githubtest.OpenPR(tt.head, true),
 					CI:     issue.CISuccess,
 					Ledger: ledger.Ledger{Attempts: tt.attempts},
 				},
@@ -454,8 +456,8 @@ func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
 		ledger.Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: planStarted.Add(2 * time.Minute), Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{recovered}},
 		implemented(head, 1),
 	)
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
 	})
 	f.must()
@@ -485,8 +487,8 @@ func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
 			in.What = "resolve\x1bthe repository name"
 			in.Divergence = "A renamed repository still shows its old name. " + strings.Repeat("@word ", 15000)
 			f.record(author, ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{in}})
-			f.postDrafts(author.Started, leaseDraft())
-			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+			f.postDrafts(author.Started, filingtest.LeaseDraft())
+			f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
 			if match {
 				o, err := f.s.observe(context.Background(), 7)
 				if err != nil || len(o.archFollowUps) != 1 {
@@ -511,7 +513,7 @@ func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
 							!strings.Contains(ghIssue.Body, in.Reason) || !strings.Contains(issue.DoneWhen(ghIssue.Body), "b.go:3") {
 							t.Errorf("body has %d bytes, want bounded divergence and remaining evidence with sites", len(ghIssue.Body))
 						}
-					} else if ghIssue.Title != leaseDraft().Title {
+					} else if ghIssue.Title != filingtest.LeaseDraft().Title {
 						t.Errorf("unexpected title %q", ghIssue.Title)
 					}
 				}
@@ -551,7 +553,7 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 				attempts = append(attempts, judgment)
 			}
 			f.record(attempts...)
-			f.edit(func(st *ghState) { st.FailOn = "POST issues/70/comments" })
+			f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/70/comments" })
 			if err := f.reconcile(); err == nil {
 				t.Fatal("expected the first PR comment write to fail")
 			}
@@ -573,7 +575,7 @@ func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
 func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(40)
-	f.edit(func(st *ghState) { st.Parent = 40 })
+	f.edit(func(st *githubtest.State) { st.Parent = 40 })
 	const branch = "kindling/issue-7"
 	f.repo.Commit("main", map[string]string{
 		"kindling/owners.go": "package fixture\n// Existing name resolver\n",
@@ -610,15 +612,15 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 			instance(6, "Keep the status output separate", ledger.DecisionLeave, "owners.go"),
 		}},
 	)
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
 		st.HideParent = 40
 	})
 	if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || len(f.created()) != 3 {
 		t.Fatalf("first filing should create three issues and stop before closing: %v, issues %+v", err, f.created())
 	}
-	f.edit(func(st *ghState) { st.HideParent = 0 })
+	f.edit(func(st *githubtest.State) { st.HideParent = 0 })
 	f.must()
 	f.must()
 
@@ -639,7 +641,7 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 		if i.Title == "Reuse the existing name resolver" {
 			option = "p1"
 		}
-		assertFiledPriority(t, i, option)
+		githubtest.AssertPriority(t, i, option)
 		for _, text := range append(evidence, "**Done when:**", "duplicate, present risk", "Divergence", "Cost", "Both callers need the current name.") {
 			if !strings.Contains(i.Body, text) {
 				t.Errorf("%q lacks %q in its body", i.Title, text)
@@ -677,8 +679,8 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 	const retained = "package fixture\n\n" + reusable + "\n// Independent display\n// Large duplicate\n"
 	earlier := f.repo.Commit(branch, map[string]string{"b.go": retained + "// Removed duplicate\n"}, "judged head")
 	head := f.repo.Commit(branch, map[string]string{"b.go": retained, "c.txt": "fixture\n"}, "remove obsolete caller")
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.Head.Ref = branch
 		st.TrackPR = true
 	})
@@ -795,8 +797,8 @@ func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
 				want = append(want, a.What)
 			}
 			f.record(attempts...)
-			f.edit(func(st *ghState) {
-				st.PR = openPR(head, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(head, true)
 				st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
 			})
 			f.must()
@@ -905,8 +907,8 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
 	f := newFixture(t)
 	head := f.repo.Commit("kindling/issue-7", map[string]string{"b.go": "package fixture\n\n// Added\n"}, "first change")
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.Head.Ref = "kindling/issue-7"
 	})
 	f.record(
@@ -947,7 +949,7 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 		o := observed{
 			Snapshot: issue.Snapshot{
 				Issue:  openIssue(),
-				PR:     openPR(tt.head, true),
+				PR:     githubtest.OpenPR(tt.head, true),
 				CI:     issue.CISuccess,
 				Ledger: ledger.Ledger{Attempts: tt.attempts},
 			},
@@ -1004,7 +1006,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR(tt.head, true),
+					PR:     githubtest.OpenPR(tt.head, true),
 					CI:     issue.CISuccess,
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{scout, judged, implemented(tt.head, 0)}},
 				},
@@ -1029,7 +1031,7 @@ func TestObserveArchitectureSizeGate(t *testing.T) {
 	f.repo.Fetch()
 	const head = "1111111111111111111111111111111111111111"
 	const earlier = "2222222222222222222222222222222222222222"
-	pr := openPR(head, true)
+	pr := githubtest.OpenPR(head, true)
 	for _, tt := range []struct {
 		name       string
 		rerunLines int
@@ -1110,8 +1112,8 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			head := f.repo.Commit("kindling/issue-7", map[string]string{
 				"b.go": "package example\n\nfunc projectName() string { return \"repo\" }\nfunc label() string { return \"display\" }\n// Deliberate duplication: see a.go.\n",
 			}, "add similar resolvers")
-			f.edit(func(st *ghState) {
-				st.PR = openPR(head, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(head, true)
 				st.PR.Head.Ref = "kindling/issue-7"
 			})
 
@@ -1166,7 +1168,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 // first run (including on a replacement PR), or letting pending spread
 // candidates bypass the size check.
 func TestArchitectureRerunSize(t *testing.T) {
-	pr := openPR("current", true)
+	pr := githubtest.OpenPR("current", true)
 	earlier := &ledger.Attempt{Head: "earlier", PR: pr.Number}
 	structure := &issue.Review{Findings: []issue.Finding{{Verified: &issue.VerifiedFinding{Question: reviewpolicy.QuestionStructure}}}}
 	unverified := &issue.Review{Findings: []issue.Finding{{Severity: "structure"}}}
@@ -1251,8 +1253,8 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 				files["b.go"] = pkg + addedRecord + added
 			}
 			head := f.repo.Commit(branch, files, "revise the change after architectural review")
-			f.edit(func(st *ghState) {
-				st.PR = openPR(head, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(head, true)
 				st.PR.Head.Ref = branch
 			})
 

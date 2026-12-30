@@ -10,54 +10,11 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func verdict(outcome, head string) ledger.Attempt {
 	return reviewRow(config.RoleRiskJudge, outcome, head)
-}
-
-// Rejects a verdict that never expires, one that expires on a rebase that kept
-// the change, a risky mark that a fix drops, and a judge whose failures leave
-// the change unmarked or forever unjudged.
-func TestJudgedRisk(t *testing.T) {
-	returned := reviewRow(config.RoleRiskyReviewer, ledger.OutcomeLowRisk, "h1")
-	clean := endedRow("", ledger.OutcomeRebased, withFrom("h1"), withHead("h2"))
-	resolved := doneRow(config.RoleResolver, withFrom("h1"), withHead("h2"))
-	holds := reviewRow(config.RoleRechecker, ledger.OutcomeHolds, "h2")
-	stale := reviewRow(config.RoleRechecker, ledger.OutcomeStale, "h2")
-	released := endedRow("", ledger.OutcomeReleased)
-	otherPlan := verdict(ledger.OutcomeRisky, "h1")
-	otherPlan.PlanStarted = planStarted
-
-	for _, tt := range []struct {
-		name             string
-		head             string
-		ledger           []ledger.Attempt
-		marked, unjudged bool
-	}{
-		{"nothing yet", "h1", nil, false, true},
-		{"ordinary", "h1", []ledger.Attempt{verdict(ledger.OutcomeOrdinary, "h1")}, false, false},
-		{"ordinary, then a fix", "h2", []ledger.Attempt{verdict(ledger.OutcomeOrdinary, "h1"), implemented("h2", 1)}, false, true},
-		{"ordinary, then a clean rebase", "h2", []ledger.Attempt{verdict(ledger.OutcomeOrdinary, "h1"), clean}, false, false},
-		{"ordinary, then a resolved rebase whose review holds", "h2", []ledger.Attempt{verdict(ledger.OutcomeOrdinary, "h1"), resolved, holds}, false, false},
-		{"ordinary, then a resolved rebase whose review is stale", "h2", []ledger.Attempt{verdict(ledger.OutcomeOrdinary, "h1"), resolved, stale}, false, true},
-		{"risky", "h1", []ledger.Attempt{verdict(ledger.OutcomeRisky, "h1")}, true, false},
-		{"risky, then a fix", "h2", []ledger.Attempt{verdict(ledger.OutcomeRisky, "h1"), implemented("h2", 1)}, true, false},
-		{"risky, then released", "h2", []ledger.Attempt{verdict(ledger.OutcomeRisky, "h1"), released, implemented("h2", 1)}, true, false},
-		{"risky, then returned", "h1", []ledger.Attempt{verdict(ledger.OutcomeRisky, "h1"), returned}, false, false},
-		{"returned, then a fix", "h2", []ledger.Attempt{verdict(ledger.OutcomeRisky, "h1"), returned, implemented("h2", 1)}, false, true},
-		{"returned, then risky again", "h2", []ledger.Attempt{verdict(ledger.OutcomeRisky, "h1"), returned, verdict(ledger.OutcomeRisky, "h2")}, true, false},
-		{"one failure", "h1", []ledger.Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1"))}, false, true},
-		{"repeated failures", "h1", []ledger.Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1")), verdict(ledger.OutcomeTimeout, "h1")}, true, false},
-		{"operator stops are not failures", "h1", []ledger.Attempt{operatorStoppedRow(config.RoleRiskJudge, withHead("h1")), operatorStoppedRow(config.RoleRiskJudge, withHead("h1"))}, false, true},
-		{"failures on an earlier change", "h2", []ledger.Attempt{failedRow(config.RoleRiskJudge, "", withHead("h1")), failedRow(config.RoleRiskJudge, "", withHead("h1")), implemented("h2", 1)}, false, true},
-		{"a verdict under another plan", "h1", []ledger.Attempt{otherPlan}, false, true},
-	} {
-		mark, unjudged := ledger.Ledger{Attempts: tt.ledger}.JudgedRisk(tt.head, observed{}.PlanScope())
-		if (mark != nil) != tt.marked || unjudged != tt.unjudged {
-			t.Errorf("%s: marked %t, unjudged %t; want %t, %t", tt.name, mark != nil, unjudged, tt.marked, tt.unjudged)
-		}
-	}
 }
 
 // A judge's failures must reach the risky-change reviewer instead of stopping
@@ -69,13 +26,13 @@ func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
 		"judge only":              {failed, failed},
 		"judge then one reviewer": {failed, failed, reviewer},
 	} {
-		o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: history}}}
+		o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: history}}}
 		o.Risk.Judged, o.riskUnjudged = o.Ledger.JudgedRisk("h1", o.PlanScope())
 		if got := derive(o, testLimits); got.kind != actReview || o.ReviewRole() != config.RoleRiskyReviewer {
 			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.kind, got.reason, o.ReviewRole())
 		}
 	}
-	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{reviewer, failed, reviewer}}}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{reviewer, failed, reviewer}}}}
 	if got := derive(o, testLimits); got.kind != actEscalate {
 		t.Errorf("two reviewer failures around a judge's: %v, want escalate", got.kind)
 	}
@@ -197,7 +154,7 @@ func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
 		role  string
 	}{
 		{"label", func(f *fixture) {
-			f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, openIssue("risk").Labels...) })
+			f.edit(func(st *githubtest.State) { st.Issue.Labels = append(st.Issue.Labels, openIssue("risk").Labels...) })
 		}, config.RoleRiskyReviewer},
 		{"path", func(f *fixture) { f.s.config().Risk.Paths = []string{"file.txt"} }, config.RoleRiskyReviewer},
 		{"no judge configured", func(f *fixture) { delete(f.s.config().Roles, config.RoleRiskJudge) }, config.RoleReviewer},

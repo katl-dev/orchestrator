@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func (f *fixture) markOrigin(o issue.Origin) {
@@ -17,7 +19,7 @@ func (f *fixture) markOrigin(o issue.Origin) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.edit(func(st *ghState) { st.Issue.Body += "\n\n" + marker })
+	f.edit(func(st *githubtest.State) { st.Issue.Body += "\n\n" + marker })
 }
 
 // A designer's draft gets ordinary triage, and the control loop carries out its
@@ -37,7 +39,7 @@ func TestTriageDecidesForIssueKindlingFiled(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{
 				Action: ledger.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
 				Reason:    "The source needs a lease parser that accepts typed needs.",
-				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
+				Body:      filingtest.FormBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 				BlockedBy: []int{30},
 			})})
 			f.add(github.Issue{Number: 30, State: "open", Title: "Add the typed Need"})

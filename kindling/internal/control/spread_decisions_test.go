@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -32,7 +33,7 @@ func decisionDelivery(head string, files map[string]string, sites ...roles.Decis
 }
 
 func recordSpreadHead(f *fixture, a ledger.Attempt) {
-	f.edit(func(st *ghState) { st.PR.Head.SHA = a.Head })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = a.Head })
 	f.record(append(f.ledger(), a)...)
 }
 
@@ -133,7 +134,7 @@ func squashSpreadTree(t *testing.T, f *fixture, editTree func()) string {
 	editTree()
 	f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
 	merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.State, st.PR.Merged, st.PR.MergeCommitSHA = "closed", true, merged
 	})
 	return merged
@@ -249,11 +250,11 @@ func TestDecisionSpreadRechecksSquash(t *testing.T) {
 				}
 			})
 			// The merge's parent must work even when the original base ref is gone.
-			f.edit(func(st *ghState) { st.PR.Base.Ref = "removed-base" })
+			f.edit(func(st *githubtest.State) { st.PR.Base.Ref = "removed-base" })
 			if filesBefore == 4 {
 				// Lose the first closure attempt after recording the filing, so
 				// the reopened store must resume while the source is still open.
-				f.edit(func(st *ghState) { st.FailOn = "close issues/7" })
+				f.edit(func(st *githubtest.State) { st.FailOn = "close issues/7" })
 				if err := f.reconcile(); err == nil || f.state().Issue.State != "open" {
 					t.Fatalf("closing failure did not leave the issue open: %v", err)
 				}
@@ -310,7 +311,7 @@ func TestDecisionSpreadWaitsForSquashSHA(t *testing.T) {
 			o := spreadObserve(t, f)
 			runSpreadJudgment(t, f, h, o, []roles.SpreadAnswer{spreadIssue(o.SpreadHead.Candidates[0])})
 			merge := squashSpreadTree(t, f, func() {})
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.OmitListMergeSHA = true
 				if !available {
 					st.PR.MergeCommitSHA = ""
@@ -323,7 +324,7 @@ func TestDecisionSpreadWaitsForSquashSHA(t *testing.T) {
 				if f.state().Issue.State != "open" || len(f.created()) != 0 || len(f.document().SpreadMerges) != 0 {
 					t.Fatal("missing merge SHA allowed filing, recording or closure")
 				}
-				f.edit(func(st *ghState) { st.PR.MergeCommitSHA = merge })
+				f.edit(func(st *githubtest.State) { st.PR.MergeCommitSHA = merge })
 			}
 			f.must()
 			f.must()
@@ -339,7 +340,7 @@ func TestDecisionSpreadWaitsForSquashSHA(t *testing.T) {
 func TestFollowUpFilesWithoutSquashSHA(t *testing.T) {
 	f := mergedWithAuthorFollowUp(t)
 	f.configure(func(c *config.Config) { c.Architecture.Code = []string{"**/*.go"} })
-	f.edit(func(st *ghState) { st.FailOn = "GET pulls/70" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET pulls/70" })
 	f.must()
 	if f.state().FailOn == "" || len(f.created()) != 1 || len(f.document().SpreadMerges) != 0 {
 		t.Fatalf("ordinary follow-up used the squash read or failed to file: %+v", f.created())
@@ -473,7 +474,7 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 		}
 	}
 	f.record(append(attempts, rebasedRow(missing, rebased))...)
-	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = rebased })
 	if err := f.s.ws.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +583,7 @@ func TestDecisionSpreadCarriesAfterNitRestore(t *testing.T) {
 	recordNitRestore(f, nit)
 
 	pushed := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = pushed })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = pushed })
 	got := spreadObserve(t, f).SpreadHead
 	if len(got.Identities) != 1 || got.Identities[0].ID != repeatID || len(got.Candidates) != 0 {
 		t.Errorf("maintainer push reopened the repeated edit: %+v", got)
@@ -624,7 +625,7 @@ func TestRepeatedSpreadCarriesAfterNitRestoreToUnrecordedHead(t *testing.T) {
 			o := spreadObserve(t, f)
 			a := f.repo.Commit(decisionBranch, map[string]string{"maintainer.txt": "clarify usage\n"}, "maintainer push")
 			if judgeApproved {
-				f.edit(func(st *ghState) { st.PR.Head.SHA = a })
+				f.edit(func(st *githubtest.State) { st.PR.Head.SHA = a })
 				o = spreadObserve(t, f)
 			}
 			if len(o.SpreadHead.Candidates) != 1 || o.SpreadHead.Candidates[0].Kind != spread.RepeatedEdit {

@@ -13,16 +13,18 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject separate writes for a completed attempt and its result. The first
 // comment request fails before posting, as it can during an operator stop.
 func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
-	finding := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	finding := reviewResultJSON(ledger.OutcomeApprove, followUpAt("a.go", 1, filingtest.TableDraft()))
 	for _, tc := range []struct {
 		step    actionKind
 		kind    string
@@ -58,7 +60,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 				case actRecheck:
 					cfg.Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 					current := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
-					f.edit(func(st *ghState) { st.PR.Head.SHA = current })
+					f.edit(func(st *githubtest.State) { st.PR.Head.SHA = current })
 					f.record(f.ledger()[0], fixed(ledger.OutcomeDone, head, current))
 				}
 			}
@@ -70,7 +72,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 			defer cancel()
 			stopped := false
 			transport := publicationGitHub{
-				fakeGitHub: fakeGitHub{file: f.file, origin: f.repo.Origin},
+				GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
 				recordWrite: func(r *http.Request) error {
 					if r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/7/comments" {
 						stopped = true
@@ -159,7 +161,7 @@ func TestCancelledDeliveryPrepareLeavesNoAttempt(t *testing.T) {
 	f.s.config().Commands.Prepare = []string{"bash", "-ec", holdChild}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelNoPlan})
 	})
 	requireNext(t, f, actImplement)
@@ -208,7 +210,7 @@ func TestRecheckDistinguishesCancelledDiffFromMissingHead(t *testing.T) {
 	s := f.s
 	reviewed := f.approvedPR(write(t, "a.go"))
 	current := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = current })
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = current })
 	f.repo.Fetch()
 	o, err := s.observe(t.Context(), 7)
 	if err != nil {

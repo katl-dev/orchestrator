@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func finalLinkStop() ledger.Attempt {
@@ -65,7 +67,7 @@ func TestFinalExistingReleasesBeforeCycleCheck(t *testing.T) {
 	f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: maxTriageGeneration})
 	f.add(github.Issue{Number: 43})
 	f.add(github.Issue{Number: 51})
-	f.edit(func(st *ghState) { st.Edges = map[int][]int{43: {51}, 51: {7}} })
+	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{43: {51}, 51: {7}} })
 	f.record(finalLinkStop())
 
 	f.replanStep(actTriage)
@@ -136,7 +138,7 @@ func TestFinalTriageCannotFile(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{
 				Action: action, Title: "Extract the lease parser", Defect: issue.DefectNone,
-				Body: formBody("Read lease files.", "malformed leases are rejected."), Reason: "The lease parser must land first.",
+				Body: filingtest.FormBody("Read lease files.", "malformed leases are rejected."), Reason: "The lease parser must land first.",
 				Guidance: "Use the extracted parser.",
 			})})
 			f.markOrigin(issue.Origin{For: 9, Key: "parser", Generation: maxTriageGeneration})

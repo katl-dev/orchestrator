@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func priorityFixture(t *testing.T, labels ...string) *fixture {
@@ -33,7 +34,7 @@ func priorityFixture(t *testing.T, labels ...string) *fixture {
 func setupPriorityFixture(f *fixture) *fixture {
 	f.s.setSlots(1)
 	f.s.config().Issues = config.Issues{Labels: []string{issue.LabelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.ListGraph = true
 		st.Issue.ID, st.Issue.User.Login = 7000, "me"
 	})
@@ -63,15 +64,15 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	f.s.setSlots(0)
 	f.record(failedRow(config.RoleImplementer, "", withStarted(time.Now())))
 	f.must() // reconcile observes issue 7's ledger
-	f.add(prioritised(labelled(11, issue.LabelTask), "p2"))
-	f.add(prioritised(labelled(12, issue.LabelTask), "p1"))
+	f.add(githubtest.Prioritised(labelled(11, issue.LabelTask), "p2"))
+	f.add(githubtest.Prioritised(labelled(12, issue.LabelTask), "p1"))
 	f.add(labelled(13, issue.LabelTask))
-	f.add(prioritised(labelled(14), "p0"))
-	f.add(prioritised(labelled(15), "p0"))
+	f.add(githubtest.Prioritised(labelled(14), "p0"))
+	f.add(githubtest.Prioritised(labelled(15), "p0"))
 	f.add(labelled(16))
-	f.add(prioritised(labelled(17), "p0"))
+	f.add(githubtest.Prioritised(labelled(17), "p0"))
 	f.add(labelled(18))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{14: {13}, 13: {11}, 16: {12}}
 		st.Parents = map[int]int{15: 16, 17: 99, 18: 98}
 		st.ParentRepos = map[int]string{15: "other/repo", 17: "other/repo"}
@@ -95,7 +96,7 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	}
 	checkOrder(11, 7, 12)
 
-	f.edit(func(st *ghState) { st.update(14, func(i *github.Issue) { i.FieldValues = nil }) })
+	f.edit(func(st *githubtest.State) { st.Update(14, func(i *github.Issue) { i.FieldValues = nil }) })
 	checkOrder(7, 12, 11)
 	st := f.state()
 	if len(st.Writes) != 0 {
@@ -157,7 +158,7 @@ func (priorityHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // An interrupted launch must remain visible in the same ledger entry.
 func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p1") })
+	f.edit(func(st *githubtest.State) { st.Issue.FieldValues = githubtest.PriorityValue("p1") })
 	f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 1
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
 	f.s.config().Roles = map[string]config.RoleSpec{
@@ -231,7 +232,7 @@ touch %q
 	}
 	addP0 := func(n int) {
 		t.Helper()
-		f.add(prioritised(labelled(n, issue.LabelTask), "p0"))
+		f.add(githubtest.Prioritised(labelled(n, issue.LabelTask), "p0"))
 		seedPlan(n)
 		f.s.resync(ctx)
 	}
@@ -327,21 +328,21 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	} {
 		ghIssue := labelled(n, tc.labels...)
 		if tc.option != "" {
-			ghIssue = prioritised(ghIssue, tc.option)
+			ghIssue = githubtest.Prioritised(ghIssue, tc.option)
 		}
 		if n == 22 {
 			ghIssue.Type = typed(issue.TypeEpic) // the parent of #11 and #13
 		}
 		f.add(ghIssue)
 	}
-	outsider := prioritised(labelled(16, design), "p0")
+	outsider := githubtest.Prioritised(labelled(16, design), "p0")
 	outsider.User.Login = "outsider"
 	f.add(outsider)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.StripFieldNames = true
 		st.Edges = map[int][]int{17: {20}, 19: {18}, 21: {22}}
 		st.Parents = map[int]int{11: 22, 13: 22}
-		st.SubIssues = map[int][]github.Issue{22: {st.view(11), st.view(13)}}
+		st.SubIssues = map[int][]github.Issue{22: {st.View(11), st.View(13)}}
 	})
 
 	launched := make(chan int, 12)
@@ -389,8 +390,8 @@ func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
 	f := priorityFixture(t, "kind/design")
 	f.approvedPR(write(t, "design.md"))
 	f.add(labelled(10))
-	f.edit(func(st *ghState) {
-		st.Issue.FieldValues = fakePriorityValue("p0")
+	f.edit(func(st *githubtest.State) {
+		st.Issue.FieldValues = githubtest.PriorityValue("p0")
 		st.Edges = map[int][]int{7: {10}}
 		st.CIConclusion = "failure"
 	})

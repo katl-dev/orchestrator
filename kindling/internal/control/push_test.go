@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Reject saving cancellation as a rejection, losing checked work or the
@@ -85,7 +86,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 // documents from before the text was recorded have.
 func TestPendingPushWithoutPRText(t *testing.T) {
 	f := newSerialFixture(t)
-	f.edit(func(st *ghState) { st.TrackPR = true })
+	f.edit(func(st *githubtest.State) { st.TrackPR = true })
 	head := f.seedPendingPush("")
 
 	f.must() // push and settle
@@ -164,15 +165,15 @@ func TestPendingPushEligibility(t *testing.T) {
 			f.repo.Commit(issue.BranchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
 		}},
 		{name: "closed issue", branch: true, change: func(f *fixture) {
-			f.edit(func(st *ghState) { st.Issue.State = "closed" })
+			f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 		}},
 		{name: "held issue", branch: true, change: func(f *fixture) {
-			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(issue.LabelActionNeeded) })
+			f.edit(func(st *githubtest.State) { st.Issue.Labels = labelsNamed(issue.LabelActionNeeded) })
 		}},
 		{name: "held pull request", branch: true, change: func(f *fixture) {
 			branch := f.issueBranchHead()
-			f.edit(func(st *ghState) {
-				st.PR = openPR(branch, true)
+			f.edit(func(st *githubtest.State) {
+				st.PR = githubtest.OpenPR(branch, true)
 				st.PR.Head.Ref = issue.BranchName(7)
 				st.PR.Labels = labelsNamed(issue.LabelActionNeeded)
 			})
@@ -256,7 +257,7 @@ func TestRejectedRebasePush(t *testing.T) {
 	f.fakeDelivery(deliveryHarness{})
 	lease := f.approvedPR(write(t, "file.txt"))
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
-	f.edit(func(st *ghState) { st.Behind = 1 })
+	f.edit(func(st *githubtest.State) { st.Behind = 1 })
 
 	const diagnostic = "fixture denies the branch update"
 	hook := filepath.Join(f.repo.Origin, ".git", "hooks", "pre-receive")

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func designed(outcome, head string) ledger.Attempt {
@@ -30,7 +31,7 @@ func designPR(ci issue.CIState, history ...ledger.Attempt) observed {
 		Snapshot: issue.Snapshot{
 			Author:   config.RoleDesigner,
 			Issue:    openIssue(),
-			PR:       openPR("h1", false),
+			PR:       githubtest.OpenPR("h1", false),
 			CI:       ci,
 			Review:   &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 			Ledger:   ledger.Ledger{Attempts: history},
@@ -48,10 +49,10 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(issue.TypeEpic), Body: withDoneWhen})
 	f.add(github.Issue{Number: 21, Title: "Release controller", Type: typed(issue.TypeEpic), Body: withDoneWhen})
 	f.add(github.Issue{Number: 22, Title: "Runner", Type: typed(issue.TypeEpic), Body: withDoneWhen})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Edges = map[int][]int{7: {8}, 9: {7}}
 		st.Parents = map[int]int{7: 21, 21: 20, 10: 20}
-		st.SubIssues = map[int][]github.Issue{20: {st.view(21), st.view(10)}, 21: {st.Issue}}
+		st.SubIssues = map[int][]github.Issue{20: {st.View(21), st.View(10)}, 21: {st.Issue}}
 		st.RenderedWork = map[string]any{
 			"author":   map[string]string{"login": "me"},
 			"bodyHTML": `<a href="https://github.com/o/r/issues/10">#10</a>`,
@@ -70,9 +71,9 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7), Replan: tt.replan}}
+			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7), Replan: tt.replan}}
 			if tt.fix != nil {
-				o.PR = openPR(tt.fix.Head, false)
+				o.PR = githubtest.OpenPR(tt.fix.Head, false)
 			}
 			if tt.replan != nil {
 				o.Plan = inForce
@@ -113,7 +114,7 @@ func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
 	f := newFixture(t)
 	f.keepEpics(nil)
 
-	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7)}}
+	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}
 	brief, err := f.s.ImplementBrief(context.Background(), o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -125,13 +126,13 @@ func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
 func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	f := newFixture(t)
 	f.add(github.Issue{Number: 20, Title: "Releases", Type: typed(issue.TypeEpic), Body: withDoneWhen})
-	f.edit(func(st *ghState) { st.FailOn = "GET issues?state=open&per_page=100" })
+	f.edit(func(st *githubtest.State) { st.FailOn = "GET issues?state=open&per_page=100" })
 
 	ctx := context.Background()
 	if err := f.s.keepEpics(ctx, nil); err == nil {
 		t.Fatal("expected the first epic read to fail")
 	}
-	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7)}}
+	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}
 	brief, err := f.s.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +311,7 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	// The fixer's pushed fix is a rebase-like rewrite: the designer still
 	// authored the head, and a second failure is fixed once more.
 	o = designPR(issue.CIFailure, designDone("h1"), fixDone("h1", "h2"))
-	o.PR = openPR("h2", false)
+	o.PR = githubtest.OpenPR("h2", false)
 	if act := derive(o, testLimits); act.kind != actFix {
 		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
 	}
@@ -324,7 +325,7 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	// The loop is bounded by the attempt limit.
 	o = designPR(issue.CIFailure, designDone("h1"),
 		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
-	o.PR = openPR("h4", false)
+	o.PR = githubtest.OpenPR("h4", false)
 	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).Final {
 		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func typed(name string) *github.IssueType { return &github.IssueType{Name: name} }
@@ -34,20 +35,11 @@ func (f *fixture) keepEpics(withPR map[int]bool) {
 
 func (f *fixture) issue(n int) github.Issue {
 	f.t.Helper()
-	i, ok := f.state().find(n)
+	i, ok := f.state().Find(n)
 	if !ok {
 		f.t.Fatalf("no issue #%d", n)
 	}
 	return i
-}
-
-func labelNames(i github.Issue) []string {
-	var names []string
-	for _, l := range i.Labels {
-		names = append(names, l.Name)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // An epic is never worked, with or without sub-issues and whatever it carries.
@@ -55,7 +47,7 @@ func labelNames(i github.Issue) []string {
 // label, or that reads no type from GraphQL, starts an attempt on it.
 func TestEpicIsNeverWorked(t *testing.T) {
 	f := newFixture(t, "kind/task")
-	f.edit(func(st *ghState) { st.Issue.Type = typed(issue.TypeEpic) })
+	f.edit(func(st *githubtest.State) { st.Issue.Type = typed(issue.TypeEpic) })
 
 	act := f.next()
 	f.must()
@@ -69,7 +61,7 @@ func TestEpicIsNeverWorked(t *testing.T) {
 
 	t.Run("a task labelled as an epic is worked", func(t *testing.T) {
 		f := newFixture(t, "kind/task", issue.LabelEpic)
-		f.edit(func(st *ghState) { st.Issue.Type = typed("Task") })
+		f.edit(func(st *githubtest.State) { st.Issue.Type = typed("Task") })
 
 		if act := f.next(); act.kind == actNone {
 			t.Errorf("next = none (%s), want work", act.reason)
@@ -97,7 +89,7 @@ func TestEpicLabelFollowsType(t *testing.T) {
 		23: {issue.LabelEpic},
 		24: {"kind/task"},
 	} {
-		if got := labelNames(f.issue(n)); !slices.Equal(got, want) {
+		if got := githubtest.LabelNames(f.issue(n)); !slices.Equal(got, want) {
 			t.Errorf("#%d labels = %v, want %v", n, got, want)
 		}
 	}
@@ -125,11 +117,11 @@ func TestEpicTypeNotSetIsAnError(t *testing.T) {
 	var logged bytes.Buffer
 	f.logs.capture(&logged, slog.LevelInfo)
 	f.add(github.Issue{Number: 21, Labels: labelsNamed(issue.LabelEpic, "kind/task")})
-	f.edit(func(st *ghState) { st.DropType = true })
+	f.edit(func(st *githubtest.State) { st.DropType = true })
 
 	f.keepEpics(nil)
 
-	if got := labelNames(f.issue(21)); !slices.Equal(got, []string{issue.LabelEpic, "kind/task"}) {
+	if got := githubtest.LabelNames(f.issue(21)); !slices.Equal(got, []string{issue.LabelEpic, "kind/task"}) {
 		t.Errorf("#21 labels = %v, want unchanged", got)
 	}
 	for _, w := range f.state().Writes {
@@ -148,7 +140,7 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 	f := newFixture(t)
 	epic := func(n int, body string, subs ...github.Issue) {
 		f.add(github.Issue{Number: n, Title: fmt.Sprintf("epic %d", n), Body: body, Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic), SubIssues: github.SubIssuesSummary{Total: len(subs)}})
-		f.edit(func(st *ghState) {
+		f.edit(func(st *githubtest.State) {
 			if st.SubIssues == nil {
 				st.SubIssues = map[int][]github.Issue{}
 			}
@@ -190,7 +182,7 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 // lists only epics with issues drops #60.
 func TestStatusGroupsByEpic(t *testing.T) {
 	f := newFixture(t)
-	f.edit(func(st *ghState) { st.ListIssues = true })
+	f.edit(func(st *githubtest.State) { st.ListIssues = true })
 	f.add(github.Issue{Number: 50, Title: "epic", Body: withDoneWhen, Type: typed(issue.TypeEpic), Labels: labelsNamed(issue.LabelEpic), SubIssues: github.SubIssuesSummary{Total: 2}})
 	f.other(github.Issue{Number: 55, State: "open", User: github.User{Login: "me"}, SubIssues: github.SubIssuesSummary{Total: 1}}, 50)
 	f.other(github.Issue{Number: 56, State: "open", User: github.User{Login: "me"}}, 55)

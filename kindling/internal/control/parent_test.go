@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func subIssue(n int, state, reason string) github.Issue {
@@ -18,7 +20,7 @@ func subIssue(n int, state, reason string) github.Issue {
 
 // subIssues makes issue 7 an epic with the given sub-issues.
 func (f *fixture) subIssues(subs ...github.Issue) {
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Type = typed(issue.TypeEpic)
 		st.Issue.User.Login = "me"
 		st.SubIssues = map[int][]github.Issue{7: subs}
@@ -26,11 +28,11 @@ func (f *fixture) subIssues(subs ...github.Issue) {
 }
 
 func (f *fixture) other(i github.Issue, parent int, blockers ...github.Issue) {
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		if st.Others == nil {
-			st.Others = map[int]otherIssue{}
+			st.Others = map[int]githubtest.OtherIssue{}
 		}
-		st.Others[i.Number] = otherIssue{Issue: i, Parent: parent, Blockers: blockers}
+		st.Others[i.Number] = githubtest.OtherIssue{Issue: i, Parent: parent, Blockers: blockers}
 	})
 }
 
@@ -41,7 +43,7 @@ func (f *fixture) closingComment(n int, author string, moved ...int) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.edit(func(st *ghState) { st.comment(n, author, "Its requirements moved.\n\n"+marker) })
+	f.edit(func(st *githubtest.State) { st.AddComment(n, author, "Its requirements moved.\n\n"+marker) })
 }
 
 func (f *fixture) closings() []string {
@@ -83,7 +85,7 @@ func TestParentClosesOnceWhenEverySubIssueCompletes(t *testing.T) {
 
 	// The close is the second write, after the comment.
 	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "completed"))
-	f.edit(func(st *ghState) { st.FailAt = 2 })
+	f.edit(func(st *githubtest.State) { st.FailAt = 2 })
 	if err := f.reconcile(); err == nil {
 		t.Fatal("the failed close was not reported")
 	}
@@ -115,7 +117,7 @@ func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
 			f.other(child, 7)
 			f.other(subIssue(12, "open", ""), 0)
 			f.closingComment(9, "a", 12)
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.SubIssues[8] = []github.Issue{subIssue(9, "closed", reason)}
 				st.SubIssues[7] = []github.Issue{child}
 			})
@@ -136,8 +138,8 @@ func TestNestedEpicsCloseForEveryChildReason(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := f.state()
-			if st.view(8).State != "closed" || st.Issue.State != "closed" || st.view(12).State != "open" {
-				t.Fatalf("unexpected states: inner = %s, outer = %s, destination = %s", st.view(8).State, st.Issue.State, st.view(12).State)
+			if st.View(8).State != "closed" || st.Issue.State != "closed" || st.View(12).State != "open" {
+				t.Fatalf("unexpected states: inner = %s, outer = %s, destination = %s", st.View(8).State, st.Issue.State, st.View(12).State)
 			}
 			if !slices.Equal(st.Writes, []string{"POST issues/8/comments", "PATCH issues/8", "POST issues/7/comments", "PATCH issues/7"}) {
 				t.Fatalf("closures not ordered exactly once: %v", st.Writes)
@@ -161,7 +163,7 @@ func TestParentRequiresCompleteNonemptyMembership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
 			f.subIssues(tc.subs...)
-			f.edit(func(st *ghState) { st.Issue.SubIssues.Total = tc.total })
+			f.edit(func(st *githubtest.State) { st.Issue.SubIssues.Total = tc.total })
 			f.must()
 			if f.state().Issue.State != "open" || len(f.state().Writes) != 0 {
 				t.Fatalf("parent closed with %s membership: %v", tc.name, f.state().Writes)
@@ -205,7 +207,7 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 			f.subIssues(subIssue(8, "closed", "not_planned"))
 			f.other(subIssue(9, "open", ""), 0)
 			f.s.config().Issues.Exclude = []string{"kindling/skip"}
-			f.edit(func(st *ghState) {
+			f.edit(func(st *githubtest.State) {
 				st.ListGraph = true
 				st.Blockers = []github.Issue{subIssue(9, "open", "")}
 				st.Issue.User.Login = tc.author
@@ -238,7 +240,7 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	f.subIssues(subIssue(8, "closed", "completed"))
-	f.edit(func(st *ghState) { st.FailAt = 2 })
+	f.edit(func(st *githubtest.State) { st.FailAt = 2 })
 	if err := f.reconcile(); err == nil {
 		t.Fatal("expected close failure")
 	}
@@ -259,7 +261,7 @@ func TestParentRefreshesMembershipUnderRecoveredClaim(t *testing.T) {
 func TestParentRecoversLostCloseResponse(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	f.subIssues(subIssue(8, "closed", "duplicate"))
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.FailOn, st.Lost = "close issues/7", true
 		st.ListGraph = true
 	})
@@ -284,7 +286,7 @@ func TestParentRecoversLostCloseResponse(t *testing.T) {
 func TestIssueBlockedByParentWaits(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	blocker := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-	f.edit(func(st *ghState) { st.Blockers = []github.Issue{blocker} })
+	f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{blocker} })
 
 	act := f.next()
 	if act.kind != actWait || !strings.Contains(act.reason, "#9") {
@@ -292,7 +294,7 @@ func TestIssueBlockedByParentWaits(t *testing.T) {
 	}
 
 	blocker.State = "closed"
-	f.edit(func(st *ghState) { st.Blockers = []github.Issue{blocker} })
+	f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{blocker} })
 	if act := f.next(); act.kind != actPlan {
 		t.Errorf("next = %v %q after the parent closed, want a plan", act.kind, act.reason)
 	}
@@ -302,7 +304,7 @@ func TestParentsBlockerHoldsSubIssue(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	blocker := github.Issue{Number: 5, Title: "prerequisite", State: "open"}
 	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-	f.edit(func(st *ghState) { st.Parent = 9 })
+	f.edit(func(st *githubtest.State) { st.Parent = 9 })
 	f.other(parent, 0, blocker)
 
 	act := f.next()
@@ -324,7 +326,7 @@ func TestAncestorsBlockersHoldSubIssueThroughEveryLevel(t *testing.T) {
 	open := func(n, total int) github.Issue {
 		return github.Issue{Number: n, State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: total}}
 	}
-	f.edit(func(st *ghState) { st.Parent = 9 })
+	f.edit(func(st *githubtest.State) { st.Parent = 9 })
 	f.other(open(9, 1), 10)
 	f.other(open(10, 1), 0, open(5, 0))
 
@@ -335,7 +337,7 @@ func TestAncestorsBlockersHoldSubIssueThroughEveryLevel(t *testing.T) {
 
 // followUp gives issue 7, which is not an epic, sub-issues of its own.
 func (f *fixture) followUp(subs ...github.Issue) {
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.Type = typed("Task")
 		st.SubIssues = map[int][]github.Issue{7: subs}
 	})
@@ -348,8 +350,8 @@ func (f *fixture) followUp(subs ...github.Issue) {
 // implementer attempt.
 func TestIssueWithFollowUpSubIssueGetsImplementerAttempt(t *testing.T) {
 	f, h := replanFixture(t, []string{planResult(t), replanDelivery})
-	f.edit(func(st *ghState) {
-		st.Issue.Body = formBody("The queue expires leases.", "the queue expires leases.")
+	f.edit(func(st *githubtest.State) {
+		st.Issue.Body = filingtest.FormBody("The queue expires leases.", "the queue expires leases.")
 	})
 	f.followUp(subIssue(8, "open", ""))
 
@@ -439,7 +441,7 @@ func TestOnlyEpicsBlockersHoldThroughNonEpicParents(t *testing.T) {
 			f := newFixture(t, "kind/task")
 			epic := github.Issue{Number: 10, State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
 			middle := github.Issue{Number: 9, State: state, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}}
-			f.edit(func(st *ghState) { st.Parent = 9 })
+			f.edit(func(st *githubtest.State) { st.Parent = 9 })
 			f.other(middle, 10, github.Issue{Number: 5, State: "open"})
 			f.other(epic, 0, github.Issue{Number: 6, State: "open"})
 
@@ -457,7 +459,7 @@ func TestOnlyEpicsBlockersHoldThroughNonEpicParents(t *testing.T) {
 func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
 	f := newFiling(t, "kindling")
 	f.addEpic(20)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.User.Login = "me"
 		st.Parent = 20
 		st.SubIssues = map[int][]github.Issue{20: {st.Issue}}
@@ -468,7 +470,7 @@ func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
 	if !f.s.selected[20] {
 		t.Fatal("epic did not join via its child")
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.Issue.State, st.Issue.StateReason = "closed", "duplicate"
 		st.SubIssues[20] = []github.Issue{st.Issue}
 	})
@@ -480,7 +482,7 @@ func TestParentSelectionSurvivesLastSelectedChild(t *testing.T) {
 	if err := f.s.reconcile(ctx, 20); err != nil {
 		t.Fatal(err)
 	}
-	if f.state().view(20).State != "closed" {
+	if f.state().View(20).State != "closed" {
 		t.Fatal("joined epic did not close")
 	}
 }

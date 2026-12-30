@@ -15,10 +15,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -139,12 +141,12 @@ func branchPushed(f *fixture) bool {
 // marking a designer's fix on a designer-written head as owing code review,
 // which takes the next round away from the design reviewer.
 func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
-	old := issue.Draft{Key: "deliver-leases", Kind: issue.DraftTask, Title: "Implement leases", Body: formBody("Implement the lease design in kindling/.", "Workers get leases.")}
+	old := issue.Draft{Key: "deliver-leases", Kind: issue.DraftTask, Title: "Implement leases", Body: filingtest.FormBody("Implement the lease design in kindling/.", "Workers get leases.")}
 	revised := old
 	revised.KindlingChange = true
 	f, designer := newDesign(t, designResult(t, old), designResult(t, revised))
 	f.addEpic(40)
-	f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })
+	f.edit(func(st *githubtest.State) { st.Parent, st.TrackPR = 40, true })
 	cfg := f.s.config()
 	f.s.setSlots(1)
 	cfg.Roles[config.RoleChecker] = cfg.Roles[config.RoleDesignReviewer]
@@ -173,7 +175,7 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	}
 	briefHas(t, reviewer.specs[1].Brief, []string{"Drafts in force", old.Key, `"kindling_change": false`}, nil)
 	// The designer needs both the findings and the failed CI jobs on this head.
-	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	f.edit(func(st *githubtest.State) { st.CIConclusion = "failure" })
 	step(actImplement)
 	briefHas(t, designer.readBrief(t, 2), []string{"## CI failures", "## Review findings", finding.Body, "Drafts in force", old.Key}, nil)
 	second := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
@@ -184,11 +186,11 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	if answer := f.lastAttempt(config.RoleDesigner); answer.Head != second || answer.ContinuesCodeHead {
 		t.Errorf("designer attempt = %+v, want head %s with ContinuesCodeHead false", answer, second)
 	}
-	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "in_progress", "" })
+	f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "in_progress", "" })
 	if act := f.next(); act.kind != actWait {
 		t.Fatalf("draft-only head with pending CI = %+v, want wait", act)
 	}
-	f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
+	f.edit(func(st *githubtest.State) { st.CIStatus, st.CIConclusion = "completed", "success" })
 	step(actReview)
 	if answer := f.lastAttempt(config.RoleDesignReviewer); answer.Head != second {
 		t.Errorf("design reviewer attempt = %+v, want head %s", answer, second)
@@ -200,10 +202,10 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 		t.Fatalf("later review = %+v, want approval with a visible follow-up and no review draft", last)
 	}
 	step(actMerge)
-	if st := f.state(); !merged(st) || st.MergedSHA != second {
+	if st := f.state(); !githubtest.MergeRequested(st) || st.MergedSHA != second {
 		t.Fatalf("merge guard = %s, want %s", st.MergedSHA, second)
 	}
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.State, st.PR.Merged, st.PR.Head.SHA = "closed", true, second
 	})
 	step(actFileDrafts)
@@ -211,14 +213,14 @@ func TestDesignDraftOnlyReviewAnswer(t *testing.T) {
 	if len(created) != 1 || !strings.Contains(created[0].Body, revised.Body) || f.state().Issue.State != "closed" {
 		t.Fatalf("filed %+v, want only the revised draft and the design issue closed", created)
 	}
-	assertFiledPriority(t, created[0], "p1")
+	githubtest.AssertPriority(t, created[0], "p1")
 }
 
 // Wrong implementations: drafts that are not recorded, drafts keyed to anything
 // but the attempt, and a pull request that closes the design issue.
 func TestDesignerResultRecordsDrafts(t *testing.T) {
-	epic := schedulerEpic()
-	design := issue.Draft{Key: "design-scheduler", Kind: issue.DraftDesign, ParentDraft: 1, Title: "Design the scheduler", Body: formBody("Choose the scheduling policy.", "The policy is documented.")}
+	epic := filingtest.SchedulerEpic()
+	design := issue.Draft{Key: "design-scheduler", Kind: issue.DraftDesign, ParentDraft: 1, Title: "Design the scheduler", Body: filingtest.FormBody("Choose the scheduling policy.", "The policy is documented.")}
 	want := []issue.Draft{epic, design}
 	f, h := newDesign(t, designResult(t, want...))
 	f.addEpic(20)
@@ -267,11 +269,11 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 		{name: "merged PR after branch deletion", land: true, mergedOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want := leaseDraft()
+			want := filingtest.LeaseDraft()
 			f, h := setupDesign(newSerialFiling(t, "kind/design"), designResult(t, want))
 			f.initStore()
 			f.addEpic(40)
-			f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })
+			f.edit(func(st *githubtest.State) { st.Parent, st.TrackPR = 40, true })
 			path := f.interruptPush(tc.land)
 			if err := f.runAuthor(); err == nil {
 				t.Fatal("interrupted push returned success")
@@ -296,7 +298,7 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 			}
 
 			markMerged := func() {
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					pr := &github.PR{Number: 70, State: "closed", Merged: true}
 					pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), a.Head
 					st.PR = pr
@@ -309,7 +311,7 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 				markMerged()
 				f.repo.Run(f.repo.Origin, "branch", "-D", issue.BranchName(7))
 			} else if !tc.land {
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.Blockers = []github.Issue{{Number: 40, State: "open"}}
 				})
 			}
@@ -354,7 +356,7 @@ func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
 			a := designDone("older")
 			a.Started = time.Now()
 			mergedDesign(f, a)
-			f.postDrafts(a.Started, leaseDraft())
+			f.postDrafts(a.Started, filingtest.LeaseDraft())
 			f.seed(func(d *issue.Document) { d.Ledger.Writers = map[string]string{"h1": "two/c/low"} })
 
 			pass := f.must
@@ -365,7 +367,7 @@ func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				f.edit(func(st *ghState) { st.FailOn = "POST issues/7/labels" })
+				f.edit(func(st *githubtest.State) { st.FailOn = "POST issues/7/labels" })
 				if err := f.reconcileRecovery(); err == nil || len(f.statements()) != 1 {
 					t.Fatal("expected a posted statement and an interrupted label write")
 				}
@@ -394,7 +396,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 		outcome string
 	}{{3, ledger.OutcomeNoProgress}, {1, ledger.OutcomeChecksFailed}} {
 		t.Run(tt.outcome, func(t *testing.T) {
-			bad := leaseDraft()
+			bad := filingtest.LeaseDraft()
 			bad.BlockedBy = []int{30}
 			f, h := newDesign(t, designResult(t, bad))
 			f.s.config().Limits.Rounds = tt.rounds
@@ -423,8 +425,8 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 
 	t.Run("a comment that cannot hold the drafts", func(t *testing.T) {
 		f, _ := newDesign(t, "")
-		long := leaseDraft()
-		long.Body = formBody(strings.Repeat("x", 70000), "it fits.")
+		long := filingtest.LeaseDraft()
+		long.Body = filingtest.FormBody(strings.Repeat("x", 70000), "it fits.")
 
 		report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{long}, 20, nil)
 		if err != nil || !strings.Contains(report, "65536") || !strings.Contains(report, "bodies or workflows") {
@@ -434,7 +436,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 		// Reject excluding workflows from the recorded size or the refusal.
 		var drafts []issue.Draft
 		for i := 1; i <= 5; i++ {
-			d := named(leaseDraft(), fmt.Sprintf("lease-parser-%d", i), fmt.Sprintf("Parse lease file %d", i))
+			d := named(filingtest.LeaseDraft(), fmt.Sprintf("lease-parser-%d", i), fmt.Sprintf("Parse lease file %d", i))
 			d.Workflow = &roles.OperatorWorkflow{
 				Start:    "A lease file on disk.",
 				Commands: "echo " + strings.Repeat("x", 15000),
@@ -449,7 +451,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			t.Errorf("workflow report %q, err %v; want one naming 65536 and bodies or workflows", report, err)
 		}
 
-		if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{leaseDraft()}, 20, nil); report != "" || err != nil {
+		if report, err := f.s.CheckResultDrafts(context.Background(), 7, config.RoleDesigner, []issue.Draft{filingtest.LeaseDraft()}, 20, nil); report != "" || err != nil {
 			t.Errorf("fileable drafts: report %q, err %v", report, err)
 		}
 	})
@@ -460,7 +462,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 func mergedDesign(f *fixture, attempts ...ledger.Attempt) {
 	f.t.Helper()
 	f.addEpic(40)
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		pr := &github.PR{Number: 70, State: "closed", Merged: true}
 		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
 		st.PR, st.Parent = pr, 40
@@ -472,7 +474,7 @@ func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
 	f.t.Helper()
 	value := issue.AttemptDrafts{Started: started, Drafts: drafts}
 	shown := issue.Display{Destination: 7, Marker: issue.KeyMarker(issue.KindDrafts, ledger.TimeKey(started)), Body: issue.RenderDrafts(config.RoleDesigner, value)}
-	f.edit(func(st *ghState) { shown.SetAddress(st.comment(7, "me", shown.Text())) })
+	f.edit(func(st *githubtest.State) { shown.SetAddress(st.AddComment(7, "me", shown.Text())) })
 	f.seed(func(d *issue.Document) {
 		d.Drafts = append(d.Drafts, issue.DisplayRecord[issue.AttemptDrafts]{Value: value, Display: shown})
 	})
@@ -480,11 +482,11 @@ func (f *fixture) postDrafts(started time.Time, drafts ...issue.Draft) {
 
 // fourDrafts is a design to settle and three tasks, the first two waiting on it.
 func fourDrafts() []issue.Draft {
-	format := issue.Draft{Key: "decide-format", Title: "Choose the lease format", Kind: issue.DraftDesign, Body: formBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
-	encode := named(leaseDraft(), "encode", "Encode the leases")
-	decode := named(tableDraft(), "decode", "Decode the leases")
+	format := issue.Draft{Key: "decide-format", Title: "Choose the lease format", Kind: issue.DraftDesign, Body: filingtest.FormBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
+	encode := named(filingtest.LeaseDraft(), "encode", "Encode the leases")
+	decode := named(filingtest.TableDraft(), "decode", "Decode the leases")
 	encode.After, decode.After = []int{1}, []int{1}
-	return []issue.Draft{format, encode, decode, budgetDraft()}
+	return []issue.Draft{format, encode, decode, filingtest.BudgetDraft()}
 }
 
 func named(d issue.Draft, key, title string) issue.Draft {
@@ -501,7 +503,7 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 	a0, a1 := designDone("h0"), designDone("h1")
 	a0.Started, a1.Started = s0, s1
 	mergedDesign(f, a0, a1)
-	stale := issue.Draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: issue.DraftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
+	stale := issue.Draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: issue.DraftTask, Body: filingtest.FormBody("Delete the cache that nothing reads.", "no cache remains.")}
 	f.postDrafts(s0, stale)
 	f.postDrafts(s1, fourDrafts()...)
 
@@ -558,7 +560,7 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	attempt.Started = started
 	f.add(github.Issue{Number: 27})
 	f.addEpic(40)
-	f.edit(func(st *ghState) { st.Parent = 40 })
+	f.edit(func(st *githubtest.State) { st.Parent = 40 })
 	f.record(attempt)
 	drafts := fourDrafts()
 	drafts[1].BlockedBy = []int{27}
@@ -569,9 +571,9 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 		t.Fatalf("filed before the merge: %q", f.state().Writes)
 	}
 
-	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged, st.HideParent = "closed", true, 40 })
-	f.edit(func(st *ghState) {
-		st.update(27, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+	f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged, st.HideParent = "closed", true, 40 })
+	f.edit(func(st *githubtest.State) {
+		st.Update(27, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 	})
 	if err := f.reconcile(); err == nil {
 		t.Fatal("reconcile succeeded though no parent could be read back")
@@ -580,7 +582,7 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 		t.Fatalf("closed on an unread write: state %s, writes %q", f.state().Issue.State, f.state().Writes)
 	}
 
-	f.edit(func(st *ghState) { st.HideParent = 0 })
+	f.edit(func(st *githubtest.State) { st.HideParent = 0 })
 	f.must()
 	if st := f.state(); st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
 		t.Fatalf("design issue is %s (%s), want closed as completed; writes %q", st.Issue.State, st.Issue.StateReason, st.Writes)
@@ -627,8 +629,8 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 		Snapshot: issue.Snapshot{
 			Author: config.RoleDesigner,
 			Issue:  openIssue(),
-			PR:     openPR("h1", false),
-			Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
+			PR:     githubtest.OpenPR("h1", false),
+			Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{named(filingtest.LeaseDraft(), "lease-parser", "Parse"), named(filingtest.TableDraft(), "status-table", "Render")}},
 		},
 	}
 	fix := &issue.Fix{Head: "h1", Asked: true}
@@ -643,7 +645,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 		}
 	}
 
-	ordinary := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false)}}
+	ordinary := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", false)}}
 	if brief, err := f.s.ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
@@ -732,7 +734,7 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 				f.add(ghIssue)
 			}
 			if !tt.withoutPoll {
-				f.edit(func(st *ghState) {
+				f.edit(func(st *githubtest.State) {
 					st.ListGraph = true
 					st.Edges = tt.edges
 					st.ForeignBlockers = tt.foreign
@@ -740,13 +742,13 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 				f.s.resync(ctx)
 			}
 
-			task := named(leaseDraft(), "renew-leases", "Renew leases")
+			task := named(filingtest.LeaseDraft(), "renew-leases", "Renew leases")
 			task.BlockedBy = tt.blockedBy
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Author: config.RoleDesigner,
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					Drafts: &issue.AttemptDrafts{Drafts: []issue.Draft{task}},
 				},
 			}
@@ -773,9 +775,9 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 		a.Started = started
 		mergedDesign(f, a)
 		f.addEpic(41)
-		epic := issue.Draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: issue.DraftEpic, Parent: 41, Body: formBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
-		design := issue.Draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: issue.DraftDesign, ParentDraft: 1, Body: formBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
-		task := issue.Draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: issue.DraftTask, After: []int{1}, Body: formBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
+		epic := issue.Draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: issue.DraftEpic, Parent: 41, Body: filingtest.FormBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
+		design := issue.Draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: issue.DraftDesign, ParentDraft: 1, Body: filingtest.FormBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
+		task := issue.Draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: issue.DraftTask, After: []int{1}, Body: filingtest.FormBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
 		f.postDrafts(started, epic, design, task)
 
 		f.must()
@@ -803,7 +805,7 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 	t.Run("waiting", func(t *testing.T) {
 		f := newFixture(t, "kind/task")
 		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", Type: typed(issue.TypeEpic), SubIssues: github.SubIssuesSummary{Total: 1}}
-		blockedBy := func(i github.Issue) { f.edit(func(st *ghState) { st.Blockers = []github.Issue{i} }) }
+		blockedBy := func(i github.Issue) { f.edit(func(st *githubtest.State) { st.Blockers = []github.Issue{i} }) }
 
 		blockedBy(epic) // whatever has closed under it, the epic has not
 		if act := f.next(); act.kind != actWait || !strings.Contains(act.reason, "#100") {
@@ -829,11 +831,11 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 	mergedDesign(f, a)
 	f.addEpic(20)
 
-	epic := schedulerEpic()
-	retired := underEpic(leaseDraft())
-	nested := issue.Draft{Key: "storage", Title: "Durable records", Kind: issue.DraftEpic, ParentDraft: 1, Body: formBody("Persist the records.", "Records survive restart.")}
-	design := issue.Draft{Key: "format", Title: "Choose the storage format", Kind: issue.DraftDesign, ParentDraft: 3, Body: formBody("Choose a format for durable records.", "The format is decided.")}
-	task := budgetDraft()
+	epic := filingtest.SchedulerEpic()
+	retired := filingtest.UnderEpic(filingtest.LeaseDraft())
+	nested := issue.Draft{Key: "storage", Title: "Durable records", Kind: issue.DraftEpic, ParentDraft: 1, Body: filingtest.FormBody("Persist the records.", "Records survive restart.")}
+	design := issue.Draft{Key: "format", Title: "Choose the storage format", Kind: issue.DraftDesign, ParentDraft: 3, Body: filingtest.FormBody("Choose a format for durable records.", "The format is decided.")}
+	task := filingtest.BudgetDraft()
 	task.After = []int{2, 3, 4}
 
 	// Seed the version-6 representation itself, bypassing the current decoder.

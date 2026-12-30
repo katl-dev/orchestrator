@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -54,15 +56,9 @@ func openIssue(labels ...string) github.Issue {
 	return i
 }
 
-func openPR(head string, draft bool) *github.PR {
-	p := &github.PR{Number: 70, State: "open", Draft: draft}
-	p.Head.SHA = head
-	return p
-}
-
 // Reject keeping a legacy record pending solely because the PR has a title.
 func TestPendingKeptUpdateWithLegacyRecord(t *testing.T) {
-	pr := openPR("h1", true)
+	pr := githubtest.OpenPR("h1", true)
 	summary := "Applied the plan"
 	pr.Title = "Existing title"
 	pr.Body = deliveryPRBody(7, summary)
@@ -95,7 +91,7 @@ func rejected(plan *issue.Plan, history ...ledger.Attempt) observed {
 	return observed{
 		Snapshot: issue.Snapshot{
 			Issue:  openIssue(),
-			PR:     openPR("h1", true),
+			PR:     githubtest.OpenPR("h1", true),
 			CI:     issue.CISuccess,
 			Review: &issue.Review{Head: "h1", Verdict: verdict},
 			Ledger: ledger.Ledger{Attempts: history},
@@ -139,7 +135,7 @@ func TestMergeQueueDecision(t *testing.T) {
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -169,7 +165,7 @@ func TestMergeGroupFailureDecision(t *testing.T) {
 			o := observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					Author: tt.author,
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
@@ -224,7 +220,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(issue.LabelActionNeeded),
-					PR:     openPR("h1", true),
+					PR:     githubtest.OpenPR("h1", true),
 					CI:     issue.CIFailure,
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{kindlingRow(ledger.OutcomeEscalated)}},
 				},
@@ -247,12 +243,12 @@ func TestDerive(t *testing.T) {
 		},
 		{
 			name: "pending CI waits",
-			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), CI: issue.CIPending}},
+			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", true), CI: issue.CIPending}},
 			want: actWait,
 		},
 		{
 			name: "green head without a review is reviewed",
-			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), CI: issue.CISuccess}},
+			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", true), CI: issue.CISuccess}},
 			want: actReview,
 		},
 		{
@@ -261,7 +257,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h2", true),
+					PR:     githubtest.OpenPR("h2", true),
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -273,7 +269,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", true),
+					PR:     githubtest.OpenPR("h1", true),
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -287,7 +283,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CINone,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -299,7 +295,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -314,7 +310,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeChanges},
 				},
@@ -327,7 +323,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CIFailure,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -339,7 +335,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CIFailure,
 					Plan:   inForce,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
@@ -353,7 +349,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", true),
+					PR:     githubtest.OpenPR("h1", true),
 					CI:     issue.CISuccess,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeChanges},
 				},
@@ -406,7 +402,7 @@ func TestDerive(t *testing.T) {
 		{
 			// Blockers gate starting work, not finishing it.
 			name: "a blocker does not hold a PR that exists",
-			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), CI: issue.CISuccess}, blockedBy: []int{1}},
+			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", true), CI: issue.CISuccess}, blockedBy: []int{1}},
 			want: actReview,
 		},
 		{
@@ -414,7 +410,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CIFailure,
 					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				},
@@ -429,7 +425,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CISuccess,
 					Review: rejection,
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{implemented("h1", 1), reviewed(ledger.OutcomeChanges)}},
@@ -443,7 +439,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:    openIssue(),
-					PR:       openPR("h1", false),
+					PR:       githubtest.OpenPR("h1", false),
 					CI:       issue.CIFailure,
 					CIFailed: []github.Job{{Name: "Checks", Conclusion: "failure"}},
 					Review:   rejection,
@@ -458,7 +454,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h2", false),
+					PR:     githubtest.OpenPR("h2", false),
 					CI:     issue.CISuccess,
 					Review: rejection,
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{implemented("h1", 1), reviewed(ledger.OutcomeChanges), implemented("h2", 1)}},
@@ -474,7 +470,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", true),
+					PR:     githubtest.OpenPR("h1", true),
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{implemented("h0", 1), implemented("h0b", 1), implemented("h1", 1)}},
 				},
 				conflict: true,
@@ -486,7 +482,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", true),
+					PR:     githubtest.OpenPR("h1", true),
 					CI:     issue.CIFailure,
 					Plan:   inForce,
 					Ledger: unresolvedAtLimit,
@@ -502,7 +498,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue:  openIssue(),
-					PR:     openPR("h1", false),
+					PR:     githubtest.OpenPR("h1", false),
 					CI:     issue.CIFailure,
 					Plan:   inForce,
 					Ledger: unresolvedAtLimit,
@@ -518,7 +514,7 @@ func TestDerive(t *testing.T) {
 			o: observed{
 				Snapshot: issue.Snapshot{
 					Issue: openIssue(),
-					PR:    openPR("h1", true),
+					PR:    githubtest.OpenPR("h1", true),
 					CI:    issue.CISuccess,
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
 						failedRow(config.RoleReviewer, "signed out"),
@@ -550,13 +546,13 @@ func TestDerive(t *testing.T) {
 func TestDeriveFixCarriesWhatToFix(t *testing.T) {
 	review := &issue.Review{Head: "h1", Verdict: ledger.OutcomeChanges}
 	failed := []github.Job{{Name: "Checks", Conclusion: "failure"}}
-	got := derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), CI: issue.CIFailure, CIFailed: failed, Review: review}}, testLimits)
+	got := derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", true), CI: issue.CIFailure, CIFailed: failed, Review: review}}, testLimits)
 	if fixOf(got) == nil || fixOf(got).Head != "h1" || len(fixOf(got).CI) != 1 || fixOf(got).Review != review {
 		t.Errorf("fix = %+v, want the head, the CI failure and the review", fixOf(got))
 	}
 
 	// A blocking review of an older head is not this head's problem.
-	got = derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h2", true), CI: issue.CIFailure, CIFailed: failed, Review: review}}, testLimits)
+	got = derive(observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h2", true), CI: issue.CIFailure, CIFailed: failed, Review: review}}, testLimits)
 	if fixOf(got) == nil || fixOf(got).Review != nil {
 		t.Errorf("fix = %+v, want no review", fixOf(got))
 	}
@@ -661,7 +657,7 @@ func TestStepReviewRoundsAfterRewrite(t *testing.T) {
 	o := observed{
 		Snapshot: issue.Snapshot{
 			Issue:  openIssue(),
-			PR:     openPR("h3", false),
+			PR:     githubtest.OpenPR("h3", false),
 			CI:     issue.CISuccess,
 			Review: review,
 			Ledger: rewrittenRejectionLedger(),
@@ -705,7 +701,7 @@ func TestDerivePlan(t *testing.T) {
 		{
 			// Plans are written only before a pull request exists.
 			name: "an open pull request without a plan is not planned",
-			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), CI: issue.CIPending}},
+			o:    observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", true), CI: issue.CIPending}},
 			want: actWait,
 		},
 		{
@@ -882,7 +878,7 @@ func TestDeriveRebaseRejectedHeadAfterFailedCheck(t *testing.T) {
 // implementer, and a resolution of an older head does not count.
 func TestDeriveRebaseEscalation(t *testing.T) {
 	conflicting := func(history ...ledger.Attempt) observed {
-		return observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h2", true), Ledger: ledger.Ledger{Attempts: history}}, conflict: true}
+		return observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h2", true), Ledger: ledger.Ledger{Attempts: history}}, conflict: true}
 	}
 	resolver := func(outcome, from string) ledger.Attempt {
 		return endedRow(config.RoleResolver, outcome, withFrom(from))
@@ -943,7 +939,7 @@ func TestDeriveFailedRebaseRepair(t *testing.T) {
 		{name: "conflict", head: "h2", delivery: rebasedRow("h1", "h2", delivered), conflict: true, want: actRebase},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR(tc.head, true), CI: issue.CIFailure, CIFailed: jobs}, behind: true, conflict: tc.conflict}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR(tc.head, true), CI: issue.CIFailure, CIFailed: jobs}, behind: true, conflict: tc.conflict}
 			o.Ledger.Attempts = []ledger.Attempt{implemented("h1", 1)}
 			if tc.delivery.Role != "" {
 				o.Ledger.Attempts = append(o.Ledger.Attempts, tc.delivery, fixer)
@@ -975,7 +971,7 @@ func TestDeriveRecheck(t *testing.T) {
 		return observed{
 			Snapshot: issue.Snapshot{
 				Issue:  openIssue(),
-				PR:     openPR(head, false),
+				PR:     githubtest.OpenPR(head, false),
 				CI:     issue.CISuccess,
 				Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
 				Ledger: ledger.Ledger{Attempts: history},
@@ -1028,14 +1024,14 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.repo.Run(f.repo.Origin, "checkout", "main")
 	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.Head.SHA = head
-		fix := openPR(merged, false)
+		fix := githubtest.OpenPR(merged, false)
 		fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*fix}
 	})
-	prior := followUpAt("a.go", 9, tableDraft())
+	prior := followUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := issue.Review{
 		Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
@@ -1191,8 +1187,8 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	f, earlier := reviewFixture(t, h, false, "")
 	lines := f.repo.Run(f.repo.Origin, "show", earlier+":a.go") + "\n"
 	head := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
-	prior := followUpAt("a.go", 9, tableDraft())
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
+	prior := followUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := issue.Review{
 		Head: earlier, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
@@ -1283,7 +1279,7 @@ func TestDeriveTriage(t *testing.T) {
 		{"a decision for the maintainer is handed over", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: history(blocked, forMe)}}, actEscalate, ledger.CauseTriage},
 		{"a triage that did not run is asked again", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: history(blocked, broke)}}, actTriage, ""},
 		{"a triage that keeps failing to run is handed over", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: history(blocked, broke, broke)}}, actEscalate, ledger.CauseHarness},
-		{"waits on the blocker, with a PR too", observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", true), Ledger: history(blocked, triaged, deferred)}, blockedBy: []int{9}}, actWait, ""},
+		{"waits on the blocker, with a PR too", observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR("h1", true), Ledger: history(blocked, triaged, deferred)}, blockedBy: []int{9}}, actWait, ""},
 		{"retries once the blocker closes", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: history(blocked, triaged, deferred)}}, actImplement, ""},
 		{"triage runs out", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: history(triaged, deferred, triaged, deferred, blocked)}}, actTriage, ""},
 		{"a release grants triage afresh", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: history(triaged, deferred, triaged, held, released, blocked)}}, actTriage, ""},
@@ -1312,11 +1308,11 @@ func TestActionNeededIsTerminal(t *testing.T) {
 	stuck := kindlingRow(ledger.OutcomeStuck, withDetail("the implementer asks: A?"))
 	held := kindlingRow(ledger.OutcomeEscalated)
 	for name, o := range map[string]observed{
-		"mergeable":       {PR: openPR("h1", false), CI: issue.CISuccess, Review: approve},
-		"behind":          {PR: openPR("h1", false), CI: issue.CISuccess, Review: approve, behind: true},
-		"conflicting":     {PR: openPR("h1", false), conflict: true},
-		"own":             {PR: openPR("h1", false), CI: issue.CISuccess, Review: approve, own: []string{"kindling/x"}},
-		"asked":           {PR: openPR("h1", false), asked: true},
+		"mergeable":       {PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Review: approve},
+		"behind":          {PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Review: approve, behind: true},
+		"conflicting":     {PR: githubtest.OpenPR("h1", false), conflict: true},
+		"own":             {PR: githubtest.OpenPR("h1", false), CI: issue.CISuccess, Review: approve, own: []string{"kindling/x"}},
+		"asked":           {PR: githubtest.OpenPR("h1", false), asked: true},
 		"triaged":         {Ledger: ledger.Ledger{Attempts: []ledger.Attempt{triaged}}},
 		"old stuck entry": {Ledger: ledger.Ledger{Attempts: []ledger.Attempt{stuck}}},
 		"finished push":   {BranchHead: "h1", Ledger: ledger.Ledger{Attempts: []ledger.Attempt{implemented("h1", 1)}}},
@@ -1434,10 +1430,10 @@ func TestMergedSpikeObservation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFiling(t, "kind/spike")
-			pr := openPR("rebased-head", true)
+			pr := githubtest.OpenPR("rebased-head", true)
 			pr.State, pr.Merged = "closed", true
 			pr.Head.Ref = issue.BranchName(7)
-			f.edit(func(st *ghState) { st.PR = pr })
+			f.edit(func(st *githubtest.State) { st.PR = pr })
 			attempts := []ledger.Attempt{
 				doneRow(config.RoleInvestigator, withHead("author-head"), func(a *ledger.Attempt) { a.Answer = tc.answer }),
 				rebasedRow("author-head", "rebased-head"),
@@ -1520,7 +1516,7 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 		}, actReview, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR(head, true), CI: issue.CISuccess}}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR(head, true), CI: issue.CISuccess}}
 			tt.edit(&o)
 			act := derive(o, withTriage)
 			if act.kind != tt.want {
@@ -1538,7 +1534,7 @@ func TestArchitecturalHarnessFailureStillEscalates(t *testing.T) {
 	for _, role := range []string{config.RoleScout, config.RoleArchitecture} {
 		t.Run(role, func(t *testing.T) {
 			const head = "h1"
-			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR(head, true), CI: issue.CISuccess}, addedSince: 1}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: githubtest.OpenPR(head, true), CI: issue.CISuccess}, addedSince: 1}
 			failed := failedRow(role, "harness could not start", withHead(head))
 			o.Ledger.Attempts = []ledger.Attempt{failed, failed}
 			act := derive(o, withTriage)

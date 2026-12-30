@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -132,10 +133,10 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	t.Helper()
 	repo := gitwstest.NewRepo(t)
 	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
-	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
+	(&githubtest.State{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).Save(f.file)
 	f.transport, f.clientLogs = new(swapTransport), newSwapHandler(slog.DiscardHandler)
 	f.transport.use(f.fake())
-	gh, err := github.New("o/r", testApp(t), f.transport, slog.New(f.clientLogs))
+	gh, err := github.New("o/r", githubtest.App(t), f.transport, slog.New(f.clientLogs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,9 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	return f
 }
 
-func (f *fixture) fake() fakeGitHub { return fakeGitHub{file: f.file, origin: f.repo.Origin} }
+func (f *fixture) fake() githubtest.GitHub {
+	return githubtest.GitHub{File: f.file, Origin: f.repo.Origin}
+}
 
 func (f *fixture) construct(cfg *config.Config) *Kindling {
 	s := newKindling(cfg, f.gh, f.harnesses, f.log, handles{ws: f.repo.WS, tracker: f.tracker, CA: f.ca})
@@ -249,7 +252,7 @@ func waitForGoroutine(t *testing.T, done <-chan struct{}, deadline time.Time, fr
 	}
 }
 
-func (f *fixture) state() *ghState { return loadState(f.file) }
+func (f *fixture) state() *githubtest.State { return githubtest.LoadState(f.file) }
 
 // A completed triage starts a background resync, so tests must use a snapshot
 // instead of reading the selection field directly.
@@ -259,16 +262,16 @@ func (f *fixture) selection() map[int]bool {
 	return maps.Clone(f.s.selected)
 }
 
-func (f *fixture) edit(change func(*ghState)) {
+func (f *fixture) edit(change func(*githubtest.State)) {
 	st := f.state()
 	change(st)
-	st.save(f.file)
+	st.Save(f.file)
 }
 
 func (f *fixture) reconcile() error { return f.s.reconcile(context.Background(), 7) }
 
 func (f *fixture) reopenIssue() {
-	f.edit(func(st *ghState) { st.setIssueState(7, "open", "reopened") })
+	f.edit(func(st *githubtest.State) { st.SetIssueState(7, "open", "reopened") })
 }
 
 // reconcileQueued runs a pass for an issue a test dequeued, releasing it for
@@ -353,37 +356,37 @@ func (f *fixture) pointers() []github.Comment {
 }
 
 func (f *fixture) removePRLabel(name string) {
-	f.edit(func(st *ghState) {
-		st.PR.Labels = st.dropLabel(st.PR.Number, st.PR.Labels, name, "a")
+	f.edit(func(st *githubtest.State) {
+		st.PR.Labels = st.DropLabel(st.PR.Number, st.PR.Labels, name, "a")
 	})
 }
 
 func (f *fixture) addOpenPR() {
 	f.t.Helper()
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "main")
-	f.edit(func(st *ghState) {
-		st.PR = openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
 		st.PR.Head.Ref = issue.BranchName(7)
 	})
 }
 
 func (f *fixture) closePR() {
-	f.edit(func(st *ghState) { st.PR.State = "closed" })
+	f.edit(func(st *githubtest.State) { st.PR.State = "closed" })
 }
 
 func (f *fixture) replacePR(number int) {
-	f.edit(func(st *ghState) {
+	f.edit(func(st *githubtest.State) {
 		st.PR.State = "closed"
 		st.OtherPRs = append(st.OtherPRs, *st.PR)
-		pr := openPR(st.PR.Head.SHA, true)
+		pr := githubtest.OpenPR(st.PR.Head.SHA, true)
 		pr.Number, pr.Head.Ref = number, st.PR.Head.Ref
 		st.PR = pr
 	})
 }
 
 func (f *fixture) removeLabel(name string) {
-	f.edit(func(st *ghState) {
-		st.Issue.Labels = st.dropLabel(st.Issue.Number, st.Issue.Labels, name, "a")
+	f.edit(func(st *githubtest.State) {
+		st.Issue.Labels = st.DropLabel(st.Issue.Number, st.Issue.Labels, name, "a")
 	})
 }
 
@@ -408,8 +411,8 @@ func (f *fixture) approvedPR(edit func(dir string)) string {
 	head := r.Run(r.Origin, "rev-parse", "HEAD")
 	r.Run(r.Origin, "checkout", "-q", "main")
 
-	f.edit(func(st *ghState) {
-		pr := openPR(head, true)
+	f.edit(func(st *githubtest.State) {
+		pr := githubtest.OpenPR(head, true)
 		pr.Head.Ref = "kindling/issue-7"
 		st.PR = pr
 		st.Message = "Change it\n\nKindling-Refs: #7\n"
@@ -428,7 +431,7 @@ func (f *fixture) clearReviews() {
 	f.seed(func(d *issue.Document) {
 		delete(d.PullRequests, 70)
 	})
-	f.edit(func(st *ghState) { delete(st.Comments, 70) })
+	f.edit(func(st *githubtest.State) { delete(st.Comments, 70) })
 }
 
 // requests returns the comments asking the maintainer to merge.
