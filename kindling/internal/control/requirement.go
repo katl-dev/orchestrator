@@ -219,15 +219,15 @@ func (c cascade) resumeRequirement(o observed, limits config.Limits) (action, bo
 		}
 		return c.withFreshAuthor(c.implement(o, limits, nil, reason), nil), true
 	}
-	fix := &fixInput{
-		head: o.PR.Head.SHA, review: o.LatestReview, asked: o.asked, requested: o.requested,
-		ci: o.CIFailed, interrupted: o.groupInterrupted, repair: o.Ledger.FailedRebaseRepair(o.PR.Head.SHA),
+	fix := &issue.Fix{
+		Head: o.PR.Head.SHA, Review: o.LatestReview, Asked: o.asked, Requested: o.requested,
+		CI: o.CIFailed, Interrupted: o.groupInterrupted, Repair: o.Ledger.FailedRebaseRepair(o.PR.Head.SHA),
 	}
 	if len(o.groupFailed) > 0 || o.groupOwnCause {
-		fix.ci, fix.group = o.groupFailed, true
+		fix.CI, fix.Group = o.groupFailed, true
 	}
-	if fix.review != nil && fix.review.Verdict == issue.OutcomeApprove {
-		fix.review = nil
+	if fix.Review != nil && fix.Review.Verdict == issue.OutcomeApprove {
+		fix.Review = nil
 	}
 	return c.withFreshAuthor(c.implement(o, limits, fix, reason), fix), true
 }

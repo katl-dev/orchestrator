@@ -90,7 +90,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runImplement(f.s, t.Context(), jobOf(o), o, implementing(&fixInput{head: rebased})); err != nil {
+	if err := runImplement(f.s, t.Context(), jobOf(o), o, implementing(&issue.Fix{Head: rebased})); err != nil {
 		t.Fatal(err)
 	}
 	latest := f.lastAttempt(config.RoleImplementer)

@@ -88,9 +88,7 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 	}
 }
 
-const mergeGroupEvidence = "These jobs ran in the merge queue with this head merged onto the default branch and any pull requests queued ahead of it, so a failure may come from how the change combines with that work."
-
-func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fixInput) (string, error) {
+func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix) (string, error) {
 	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -194,47 +192,47 @@ func writeCompletedPrerequisites(b *strings.Builder, o issue.Snapshot) {
 	}
 }
 
-func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o issue.Snapshot, fix *fixInput) error {
+func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o issue.Snapshot, fix *issue.Fix) error {
 	comments, err := s.gh.Comments(ctx, o.PR.Number)
 	if err != nil {
 		return err
 	}
 	s.writePRComments(b, comments)
 	fmt.Fprintf(b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.PR.Number)
-	if o.Ledger.RebasedTo(fix.head) {
+	if o.Ledger.RebasedTo(fix.Head) {
 		b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
 	}
-	if fix.asked {
+	if fix.Asked {
 		b.WriteString("\nThe maintainer read the pull request and asked for changes, in a comment on the pull request above or in a review. Make them.\n")
-		for _, r := range fix.requested {
+		for _, r := range fix.Requested {
 			body, admitted := s.Render(r.User.Login, r.Body)
 			if !admitted || body == "" {
 				continue
 			}
 			fmt.Fprintf(b, "\n**%s** requested changes in a review:\n\n%s\n", r.User.Login, body)
 		}
-		if len(fix.requested) > 0 {
+		if len(fix.Requested) > 0 {
 			b.WriteString("\nThe review's comments on lines of the diff are not shown here. Read them with the tracker's `read_issue` tool, passing `reviews`.\n")
 		}
 	}
-	if len(fix.ci) > 0 || len(fix.interrupted) > 0 || fix.repair != nil {
+	if len(fix.CI) > 0 || len(fix.Interrupted) > 0 || fix.Repair != nil {
 		b.WriteString("\n## CI failures\n")
-		if fix.group {
-			b.WriteString("\n" + mergeGroupEvidence + "\n")
+		if fix.Group {
+			b.WriteString("\n" + issue.MergeGroupEvidence + "\n")
 		}
-		for _, job := range fix.ci {
-			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+		for _, job := range fix.CI {
+			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.CIExcerpt(ctx, job.ID))
 		}
-		s.writeInterruptedJobs(ctx, b, fix.interrupted, math.MaxInt)
-		if r := fix.repair; r != nil {
+		s.WriteInterruptedJobs(ctx, b, fix.Interrupted, math.MaxInt)
+		if r := fix.Repair; r != nil {
 			fmt.Fprintf(b, "\nKindling rebased this head onto the default branch and ran the checks. The fixer's repair ended %s: %s. Its edits were discarded and the rebase was pushed as it was.\n", r.Outcome, issue.Neutralise(r.Detail))
 		}
 	}
-	if fix.review != nil {
+	if fix.Review != nil {
 		b.WriteString("\n## Review findings\n")
-		issue.WriteReview(b, fix.review)
+		issue.WriteReview(b, fix.Review)
 	}
-	if o.AuthorRole() == config.RoleImplementer && !fix.conflict {
+	if o.AuthorRole() == config.RoleImplementer && !fix.Conflict {
 		if err := s.writeOptionalConsolidations(ctx, b, o); err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -245,7 +243,7 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o issue.Sna
 	return nil
 }
 
-func (s *Kindling) writeInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job, limit int) {
+func (s *Kindling) WriteInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job, limit int) {
 	if len(jobs) == 0 {
 		return
 	}
@@ -333,7 +331,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	return nil
 }
 
-func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error) {
+func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error) {
 	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", nil, err
@@ -350,8 +348,8 @@ func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *
 		for _, path := range strings.FieldsFunc(paths, func(r rune) bool { return r == 0 }) {
 			fmt.Fprintf(&b, "The checkout already has `%s`. Amend it.\n", path)
 		}
-	} else if fix.conflict {
-		writeConflict(&b, o.PR.Number, fix.conflicted)
+	} else if fix.Conflict {
+		writeConflict(&b, o.PR.Number, fix.Conflicted)
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", nil, err
 	}
@@ -466,8 +464,8 @@ changed and still does what the pull request intended.
 	}
 }
 
-// ciExcerpt returns the end of a failed Actions job's log.
-func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
+// CIExcerpt returns the end of a failed Actions job's log.
+func (s *Kindling) CIExcerpt(ctx context.Context, id int64) string {
 	log, err := s.gh.JobLog(ctx, id)
 	if err != nil {
 		s.log.Warn("read job log", "job", id, "err", err)

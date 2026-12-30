@@ -63,17 +63,17 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range []struct {
 		name   string
-		fix    *fixInput
+		fix    *issue.Fix
 		replan *issue.Attempt
 	}{
 		{name: "initial"},
-		{name: "fix", fix: &fixInput{head: "h1", asked: true}},
+		{name: "fix", fix: &issue.Fix{Head: "h1", Asked: true}},
 		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7), Replan: tt.replan}}
 			if tt.fix != nil {
-				o.PR = openPR(tt.fix.head, false)
+				o.PR = openPR(tt.fix.Head, false)
 			}
 			if tt.replan != nil {
 				o.Plan = inForce
@@ -304,7 +304,7 @@ func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 	o := designPR(issue.CIFailure, designDone("h1"))
 	act := derive(o, testLimits)
-	if act.kind != actFix || fixOf(act) == nil || fixOf(act).head != "h1" || len(fixOf(act).ci) != 1 {
+	if act.kind != actFix || fixOf(act) == nil || fixOf(act).Head != "h1" || len(fixOf(act).CI) != 1 {
 		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
 	}
 

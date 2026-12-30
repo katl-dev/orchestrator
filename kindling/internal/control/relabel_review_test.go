@@ -98,7 +98,7 @@ func TestDesignerFixKeepsCodeReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	act := derive(o, f.s.config().Limits)
-	if act.kind != actImplement || fixOf(act) == nil || fixOf(act).head != head {
+	if act.kind != actImplement || fixOf(act) == nil || fixOf(act).Head != head {
 		t.Fatalf("derive = %+v, want the designer to fix the rejected head", act)
 	}
 	if err := runImplement(f.s, t.Context(), jobOf(o), o, act); err != nil {

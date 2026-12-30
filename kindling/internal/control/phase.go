@@ -260,20 +260,6 @@ func escalation(cause, reason string, facts ...string) action {
 	return action{kind: actEscalate, reason: reason, statement: &st}
 }
 
-// fixInput is what a fix attempt must address on the PR head.
-type fixInput struct {
-	head        string
-	ci          []github.Job    // failing CI jobs
-	interrupted []github.Job    // interrupted merge-group jobs
-	repair      *issue.Attempt  // failed rebase fixer whose edits were discarded
-	group       bool            // the jobs ran in the merge queue
-	review      *issue.Review   // blocking review of the head, or nil
-	asked       bool            // the maintainer asked for changes in a review or a comment
-	requested   []github.Review // the reviews that asked, whose text the author reads
-	conflict    bool            // the worktree holds a replay of the PR onto the default branch
-	conflicted  []string        // paths left after replaying a conflicting PR for its author
-}
-
 // waitsOnBlockers reports whether derive holds o's issue on its open blockers. laneEntry
 // uses it too, so a pull request that derive holds is never ahead of another in the lane.
 func (o observed) waitsOnBlockers() bool {
@@ -792,15 +778,15 @@ func (c cascade) step(o observed, limits config.Limits) action {
 		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
 	case o.asked:
 		reason := "the maintainer asked for changes"
-		fix := &fixInput{head: head, asked: true, requested: o.requested}
+		fix := &issue.Fix{Head: head, Asked: true, Requested: o.requested}
 		if o.Design() && rejected {
-			fix.review = o.Review
+			fix.Review = o.Review
 			return c.fixReview(o, limits, fix, reason)
 		}
 		if o.Ledger.RebasedTo(head) {
 			// A maintainer request can still be active after the rebase
 			// that carried these findings forward.
-			fix.review = o.rejectionOn(head)
+			fix.Review = o.rejectionOn(head)
 		}
 		return c.implementOrRebase(o, limits, fix, reason)
 	// A cheap check that the rebase kept the change replaces a full review.
@@ -818,7 +804,7 @@ func (c cascade) step(o observed, limits config.Limits) action {
 	case !reviewed:
 		return action{kind: actReview, reason: "head " + issue.ShortSHA(head) + " not reviewed", job: c.jobs.review}
 	case rejected:
-		return c.fixReview(o, limits, &fixInput{head: head, review: o.Review}, "review asked for changes")
+		return c.fixReview(o, limits, &issue.Fix{Head: head, Review: o.Review}, "review asked for changes")
 	case o.CI != issue.CISuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
@@ -913,7 +899,7 @@ func (c cascade) plan(o observed, limits config.Limits) action {
 // over for an ordinary change when the round limit is reached or the latest
 // rejection asks for a design. The designer can settle an open decision within
 // the same round limit and goes directly to Action needed on exhaustion.
-func (c cascade) fixReview(o observed, limits config.Limits, fix *fixInput, reason string) action {
+func (c cascade) fixReview(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
 	count, latest := o.Ledger.Rejections(o.PlanScope(), o.AuthorRole())
 	switch {
 	case latest == issue.OutcomeDesign && !o.Design():
@@ -930,10 +916,10 @@ func (c cascade) fixReview(o observed, limits config.Limits, fix *fixInput, reas
 }
 
 // Check the author's allowance before substituting a rebase for a retry.
-func (c cascade) implementOrRebase(o observed, limits config.Limits, fix *fixInput, reason string) action {
+func (c cascade) implementOrRebase(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
 	act := c.implement(o, limits, fix, reason)
-	if act.kind == actImplement && o.shouldRebaseAfterCheckFailure(fix.head) {
-		return c.rebase(o, limits, fmt.Sprintf("the last author attempt ended on failing checks and %s is behind the default branch", issue.ShortSHA(fix.head)))
+	if act.kind == actImplement && o.shouldRebaseAfterCheckFailure(fix.Head) {
+		return c.rebase(o, limits, fmt.Sprintf("the last author attempt ended on failing checks and %s is behind the default branch", issue.ShortSHA(fix.Head)))
 	}
 	return act
 }
@@ -975,7 +961,7 @@ func issueRefs(ns []int) string {
 	return strings.Join(refs, ", ")
 }
 
-func (c cascade) implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
+func (c cascade) implement(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
 	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= attemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.blockedBy) && !o.ReplacesRole(o.AuthorRole()) {
 		reason = fmt.Sprintf("%d %s attempts", n, o.AuthorRole())
 		if last := issue.LastAuthorIn(o.Ledger.SinceRelease(), o.AuthorRole()); last != nil {
@@ -994,12 +980,12 @@ func (c cascade) authorExhausted(o observed, limits config.Limits, reason string
 }
 
 func (c cascade) ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
-	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested, review: o.rejectionOn(head)}
+	fix := &issue.Fix{Head: head, CI: jobs, Group: group, Asked: o.asked, Requested: o.requested, Review: o.rejectionOn(head)}
 	if group {
-		fix.interrupted = o.groupInterrupted
+		fix.Interrupted = o.groupInterrupted
 	}
 	if o.Design() {
-		if fix.review != nil {
+		if fix.Review != nil {
 			return c.fixReview(o, limits, fix, reason)
 		}
 		if !group {
@@ -1008,7 +994,7 @@ func (c cascade) ciFix(o observed, limits config.Limits, head string, jobs []git
 		return c.fixChecks(o, limits, fix, reason)
 	}
 	if !group {
-		fix.repair = o.Ledger.FailedRebaseRepair(head)
+		fix.Repair = o.Ledger.FailedRebaseRepair(head)
 	}
 	return c.implementOrRebase(o, limits, fix, reason)
 }
@@ -1024,8 +1010,8 @@ func (o observed) rejectionOn(head string) *issue.Review {
 // fixChecks sends a design head that fails CI without outstanding findings to
 // the fixer. A failure the fixer already left unfixed on this head, or too many
 // fixer attempts, goes to the maintainer.
-func (c cascade) fixChecks(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	head := fix.head
+func (c cascade) fixChecks(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
+	head := fix.Head
 	if n := o.Ledger.CurrentAttempts(config.RoleFixer); (n >= limits.Attempts || o.Ledger.FixerFailed(head)) && !o.ReplacesRole(config.RoleFixer) {
 		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", issue.ShortSHA(head), n)
 		return escalation(issue.CauseBudget, reason, reason)

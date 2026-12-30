@@ -23,16 +23,16 @@ type implementJob struct {
 		Head(ctx context.Context, work string) (string, error)
 	}
 	text interface {
-		implementBrief(ctx context.Context, o issue.Snapshot, fix *fixInput) (string, error)
-		investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error)
+		implementBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix) (string, error)
+		investigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
 		PlanHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
 	}
 }
 
 // implementOrder is what the loop decided when it chose the author.
 type implementOrder struct {
-	fix         *fixInput // nil for fresh work
-	freshAuthor bool      // the last author's session is not to be continued
+	fix         *issue.Fix // nil for fresh work
+	freshAuthor bool       // the last author's session is not to be continued
 }
 
 func (j *implementJob) with(o implementOrder) jobs.Job { return &implementWork{j, o} }
@@ -52,7 +52,7 @@ func (j implementWork) Run(ctx context.Context, c jobs.Context, o issue.Snapshot
 	}
 	base, expected := j.base(), o.BranchHead
 	if j.fix != nil {
-		base, expected = j.fix.head, j.fix.head
+		base, expected = j.fix.Head, j.fix.Head
 	} else {
 		resume = "" // fresh work has nothing to continue
 		if o.ApplyingPlan() && o.PR != nil {
