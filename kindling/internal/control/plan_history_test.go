@@ -169,7 +169,7 @@ func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
 	r.Fetch()
 	o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: base, Text: "Edit a.txt."}}}
 	o.PlanHistory = f.s.PlanHistory(t.Context(), 7, o.Plan, head)
-	brief, err := f.s.implementBrief(t.Context(), o.Snapshot, nil)
+	brief, err := f.s.ImplementBrief(t.Context(), o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 		// The review reads the history itself, so its baseline is a text that
 		// has none.
 		all := func(text reviewText, o observed) []string {
-			implement, err := f.s.implementBrief(t.Context(), o.Snapshot, nil)
+			implement, err := f.s.ImplementBrief(t.Context(), o.Snapshot, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

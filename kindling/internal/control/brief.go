@@ -89,7 +89,7 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 	}
 }
 
-func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix) (string, error) {
+func (s *Kindling) ImplementBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix) (string, error) {
 	text, err := s.IssueText(ctx, o)
 	if err != nil {
 		return "", err

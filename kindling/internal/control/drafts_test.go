@@ -662,7 +662,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	}
 	fix := &issue.Fix{Head: "h1", Asked: true}
 
-	brief, err := f.s.implementBrief(context.Background(), design.Snapshot, fix)
+	brief, err := f.s.ImplementBrief(context.Background(), design.Snapshot, fix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +673,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	}
 
 	ordinary := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("h1", false)}}
-	if brief, err := f.s.implementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
+	if brief, err := f.s.ImplementBrief(context.Background(), ordinary.Snapshot, fix); err != nil || strings.Contains(brief, "Drafts in force") {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
 }

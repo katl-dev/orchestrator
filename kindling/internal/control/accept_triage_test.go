@@ -217,7 +217,7 @@ func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := f.s.implementBrief(ctx, o.Snapshot, nil)
+	later, err := f.s.ImplementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/epicsplit"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/fix"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/implement"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/nits"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/rebase"
@@ -27,7 +28,7 @@ import (
 // testCascade holds jobs that reach nothing, which is all deciding needs.
 func testCascade() cascade {
 	return cascade{jobSet{
-		implement: &implementJob{}, fix: &fix.Job{}, rebase: &rebase.Job{}, nits: &nits.Job{}, restoreNits: &nits.RestoreJob{},
+		implement: &implement.Job{}, fix: &fix.Job{}, rebase: &rebase.Job{}, nits: &nits.Job{}, restoreNits: &nits.RestoreJob{},
 		plan: &plan.Job{}, scout: &scout.Job{}, archReview: &architecture.Job{}, risk: &risk.Job{}, review: &reviewjob.Job{}, recheck: &recheck.Job{},
 		triage: &triage.Job{}, diagnose: &diagnose.Job{}, requirement: &requirement.Job{}, grouping: &epicsplit.Job{}, closure: &closure.Job{},
 	}}
@@ -45,25 +46,24 @@ func ceilingAction(o observed, act action, limits config.Limits) action {
 	return testCascade().ceilingAction(o, act, limits)
 }
 
-func implement(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
+func authorStep(o observed, limits config.Limits, fix *issue.Fix, reason string) action {
 	return testCascade().implement(o, limits, fix, reason)
 }
 
 // The orders the decided job was built with.
 func fixOf(a action) *issue.Fix {
+	if o := orderOf[implement.Order](a); o != nil {
+		return o.Fix
+	}
 	if o := orderOf[fix.Order](a); o != nil {
 		return &o.Fix
-	}
-	switch w := a.job.(type) {
-	case *implementWork:
-		return w.fix
 	}
 	return nil
 }
 
 func freshAuthorOf(a action) bool {
-	w, ok := a.job.(*implementWork)
-	return ok && w.freshAuthor
+	o := orderOf[implement.Order](a)
+	return o != nil && o.FreshAuthor
 }
 
 func triageOf(a action) triage.Order {
