@@ -106,7 +106,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 				!slices.Equal(got.Dependants, []int{10}) || len(got.Followups) != 1 || !slices.Equal(got.Followups[0].Blocks, []int{10}) {
 				t.Fatalf("attempt = %+v, want the repaired investigation", got)
 			}
-			if content := f.repo.Run(f.repo.Origin, "show", branchName(7)+":"+report); content != "Evidence" {
+			if content := f.repo.Run(f.repo.Origin, "show", issue.BranchName(7)+":"+report); content != "Evidence" {
 				t.Errorf("pushed report = %q", content)
 			}
 		})
@@ -133,10 +133,10 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	}
 	f.fakeDelivery(h)
 
-	head := f.repo.Commit(branchName(7), map[string]string{report: "## Follow-ups\n\nMeasure cache eviction. Blocks #10.\n"}, "Record the experiment")
+	head := f.repo.Commit(issue.BranchName(7), map[string]string{report: "## Follow-ups\n\nMeasure cache eviction. Blocks #10.\n"}, "Record the experiment")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
-		st.PR.Head.Ref = branchName(7)
+		st.PR.Head.Ref = issue.BranchName(7)
 		st.TrackPR = true
 		st.Edges = map[int][]int{10: {7}, 11: {7}}
 	})
@@ -165,7 +165,7 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "Update the report's Follow-ups section") {
 		t.Fatalf("launches = %+v, want the report update in the fix brief and a same-session repair", h.specs)
 	}
-	newHead := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	newHead := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if newHead == head || !strings.Contains(f.repo.Run(f.repo.Origin, "show", newHead+":"+report), "Blocks #10 and #11.") {
 		t.Fatal("the corrected dependency did not reach a new report commit")
 	}

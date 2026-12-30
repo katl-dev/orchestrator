@@ -511,8 +511,8 @@ func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *issue.T
 	if err != nil || i.State != "open" {
 		return false, err
 	}
-	pr, err := s.gh.PRForBranch(ctx, branchName(n))
-	if err != nil || held(i, pr) {
+	pr, err := s.gh.PRForBranch(ctx, issue.BranchName(n))
+	if err != nil || issue.Held(i, pr) {
 		return false, err
 	}
 	i.Parent = s.gh.ParentOf(i)

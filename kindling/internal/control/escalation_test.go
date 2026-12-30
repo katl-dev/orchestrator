@@ -224,7 +224,7 @@ func TestHandOverRepeats(t *testing.T) {
 				f.must()
 				f.must()
 				assertOutcomes(t, f, "failed failed escalated")
-				if !slices.Equal(f.statements(), []string{original}) || !strings.Contains(original, "**Then** remove the `kindling/action-needed` label from this issue and from #70.") || !slices.Equal(f.labels(), []string{labelActionNeeded}) || !slices.Equal(f.prLabels(), []string{labelActionNeeded}) {
+				if !slices.Equal(f.statements(), []string{original}) || !strings.Contains(original, "**Then** remove the `kindling/action-needed` label from this issue and from #70.") || !slices.Equal(f.labels(), []string{issue.LabelActionNeeded}) || !slices.Equal(f.prLabels(), []string{issue.LabelActionNeeded}) {
 					t.Fatalf("statements %q, issue labels %q, PR labels %q, ledger %q", f.statements(), f.labels(), f.prLabels(), f.outcomes())
 				}
 				hold := f.ledger()[2]
@@ -259,8 +259,8 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 			f.record(failedImpl("", 1), failedImpl("", 1))
 			f.must()
 
-			removeIssue := func() { f.removeLabel(labelActionNeeded) }
-			removePR := func() { f.removePRLabel(labelActionNeeded) }
+			removeIssue := func() { f.removeLabel(issue.LabelActionNeeded) }
+			removePR := func() { f.removePRLabel(issue.LabelActionNeeded) }
 			first, second := removeIssue, removePR
 			if !issueFirst {
 				first, second = second, first
@@ -288,7 +288,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 	byHand := func(t *testing.T) *fixture {
 		f := newFixture(t)
 		f.addOpenPR()
-		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		assertOutcomes(t, f, "escalated")
 		return f
@@ -298,18 +298,18 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		f.addOpenPR()
 		f.record(failedImpl("", 1), failedImpl("", 1))
 		f.must()
-		f.removeLabel(labelActionNeeded)
+		f.removeLabel(issue.LabelActionNeeded)
 		return f
 	}
 	// The label reaches the pull request after the hold was recorded without it.
 	late := func(t *testing.T) *fixture {
-		f := newFixture(t, labelActionNeeded)
+		f := newFixture(t, issue.LabelActionNeeded)
 		f.addOpenPR()
 		f.must()
-		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		assertOutcomes(t, f, "escalated")
-		f.removeLabel(labelActionNeeded)
+		f.removeLabel(issue.LabelActionNeeded)
 		return f
 	}
 	merge := func(f *fixture) {
@@ -320,7 +320,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 	replaceWithHold := func(f *fixture) {
 		f.t.Helper()
 		replace(f)
-		f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+		f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 		f.must()
 		hold := f.document().Ledger.Last()
 		if got := hold.CoveredPRs(); hold.PR != 70 || !slices.Equal(got, []int{70, 71}) {
@@ -330,7 +330,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 	removeOldLabel := func(f *fixture) {
 		f.edit(func(st *ghState) {
 			old := &st.OtherPRs[0]
-			old.Labels = st.dropLabel(old.Number, old.Labels, labelActionNeeded, "a")
+			old.Labels = st.dropLabel(old.Number, old.Labels, issue.LabelActionNeeded, "a")
 		})
 	}
 	for _, tt := range []struct {
@@ -358,7 +358,7 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		{"replacement label removed first", byHand, func(f *fixture) {
 			replaceWithHold(f)
 			f.closePR()
-			f.removePRLabel(labelActionNeeded)
+			f.removePRLabel(issue.LabelActionNeeded)
 		}},
 		{"original pull request is missing", byHand, func(f *fixture) {
 			replaceWithHold(f)
@@ -382,10 +382,10 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 
 			f.edit(func(st *ghState) {
 				pr := st.PR
-				if len(st.OtherPRs) > 0 && st.OtherPRs[0].HasLabel(labelActionNeeded) {
+				if len(st.OtherPRs) > 0 && st.OtherPRs[0].HasLabel(issue.LabelActionNeeded) {
 					pr = &st.OtherPRs[0]
 				}
-				pr.Labels = st.dropLabel(pr.Number, pr.Labels, labelActionNeeded, "a")
+				pr.Labels = st.dropLabel(pr.Number, pr.Labels, issue.LabelActionNeeded, "a")
 			})
 			f.must()
 			assertOutcomes(t, f, before+" released")
@@ -424,7 +424,7 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 				t.Fatalf("ledger %q, want a half-raised hold", f.outcomes())
 			}
 
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 			f.edit(func(st *ghState) { st.FailOn, st.Lost = "POST issues/70/labels", false })
 			f.must()
 			assertOutcomes(t, f, "failed failed escalated")
@@ -448,12 +448,12 @@ func TestHalfRaisedHoldKeepsLabelRemoval(t *testing.T) {
 		f.must()
 		// Both labels landed and the write that records the hold did not.
 		f.seed(func(d *issue.Document) { d.Ledger.Last().Outcome = issue.OutcomeRaised })
-		f.removePRLabel(labelActionNeeded)
+		f.removePRLabel(issue.LabelActionNeeded)
 		f.must()
 		f.must()
 		assertOutcomes(t, f, "failed failed escalated")
 		assertHeld(t, f)
-		if f.state().PR.HasLabel(labelActionNeeded) {
+		if f.state().PR.HasLabel(issue.LabelActionNeeded) {
 			t.Error("the removed pull request label was added again")
 		}
 	})
@@ -467,8 +467,8 @@ func TestLaterHoldAddsItsLabels(t *testing.T) {
 	f.record(failedImpl("", 1), failedImpl("", 1))
 	f.edit(func(st *ghState) { st.EventTime = time.Now().UTC().Truncate(time.Second) })
 	f.must()
-	f.removeLabel(labelActionNeeded)
-	f.removePRLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
+	f.removePRLabel(issue.LabelActionNeeded)
 	f.must()
 	assertOutcomes(t, f, "failed failed escalated released")
 
@@ -482,7 +482,7 @@ func TestLaterHoldAddsItsLabels(t *testing.T) {
 	f.must()
 	assertOutcomes(t, f, "failed failed escalated released failed failed escalated")
 	assertHeld(t, f)
-	if !f.state().PR.HasLabel(labelActionNeeded) {
+	if !f.state().PR.HasLabel(issue.LabelActionNeeded) {
 		t.Errorf("PR labels = %q, want the later hold's label", f.prLabels())
 	}
 }
@@ -493,7 +493,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 		t.Run("closed="+strconv.FormatBool(closed), func(t *testing.T) {
 			f := newFixture(t)
 			f.addOpenPR()
-			f.edit(func(st *ghState) { st.PR.Labels = []github.Label{{Name: labelActionNeeded}} })
+			f.edit(func(st *ghState) { st.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}} })
 			if closed {
 				f.closePR()
 				if act := f.next(); act.kind != actPlan {
@@ -517,7 +517,7 @@ func TestHandAppliedPullRequestHold(t *testing.T) {
 }
 
 func TestHandAppliedHold(t *testing.T) {
-	f := newFixture(t, labelActionNeeded)
+	f := newFixture(t, issue.LabelActionNeeded)
 	f.must()
 	before := len(f.state().Writes)
 	f.must()
@@ -526,7 +526,7 @@ func TestHandAppliedHold(t *testing.T) {
 	if f.ledger()[0].Statement.Cause != issue.CauseManual || len(f.state().Writes) != before {
 		t.Fatalf("ledger %q, writes %q", f.outcomes(), f.state().Writes)
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	assertOutcomes(t, f, "escalated released")
 	if f.next().kind != actPlan {

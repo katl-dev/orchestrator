@@ -62,7 +62,7 @@ func TestCeilingReplacementPrepareFails(t *testing.T) {
 	merged := f.repo.Commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the author fault")
 	f.edit(func(st *ghState) {
 		fix := openPR(merged, false)
-		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*fix}
 	})
@@ -296,7 +296,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 			t.Fatalf("next = %+v, want ordinary prerequisite rebase", next)
 		}
 		f.replanStep(actRebase)
-		reviewHead = f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+		reviewHead = f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 		if reviewHead == head {
 			t.Fatal("rebase did not move the head")
 		}
@@ -326,7 +326,7 @@ func testCeilingDiagnosedReview(t *testing.T, mode string) {
 	if last := d.Ledger.Last(); last.Purpose != issue.PurposeCeilingRecovery {
 		t.Fatalf("purpose %+v", last)
 	}
-	if f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)) != reviewHead || f.state().PR.State != "open" {
+	if f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) != reviewHead || f.state().PR.State != "open" {
 		t.Fatal("recovery changed the PR")
 	}
 	f.edit(func(st *ghState) { st.CIStatus = "in_progress" })
@@ -767,7 +767,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			if mode == "rejected review" || mode == "legacy rejected review" {
 				f.seedReview(issue.Review{Head: old, Verdict: issue.OutcomeChanges, Summary: "Outstanding rejection", Profile: "two/d/low"})
 			}
-			head := f.repo.Commit(branchName(7), map[string]string{"base.txt": "rebased\n"}, "Rebase")
+			head := f.repo.Commit(issue.BranchName(7), map[string]string{"base.txt": "rebased\n"}, "Rebase")
 			f.edit(func(st *ghState) {
 				st.Behind, st.CIConclusion = 1, "failure"
 				st.MainSHA, st.MainLog = head, "integration mismatch"
@@ -843,7 +843,7 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 			}
 			if mode == "undelivered fixer" {
 				f.replanStep(actRebase)
-				if rebased := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); rebased == head {
+				if rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); rebased == head {
 					t.Fatal("rebase did not move the head")
 				}
 				f.edit(func(st *ghState) { st.Behind = 0 })
@@ -943,7 +943,7 @@ func TestCeilingRecoveryRebasesBeforeReplacing(t *testing.T) {
 				t.Fatalf("next = %+v, want ordinary rebase", next)
 			}
 			f.replanStep(actRebase)
-			rebased := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			resolver, fixer := f.lastAttempt(config.RoleResolver), f.lastAttempt(config.RoleFixer)
 			if rebased == head || fixer.Head != rebased || resolver.Outcome != issue.OutcomeDone || fixer.Outcome != issue.OutcomeDone ||
 				resolver.Purpose != "ordinary" || fixer.Purpose != "ordinary" || resolver.Cost <= 0 || fixer.Cost <= 0 ||
@@ -1046,7 +1046,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 				conflictCeilingBase(f)
 			}
 			if tc.foreignHead {
-				f.repo.Commit(branchName(7), map[string]string{"foreign.txt": "foreign edit\n"}, "advance the PR head")
+				f.repo.Commit(issue.BranchName(7), map[string]string{"foreign.txt": "foreign edit\n"}, "advance the PR head")
 				f.replanStep(actEscalate)
 				assertVerifiedRecoveryHold(t, f, "The interrupted head or plan changed before recovery.")
 				if len(h.specs) != len(results) {
@@ -1061,7 +1061,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			f.must()
 			f.s.jobs.Wait()
 			doc := f.document()
-			pushed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			pushed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			settled := 0
 			for _, a := range doc.Ledger.Attempts {
 				if a.Started.Equal(entry.Attempt.Started) {
@@ -1178,7 +1178,7 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 
 			doc := f.document()
 			_, grants := doc.Ledger.CeilingFault()
-			pushed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			pushed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			settled := doc.Ledger.Last()
 			if doc.Suspended != nil || !oneCeilingReplacement(grants, config.RoleFixer) ||
 				settled == nil || !settled.Started.Equal(entry.Attempt.Started) ||
@@ -1202,8 +1202,8 @@ func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
 				f.replanStep(actRebase)
 				wantLaunches = 1
 			}
-			from := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
-			head := f.repo.Commit(branchName(7), map[string]string{"change.txt": "new edit\n"}, mode)
+			from := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
+			head := f.repo.Commit(issue.BranchName(7), map[string]string{"change.txt": "new edit\n"}, mode)
 			if mode == "nit edit without rebase" {
 				nit := doneRow(config.RoleFixer, withFrom(from), withHead(head), withStarted(time.Now()))
 				nit.Nit = true
@@ -1218,9 +1218,9 @@ func TestCeilingRecoveryHoldsUnrelatedHead(t *testing.T) {
 			if len(h.specs) != wantLaunches {
 				t.Fatalf("got %d launches, want %d", len(h.specs), wantLaunches)
 			}
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 			f.replanStep(actNone)
-			f.removePRLabel(labelActionNeeded)
+			f.removePRLabel(issue.LabelActionNeeded)
 			f.replanStep(actRelease)
 			f.edit(func(st *ghState) { st.CIStatus, st.CIConclusion = "completed", "success" })
 			requireNext(t, f, actReview)
@@ -1256,7 +1256,7 @@ func TestCeilingRecoveryHoldsUndeliveredRebaseHead(t *testing.T) {
 					st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(true), "clean"
 				})
 			}
-			branch := branchName(7)
+			branch := issue.BranchName(7)
 			if tc.priorDelivery {
 				passingBase := f.repo.Commit("main", map[string]string{"repaired": ""}, "advance base with passing checks")
 				f.replanStep(actRebase)
@@ -1305,7 +1305,7 @@ func TestCeilingRecoverySettlesNitsAfterRebase(t *testing.T) {
 			})
 			f.edit(func(st *ghState) { st.Behind = 1 })
 			f.replanStep(actRebase)
-			rebased := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			f.edit(func(st *ghState) { st.Behind, st.CIConclusion = 0, "success" })
 			f.replanStep(actNits)
 			edit := f.lastAttempt(config.RoleImplementer)
@@ -1449,7 +1449,7 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 				f.replanStep(actRebase)
 			}
 
-			rebased := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			fixer := f.lastAttempt(config.RoleFixer)
 			if rebased == head || fixer.Outcome != tc.outcome || fixer.Purpose != "ordinary" || !slices.ContainsFunc(f.ledger(), func(a issue.Attempt) bool {
 				return a.Outcome == issue.OutcomeRebased && a.From == head && a.Head != head
@@ -1528,7 +1528,7 @@ func TestCeilingRecoveryFailedRepairHoldsForReviewer(t *testing.T) {
 	f.s.config().Commands.Check = []string{"false"}
 	conflictCeilingBase(f)
 	f.replanStep(actRebase)
-	head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if repair := f.document().Ledger.FailedRebaseRepair(head); repair == nil || repair.Purpose != "ordinary" {
 		t.Fatalf("expected ordinary failed repair on %s, got %+v", head, repair)
 	}
@@ -1614,7 +1614,7 @@ func mergeCeilingFix(f *fixture, mode string) string {
 		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 		fix := openPR(merged, false)
 		fix.Base.Ref = base
-		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		if mode == "handmade" || mode == "unlinked" {
 			fix.Number, fix.Head.Ref = 71, "maintainer-fix"
@@ -2016,11 +2016,11 @@ func TestCeilingSplitResumesAfterReleaseAndEpicGrouping(t *testing.T) {
 	}
 
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool { return l.Name == labelActionNeeded })
+		st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool { return l.Name == issue.LabelActionNeeded })
 	})
 	f.replanStep(actRelease)
 	f.restartReplan()
@@ -2208,7 +2208,7 @@ func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
 			f, _ := ceilingSplitFixture(t, true)
 			switch tc.name {
 			case "head":
-				f.repo.Commit(branchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
+				f.repo.Commit(issue.BranchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
 				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 			case "scope":
 				f.edit(func(st *ghState) {
@@ -2217,7 +2217,7 @@ func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
 			case "stacked PR":
 				f.edit(func(st *ghState) {
 					p := github.PR{Number: 71, State: "open"}
-					p.Base.Ref = branchName(7)
+					p.Base.Ref = issue.BranchName(7)
 					st.OtherPRs = []github.PR{p}
 				})
 			}
@@ -2840,10 +2840,10 @@ func TestCeilingRemainderReview(t *testing.T) {
 			f.replanStep(actReview)
 			f.restartReplan()
 			if mode != "approve" {
-				firstHead := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+				firstHead := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 				f.replanStep(actImplement)
 				briefHas(t, h.specs[6].Brief, []string{"Review findings", "defect at replacement.txt:1"}, []string{priorReviewText})
-				if f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)) == firstHead {
+				if f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)) == firstHead {
 					t.Fatal("the second author grant did not deliver a new head")
 				}
 				f.replanStep(actReview)
@@ -2859,7 +2859,7 @@ func TestCeilingRemainderReview(t *testing.T) {
 					st.update(part, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 				})
 				f.replanStep(actMerge)
-				head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+				head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 				if st := f.state(); st.MergedSHA != head || len(h.specs) != len(results)+2 {
 					t.Fatal("approved remainder did not merge mechanically")
 				}
@@ -2929,9 +2929,9 @@ func TestCeilingRemainderRebaseRepair(t *testing.T) {
 				f.replanStep(actReview)
 			}
 			f.restartReplan()
-			before := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			before := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			f.replanStep(actImplement)
-			after := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			if author := f.lastAttempt(config.RoleImplementer); after == before || author.Outcome != issue.OutcomeDone || author.Head != after {
 				t.Fatalf("second author grant did not deliver a new head, ledger %q", f.outcomes())
 			}

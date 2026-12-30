@@ -99,7 +99,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 		if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 			t.Fatal(err)
 		}
-		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+		head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 		if head == o.PR.Head.SHA {
 			t.Fatal("rebase did not move the remote head")
 		}

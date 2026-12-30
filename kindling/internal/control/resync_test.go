@@ -262,14 +262,14 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 			f.replanStep(actTriage)
 			f.replanStep(actUnblock)
 			f.replanStep(actWait)
-			prHead := f.repo.Commit(branchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
+			prHead := f.repo.Commit(issue.BranchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
 			f.repo.Commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
-			f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-q", "-m", "merge blocker", branchName(9))
+			f.repo.Run(f.repo.Origin, "merge", "--no-ff", "-q", "-m", "merge blocker", issue.BranchName(9))
 			merged := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 			f.edit(func(st *ghState) {
 				st.update(9, func(i *github.Issue) { i.State = "closed" })
 				pr := openPR(prHead, false)
-				pr.Number, pr.Head.Ref, pr.State = 71, branchName(9), "closed"
+				pr.Number, pr.Head.Ref, pr.State = 71, issue.BranchName(9), "closed"
 				pr.Merged, pr.MergeCommitSHA = true, merged
 				st.OtherPRs = []github.PR{*pr}
 			})
@@ -397,7 +397,7 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 
 	f.edit(func(st *ghState) {
 		pr := *openPR("h1", true)
-		pr.Head.Ref = branchName(25)
+		pr.Head.Ref = issue.BranchName(25)
 		st.OtherPRs = []github.PR{pr}
 	})
 	f.s.resync(ctx)
@@ -418,13 +418,13 @@ func TestResyncIgnoresForeignWorkBranches(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.Edges = map[int][]int{7: {13}}
 		pr := *openPR("h1", true)
-		pr.Head.Ref = branchName(7)
+		pr.Head.Ref = issue.BranchName(7)
 		pr.Head.Repo = new(struct {
 			FullName string `json:"full_name"`
 		}{FullName: "x/r"})
 		merged := pr
 		merged.Number, merged.State, merged.Merged = 71, "closed", true
-		merged.Head.Ref = branchName(25)
+		merged.Head.Ref = issue.BranchName(25)
 		st.OtherPRs = []github.PR{pr, merged}
 	})
 	f.s.resync(context.Background())
@@ -509,7 +509,7 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	changed := resync()
 	f.edit(func(st *ghState) {
 		pr := *openPR("h1", true)
-		pr.Head.Ref = branchName(12)
+		pr.Head.Ref = issue.BranchName(12)
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
 	// Queued only: reconciling the pull request would take steps on it.
@@ -543,7 +543,7 @@ func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 // Reject polling unchanged holds, and skipping work after the input to a hold
 // changes, a pull request disappears, or a sweep fails.
 func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
-	f := priorityFixture(t, labelTask, labelActionNeeded)
+	f := priorityFixture(t, labelTask, issue.LabelActionNeeded)
 	f.s.setSlots(0)
 	f.addOpenPR()
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
@@ -552,7 +552,7 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 		st.Issue.UpdatedAt = base
 		pr := *openPR("h1", true)
 		pr.Number = 71
-		pr.Head.Ref = branchName(12)
+		pr.Head.Ref = issue.BranchName(12)
 		st.OtherPRs = []github.PR{pr}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -596,7 +596,7 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	check("hold display settles", 7)
 	check("unchanged issue hold")
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = labelsNamed(labelTask, labelActionNeeded, "area/runner")
+		st.Issue.Labels = labelsNamed(labelTask, issue.LabelActionNeeded, "area/runner")
 		st.Issue.UpdatedAt = base.Add(time.Minute)
 	})
 	check("issue labels changed during hold", 7)
@@ -610,12 +610,12 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 		t.Fatal("issue label was not mirrored to the pull request on release")
 	}
 
-	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(labelActionNeeded) })
+	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
 	check("hold on pull request only", 7)
 	check("unchanged pull request hold")
-	f.removePRLabel(labelActionNeeded)
+	f.removePRLabel(issue.LabelActionNeeded)
 	check("pull request hold removed", 7)
-	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(labelActionNeeded) })
+	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
 	check("hold on pull request reapplied", 7)
 	check("unchanged reapplied pull request hold")
 	f.edit(func(st *ghState) { st.PR = nil })
@@ -625,7 +625,7 @@ func TestResyncSkipsUnchangedHeldIssue(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.Issue.Type = typed(typeEpic)
 		st.Issue.SubIssues.Total = 1
-		st.Issue.Labels = labelsNamed(labelEpic, labelActionNeeded)
+		st.Issue.Labels = labelsNamed(labelEpic, issue.LabelActionNeeded)
 		st.Issue.UpdatedAt = base.Add(3 * time.Minute)
 	})
 	check("initial hold on parent", 7)
@@ -685,7 +685,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	}
 
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = labelsNamed(labelTask, labelActionNeeded)
+		st.Issue.Labels = labelsNamed(labelTask, issue.LabelActionNeeded)
 		st.Issue.UpdatedAt = base.Add(time.Minute)
 	})
 	reconcile("held while job runs")
@@ -699,7 +699,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	reconcile("first poll after job fails")
 	assertOutcomes(t, f, "escalated")
 
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base.Add(2 * time.Minute) })
 	reconcile("hold removed")
 	assertOutcomes(t, f, "escalated released")
@@ -716,7 +716,7 @@ func TestFirstSyncEndsWhileBetterRankedIssuesKeepReturning(t *testing.T) {
 	}
 	f.edit(func(st *ghState) {
 		pr := *openPR("h1", true)
-		pr.Head.Ref = branchName(12)
+		pr.Head.Ref = issue.BranchName(12)
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

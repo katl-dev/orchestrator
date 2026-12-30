@@ -476,7 +476,7 @@ func newMergedReviewFiling(t *testing.T, r issue.Review) *fixture {
 	f := newFiling(t)
 	f.edit(func(st *ghState) {
 		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = branchName(7), r.Head
+		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), r.Head
 		st.PR = pr
 	})
 	f.record(implemented(r.Head, 1))
@@ -1358,7 +1358,7 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 	f.addEpic(30)
 	f.add(github.Issue{Number: 10, Title: "Waiting issue"})
 	pr := openPR("report-head", true)
-	pr.Merged, pr.State, pr.Head.Ref = true, "closed", branchName(7)
+	pr.Merged, pr.State, pr.Head.Ref = true, "closed", issue.BranchName(7)
 	f.edit(func(st *ghState) {
 		st.PR, st.Parent = pr, 30
 		st.Edges = map[int][]int{10: {7}}
@@ -1469,7 +1469,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	}
 	f.drain()
 	f.edit(func(st *ghState) { delete(st.Edges, 9) })
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.s.resync(ctx)
 	selected = f.selection()
 	if selected[100] || selected[101] {
@@ -1480,7 +1480,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	}
 	// The fresh reconcile must respect a hold that reappears after listing.
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.must()
 	if !f.document().Ledger.Escalated() {
@@ -1489,8 +1489,8 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	// Reject skipping a late pull request hold during an unselected home's
 	// resync or reconciliation. Its label still holds the drafts after closure.
 	f.addOpenPR()
-	f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
-	f.removeLabel(labelActionNeeded)
+	f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
+	f.removeLabel(issue.LabelActionNeeded)
 	f.drain()
 	f.s.resync(ctx)
 	selected = f.selection()
@@ -1503,7 +1503,7 @@ func TestFilingRefusedDraftsWaitForHoldRelease(t *testing.T) {
 	if !f.document().Ledger.Escalated() {
 		t.Fatalf("recorded release despite the labelled closed pull request: %s", f.outcomes())
 	}
-	f.removePRLabel(labelActionNeeded)
+	f.removePRLabel(issue.LabelActionNeeded)
 	f.must()
 	if f.document().Ledger.Last().Outcome != issue.OutcomeReleased {
 		t.Fatalf("expected recorded release: %s", f.outcomes())
@@ -1548,7 +1548,7 @@ func TestFilingRefusedDraftsWaitForClosedRecoveryHomeRelease(t *testing.T) {
 	for _, labelRemoved := range []bool{false, true} {
 		if labelRemoved {
 			f.drain()
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 		}
 		f.s.resync(ctx)
 		m, err := f.s.store.Membership()
@@ -2425,7 +2425,7 @@ func TestMergedDependencyRefusalSettles(t *testing.T) {
 			}
 			f.must()
 			assertHeld(t, f)
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 			if mode == "repaired" {
 				f.edit(func(st *ghState) { st.Edges[10] = st.Edges[10][:99] })
 			}

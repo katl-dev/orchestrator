@@ -32,21 +32,21 @@ func (f *fixture) ingest() {
 
 func (f *fixture) selectedForIngest(n int) bool {
 	i := f.state().view(n)
-	return i.State == "open" && f.s.selects(i) && f.s.selectsIndependently(i)
+	return i.State == "open" && f.s.Selects(i) && f.s.selectsIndependently(i)
 }
 
 // Reject an implementation that never ingests or labels work after selection.
 func TestIngestSelectsHandIssue(t *testing.T) {
 	f := newIngestion(t)
 	i := handIssue(20)
-	i.Labels = []github.Label{{Name: "area/runner"}, {Name: labelActionNeeded}}
+	i.Labels = []github.Label{{Name: "area/runner"}, {Name: issue.LabelActionNeeded}}
 	// A hold must survive intake, but would keep the issue off the queue.
 	f.add(i)
 	f.add(github.Issue{Number: 21, User: github.User{Login: "a"}, Title: "Render terminal columns", Body: "## Done when\n\nThe status table fits eighty columns."})
 	f.s.resync(context.Background())
 
 	got := f.state().view(20)
-	if !got.HasLabel(labelTask) || !got.HasLabel("area/runner") || !got.HasLabel(labelActionNeeded) || !f.selectedForIngest(20) {
+	if !got.HasLabel(labelTask) || !got.HasLabel("area/runner") || !got.HasLabel(issue.LabelActionNeeded) || !f.selectedForIngest(20) {
 		t.Fatalf("held issue labels = %+v", got.Labels)
 	}
 	if !f.s.queued(21) || !f.state().view(21).HasLabel(labelTask) {

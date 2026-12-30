@@ -93,10 +93,10 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	// events tell apart. A recorded PR that is no longer the one observed
 	// counts as absent, and adding a label it still carries is a no-op.
 	var unlabelled []int
-	if !ghIssue.HasLabel(labelActionNeeded) {
+	if !ghIssue.HasLabel(issue.LabelActionNeeded) {
 		unlabelled = append(unlabelled, n)
 	}
-	if hold.PR != 0 && (pr == nil || pr.Number != hold.PR || !pr.HasLabel(labelActionNeeded)) {
+	if hold.PR != 0 && (pr == nil || pr.Number != hold.PR || !pr.HasLabel(issue.LabelActionNeeded)) {
 		unlabelled = append(unlabelled, hold.PR)
 	}
 	removed, err := s.holdLabelRemoved(ctx, unlabelled, doc, hold)
@@ -107,7 +107,7 @@ func (s *Kindling) finishHold(ctx context.Context, ghIssue github.Issue, pr *git
 	// label write that keeps failing cannot keep the hold from being released.
 	if !removed {
 		for _, item := range unlabelled {
-			if err := s.gh.AddLabel(ctx, item, labelActionNeeded); err != nil {
+			if err := s.gh.AddLabel(ctx, item, issue.LabelActionNeeded); err != nil {
 				return err
 			}
 		}
@@ -145,7 +145,7 @@ func (s *Kindling) holdLabelRemoved(ctx context.Context, items []int, doc issue.
 		for i, event := range timeline {
 			events[i] = issues.HoldTimelineEvent{ID: event.ID, Event: event.Event, Label: event.Label.Name, CreatedAt: event.CreatedAt}
 		}
-		removed, err := issues.HoldLabelRemoved(events, labelActionNeeded, func() (time.Time, int64, error) {
+		removed, err := issues.HoldLabelRemoved(events, issue.LabelActionNeeded, func() (time.Time, int64, error) {
 			comment := statement.ID
 			if n == hold.PR {
 				comment = 0
@@ -213,7 +213,7 @@ func (s *Kindling) recordHold(ctx context.Context, o observed) error {
 // if it is closed or merged. Skip the reads when the issue or open PR already
 // holds the issue.
 func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l issue.Ledger) (bool, error) {
-	if !l.Escalated() || held(v.Issue, v.PR) {
+	if !l.Escalated() || issue.Held(v.Issue, v.PR) {
 		return false, nil
 	}
 	return issues.CoveredHoldPRHeld(l.Last().CoveredPRs(), func(n int) (bool, error) {
@@ -225,7 +225,7 @@ func (s *Kindling) recordedPRHeld(ctx context.Context, v github.Observation, l i
 				return false, err
 			}
 		}
-		return pr.HasLabel(labelActionNeeded), nil
+		return pr.HasLabel(issue.LabelActionNeeded), nil
 	}, github.IsNotFound)
 }
 

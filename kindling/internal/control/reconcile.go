@@ -43,7 +43,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 
 	merges := s.merges.Load()
 	dependencyWrites := s.dependencyWrites.Load()
-	v, err := s.gh.Observe(ctx, n, branchName(n))
+	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.finishEpicClose(v.Issue)
 	}
 	if claimed {
-		if s.selects(v.Issue) && !held(v.Issue, v.PR) && !doc.Ledger.Escalated() && isParent(v.Issue) {
+		if s.Selects(v.Issue) && !issue.Held(v.Issue, v.PR) && !doc.Ledger.Escalated() && isParent(v.Issue) {
 			// Resume before publishing pending displays: the closing account
 			// may describe membership that changed since an interrupted write.
 			return s.closeParent(ctx, observed{Snapshot: issue.Snapshot{Issue: v.Issue}})
@@ -83,7 +83,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// lease on Expected prevents a repeat from overwriting another head.
 		// A saved error means GitHub or Git answered, so observe and settle.
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
-		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
+		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !issue.Held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
 			err := s.pushPending(pushCtx, nil, n)
 			cancel()
@@ -133,7 +133,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.stepMu.Lock()
 	unlockStep := sync.OnceFunc(s.stepMu.Unlock)
 	defer unlockStep()
-	if selected != nil && !s.selects(o.Issue) {
+	if selected != nil && !s.Selects(o.Issue) {
 		return nil
 	}
 	if err := s.recoverArchitectureRecords(ctx, o, doc); err != nil {
@@ -544,7 +544,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	if err != nil || !claimed {
 		return err
 	}
-	v, err := s.gh.Observe(ctx, n, branchName(n))
+	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
 		return err
 	}
@@ -552,7 +552,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		return s.finishEpicClose(v.Issue)
 	}
 	o.Issue, o.PR = v.Issue, v.PR
-	if !isParent(o.Issue) || !s.selects(o.Issue) || o.held() {
+	if !isParent(o.Issue) || !s.Selects(o.Issue) || o.held() {
 		return s.store.ReleaseEpic(n, false)
 	}
 	if err := s.observeSubIssues(ctx, &o); err != nil {
@@ -616,7 +616,7 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 // An admitted issue can outlive selection. Maintain an existing hold and the
 // PR label projection, and release retained refused filings when the hold ends.
 func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation, doc issue.Document, refusedHome bool) error {
-	if !s.selects(v.Issue) || doc.Ledger.Raised() {
+	if !s.Selects(v.Issue) || doc.Ledger.Raised() {
 		return nil
 	}
 	o := observed{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR, Ledger: doc.Ledger}}

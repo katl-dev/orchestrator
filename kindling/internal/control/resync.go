@@ -150,7 +150,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	epicOf := map[int]int{}
 	for n, ancestors := range ancestorsOf {
 		for _, a := range ancestors {
-			if isEpic(a.issue) && s.selects(a.issue) {
+			if isEpic(a.issue) && s.Selects(a.issue) {
 				epicOf[n] = a.issue.Number
 				break
 			}
@@ -161,7 +161,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	open := make(map[int]bool, len(issues))
 	for _, i := range issues {
 		open[i.Number] = true
-		if i.HasLabel(labelActionNeeded) {
+		if i.HasLabel(issue.LabelActionNeeded) {
 			heldHomes[i.Number] = true
 		}
 	}
@@ -206,7 +206,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	selected := map[int]bool{}
 	var chosen []github.Issue
 	pick := func(i github.Issue) {
-		if !selected[i.Number] && !unreadableLineage[i.Number] && s.selects(i) && !s.unverifiedDraft(i, membership) {
+		if !selected[i.Number] && !unreadableLineage[i.Number] && s.Selects(i) && !s.unverifiedDraft(i, membership) {
 			selected[i.Number] = true
 			chosen = append(chosen, i)
 		}
@@ -362,7 +362,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 		}
-		if pr := openPR[n]; !held(i, pr) && !doc.Ledger.Raised() {
+		if pr := openPR[n]; !issue.Held(i, pr) && !doc.Ledger.Raised() {
 			if pr != nil {
 				capCandidates[n] = pr.Number
 			} else if err == nil {
@@ -470,11 +470,11 @@ func (s *Kindling) resync(ctx context.Context) {
 		pr := openPR[n]
 		// A design or a spike starts no job while it has an open blocker.
 		blockedEarly := (i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0
-		mayWait[n] = !held(i, pr) && !blockedEarly
+		mayWait[n] = !issue.Held(i, pr) && !blockedEarly
 		_, hasPlace := s.lane[n]
 		_, planHeld := s.heldPlans[n]
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
-		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.Homes[n] ||
+		if sweep || ((withPR[n] || isParent(i)) && !issue.Held(i, pr)) || landed[n] || membership.Homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
 			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || planHeld || s.seen[n] != s.listed[n] {
 			queue = append(queue, n)
@@ -483,8 +483,8 @@ func (s *Kindling) resync(ctx context.Context) {
 	// An admitted issue's open PR can join its recorded hold or mirror
 	// labels after selection changes, without granting delivery work.
 	for n, pr := range openPR {
-		if i, open := localByNumber[n]; open && !selected[n] && s.selects(i) &&
-			(!i.HasLabel(labelActionNeeded) || pr.HasLabel(labelActionNeeded)) && !s.unverifiedDraft(i, membership) {
+		if i, open := localByNumber[n]; open && !selected[n] && s.Selects(i) &&
+			(!i.HasLabel(issue.LabelActionNeeded) || pr.HasLabel(issue.LabelActionNeeded)) && !s.unverifiedDraft(i, membership) {
 			queue = append(queue, n)
 		}
 	}
@@ -495,8 +495,8 @@ func (s *Kindling) resync(ctx context.Context) {
 	// A refused filing can outlive selection of its home and the open PR
 	// pass above. Queue a release-only pass if the issue label is gone.
 	for n := range membership.RefusedHomes {
-		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.selects(i) &&
-			!i.HasLabel(labelActionNeeded) && !s.unverifiedDraft(i, membership) {
+		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.Selects(i) &&
+			!i.HasLabel(issue.LabelActionNeeded) && !s.unverifiedDraft(i, membership) {
 			queue = append(queue, n)
 		}
 	}
@@ -615,7 +615,7 @@ func (s *Kindling) reconciled(n int) {
 // marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(labelActionNeeded)
+	return blocked && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindSplit)) && !strings.Contains(i.Body, issue.MarkerPrefix(issue.KindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(issue.LabelActionNeeded)
 }
 
 // ancestor is an issue read by the lineage walk, with its open blockers.
@@ -791,7 +791,7 @@ func (s *Kindling) selectsIndependently(i github.Issue) bool {
 }
 
 // selects applies admission to both ordinary work and selection exceptions.
-func (s *Kindling) selects(i github.Issue) bool {
+func (s *Kindling) Selects(i github.Issue) bool {
 	_, out := s.inadmissible(i)
 	return !out
 }

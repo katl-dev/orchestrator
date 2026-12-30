@@ -257,7 +257,7 @@ func TestLandedSplitCreditCapAndRelease(t *testing.T) {
 	if got := len(f.created()); got != 6 {
 		t.Fatalf("filed %d parts, want six", got)
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	f.replanStep(actPlan)
 	splitTriageStep(f, false)

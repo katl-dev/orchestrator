@@ -3,21 +3,16 @@ package control
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 
-	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -62,9 +57,9 @@ func (c cascade) requirementRoute(o observed, limits config.Limits, stop *issue.
 	return hold
 }
 
-// requirementComments admits exactly the human comments that can affect the
+// RequirementComments admits exactly the human comments that can affect the
 // choice. The revision includes edits even when the text is restored.
-func (s *Kindling) requirementComments(ctx context.Context, n int) ([]github.Comment, error) {
+func (s *Kindling) RequirementComments(ctx context.Context, n int) ([]github.Comment, error) {
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
 		return nil, err
@@ -82,150 +77,6 @@ func (s *Kindling) requirementComments(ctx context.Context, n int) ([]github.Com
 	return comments, nil
 }
 
-func requirementInput(ghIssue github.Issue, pr *github.PR, comments []github.Comment) issue.RequirementInputs {
-	revisions := make([]string, 0, len(comments))
-	for _, c := range comments {
-		revisions = append(revisions, fmt.Sprintf("%d %s %s %s %s", c.ID, c.User.Login, c.CreatedAt, c.UpdatedAt, tracker.BodyRevision(c.Body)))
-	}
-	input := issue.RequirementInputs{
-		Issue:    tracker.BodyRevision(ghIssue.User.Login + "\n" + ghIssue.Title + "\n" + ghIssue.Body),
-		Comments: tracker.BodyRevision(strings.Join(revisions, "\n")),
-	}
-	if pr != nil && pr.State == "open" && !pr.Merged {
-		input.PR, input.Head = pr.Number, pr.Head.SHA
-	}
-	return input
-}
-
-var errRequirementCompactions = errors.New("requirement judge exceeded the compaction limit")
-
-// requirementJob judges a stop that is a conflict between requirements. A
-// stop is granted one judgment, so a launched one is recorded however it ends.
-type requirementJob struct {
-	cfg    func() *config.Config
-	base   func() string
-	judges judges.Chooser
-	git    interface {
-		Head(ctx context.Context, work string) (string, error)
-		Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
-	}
-	// live reads the issue as it is now, after what the pass observed.
-	live interface {
-		Observe(ctx context.Context, number int, branch string) (github.Observation, error)
-	}
-	facts interface {
-		selects(ghIssue github.Issue) bool
-		requirementComments(ctx context.Context, n int) ([]github.Comment, error)
-		requirementBrief(o issue.Snapshot, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string
-	}
-}
-
-func (j *requirementJob) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
-	stop := o.Ledger.Last()
-	rec := issue.Attempt{
-		Role: config.RoleRequirementJudge, Started: time.Now(),
-		Requirement: &issue.RequirementJudgment{Stop: stop.Started},
-	}
-	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
-		// A stop before the launch was recorded leaves the grant available.
-		if (ctx.Err() != nil || errors.Is(err, jobs.ErrSuspended)) && !launched {
-			return nil, err
-		}
-		rec.Outcome, rec.Detail = issue.OutcomeFailed, err.Error()
-	}
-	return issue.Completed{rec}, nil
-}
-
-// ask takes the judgment into rec and reports whether the judge was launched.
-func (j *requirementJob) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, rec *issue.Attempt) (launched bool, err error) {
-	n := o.Issue.Number
-	cfg := j.cfg()
-	rec.Profile, err = shared.SelectIndependent(cfg.Roles[rec.Role].Profiles, &stop.Profile, "", j.judges.Family)
-	if err != nil {
-		return false, err
-	}
-	template := cfg.Templates[rec.Role]
-	if template == nil {
-		return false, fmt.Errorf("the Requirement judge template is unavailable")
-	}
-	// Read a separate default-branch tree. Delivery's checked and kept
-	// work stays available to the author, and only the PR diff reaches /launch.
-	work, err := c.Checkout(ctx, j.base(), true)
-	if err != nil {
-		return false, err
-	}
-	report, err := work.Shell(ctx, false)
-	if err == nil && report != "" {
-		err = fmt.Errorf("judge development shell: %s", report)
-	}
-	if err != nil {
-		return false, err
-	}
-	rec.EnvID = work.EnvID()
-	judgment := rec.Requirement
-	judgment.Base, err = j.git.Head(ctx, work.Dir())
-	if err != nil {
-		return false, err
-	}
-	comments, err := j.facts.requirementComments(ctx, n)
-	if err != nil {
-		return false, err
-	}
-	judgment.Inputs = requirementInput(o.Issue, o.PR, comments)
-	live, err := j.live.Observe(ctx, n, branchName(n))
-	if err != nil {
-		return false, err
-	}
-	live.PR = o.Ledger.WithoutCompletedPR(live.Issue, live.PR)
-	if held(live.Issue, live.PR) {
-		return false, fmt.Errorf("a maintainer hold arrived before the Requirement judge ran")
-	}
-	if live.Issue.State != "open" || live.PR != nil && live.PR.Merged || !j.facts.selects(live.Issue) ||
-		judgment.Inputs != requirementInput(live.Issue, live.PR, comments) {
-		return false, fmt.Errorf("the admitted issue or pull request changed before judgment")
-	}
-	brief := j.facts.requirementBrief(o, comments, stop, *judgment)
-	var files map[string]string
-	if judgment.Inputs.PR != 0 {
-		patch, err := j.git.Git(ctx, work.Dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head)
-		if err != nil {
-			return false, err
-		}
-		files = map[string]string{"diff.patch": patch}
-	}
-	read := func(run jobs.Reply) ([]string, error) {
-		rec.Outcome, rec.Detail = run.Outcome, run.Detail
-		if run.Outcome != "" {
-			return nil, nil
-		}
-		answer, problems := decodeRequirementAnswer(template, run.Result)
-		if len(problems) == 0 {
-			judgment.Answer = answer
-			rec.Outcome, rec.Detail = issue.OutcomeDone, answer.Action+": "+answer.Reason
-		}
-		return problems, nil
-	}
-	// The judge is asked once, so that an interrupted judgment spends the grant.
-	turn := jobs.Turn{
-		Text: brief, Files: files, Once: true,
-		Timeout:     boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
-		Compactions: &jobs.CompactionLimit{Max: template.Limits.Compactions, Exceeded: errRequirementCompactions},
-	}
-	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
-		reply, err := slot.Ask(ctx, work, rec, turn)
-		launched = reply.Launched
-		if err != nil {
-			return err
-		}
-		problems, err := read(reply)
-		if err != nil {
-			return err
-		}
-		return jobs.AskRepair(ctx, slot, work, rec, turn, "review", reply, problems, read)
-	})
-	return launched, err
-}
-
 // applyRequirement settles the stored result with the currently admitted
 // inputs. Recording the disposition and its keyed display together lets
 // publication recover without applying a late answer or asking again.
@@ -233,12 +84,12 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	last := o.Ledger.Last()
 	j := last.Requirement
 	n := o.Issue.Number
-	v, err := s.gh.Observe(ctx, n, branchName(n))
+	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
 		return err
 	}
 	v.PR = o.Ledger.WithoutCompletedPR(v.Issue, v.PR)
-	if held(v.Issue, v.PR) {
+	if issue.Held(v.Issue, v.PR) {
 		return s.recordHold(ctx, observed{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR}})
 	}
 	if v.Issue.State != "open" || v.PR != nil && v.PR.Merged {
@@ -247,18 +98,18 @@ func (s *Kindling) applyRequirement(ctx context.Context, o observed) error {
 	stop := o.Ledger.RequirementAuthor(j.Stop)
 	why := ""
 	switch {
-	case !s.selects(v.Issue):
+	case !s.Selects(v.Issue):
 		why = "The issue is no longer admitted."
 	case !localRequirementStop(stop):
 		why = "The original stop no longer grants local authority."
 	case j.Answer == nil || last.Outcome != issue.OutcomeDone:
 		why = "The Requirement judge did not produce a usable answer. " + last.Detail
 	default:
-		comments, err := s.requirementComments(ctx, n)
+		comments, err := s.RequirementComments(ctx, n)
 		if err != nil {
 			return err
 		}
-		input := requirementInput(v.Issue, v.PR, comments)
+		input := issue.RequirementInputsOf(v.Issue, v.PR, comments)
 		switch {
 		case j.Inputs.Issue != input.Issue:
 			why = "The admitted issue revision changed during judgment."
@@ -425,7 +276,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 			return nil, err
 		}
 		for _, e := range events {
-			if e.Label.Name == labelActionNeeded && e.CreatedAt.After(since) && (e.Event == "labeled" || e.Event == "unlabeled") {
+			if e.Label.Name == issue.LabelActionNeeded && e.CreatedAt.After(since) && (e.Event == "labeled" || e.Event == "unlabeled") {
 				labels = append(labels, labelEvent{n, e})
 			}
 		}
@@ -449,7 +300,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o observed, l issue.
 			}
 		}
 	}
-	comments, err := s.requirementComments(ctx, o.Issue.Number)
+	comments, err := s.RequirementComments(ctx, o.Issue.Number)
 	if err != nil {
 		return nil, err
 	}

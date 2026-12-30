@@ -128,3 +128,33 @@ func WritePlanHistory(b *strings.Builder, history PlanHistory, author bool) {
 		fmt.Fprintf(b, "\nOmitted %d of %d matching commits.\n", omitted, history.Total)
 	}
 }
+
+// WriteRequirementNeed writes the conflict an author stopped on.
+func WriteRequirementNeed(b *strings.Builder, n Need) {
+	fmt.Fprintf(b, "\n**%s.** %s / %s", Neutralise(n.Summary), n.Kind, n.Category)
+	if n.Scope != "" {
+		fmt.Fprintf(b, " / %s", n.Scope)
+	}
+	if n.Issue != 0 {
+		fmt.Fprintf(b, " (source #%d)", n.Issue)
+	}
+	fmt.Fprintf(b, "\n\n**Conflict.** %s\n\n**Why the author stopped.** %s\n\n**Options and steps.** %s\n",
+		Neutralise(n.What), Neutralise(n.Why), Neutralise(n.Do))
+}
+
+// WriteRequirementContext writes what the ledger records of earlier requirement
+// decisions, the maintainer's replacements and a saved stop.
+func WriteRequirementContext(b *strings.Builder, l Ledger) {
+	if a, _ := l.RequirementDirection(); a != nil && a.Reversal != nil {
+		c := a.Reversal.Comment
+		fmt.Fprintf(b, "\n## Maintainer direction on release\n\nThis direction supersedes the previous Requirement judge choice.\n\n**%s** wrote:\n\n%s\n",
+			c.User.Login, strings.TrimSpace(c.Body))
+	}
+	for _, j := range l.RequirementDecisions() {
+		fmt.Fprintf(b, "\n%s\n\nUse the replacement for the cited clause wherever it appears in the issue, plan or earlier findings. Check the cited requirements if the default branch advanced. Stop again if they changed. Update any contradicted design in the same change and cover the replacement in the evidence and review.\n", j.Account())
+	}
+	if stop := l.ReleasedRequirement(); stop != nil {
+		b.WriteString("\n## Saved requirement stop\n\nThe maintainer released the hold. Recheck this saved conflict. If it still blocks the work, return it as a fresh typed need with scope. The release itself supplies no decision.\n")
+		WriteRequirementNeed(b, *stop.Need)
+	}
+}

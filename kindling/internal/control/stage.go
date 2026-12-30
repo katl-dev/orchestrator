@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -16,7 +17,7 @@ const stagePrefix = "kindling/status/"
 func prStage(o observed, act action) string {
 	switch act.kind {
 	case actRecordHold, actNone:
-		if o.PR != nil && o.PR.HasLabel(labelActionNeeded) {
+		if o.PR != nil && o.PR.HasLabel(issue.LabelActionNeeded) {
 			return ""
 		}
 		if o.held() {
@@ -206,15 +207,15 @@ func (s *Kindling) showRunningIssueStage(ctx context.Context, n int, stage strin
 		s.log.Warn("observe running issue for status", "issue", n, "err", err)
 		return
 	}
-	if ghIssue.State != "open" || ghIssue.HasLabel(labelActionNeeded) || !s.selects(ghIssue) {
+	if ghIssue.State != "open" || ghIssue.HasLabel(issue.LabelActionNeeded) || !s.Selects(ghIssue) {
 		return
 	}
-	pr, err := s.gh.PRForBranch(ctx, branchName(n))
+	pr, err := s.gh.PRForBranch(ctx, issue.BranchName(n))
 	if err != nil {
 		s.log.Warn("observe running pull request for status", "issue", n, "err", err)
 		return
 	}
-	if held(ghIssue, pr) {
+	if issue.Held(ghIssue, pr) {
 		return
 	}
 	s.showIssueStage(ctx, n, stage, s.sched.Snapshot().Slots[n].Claims)

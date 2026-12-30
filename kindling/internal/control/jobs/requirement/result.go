@@ -1,4 +1,4 @@
-package control
+package requirement
 
 import (
 	"encoding/json"
@@ -8,7 +8,9 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-func decodeRequirementAnswer(template *roles.Template, raw json.RawMessage) (*issue.RequirementAnswer, []string) {
+// decodeAnswer reads a result against the role's template, or says why it is
+// refused.
+func decodeAnswer(template *roles.Template, raw json.RawMessage) (*issue.RequirementAnswer, []string) {
 	if err := template.Validate(raw, roles.Context{}); err != nil {
 		return nil, answers.Problems(err)
 	}

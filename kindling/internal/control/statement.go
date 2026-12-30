@@ -20,9 +20,9 @@ func renderStatement(st issue.Statement, raisedBy issue.Attempt, pr *github.PR, 
 	fmt.Fprintf(&b, "**Why the orchestrator cannot resolve it.** %s\n\n", why)
 	fmt.Fprintf(&b, "**What to do.** %s\n\n", issue.Neutralise(st.Do))
 	if holdPR == 0 {
-		fmt.Fprintf(&b, "**Then** remove the `%s` label. Work continues with fresh attempt and spend allowances, and any comment you add here goes into the next brief.\n\n", labelActionNeeded)
+		fmt.Fprintf(&b, "**Then** remove the `%s` label. Work continues with fresh attempt and spend allowances, and any comment you add here goes into the next brief.\n\n", issue.LabelActionNeeded)
 	} else {
-		fmt.Fprintf(&b, "**Then** remove the `%s` label from this issue and from #%d. Work continues once neither carries it, with fresh attempt and spend allowances, and any comment you add here goes into the next brief.\n\n", labelActionNeeded, holdPR)
+		fmt.Fprintf(&b, "**Then** remove the `%s` label from this issue and from #%d. Work continues once neither carries it, with fresh attempt and spend allowances, and any comment you add here goes into the next brief.\n\n", issue.LabelActionNeeded, holdPR)
 	}
 	switch {
 	case raisedBy.Profile != "":
@@ -55,7 +55,7 @@ func renderHoldPointer(number int, st issue.Statement) string {
 Work on this pull request has stopped until the maintainer acts: it is not rebased, fixed, reviewed or merged. What blocks it, why, and what to do are in [the statement on #%d](%s). Answer there: comments on the issue go into the next brief.
 
 `+"**Then** remove the `%s` label from this pull request and from #%d. Work continues once neither carries it.",
-		number, statementHeading(st), number, st.URL, labelActionNeeded, number)
+		number, statementHeading(st), number, st.URL, issue.LabelActionNeeded, number)
 }
 
 // fixedStatement fills the template for a cause from facts kindling holds. The

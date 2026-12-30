@@ -395,7 +395,7 @@ func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
 		return err
 	}
 	for _, p := range open {
-		if p.Number != pr && p.Base.Ref == branchName(n) {
+		if p.Number != pr && p.Base.Ref == issue.BranchName(n) {
 			return refusal(fmt.Sprintf("Open PR #%d still uses the issue's branch as its base. Restack it before continuing.", p.Number))
 		}
 	}
@@ -435,7 +435,7 @@ func (s *Kindling) clearSplitMarker(ctx context.Context, n int) error {
 
 func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *issue.Attempt, explanation string) error {
 	target := a.TriageTarget
-	branch := branchName(n)
+	branch := issue.BranchName(n)
 	v, err := s.gh.Observe(ctx, n, branch)
 	if err != nil {
 		return err

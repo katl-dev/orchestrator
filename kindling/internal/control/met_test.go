@@ -70,7 +70,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				if got := f.repo.Run(work, "rev-parse", "HEAD"); got != tip {
 					t.Errorf("worktree HEAD = %q, want original %q", got, tip)
 				}
-				if got := f.repo.Run(f.repo.Origin, "for-each-ref", "refs/heads/"+branchName(7)); got != "" {
+				if got := f.repo.Run(f.repo.Origin, "for-each-ref", "refs/heads/"+issue.BranchName(7)); got != "" {
 					t.Errorf("implementer pushed a branch: %s", got)
 				}
 				if got := f.repo.Run(work, "for-each-ref", gitws.KeptRef(7)); got != "" {

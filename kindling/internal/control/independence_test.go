@@ -127,7 +127,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
-			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 			if head == from {
 				t.Fatal("rebase did not move the remote head")
 			}
@@ -301,7 +301,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	restore := f.transport.use(fakeGitHub{
 		file: f.file, origin: f.repo.Origin,
 		beforeRequest: func() error {
-			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 			if head == old {
 				return nil
 			}
@@ -364,7 +364,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 				t.Fatal(err)
 			}
-			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 			if got := f.repo.Run(f.repo.Origin, "show", head+":b.txt"); got != "generated" {
 				t.Errorf("pushed b.txt = %q, want generated", got)
 			}

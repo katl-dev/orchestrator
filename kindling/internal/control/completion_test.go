@@ -282,7 +282,7 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 			f.reopenIssue()
 			a := doneRow(config.RoleImplementer, withHead("h1"), withStarted(time.Now()))
 			pr := openPR(a.Head, false)
-			pr.State, pr.Merged, pr.Head.Ref = "closed", true, branchName(7)
+			pr.State, pr.Merged, pr.Head.Ref = "closed", true, issue.BranchName(7)
 			f.edit(func(st *ghState) { st.PR = pr })
 			f.seed(func(d *issue.Document) { d.Ledger.Attempts = append(d.Ledger.Attempts, a) })
 			f.postDrafts(a.Started, leaseDraft())
@@ -313,7 +313,7 @@ func TestIssueCompletionFilesMergeAfterEarlierClose(t *testing.T) {
 // active work again. GitHub dependencies still get their usual wait.
 func TestReopenedMergeStartsFreshAndChecksBlockers(t *testing.T) {
 	f := newFiling(t, labelNoPlan)
-	head := f.repo.Commit(branchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
+	head := f.repo.Commit(issue.BranchName(7), map[string]string{"delivered": "old work"}, "Deliver the old change")
 	started := time.Now().Add(-time.Minute)
 	pl := issue.Plan{Started: started, Text: "Old guidance"}
 	d := triageRow(issue.Triage{Action: issue.TriageChange, PRDisposition: issue.PrKeep}, withStarted(started.Add(-time.Minute)))

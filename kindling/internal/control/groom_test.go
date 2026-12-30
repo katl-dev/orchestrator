@@ -19,7 +19,7 @@ func TestGroomFilesFollowupFromReopenedSpike(t *testing.T) {
 	f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
 	mergeReport := func(number int, head string, followup issue.Followup) {
 		pr := openPR(head, false)
-		pr.Number, pr.Merged, pr.State, pr.Head.Ref = number, true, "closed", branchName(7)
+		pr.Number, pr.Merged, pr.State, pr.Head.Ref = number, true, "closed", issue.BranchName(7)
 		f.edit(func(st *ghState) { st.PR = pr })
 		inv := doneRow(config.RoleInvestigator, withHead(head), withStarted(time.Now()))
 		inv.Answer, inv.Report = "answered", "docs/spikes/7-registry.md"
@@ -69,7 +69,7 @@ func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
 
 			pr := openPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
-			pr.Head.Ref = branchName(7)
+			pr.Head.Ref = issue.BranchName(7)
 			f.edit(func(st *ghState) { st.PR = pr })
 			investigation := doneRow(config.RoleInvestigator, withHead(pr.Head.SHA))
 			investigation.Answer = "answered"
@@ -187,7 +187,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 	f.add(github.Issue{Number: 10, Title: "Waiting issue"})
 	f.fillBlockers(10, 16)
 	pr := openPR("report-head", true)
-	pr.Merged, pr.State, pr.Head.Ref = true, "closed", branchName(7)
+	pr.Merged, pr.State, pr.Head.Ref = true, "closed", issue.BranchName(7)
 	f.edit(func(st *ghState) {
 		st.Edges[10] = append(st.Edges[10], 7)
 		st.PR = pr
@@ -210,7 +210,7 @@ func testGroomDependencyCapacity(t *testing.T, slotFreed bool) {
 		f.edit(func(st *ghState) { st.Edges[10] = st.Edges[10][1:] })
 		wantBlockers--
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	f.reopenStore()
 	f.must()

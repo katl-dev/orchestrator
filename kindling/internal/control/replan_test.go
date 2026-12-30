@@ -585,7 +585,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			if st.PR.Number != 70 || f.writes("POST pulls") != 0 || !strings.Contains(st.PRBody, "replacement scope is delivered") {
 				t.Errorf("kept PR not updated: %+v, writes %v", st.PR, st.Writes)
 			}
-			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); (got == head) != (verdict == issue.OutcomeApprove) {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); (got == head) != (verdict == issue.OutcomeApprove) {
 				t.Errorf("%s kept PR head %s, prior head %s", verdict, got, head)
 			}
 			if len(f.commentsOn(7, priorPlanText)) != 1 || len(f.commentsOn(7, newPlanText)) != 1 {
@@ -612,7 +612,7 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 	f.s.config().Models["two/e"] = config.Model{Family: "z"}
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
 	f.seedReplan(issue.OutcomeChanges, attemptRow(""))
-	head := f.repo.Commit(branchName(7), map[string]string{"old-pr.txt": "Answer the first review.\n"}, "Answer the first review")
+	head := f.repo.Commit(issue.BranchName(7), map[string]string{"old-pr.txt": "Answer the first review.\n"}, "Answer the first review")
 	f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeChanges, Profile: "two/d/low", Summary: priorReviewText})
 	f.record(append(f.ledger(),
 		doneRow(config.RoleImplementer, withProfile("two/c/low"), withHead(head)),
@@ -653,7 +653,7 @@ func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 		t.Fatalf("outcome after lost response = %s, want pushing", got)
 	}
 
-	after := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if after == before || f.repo.Run(f.repo.Origin, "show", after+":replacement.txt") != "replacement" {
 		t.Fatal("the push did not persist the replacement")
 	}
@@ -793,7 +793,7 @@ func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
 			f.seedReplan(issue.OutcomeDesign, attemptRow(""))
 			f.replanStep(actTriage)
 			if changed {
-				f.repo.Commit(branchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
+				f.repo.Commit(issue.BranchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
 				f.repo.Run(f.repo.Origin, "checkout", "-q", "main")
 			}
 			f.replanStep(actUnblock)
@@ -997,7 +997,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	if spend := (issue.Ledger{Attempts: f.ledger()}).TotalSpend(); spend < 3 {
 		t.Errorf("triage lost the original attempt's spend: %v", spend)
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	if next := f.next(); next.kind != actImplement {
 		t.Errorf("release lost the accepted plan: %s (%s)", next.kind, next.reason)

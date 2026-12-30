@@ -27,12 +27,12 @@ func (s *Kindling) IssueText(ctx context.Context, o issue.Snapshot) (string, err
 		return "", err
 	}
 	var b strings.Builder
-	s.writeIssueText(&b, o.Issue, comments)
-	writeRequirementContext(&b, o.Ledger)
+	s.WriteIssueText(&b, o.Issue, comments)
+	issue.WriteRequirementContext(&b, o.Ledger)
 	return b.String(), nil
 }
 
-func (s *Kindling) writeIssueText(b *strings.Builder, ghIssue github.Issue, comments []github.Comment) {
+func (s *Kindling) WriteIssueText(b *strings.Builder, ghIssue github.Issue, comments []github.Comment) {
 	fmt.Fprintf(b, "# Issue #%d: %s\n\n%s\n", ghIssue.Number, ghIssue.Title, issue.StripMarkers(ghIssue.Body))
 	header := false
 	for _, c := range comments {
@@ -44,57 +44,6 @@ func (s *Kindling) writeIssueText(b *strings.Builder, ghIssue github.Issue, comm
 			header = true
 		}
 		fmt.Fprintf(b, "\n**%s** wrote:\n\n%s\n", c.User.Login, strings.TrimSpace(c.Body))
-	}
-}
-
-func (s *Kindling) requirementBrief(o issue.Snapshot, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string {
-	var b strings.Builder
-	s.writeIssueText(&b, o.Issue, comments)
-	writeRequirementContext(&b, o.Ledger)
-	fmt.Fprintf(&b, "\n# Task\n\nJudge this requirement conflict. /work is the read-only default branch at %s.\n", j.Base)
-	if j.Inputs.PR != 0 {
-		fmt.Fprintf(&b, "The diff of PR #%d at %s is in /launch/diff.patch.\n", j.Inputs.PR, j.Inputs.Head)
-		switch o.CI {
-		case issue.CISuccess:
-			b.WriteString("CI passed on that head.\n")
-		case issue.CIFailure:
-			b.WriteString("CI failed on that head.\n")
-			for _, job := range o.CIFailed {
-				fmt.Fprintf(&b, "- %s: %s\n", job.Name, job.Conclusion)
-			}
-		case issue.CIPending:
-			b.WriteString("CI is pending on that head.\n")
-		}
-	}
-	writeRequirementNeed(&b, *stop.Need)
-	s.writeStopEvidence(&b, o)
-	return b.String()
-}
-
-func writeRequirementNeed(b *strings.Builder, n issue.Need) {
-	fmt.Fprintf(b, "\n**%s.** %s / %s", issue.Neutralise(n.Summary), n.Kind, n.Category)
-	if n.Scope != "" {
-		fmt.Fprintf(b, " / %s", n.Scope)
-	}
-	if n.Issue != 0 {
-		fmt.Fprintf(b, " (source #%d)", n.Issue)
-	}
-	fmt.Fprintf(b, "\n\n**Conflict.** %s\n\n**Why the author stopped.** %s\n\n**Options and steps.** %s\n",
-		issue.Neutralise(n.What), issue.Neutralise(n.Why), issue.Neutralise(n.Do))
-}
-
-func writeRequirementContext(b *strings.Builder, l issue.Ledger) {
-	if a, _ := l.RequirementDirection(); a != nil && a.Reversal != nil {
-		c := a.Reversal.Comment
-		fmt.Fprintf(b, "\n## Maintainer direction on release\n\nThis direction supersedes the previous Requirement judge choice.\n\n**%s** wrote:\n\n%s\n",
-			c.User.Login, strings.TrimSpace(c.Body))
-	}
-	for _, j := range l.RequirementDecisions() {
-		fmt.Fprintf(b, "\n%s\n\nUse the replacement for the cited clause wherever it appears in the issue, plan or earlier findings. Check the cited requirements if the default branch advanced. Stop again if they changed. Update any contradicted design in the same change and cover the replacement in the evidence and review.\n", j.Account())
-	}
-	if stop := l.ReleasedRequirement(); stop != nil {
-		b.WriteString("\n## Saved requirement stop\n\nThe maintainer released the hold. Recheck this saved conflict. If it still blocks the work, return it as a fresh typed need with scope. The release itself supplies no decision.\n")
-		writeRequirementNeed(b, *stop.Need)
 	}
 }
 
@@ -643,7 +592,7 @@ func (s *Kindling) WriteStop(b *strings.Builder, o issue.Snapshot) {
 	} else if last != nil && last.Requirement != nil {
 		need = last.Need
 		if stop := o.Ledger.RequirementAuthor(last.Requirement.Stop); stop != nil {
-			writeRequirementNeed(b, *stop.Need)
+			issue.WriteRequirementNeed(b, *stop.Need)
 		}
 	} else if stop := o.ReleasedPrerequisite(); stop != nil && len(o.NamedOpen) > 0 {
 		// The release starts the history below, so the need is shown here.
@@ -656,10 +605,10 @@ func (s *Kindling) WriteStop(b *strings.Builder, o issue.Snapshot) {
 			fmt.Fprintf(b, "\n**Remains.** %s\n", issue.Neutralise(need.State))
 		}
 	}
-	s.writeStopEvidence(b, o)
+	s.WriteStopEvidence(b, o)
 }
 
-func (s *Kindling) writeStopEvidence(b *strings.Builder, o issue.Snapshot) {
+func (s *Kindling) WriteStopEvidence(b *strings.Builder, o issue.Snapshot) {
 	issue.WriteHandovers(b, o.Ledger, o.AuthorRole())
 	if report := s.lastCheckReport(o); report != "" {
 		fmt.Fprintf(b, "\n## Last check report\n\n%s\n", issue.Neutralise(report))

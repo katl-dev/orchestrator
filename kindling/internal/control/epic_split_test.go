@@ -124,9 +124,9 @@ func TestFullEpicSplitHonorsDeliveryPRHold(t *testing.T) {
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	f.edit(func(st *ghState) {
 		unheld := &github.PR{Number: 71, State: "open"}
-		unheld.Head.Ref = branchName(1000)
-		held := &github.PR{Number: 72, State: "open", Labels: []github.Label{{Name: labelActionNeeded}}}
-		held.Head.Ref = branchName(1002)
+		unheld.Head.Ref = issue.BranchName(1000)
+		held := &github.PR{Number: 72, State: "open", Labels: []github.Label{{Name: issue.LabelActionNeeded}}}
+		held.Head.Ref = issue.BranchName(1002)
 		st.OtherPRs = []github.PR{*unheld, *held}
 	})
 	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
@@ -155,7 +155,7 @@ func TestFullEpicSplitHonorsDeliveryPRHoldOnResume(t *testing.T) {
 	f, _, d := fullEpicFixture(t, splitResult(t, 1000, 1001))
 	f.edit(func(st *ghState) {
 		pr := github.PR{Number: 71, State: "open"}
-		pr.Head.Ref = branchName(1000)
+		pr.Head.Ref = issue.BranchName(1000)
 		st.OtherPRs = []github.PR{pr}
 	})
 	if _, err := f.fileDrafts(d); !errors.Is(err, errEpicSplitPending) {
@@ -170,7 +170,7 @@ func TestFullEpicSplitHonorsDeliveryPRHoldOnResume(t *testing.T) {
 		t.Fatal("split did not reach application")
 	}
 	f.edit(func(st *ghState) {
-		st.OtherPRs[0].Labels = []github.Label{{Name: labelActionNeeded}}
+		st.OtherPRs[0].Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 	})
 	f.restartReplan()
 	if _, err := f.fileDrafts(d); !isRefusal(err) || !strings.Contains(err.Error(), "Split child #1000 is no longer eligible to move.") {
@@ -451,7 +451,7 @@ func TestFullEpicSplitHoldsWhenMatchCloses(t *testing.T) {
 	}
 
 	f.edit(func(st *ghState) { st.setIssueState(50, "open", "") })
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.must() // record the release
 	f.must() // retry the filing
 	if f.state().Issue.State != "closed" || f.writes("POST issues") != 2 {
@@ -478,7 +478,7 @@ func terminalEpicSplit(t *testing.T, role string) *fixture {
 	f.edit(func(st *ghState) { st.RefuseParent = 101 })
 	f.must()
 	assertHeld(t, f)
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	f.restartReplan()
 	f.must()
@@ -704,7 +704,7 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 	f.edit(func(st *ghState) { st.RefuseParent = 101 })
 	f.replanStep(actApplyClosure)
 	assertHeld(t, f)
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	f.replanStep(actApplyClosure)
 	ledger := f.document().Ledger
@@ -741,10 +741,10 @@ func TestFullEpicSplitRecoveryPreservesClosureRefusal(t *testing.T) {
 		t.Fatalf("closure refusal depended on archived splits: %+v", next)
 	}
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	if next := f.next(); next.kind == actNone {
 		t.Fatalf("maintainer release did not resume the issue: %+v", next)
@@ -813,7 +813,7 @@ func TestFullEpicSplitAbandonedConflictHoldsWaitingSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hold := doc.Ledger.Last(); !waiting.HasLabel(labelActionNeeded) || hold == nil || hold.Statement == nil ||
+	if hold := doc.Ledger.Last(); !waiting.HasLabel(issue.LabelActionNeeded) || hold == nil || hold.Statement == nil ||
 		!strings.Contains(hold.Statement.Blocks, "split of #7 at epic #30") ||
 		!strings.Contains(hold.Statement.Blocks, "found #50") {
 		t.Fatalf("waiting source did not get the conflict statement: %+v, labels %v", hold, waiting.Labels)

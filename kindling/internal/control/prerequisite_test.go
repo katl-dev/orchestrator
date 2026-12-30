@@ -54,14 +54,14 @@ func deferOnDesign(t *testing.T, f *fixture, head string) {
 
 func mergePrerequisite(f *fixture, files map[string]string) string {
 	f.t.Helper()
-	head := f.repo.Commit(branchName(41), files, "settle the design")
-	f.repo.Run(f.repo.Origin, "merge", "--squash", branchName(41))
+	head := f.repo.Commit(issue.BranchName(41), files, "settle the design")
+	f.repo.Run(f.repo.Origin, "merge", "--squash", issue.BranchName(41))
 	f.repo.Run(f.repo.Origin, "commit", "-m", "merge design")
 	merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.edit(func(st *ghState) {
 		st.update(41, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
 		pr := openPR(head, false)
-		pr.Number, pr.Head.Ref, pr.State = 81, branchName(41), "closed"
+		pr.Number, pr.Head.Ref, pr.State = 81, issue.BranchName(41), "closed"
 		pr.Merged, pr.MergeCommitSHA = true, merged
 		st.OtherPRs = append(st.OtherPRs, *pr)
 	})
@@ -85,7 +85,7 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 		t.Fatalf("unexpected attempts: %q, %d launches", f.outcomes(), len(h.specs))
 	}
 	briefHas(t, h.specs[1].Brief, []string{prerequisiteFinding, "#41 closed", merged, "## Review findings"}, nil)
-	final := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	final := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", merged, final)
 	f.repo.Run(f.repo.Origin, "show", final+":answer.txt")
 	assertNotHeld(t, f)
@@ -181,10 +181,10 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 			deferOnDesign(t, f, head)
 			merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
 			f.edit(func(st *ghState) {
-				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 			})
 			f.replanStep(actRecordHold)
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 			f.replanStep(actRelease)
 
 			o, err := f.s.observe(context.Background(), 7)
@@ -209,7 +209,7 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 				t.Fatalf("unexpected attempts: %q, %d launches", f.outcomes(), len(h.specs))
 			}
 			briefHas(t, h.specs[1].Brief, []string{prerequisiteFinding, "## Review findings", "#41 closed", merged}, nil)
-			final := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			final := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", merged, final)
 			f.repo.Run(f.repo.Origin, "show", final+":answer.txt")
 		})
@@ -242,7 +242,7 @@ func TestFailedRebaseRepairIncorporatesMergedPrerequisite(t *testing.T) {
 		t.Fatalf("calls %d, ledger %q, want one fixer and one author", len(h.specs), f.outcomes())
 	}
 	briefHas(t, h.specs[1].Brief, []string{"#41 closed", merged}, []string{"Its edits were discarded"})
-	final := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	final := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", merged, final)
 }
 
@@ -369,7 +369,7 @@ func TestPrerequisiteRebaseCIFailureKeepsFindings(t *testing.T) {
 	if len(f.postedReviews()) != 1 {
 		t.Fatal("resolver rewrite should not carry the review")
 	}
-	rebased := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	rebased := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", merged, rebased)
 	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
 	f.replanStep(actImplement)
@@ -464,7 +464,7 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 			merged := mergePrerequisite(f, map[string]string{"design.md": "settled\n"})
 			if tc.inHead {
 				// Move the branch onto the design merge and review that head.
-				f.repo.Run(f.repo.Origin, "checkout", branchName(7))
+				f.repo.Run(f.repo.Origin, "checkout", issue.BranchName(7))
 				f.repo.Run(f.repo.Origin, "rebase", "main")
 				head = f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 				f.repo.Run(f.repo.Origin, "checkout", "main")
@@ -692,12 +692,12 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 			pending := issue.OutcomeStopped
 			if tc.released {
 				f.edit(func(st *ghState) {
-					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 				})
 				f.replanStep(actRecordHold)
 				f.edit(func(st *ghState) {
 					st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool {
-						return l.Name == labelActionNeeded
+						return l.Name == issue.LabelActionNeeded
 					})
 				})
 				f.replanStep(actRelease)
@@ -883,7 +883,7 @@ func TestRebaseFixerPrerequisiteLinksAreBounded(t *testing.T) {
 		requireNext(t, f, actImplement)
 		// Each new author head can need its own rebase repair. The limit
 		// on mechanical links must still hold across those deliveries.
-		f.repo.Commit(branchName(7), map[string]string{"author.txt": fmt.Sprintf("repair %d\n", i)}, "author repair")
+		f.repo.Commit(issue.BranchName(7), map[string]string{"author.txt": fmt.Sprintf("repair %d\n", i)}, "author repair")
 	}
 	f.edit(func(st *ghState) { st.Behind = 0 })
 	requireNext(t, f, actImplement)

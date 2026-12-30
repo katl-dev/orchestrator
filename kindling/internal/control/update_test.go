@@ -64,7 +64,7 @@ func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	f.add(github.Issue{Number: 39, State: "closed"})
 	f.edit(func(st *ghState) {
 		pr := openPR(merged, false)
-		pr.Head.Ref, pr.State = branchName(39), "closed"
+		pr.Head.Ref, pr.State = issue.BranchName(39), "closed"
 		pr.Merged, pr.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*pr}
 	})

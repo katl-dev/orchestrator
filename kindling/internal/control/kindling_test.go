@@ -128,7 +128,7 @@ func TestSelects(t *testing.T) {
 		{"excluded label", ghIssue("me", "kind/task", "kindling/skip"), false},
 	}
 	for _, tt := range tests {
-		if got := s.selects(tt.issue); got != tt.want {
+		if got := s.Selects(tt.issue); got != tt.want {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
 	}

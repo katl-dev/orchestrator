@@ -262,7 +262,7 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 				// Leave the recorded review as the merged head's only risk mark.
 				f.s.config().Risk.Paths = nil
 			}
-			f.repo.Run(f.repo.Origin, "merge", "--squash", branchName(7))
+			f.repo.Run(f.repo.Origin, "merge", "--squash", issue.BranchName(7))
 			f.repo.Run(f.repo.Origin, "commit", "-m", "squash")
 			merged := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 			f.edit(func(st *ghState) {
@@ -341,7 +341,7 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 	}
 	f.replanStep(actEscalate)
 	assertHeld(t, f)
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	closeSplitPart(f, part, "completed")
 	requireNext(t, f, actPlan)
@@ -471,7 +471,7 @@ func TestIssueSpendFakeHarnessHoldAndRelease(t *testing.T) {
 	if len(h.specs) != 1 || len(d.Statements) != 1 || d.Statements[0].Value.Cause != issue.CauseSpend || d.RecordedSpend() != 3 {
 		t.Fatalf("hold = %+v, calls = %d, spend = %v", d.Statements, len(h.specs), d.RecordedSpend())
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	d = f.document()
 	if d.Ledger.Ceiling != nil || d.RecordedSpend() != 0 {
@@ -529,7 +529,7 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 		len(d.Ledger.Attempts) != 2 || !d.Ledger.Attempts[0].Started.Equal(started) || !d.Ledger.Escalated() {
 		t.Fatalf("held suspended attempt = %+v", d)
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.must()
 	d = f.document()
 	if d.RecordedSpend() != 0 || d.Ledger.Ceiling != nil || d.Suspended != nil {
@@ -539,7 +539,7 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 
 // A lost record cannot be recovered by inspecting a GitHub ledger display.
 func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
-	f := newFixture(t, labelActionNeeded)
+	f := newFixture(t, issue.LabelActionNeeded)
 	f.s.config().Limits = spendLimits()
 	f.record(doneRow(config.RoleReviewer, withCost(4)))
 	if _, err := f.s.observe(t.Context(), 7); err != nil {

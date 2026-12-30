@@ -270,7 +270,7 @@ func TestClosedUnmergedPullRequestFilesNothing(t *testing.T) {
 	f.postDrafts(started, leaseDraft())
 	f.edit(func(st *ghState) {
 		pr := &github.PR{Number: 70, State: "closed"}
-		pr.Head.Ref, pr.Head.SHA = branchName(7), "h1"
+		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
 		st.PR = pr
 	})
 
@@ -423,7 +423,7 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 					!strings.Contains(statements[0], "No recorded author wrote the merged head") {
 					t.Fatalf("unassigned follow-up was not handed over: %q", st.Writes)
 				}
-				f.removeLabel(labelActionNeeded)
+				f.removeLabel(issue.LabelActionNeeded)
 				f.must()
 				f.must()
 				f.must()
@@ -574,7 +574,7 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 	f.addEpic(40)
 	f.edit(func(st *ghState) {
 		pr := &github.PR{Number: 70, State: "closed", Merged: true}
-		pr.Head.Ref, pr.Head.SHA = branchName(7), "h1"
+		pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
 		st.PR, st.Parent = pr, 40
 	})
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)

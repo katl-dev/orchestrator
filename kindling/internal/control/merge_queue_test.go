@@ -47,7 +47,7 @@ func TestReconcileEnqueuesReadyPullRequestOnce(t *testing.T) {
 			if st.Enqueued != 1 || !st.Queued || st.PR.Draft || merged(st) {
 				t.Fatalf("queue entries = %d, queued = %t, PR = %+v, writes = %q", st.Enqueued, st.Queued, st.PR, st.Writes)
 			}
-			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); got != head {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); got != head {
 				t.Errorf("branch head = %s, want the approved head %s", got, head)
 			}
 			if item := f.s.status[7]; item.Action != "wait" || !strings.Contains(item.Reason, "PR #70 is in the merge queue") {
@@ -80,7 +80,7 @@ func TestReconcileRespectsMergeBarriers(t *testing.T) {
 			f.edit(func(st *ghState) {
 				st.MergeQueueOn, st.Behind = tt.queue, tt.behind
 				if tt.held {
-					st.Issue.Labels = []github.Label{{Name: labelActionNeeded}}
+					st.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 				}
 				if tt.conflict {
 					st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty"

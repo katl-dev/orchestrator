@@ -40,7 +40,7 @@ func (s *Kindling) pushPending(ctx context.Context, j *attempt.Job, n int) error
 		return nil
 	}
 	restore := j.ShowStep("pushing")
-	err = s.ws.Push(ctx, s.ws.Mirror(), branchName(n), doc.Push.Expected, head)
+	err = s.ws.Push(ctx, s.ws.Mirror(), issue.BranchName(n), doc.Push.Expected, head)
 	restore()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -93,7 +93,7 @@ func (s *Kindling) settlePush(ctx context.Context, n int, landed bool) error {
 				diagnostic = "no push error was recorded"
 			}
 			a.Outcome = issue.OutcomePushFailed
-			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, branchName(n), p.Expected, diagnostic)
+			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, issue.BranchName(n), p.Expected, diagnostic)
 			if a.Class().Is(issue.KindNit) && p.Carry != nil {
 				d.DropNits(p.Carry.PR, p.Carry.Source, a.Detail)
 			}
@@ -125,7 +125,7 @@ func deliveryPRBody(n int, summary string) string {
 func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, summary string, kept issue.KeptPR) error {
 	defer j.ShowStep(updatingGitHub)()
 	body := deliveryPRBody(n, summary)
-	pr, err := s.gh.PRForBranch(ctx, branchName(n))
+	pr, err := s.gh.PRForBranch(ctx, issue.BranchName(n))
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (s *Kindling) ensurePR(ctx context.Context, j *attempt.Job, n int, title, s
 	if pr != nil && pr.State == "open" {
 		return s.gh.EditPR(ctx, pr.Number, title, body)
 	}
-	_, err = s.gh.CreatePR(ctx, branchName(n), s.defaultBranch, title, body, true)
+	_, err = s.gh.CreatePR(ctx, issue.BranchName(n), s.defaultBranch, title, body, true)
 	return err
 }
 
@@ -154,12 +154,10 @@ func (s *Kindling) WriteLastReport(n int, report string) {
 	}
 }
 
-func branchName(n int) string { return fmt.Sprintf("kindling/issue-%d", n) }
-
 // branchIssue is the inverse of branchName.
 func branchIssue(branch string) (int, bool) {
 	var n int
-	if _, err := fmt.Sscanf(branch, "kindling/issue-%d", &n); err != nil || branchName(n) != branch {
+	if _, err := fmt.Sscanf(branch, "kindling/issue-%d", &n); err != nil || issue.BranchName(n) != branch {
 		return 0, false
 	}
 	return n, true
