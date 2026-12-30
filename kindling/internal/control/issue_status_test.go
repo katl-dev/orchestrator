@@ -50,7 +50,7 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 		check(prStage(observed{}, action{kind: actWait, waitStage: stage}))
 	}
 	check(prStage(observed{conflict: true}, action{kind: actRebase}))
-	check(prStage(observed{issue: openIssue(labelActionNeeded)}, action{kind: actRecordHold}))
+	check(prStage(observed{Snapshot: issue.Snapshot{Issue: openIssue(labelActionNeeded)}}, action{kind: actRecordHold}))
 	check("Diagnosis")
 }
 
@@ -357,7 +357,7 @@ type blockedBrief struct {
 	started, release chan struct{}
 }
 
-func (b blockedBrief) reviewBrief(context.Context, observed, bool) (string, error) {
+func (b blockedBrief) reviewBrief(context.Context, issue.Snapshot, bool) (string, error) {
 	close(b.started)
 	<-b.release
 	return "", errors.New("the review was only held open")

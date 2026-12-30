@@ -31,7 +31,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	limits := spendLimits()
 	start := time.Now()
 	a := issue.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
-	if err := s.grantRunning(7, a, limits, false); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).grant(a, limits, false); err != nil {
 		t.Fatal(err)
 	}
 	check := func(total, ceiling float64, risky bool) {
@@ -42,33 +42,33 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 		}
 	}
 	check(3, 5, false)
-	if err := s.suspend(7, []time.Time{start}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
+	if err := suspendAttempts(s, 7, []time.Time{start}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(3, 5, false)
 	f.reopenStore()
 	s = f.s.store
 	check(3, 5, false)
-	sj, err := s.takeSuspended(7, true)
+	sj, err := takeSuspended(s, 7, true)
 	if err != nil || sj == nil || sj.Attempts[0].Attempt.Purpose != "ordinary" {
 		t.Fatalf("adopt = %+v, %v", sj, err)
 	}
 	check(3, 5, false)
 	a.Cost = 7
 	limits.RescopeAt.Ordinary = 100
-	if err := s.grantRunning(7, a, limits, true); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).grant(a, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	check(7, 10, true)
 	a.Outcome = issue.OutcomeDone
 	for range 2 {
-		if _, err := s.completeAttempt(7, a); err != nil {
+		if _, err := s.Update(7, func(d *issue.Document) bool { return d.CompleteAttempt(7, a) }); err != nil {
 			t.Fatal(err)
 		}
 	}
 	check(7, 10, true)
 	b := issue.Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
-	if err := s.grantRunning(7, b, limits, true); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).grant(b, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	check(9, 10, true)
@@ -89,8 +89,8 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	f.s.config().Risk.Label = "risk"
 	f.record(doneRow(config.RolePlanner, withCost(3)), doneRow(config.RoleReviewer, withCost(18)))
 	o, err := f.s.observe(context.Background(), 7)
-	if err != nil || o.spend.outcome != issues.AtCap || o.spend.total != 21 || o.spend.ceiling != 5 {
-		t.Fatalf("legacy spend = %+v, %v", o.spend, err)
+	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
+		t.Fatalf("legacy spend = %+v, %v", o.Spend, err)
 	}
 	f.s.config().Limits.RescopeAt.Ordinary = 100
 	f.s.config().Limits.RescopeAt.Risky = 200
@@ -99,18 +99,18 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	})
 	f.reopenStore()
 	o, err = f.s.observe(context.Background(), 7)
-	if err != nil || o.spend.outcome != issues.AtCap || o.spend.total != 21 || o.spend.ceiling != 5 {
-		t.Fatalf("legacy spend after settings change and replan = %+v, %v", o.spend, err)
+	if err != nil || o.Spend.Outcome != issues.AtCap || o.Spend.Total != 21 || o.Spend.Ceiling != 5 {
+		t.Fatalf("legacy spend after settings change and replan = %+v, %v", o.Spend, err)
 	}
 	f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"}) })
 	o, err = f.s.observe(context.Background(), 7)
-	if err != nil || o.spend.outcome != issues.BelowLimits || o.spend.cap != 40 || o.spend.ceiling != 200 || o.spend.total != 21 {
-		t.Fatalf("changed risk spend = %+v, %v", o.spend, err)
+	if err != nil || o.Spend.Outcome != issues.BelowLimits || o.Spend.Cap != 40 || o.Spend.Ceiling != 200 || o.Spend.Total != 21 {
+		t.Fatalf("changed risk spend = %+v, %v", o.Spend, err)
 	}
-	if err := f.s.store.grantRunning(7, issue.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, f.s.config().Limits, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.store.grantRunning(7, issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
 		t.Fatalf("grant above ordinary cap = %v", err)
 	}
 }
@@ -125,15 +125,15 @@ func TestIssueSpendAfterLandedSplit(t *testing.T) {
 	f.s.config().Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 	part := applySplit(f)
 	o, err := f.s.observe(t.Context(), 7)
-	if err != nil || o.spend.total != 8 || o.spend.ceiling != 5 || o.spend.outcome != issues.AtCeiling || o.landedSplits != 0 {
-		t.Fatalf("spend while blocked = %+v, landed splits %d, %v", o.spend, o.landedSplits, err)
+	if err != nil || o.Spend.Total != 8 || o.Spend.Ceiling != 5 || o.Spend.Outcome != issues.AtCeiling || o.LandedSplits != 0 {
+		t.Fatalf("spend while blocked = %+v, landed splits %d, %v", o.Spend, o.LandedSplits, err)
 	}
 	closeSplitPart(f, part, "completed")
 	f.s.config().Limits.RescopeAt.Ordinary = 15
 	f.reopenStore()
 	o, err = f.s.observe(t.Context(), 7)
-	if err != nil || o.spend.total != 8 || o.spend.ceiling != 5 || o.spend.outcome != issues.AtCeiling || o.landedSplits != 1 || o.replan == nil {
-		t.Fatalf("spend after split = %+v, landed splits %d, replan %+v, %v", o.spend, o.landedSplits, o.replan, err)
+	if err != nil || o.Spend.Total != 8 || o.Spend.Ceiling != 5 || o.Spend.Outcome != issues.AtCeiling || o.LandedSplits != 1 || o.Replan == nil {
+		t.Fatalf("spend after split = %+v, landed splits %d, replan %+v, %v", o.Spend, o.LandedSplits, o.Replan, err)
 	}
 }
 
@@ -144,13 +144,13 @@ func TestIssueSpendHeadRiskMark(t *testing.T) {
 	f.s.config().Limits.SpendCap = issues.DefaultIssueLimits().SpendCap
 	f.record(doneRow(config.RoleImplementer, withCost(7)))
 	o, err := f.s.observe(t.Context(), 7)
-	if err != nil || o.spend.outcome != issues.AtCeiling || o.spend.ceiling != 5 {
-		t.Fatalf("ordinary head spend = %+v, %v", o.spend, err)
+	if err != nil || o.Spend.Outcome != issues.AtCeiling || o.Spend.Ceiling != 5 {
+		t.Fatalf("ordinary head spend = %+v, %v", o.Spend, err)
 	}
 	f.s.config().Risk.Paths = []string{"a.go"}
 	o, err = f.s.observe(t.Context(), 7)
-	if err != nil || !o.risk.risky() || o.spend.outcome != issues.BelowLimits || o.spend.ceiling != 10 || o.spend.cap != 40 {
-		t.Fatalf("risky head spend = %+v, risk %+v, %v", o.spend, o.risk, err)
+	if err != nil || !o.Risk.Risky() || o.Spend.Outcome != issues.BelowLimits || o.Spend.Ceiling != 10 || o.Spend.Cap != 40 {
+		t.Fatalf("risky head spend = %+v, risk %+v, %v", o.Spend, o.Risk, err)
 	}
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 10 {
 		t.Fatalf("risky head stored ceiling = %+v", ceiling)
@@ -168,18 +168,18 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 
 	a := issue.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
-	if err := f.s.store.grantRunning(7, a, cfg.Limits, false); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, cfg.Limits, false); err != nil {
 		t.Fatal(err)
 	}
 	a.Outcome = issue.OutcomeAbandoned
-	if _, err := f.s.store.completeAttempt(7, a); err != nil {
+	if _, err := f.s.store.Update(7, func(d *issue.Document) bool { return d.CompleteAttempt(7, a) }); err != nil {
 		t.Fatal(err)
 	}
 	check := func(total, ceiling float64, risky bool, outcome issues.SpendOutcome) {
 		t.Helper()
 		o, err := f.s.observe(t.Context(), 7)
-		if err != nil || o.spend.total != total || o.spend.ceiling != ceiling || o.spend.risky != risky || o.spend.outcome != outcome {
-			t.Fatalf("spend = %+v, %v, want total %v, ceiling %v, risky %t, outcome %v", o.spend, err, total, ceiling, risky, outcome)
+		if err != nil || o.Spend.Total != total || o.Spend.Ceiling != ceiling || o.spendRisky != risky || o.Spend.Outcome != outcome {
+			t.Fatalf("spend = %+v, %v, want total %v, ceiling %v, risky %t, outcome %v", o.Spend, err, total, ceiling, risky, outcome)
 		}
 	}
 	markRisk := func() {
@@ -218,11 +218,11 @@ func TestIssueSpendRiskMarkCannotLowerCeiling(t *testing.T) {
 	f := newFixture(t)
 	limits := spendLimits()
 	a := issue.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
-	if err := f.s.store.grantRunning(7, a, limits, false); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, limits, false); err != nil {
 		t.Fatal(err)
 	}
 	limits.RescopeAt.Risky = 4
-	if err := f.s.store.grantRunning(7, a, limits, true); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, limits, true); err != nil {
 		t.Fatal(err)
 	}
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || !ceiling.Risky || ceiling.Dollars != 5 {
@@ -251,8 +251,8 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 				f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, Risky: true})
 			}
 			o, err := f.s.observe(t.Context(), 7)
-			if err != nil || o.spend.cap != 40 {
-				t.Fatalf("open head spend = %+v, %v", o.spend, err)
+			if err != nil || o.Spend.Cap != 40 {
+				t.Fatalf("open head spend = %+v, %v", o.Spend, err)
 			}
 			if mark == "review" {
 				// Leave the recorded review as the merged head's only risk mark.
@@ -266,8 +266,8 @@ func TestIssueSpendMergedRisk(t *testing.T) {
 			})
 			f.reopenStore()
 			o, err = f.s.observe(t.Context(), 7)
-			if err != nil || !o.spend.risky || o.spend.cap != 40 || o.spend.total != 21 {
-				t.Fatalf("merged head spend = %+v, %v", o.spend, err)
+			if err != nil || !o.spendRisky || o.Spend.Cap != 40 || o.Spend.Total != 21 {
+				t.Fatalf("merged head spend = %+v, %v", o.Spend, err)
 			}
 			if act := derive(o, f.s.config().Limits); act.kind != actFileDrafts {
 				t.Fatalf("merged head action = %+v, want filing", act)
@@ -417,9 +417,9 @@ func TestIssueSpendDesignRiskLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !o.design() || o.reviewRole() != config.RoleDesignReviewer || o.spend.outcome != issues.AtCeiling ||
-		o.spend.cap != 40 || o.spend.ceiling != 10 || !o.spend.risky {
-		t.Fatalf("design role = %s, risk = %+v, spend = %+v", o.reviewRole(), o.risk, o.spend)
+	if !o.Design() || o.ReviewRole() != config.RoleDesignReviewer || o.Spend.Outcome != issues.AtCeiling ||
+		o.Spend.Cap != 40 || o.Spend.Ceiling != 10 || !o.spendRisky {
+		t.Fatalf("design role = %s, risk = %+v, spend = %+v", o.ReviewRole(), o.Risk, o.Spend)
 	}
 	if ceiling := f.document().Ledger.Ceiling; ceiling == nil || ceiling.Dollars != 10 || !ceiling.Risky {
 		t.Fatalf("design ceiling = %+v", ceiling)
@@ -512,10 +512,10 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	f.s.config().Limits = spendLimits()
 	started := time.Now()
 	a := issue.Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
-	if err := f.s.store.grantRunning(7, a, f.s.config().Limits, false); err != nil {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(a, f.s.config().Limits, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.store.suspend(7, []time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
+	if err := suspendAttempts(f.s.store, 7, []time.Time{started}, issue.SuspendedJob{Kind: "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()
@@ -542,8 +542,8 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.must()
-	path := f.s.store.path
-	if err := f.s.store.close(); err != nil {
+	path := f.s.store.Path()
+	if err := f.s.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	backup, err := os.ReadFile(path)
@@ -554,7 +554,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 	f.seed(func(d *issue.Document) {
 		d.Ledger.Attempts = append(d.Ledger.Attempts, doneRow(config.RoleChecker, withCost(30)))
 	})
-	if err := f.s.store.close(); err != nil {
+	if err := f.s.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, backup, 0o600); err != nil {
@@ -564,7 +564,7 @@ func TestIssueSpendRestoredAndMissingStore(t *testing.T) {
 	if d := f.document(); d.RecordedSpend() != 4 || d.Ledger.Ceiling.Dollars != 5 {
 		t.Fatalf("restored allowance = %+v", d.Ledger)
 	}
-	if err := f.s.store.close(); err != nil {
+	if err := f.s.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {

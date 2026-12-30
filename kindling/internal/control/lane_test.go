@@ -21,10 +21,15 @@ import (
 // whose number is 70+n. Lower issue numbers rank first.
 func lanePR(n int, edit ...func(*observed)) observed {
 	o := observed{
-		issue: github.Issue{Number: n, State: "open"}, pr: &github.PR{Number: 70 + n, State: "open"},
-		ci: ciSuccess, behind: true, review: &issue.Review{Head: "h", Verdict: issue.OutcomeApprove},
+		Snapshot: issue.Snapshot{
+			Issue:  github.Issue{Number: n, State: "open"},
+			PR:     &github.PR{Number: 70 + n, State: "open"},
+			CI:     issue.CISuccess,
+			Review: &issue.Review{Head: "h", Verdict: issue.OutcomeApprove},
+		},
+		behind: true,
 	}
-	o.pr.Head.SHA = "h"
+	o.PR.Head.SHA = "h"
 	for _, e := range edit {
 		e(&o)
 	}
@@ -32,20 +37,20 @@ func lanePR(n int, edit ...func(*observed)) observed {
 }
 
 func upToDate(o *observed)           { o.behind = false }
-func ciRunning(o *observed)          { o.ci = ciPending }
-func ciFailing(o *observed)          { o.ci = ciFailure }
+func ciRunning(o *observed)          { o.CI = issue.CIPending }
+func ciFailing(o *observed)          { o.CI = issue.CIFailure }
 func conflicting(o *observed)        { o.conflict = true }
 func maintainers(o *observed)        { o.own = []string{"kindling/main.go"} }
 func maintainerApproves(o *observed) { o.maintainerApproved = true }
-func holdIssue(o *observed)          { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
+func holdIssue(o *observed)          { o.Issue.Labels = []github.Label{{Name: labelActionNeeded}} }
 func rejectedReview(o *observed) {
-	o.review = &issue.Review{Head: o.pr.Head.SHA, Verdict: issue.OutcomeChanges}
+	o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: issue.OutcomeChanges}
 }
-func unreviewed(o *observed) { o.review = nil }
+func unreviewed(o *observed) { o.Review = nil }
 
 func rewriteLaneHead(o *observed) {
-	o.pr.Head.SHA = "h2"
-	o.ledger = issue.Ledger{Attempts: []issue.Attempt{
+	o.PR.Head.SHA = "h2"
+	o.Ledger = issue.Ledger{Attempts: []issue.Attempt{
 		implemented("h", 1),
 		doneRow(config.RoleResolver, withFrom("h"), withHead("h2")),
 	}}
@@ -56,7 +61,7 @@ func prerequisiteOutcome(blocker int, row issue.Attempt) func(*observed) {
 		o.blockedBy = []int{blocker}
 		a := row
 		a.Blockers = []int{blocker}
-		o.ledger.Attempts = []issue.Attempt{a}
+		o.Ledger.Attempts = []issue.Attempt{a}
 	}
 }
 
@@ -71,7 +76,7 @@ func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observe
 	}
 	for _, o := range all {
 		s.noteLane(&o)
-		if o.issue.Number == subject {
+		if o.Issue.Number == subject {
 			decided = derive(o, limits)
 		}
 	}
@@ -123,7 +128,7 @@ func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
 // Reject ordering the lane by issue rank, under which a low-priority pull
 // request waits for as long as better-ranked ones keep arriving.
 func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
-	older := func(o *observed) { o.pr.Number = 60 }
+	older := func(o *observed) { o.PR.Number = 60 }
 	s := &Kindling{ranks: &ranking{keys: map[int]rankKey{3: {number: 3, priority: p1}, 5: {number: 5}}}}
 
 	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5, older)); act.kind != actRebase {
@@ -252,7 +257,7 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"left to the maintainer": maintainers,
 		"held by issue label":    holdIssue,
 		"held by pull request label": func(o *observed) {
-			o.pr.Labels = []github.Label{{Name: labelActionNeeded}}
+			o.PR.Labels = []github.Label{{Name: labelActionNeeded}}
 		},
 		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(issue.OutcomeLinked)),
 		"conflicting":               conflicting,
@@ -261,12 +266,12 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"not reviewed":              unreviewed,
 		// Recovery owes a full review even when an earlier approval exists.
 		"recovery on reviewed head": func(o *observed) {
-			o.rereview = true
+			o.Rereview = true
 		},
 		"recovery on rebased head": func(o *observed) {
 			ciRunning(o)
 			rewriteLaneHead(o)
-			o.rereview = true
+			o.Rereview = true
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -308,7 +313,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 		s.noteLane(&o)
 		return derive(o, limits)
 	}
-	fresh := observed{issue: openIssue(), plan: inForce}
+	fresh := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce}}
 	two := []observed{lanePR(11), lanePR(12)}
 
 	t.Run("an issue without a pull request starts below the cap", func(t *testing.T) {
@@ -350,7 +355,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 			limits.OpenPRs = tc.cap
 			var prs []observed
 			for i := range tc.cap {
-				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.issue.Number, tc.row)))
+				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.Issue.Number, tc.row)))
 			}
 			s := withOpen(prs...)
 			o := fresh
@@ -363,19 +368,19 @@ func TestOpenPullRequestCap(t *testing.T) {
 	}
 	t.Run("an issue with a pull request is worked at the cap", func(t *testing.T) {
 		failing := lanePR(7, ciFailing)
-		failing.plan = inForce
+		failing.Plan = inForce
 		if act := decide(withOpen(two...), failing); act.kind != actRebase {
 			t.Errorf("%v (%s), want rebase: a failed head that is behind rebases first, and a rebase opens no pull request", act.kind, act.reason)
 		}
 	})
 	t.Run("a p0 is exempt", func(t *testing.T) {
-		urgent := observed{issue: prioritised(openIssue(), "p0"), plan: inForce}
+		urgent := observed{Snapshot: issue.Snapshot{Issue: prioritised(openIssue(), "p0"), Plan: inForce}}
 		if act := decide(withOpen(two...), urgent); act.kind != actImplement {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
 	})
 	t.Run("planning is not held", func(t *testing.T) {
-		if act := decide(withOpen(two...), observed{issue: openIssue()}); act.kind != actPlan {
+		if act := decide(withOpen(two...), observed{Snapshot: issue.Snapshot{Issue: openIssue()}}); act.kind != actPlan {
 			t.Errorf("%v (%s), want plan", act.kind, act.reason)
 		}
 	})
@@ -419,8 +424,8 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 		{"inherited p1", inherited, actPlan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{issue: tt.issue}
-			o.issue.State = "open"
+			o := observed{Snapshot: issue.Snapshot{Issue: tt.issue}}
+			o.Issue.State = "open"
 			s.noteLane(&o)
 			act := derive(o, limits)
 			if act.kind != tt.want || tt.want == actWait && !strings.Contains(act.reason, "2 first implementations") {
@@ -442,27 +447,27 @@ func TestPlannedAheadExemptions(t *testing.T) {
 	}{
 		{"ordinary first plan", func(*observed, *config.Limits) {}, actWait},
 		{"replan with PR", func(o *observed, _ *config.Limits) {
-			o.pr = openPR("head", true)
-			o.replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
+			o.PR = openPR("head", true)
+			o.Replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
 		}, actPlan},
 		{"replan without PR", func(o *observed, _ *config.Limits) {
-			o.replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
+			o.Replan = &issue.Attempt{Triage: &issue.Triage{Action: issue.TriageRedo}}
 		}, actPlan},
 		{"saved plan", func(o *observed, _ *config.Limits) {
-			o.suspended = &issue.SuspendedJob{Kind: actPlan.String()}
+			o.Suspended = &issue.SuspendedJob{Kind: actPlan.String()}
 		}, actPlan},
 		{"plan before triage", func(o *observed, _ *config.Limits) {
-			o.ledger.Attempts = []issue.Attempt{handoverStop("design")}
+			o.Ledger.Attempts = []issue.Attempt{handoverStop("design")}
 		}, actPlanStop},
 		{"triage after planner budget", func(o *observed, limits *config.Limits) {
 			limits.Attempts = 1
-			o.ledger.Attempts = []issue.Attempt{failedRow(config.RolePlanner, "")}
+			o.Ledger.Attempts = []issue.Attempt{failedRow(config.RolePlanner, "")}
 		}, actTriage},
 		{"zero planning limit", func(_ *observed, limits *config.Limits) { limits.PlannedAhead = 0 }, actPlan},
 		{"zero pull request cap", func(_ *observed, limits *config.Limits) { limits.OpenPRs = 0 }, actPlan},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{issue: openIssue(), openPRs: 1, readyImplementations: 1, laneUnsettled: true}
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}, openPRs: 1, readyImplementations: 1, laneUnsettled: true}
 			limits := limits
 			tt.edit(&o, &limits)
 			if act := derive(o, limits); act.kind != tt.want {
@@ -618,7 +623,7 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 		t.Fatalf("next queued issue after merge = #%d, want #8", n)
 	}
 	f.s.jobs.Wait()
-	doc, err := f.s.store.load(8)
+	doc, err := f.s.store.Load(8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1209,7 +1214,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f := setup(t, ordinaryPath)
 		f.s.resync(t.Context())
 		older := lanePR(12)
-		newer := lanePR(7, func(o *observed) { o.pr.Number = 83 })
+		newer := lanePR(7, func(o *observed) { o.PR.Number = 83 })
 		f.s.noteLane(&older)
 		f.s.noteLane(&newer)
 		if newer.laneAhead != 82 || newer.openPRs != 1 {
@@ -1237,7 +1242,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
 	for name, edit := range map[string]func(*observed){
 		"waits on a prerequisite": prerequisiteOutcome(7, kindlingRow(issue.OutcomeLinked)),
-		"closes":                  func(o *observed) { o.pr.State = "closed" },
+		"closes":                  func(o *observed) { o.PR.State = "closed" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &Kindling{sched: sched.New(sched.Options{Order: &ranking{}}), capped: map[int]bool{7: true, 8: false}}
@@ -1305,7 +1310,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o.review = &issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
+		o.Review = &issue.Review{Head: head, Verdict: issue.OutcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
 
 		if err := runRecheck(f.s, context.Background(), jobOf(o), o, "two/d/low"); err != nil {
 			t.Fatal(err)
@@ -1398,7 +1403,7 @@ func TestAnApprovedChangeToKindlingJoinsTheLaneAndTheCap(t *testing.T) {
 	for _, o := range []observed{lanePR(11), lanePR(12, maintainers, maintainerApproves)} {
 		s.noteLane(&o)
 	}
-	fresh := observed{issue: openIssue(), plan: inForce}
+	fresh := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce}}
 	s.noteLane(&fresh)
 	if act := derive(fresh, limits); act.kind != actWait || !strings.Contains(act.reason, "2 open") {
 		t.Errorf("at the cap with an approved self-change: %v (%s), want a wait", act.kind, act.reason)

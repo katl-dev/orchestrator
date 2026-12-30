@@ -247,7 +247,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 		t.Fatalf("cancelled diff left attempts: ledger %+v, running %+v, launches %d", doc.Ledger.Attempts, doc.Running, len(h.specs))
 	}
 
-	o.review.Head = "unavailable"
+	o.Review.Head = "unavailable"
 	if err := runRecheck(s, t.Context(), jobOf(o), o, "two/c/low"); err != nil {
 		t.Fatal(err)
 	}

@@ -2,9 +2,7 @@ package control
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +32,7 @@ func (s *Kindling) recordExecution(ctx context.Context, env sandbox.Env, work, c
 		return issue.ExecutionEvidence{}, err
 	}
 	// Persist the machine first so a launch record always resolves its digest.
-	machine, err := s.store.recordMachine(observeMachine(ctx, cache))
+	machine, err := s.store.RecordMachine(observeMachine(ctx, cache))
 	if err != nil {
 		return issue.ExecutionEvidence{}, err
 	}
@@ -47,40 +45,6 @@ func (s *Kindling) recordExecution(ctx context.Context, env sandbox.Env, work, c
 		return issue.ExecutionEvidence{}, err
 	}
 	return evidence, os.WriteFile(path, append(data, '\n'), 0o600)
-}
-
-func (s *issueStore) recordMachine(machine machineRecord) (string, error) {
-	data, err := json.Marshal(machine)
-	if err != nil {
-		return "", err
-	}
-	data = append(data, '\n')
-	digest := fmt.Sprintf("%x", sha256.Sum256(data))
-	dir := filepath.Join(filepath.Dir(s.path), "machines")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	s.machineMu.Lock()
-	defer s.machineMu.Unlock()
-	path := filepath.Join(dir, digest+".json")
-	// Concurrent launches with the same observations share an immutable record.
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		return digest, err
-	}
-	f, err := os.CreateTemp(dir, ".machine-*")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if err := errors.Join(err, f.Close()); err != nil {
-		return "", err
-	}
-	// A digest becomes visible only after its complete record has been written.
-	return digest, os.Link(f.Name(), path)
 }
 
 // Deliberate duplication: runner/machine.go observes the same host facts.

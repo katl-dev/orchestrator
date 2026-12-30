@@ -21,14 +21,14 @@ import (
 // and kindling's own findings. Shared instructions come from the role file, so
 // the brief is the only part that differs between attempts of a role.
 
-func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
-	comments, err := s.gh.Comments(ctx, o.issue.Number)
+func (s *Kindling) issueText(ctx context.Context, o issue.Snapshot) (string, error) {
+	comments, err := s.gh.Comments(ctx, o.Issue.Number)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	s.writeIssueText(&b, o.issue, comments)
-	writeRequirementContext(&b, o.ledger)
+	s.writeIssueText(&b, o.Issue, comments)
+	writeRequirementContext(&b, o.Ledger)
 	return b.String(), nil
 }
 
@@ -47,22 +47,22 @@ func (s *Kindling) writeIssueText(b *strings.Builder, ghIssue github.Issue, comm
 	}
 }
 
-func (s *Kindling) requirementBrief(o observed, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string {
+func (s *Kindling) requirementBrief(o issue.Snapshot, comments []github.Comment, stop *issue.Attempt, j issue.RequirementJudgment) string {
 	var b strings.Builder
-	s.writeIssueText(&b, o.issue, comments)
-	writeRequirementContext(&b, o.ledger)
+	s.writeIssueText(&b, o.Issue, comments)
+	writeRequirementContext(&b, o.Ledger)
 	fmt.Fprintf(&b, "\n# Task\n\nJudge this requirement conflict. /work is the read-only default branch at %s.\n", j.Base)
 	if j.Inputs.PR != 0 {
 		fmt.Fprintf(&b, "The diff of PR #%d at %s is in /launch/diff.patch.\n", j.Inputs.PR, j.Inputs.Head)
-		switch o.ci {
-		case ciSuccess:
+		switch o.CI {
+		case issue.CISuccess:
 			b.WriteString("CI passed on that head.\n")
-		case ciFailure:
+		case issue.CIFailure:
 			b.WriteString("CI failed on that head.\n")
-			for _, job := range o.ciFailed {
+			for _, job := range o.CIFailed {
 				fmt.Fprintf(&b, "- %s: %s\n", job.Name, job.Conclusion)
 			}
-		case ciPending:
+		case issue.CIPending:
 			b.WriteString("CI is pending on that head.\n")
 		}
 	}
@@ -119,7 +119,7 @@ func (s *Kindling) render(login, text string) (string, bool) {
 // admitted reports whether a comment is text a person with a say wrote, not one
 // of kindling's own.
 func (s *Kindling) admitted(c github.Comment) bool {
-	_, published := s.store.published.Load(c.ID)
+	published := s.store.Published(c.ID)
 	return !published && s.trusts(c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
 }
 
@@ -141,7 +141,7 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 
 const mergeGroupEvidence = "These jobs ran in the merge queue with this head merged onto the default branch and any pull requests queued ahead of it, so a failure may come from how the change combines with that work."
 
-func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
+func (s *Kindling) implementBrief(ctx context.Context, o issue.Snapshot, fix *fixInput) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -150,30 +150,30 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	b.WriteString(text)
 	// An issue with sub-issues lists them, so that the author leaves their work
 	// to them.
-	if o.design() || o.issue.SubIssues.Total > 0 {
-		if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
+	if o.Design() || o.Issue.SubIssues.Total > 0 {
+		if err := s.writeLinkedWork(ctx, &b, o.Issue.Number); err != nil {
 			return "", err
 		}
 	}
-	if o.design() {
-		s.writeOpenEpics(&b, o.issue)
+	if o.Design() {
+		s.writeOpenEpics(&b, o.Issue)
 	}
-	if marker := s.config().Architecture.Marker; marker != "" && !o.design() {
+	if marker := s.config().Architecture.Marker; marker != "" && !o.Design() {
 		fmt.Fprintf(&b, "\nThe configured duplication marker is %q.\n", marker)
 	}
-	if o.applyingPlan() {
+	if o.ApplyingPlan() {
 		b.WriteString("\n# Task\n\nImplement the replacement plan for this issue.")
-		if o.pr != nil {
-			fmt.Fprintf(&b, " /work holds the head of pull request #%d. Update that change to satisfy the plan.", o.pr.Number)
+		if o.PR != nil {
+			fmt.Fprintf(&b, " /work holds the head of pull request #%d. Update that change to satisfy the plan.", o.PR.Number)
 		} else {
 			b.WriteString(" /work holds a clean checkout of the default branch.")
 		}
 		b.WriteString("\n")
 		writeCompletedPrerequisites(&b, o)
-		writeTriageGuidance(&b, o, o.authorRole())
-		writePlan(&b, o.plan)
-		writePlanHistory(&b, o.planHistory, true)
-		writeHandovers(&b, o.ledger, o.authorRole())
+		writeTriageGuidance(&b, o, o.AuthorRole())
+		writePlan(&b, o.Plan)
+		writePlanHistory(&b, o.PlanHistory, true)
+		writeHandovers(&b, o.Ledger, o.AuthorRole())
 		return b.String(), nil
 	}
 	if fix == nil {
@@ -184,16 +184,16 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	if fix != nil {
 		writeCompletedPrerequisites(&b, o)
 	}
-	writeTriageGuidance(&b, o, o.authorRole())
-	if o.plan != nil {
+	writeTriageGuidance(&b, o, o.AuthorRole())
+	if o.Plan != nil {
 		b.WriteString("\nFollow the plan below. The review holds the change to its scope and decisions, and accepts a corrected detail or choice of package that you explain.\n")
 	}
-	writePlan(&b, o.plan)
-	writePlanHistory(&b, o.planHistory, true)
+	writePlan(&b, o.Plan)
+	writePlanHistory(&b, o.PlanHistory, true)
 	if fix != nil {
-		writeAuthorDrafts(&b, o, o.replaceNote())
+		writeAuthorDrafts(&b, o, replaceNote(o))
 	}
-	writeHandovers(&b, o.ledger, o.authorRole())
+	writeHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), nil
 }
 
@@ -237,22 +237,22 @@ func (s *Kindling) writeOpenEpics(b *strings.Builder, ghIssue github.Issue) {
 	b.WriteString(".\n")
 }
 
-func writeCompletedPrerequisites(b *strings.Builder, o observed) {
-	for _, p := range o.prerequisites {
-		if p.inHead {
-			fmt.Fprintf(b, "\n#%d closed; its merged change (%s) is in /work. Read it before answering.\n", p.issue, p.commit)
+func writeCompletedPrerequisites(b *strings.Builder, o issue.Snapshot) {
+	for _, p := range o.Prerequisites {
+		if p.InHead {
+			fmt.Fprintf(b, "\n#%d closed; its merged change (%s) is in /work. Read it before answering.\n", p.Issue, p.Commit)
 		}
 	}
 }
 
-func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed, fix *fixInput) error {
-	comments, err := s.gh.Comments(ctx, o.pr.Number)
+func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o issue.Snapshot, fix *fixInput) error {
+	comments, err := s.gh.Comments(ctx, o.PR.Number)
 	if err != nil {
 		return err
 	}
 	s.writePRComments(b, comments)
-	fmt.Fprintf(b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.pr.Number)
-	if o.ledger.RebasedTo(fix.head) {
+	fmt.Fprintf(b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.PR.Number)
+	if o.Ledger.RebasedTo(fix.head) {
 		b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
 	}
 	if fix.asked {
@@ -285,12 +285,12 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		b.WriteString("\n## Review findings\n")
 		writeReview(b, fix.review)
 	}
-	if o.authorRole() == config.RoleImplementer && !fix.conflict {
+	if o.AuthorRole() == config.RoleImplementer && !fix.conflict {
 		if err := s.writeOptionalConsolidations(ctx, b, o); err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
-			s.log.Warn("continue fix without optional consolidations", "issue", o.issue.Number, "err", err)
+			s.log.Warn("continue fix without optional consolidations", "issue", o.Issue.Number, "err", err)
 		}
 	}
 	return nil
@@ -357,7 +357,7 @@ func (s *Kindling) writeInterruptedJobs(ctx context.Context, b *strings.Builder,
 	}
 }
 
-func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.Builder, o observed) error {
+func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.Builder, o issue.Snapshot) error {
 	followUps, err := s.architectureFollowUpsForHead(ctx, o)
 	if err != nil {
 		return err
@@ -368,7 +368,7 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 	if len(consolidations) == 0 {
 		return nil
 	}
-	paths, err := s.ws.BranchChanges(ctx, s.defaultRef(), o.pr.Head.SHA, nil)
+	paths, err := s.ws.BranchChanges(ctx, s.defaultRef(), o.PR.Head.SHA, nil)
 	if err != nil {
 		return err
 	}
@@ -386,14 +386,14 @@ func (s *Kindling) writeOptionalConsolidations(ctx context.Context, b *strings.B
 
 const spikeFollowupReportInstruction = "Update the report's Follow-ups section to reflect every revised follow-up, including changes to which issues it blocks."
 
-func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInput, profile string) (string, []int, error) {
+func (s *Kindling) investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", nil, err
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	n := o.issue.Number
+	n := o.Issue.Number
 	if fix == nil {
 		fmt.Fprintf(&b, "\n# Task\n\nInvestigate the question this spike asks. /work is a clean checkout of the default branch. Write the report as exactly one file `docs/spikes/%d-<slug>.md`.\n", n)
 		paths, err := s.ws.GitRaw(ctx, s.ws.IssueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
@@ -404,14 +404,14 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 			fmt.Fprintf(&b, "The checkout already has `%s`. Amend it.\n", path)
 		}
 	} else if fix.conflict {
-		writeConflict(&b, o.pr.Number, fix.conflicted)
+		writeConflict(&b, o.PR.Number, fix.conflicted)
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", nil, err
 	}
 
 	// A spike with sub-issues lists them, so that its follow-ups leave their
 	// work to them.
-	if o.issue.SubIssues.Total > 0 {
+	if o.Issue.SubIssues.Total > 0 {
 		if err := s.writeLinkedWork(ctx, &b, n); err != nil {
 			return "", nil, err
 		}
@@ -439,14 +439,14 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 		fmt.Fprintf(&b, "- #%d %s\n\n  %s\n", d.Number, title, string(runes[:min(len(runes), 600)]))
 	}
 	b.WriteString("\n## Follow-ups\n\nReturn at most five. The blocks field may name only the dependants above.\n")
-	if o.spawned {
+	if o.Spawned {
 		b.WriteString("This spike was filed by kindling, so a follow-up may be a task or a design issue, not a spike.\n")
 	} else {
 		b.WriteString("A follow-up may be a task, a design issue or a spike.\n")
 	}
 	if fix != nil {
 		fmt.Fprintln(&b, spikeFollowupReportInstruction)
-		if prior := o.ledger.Author(o.pr.Head.SHA, config.RoleInvestigator); prior != nil {
+		if prior := o.Ledger.Author(o.PR.Head.SHA, config.RoleInvestigator); prior != nil {
 			followups, err := json.MarshalIndent(prior.Followups, "", "  ")
 			if err != nil {
 				return "", nil, err
@@ -472,7 +472,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 	for _, mount := range access.mounts {
 		fmt.Fprintf(&b, "- Read-only: `%s`\n", mount.Sandbox)
 	}
-	writeHandovers(&b, o.ledger, o.authorRole())
+	writeHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), numbers, nil
 }
 
@@ -510,11 +510,11 @@ func writeHandovers(b *strings.Builder, l issue.Ledger, role string) {
 	}
 }
 
-func writeTriageGuidance(b *strings.Builder, o observed, role string) {
-	if o.ledger.CeilingRemainder() != nil {
+func writeTriageGuidance(b *strings.Builder, o issue.Snapshot, role string) {
+	if o.Ledger.CeilingRemainder() != nil {
 		return
 	}
-	_, decision := o.ledger.Deferral(role)
+	_, decision := o.Ledger.Deferral(role)
 	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
 		heading := "Triage guidance"
 		if decision.Role == config.RoleDiagnoser {
@@ -524,26 +524,26 @@ func writeTriageGuidance(b *strings.Builder, o observed, role string) {
 	}
 }
 
-func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []string, author bool) (string, error) {
+func (s *Kindling) conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	writeConflict(&b, o.pr.Number, conflicted)
+	writeConflict(&b, o.PR.Number, conflicted)
 	// Only the author's result carries the drafts; the resolver's has no field
 	// for them.
 	if author {
 		writeCompletedPrerequisites(&b, o)
-		if o.review != nil && o.review.Head == o.pr.Head.SHA && o.review.Verdict != issue.OutcomeApprove {
+		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != issue.OutcomeApprove {
 			b.WriteString("\n## Review findings\n")
-			writeReview(&b, o.review)
+			writeReview(&b, o.Review)
 		}
-		writeAuthorDrafts(&b, o, o.replaceNote())
-		writeTriageGuidance(&b, o, o.authorRole())
+		writeAuthorDrafts(&b, o, replaceNote(o))
+		writeTriageGuidance(&b, o, o.AuthorRole())
 	}
-	writeHandovers(&b, o.ledger, o.authorRole())
+	writeHandovers(&b, o.Ledger, o.AuthorRole())
 	return b.String(), nil
 }
 
@@ -580,7 +580,7 @@ func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 // reviewBrief briefs a review of the PR head. A later round carries the
 // earlier review. When haveChanges is true, /launch/changes.patch holds the
 // zero-context diff Kindling uses to cap findings on unchanged lines.
-func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool) (string, error) {
+func (s *Kindling) reviewBrief(ctx context.Context, o issue.Snapshot, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -588,7 +588,7 @@ func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool
 	var b strings.Builder
 	b.WriteString(text)
 	purpose := "implements this issue"
-	if o.designReview() {
+	if o.DesignReview() {
 		purpose = "answers this design issue"
 	}
 	fmt.Fprintf(&b, `
@@ -597,59 +597,59 @@ func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool
 Review pull request #%d, which %s. /work holds its head
 (%s), read-only, and it has passed the repository's checks. The change against
 the default branch is in /launch/diff.patch.
-`, o.pr.Number, purpose, o.pr.Head.SHA)
+`, o.PR.Number, purpose, o.PR.Head.SHA)
 	s.writeRisk(&b, o)
-	writePlan(&b, o.plan)
-	writePlanHistory(&b, o.planHistory, false)
+	writePlan(&b, o.Plan)
+	writePlanHistory(&b, o.PlanHistory, false)
 	if err := s.writeReviewSource(ctx, &b, o, reviewDraftsNote); err != nil {
 		return "", err
 	}
-	if len(o.judged) > 0 || o.latestJudged != nil {
+	if len(o.Judged) > 0 || o.LatestJudged != nil {
 		b.WriteString("\n## Architectural review\n\nThe decisions about similar or duplicate code are settled. Do not weigh duplication again.\n")
-		instances := o.judged
-		if o.latestJudged != nil {
-			fmt.Fprintf(&b, "\n%s\n", o.latestJudged.Detail)
-			instances = o.latestJudged.Instances
+		instances := o.Judged
+		if o.LatestJudged != nil {
+			fmt.Fprintf(&b, "\n%s\n", o.LatestJudged.Detail)
+			instances = o.LatestJudged.Instances
 		}
 		writeInstances(&b, instances)
 	}
-	if o.review == nil {
+	if o.Review == nil {
 		b.WriteString("\nThis is a full review. Report every finding and leave carries null.\n")
 		return b.String(), nil
 	}
-	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s recorded the findings below. This is a later round.\n", issue.ShortSHA(o.review.Head))
+	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s recorded the findings below. This is a later round.\n", issue.ShortSHA(o.Review.Head))
 	if haveChanges {
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each finding that would block against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
 	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a finding that would block on a line outside the available diff as a follow-up unless it carries an earlier blocking finding. Return each earlier follow-up that still applies as a finding that carries it.\n")
-	writeReview(&b, o.review)
-	rounds := o.reviews
-	if o.risk.risky() {
+	writeReview(&b, o.Review)
+	rounds := o.Reviews
+	if o.Risk.Risky() {
 		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r issue.Review) bool { return !r.Risky })
 	}
 	writeEarlierRounds(&b, rounds)
 	return b.String(), nil
 }
 
-func (s *Kindling) checkerBrief(ctx context.Context, o observed, findings []finderFinding, haveChanges bool) (string, error) {
+func (s *Kindling) checkerBrief(ctx context.Context, o issue.Snapshot, findings []finderFinding, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	fmt.Fprintf(&b, "\n# Task\n\nVerify the findings for pull request #%d at head %s. /work is read-only and /launch/diff.patch holds the change against the default branch.\n", o.pr.Number, o.pr.Head.SHA)
-	writePlan(&b, o.plan)
-	writePlanHistory(&b, o.planHistory, false)
+	fmt.Fprintf(&b, "\n# Task\n\nVerify the findings for pull request #%d at head %s. /work is read-only and /launch/diff.patch holds the change against the default branch.\n", o.PR.Number, o.PR.Head.SHA)
+	writePlan(&b, o.Plan)
+	writePlanHistory(&b, o.PlanHistory, false)
 	if err := s.writeReviewSource(ctx, &b, o, "These are the author's follow-ups that will be filed at merge. Cite the draft's key if a finding duplicates it."); err != nil {
 		return "", err
 	}
-	if o.review != nil {
+	if o.Review != nil {
 		b.WriteString("\n## Earlier review\n\nUse these numbers only to interpret `carries`.\n")
 		if haveChanges {
 			b.WriteString("\nThe changes since the earlier review are in /launch/changes.patch.\n")
 		}
-		writeReview(&b, o.review)
+		writeReview(&b, o.Review)
 	}
 	b.WriteString("\n## Findings to verify in this review\n\nUse the numbers below for `finding` and for numeric `duplicate` citations.\n")
 	for i, f := range findings {
@@ -663,18 +663,18 @@ func (s *Kindling) checkerBrief(ctx context.Context, o observed, findings []find
 }
 
 // writeReviewSource gives the finder and checker the same source material.
-func (s *Kindling) writeReviewSource(ctx context.Context, b *strings.Builder, o observed, draftsNote string) error {
-	if o.spike() {
+func (s *Kindling) writeReviewSource(ctx context.Context, b *strings.Builder, o issue.Snapshot, draftsNote string) error {
+	if o.Spike() {
 		b.WriteString("\n## The investigation\n")
 		var briefed []int
-		if inv := o.ledger.Author(o.pr.Head.SHA, config.RoleInvestigator); inv != nil {
+		if inv := o.Ledger.Author(o.PR.Head.SHA, config.RoleInvestigator); inv != nil {
 			briefed = inv.Dependants
 			fmt.Fprintf(b, "\nAnswer: %s\n", inv.Answer)
 			for i, f := range inv.Followups {
 				fmt.Fprintf(b, "\n### %d. %s (%s, %s)\n\n%s\n\nBlocks: %v. After: %v.\n", i+1, f.Title, f.Key, f.Kind, f.Body, f.Blocks, f.After)
 			}
 		}
-		dependants, err := s.openDependants(ctx, o.issue.Number)
+		dependants, err := s.openDependants(ctx, o.Issue.Number)
 		if err != nil {
 			return err
 		}
@@ -695,15 +695,15 @@ func (s *Kindling) writeReviewSource(ctx context.Context, b *strings.Builder, o 
 			}
 			b.WriteByte('\n')
 		}
-	} else if o.design() {
-		drafts := o.authorDrafts()
+	} else if o.Design() {
+		drafts := o.AuthorDrafts()
 		if len(drafts) == 0 {
 			b.WriteString("\n## Drafts in force\n\nThe designer has no drafts in force. Consider whether the design requires any.\n")
 		}
 		writeDrafts(b, drafts, "These are the designer's drafts. They are part of the design under review.")
 		s.writeOpenBlockerChains(b, drafts)
 	} else {
-		writeDrafts(b, o.headFollowUps, draftsNote)
+		writeDrafts(b, o.HeadFollowUps, draftsNote)
 	}
 	return nil
 }
@@ -765,27 +765,27 @@ func (s *Kindling) writeOpenBlockerChains(b *strings.Builder, drafts []issue.Dra
 	}
 }
 
-func (s *Kindling) archBrief(ctx context.Context, o observed, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error) {
+func (s *Kindling) archBrief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, moreAllowed, haveChanges bool, earlierInstances []issue.Instance) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	head := o.pr.Head.SHA
-	fmt.Fprintf(&b, "\n# Task\n\nJudge the supplied architecture candidates for pull request #%d. The read-only head is %s and /launch/diff.patch shows the change against the merge base.\n", o.pr.Number, head)
-	writePlan(&b, o.plan)
-	for _, a := range o.ledger.Attempts {
-		if a.PR == o.pr.Number && len(a.SpreadAnswers) > 0 {
+	head := o.PR.Head.SHA
+	fmt.Fprintf(&b, "\n# Task\n\nJudge the supplied architecture candidates for pull request #%d. The read-only head is %s and /launch/diff.patch shows the change against the merge base.\n", o.PR.Number, head)
+	writePlan(&b, o.Plan)
+	for _, a := range o.Ledger.Attempts {
+		if a.PR == o.PR.Number && len(a.SpreadAnswers) > 0 {
 			b.WriteString("\nEarlier spread judgment, including any checked author decisions. Judge only the supplied candidates.\n")
 			writeSpreadAnswers(&b, a)
 		}
 	}
-	if earlier := o.latestJudged; earlier != nil {
+	if earlier := o.LatestJudged; earlier != nil {
 		fmt.Fprintf(&b, "\n## Earlier architectural judgment on %s\n\n%s\n", issue.ShortSHA(earlier.Head), earlier.Detail)
-		if o.ledger.KeptChange(head, earlier.Head) {
+		if o.Ledger.KeptChange(head, earlier.Head) {
 			b.WriteString("Judge the newly reported candidates. Earlier decisions at the locations below are settled.\n")
-			writeInstances(&b, o.judgedOnHead)
+			writeInstances(&b, o.JudgedOnHead)
 		} else {
 			if haveChanges {
 				b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier judged head to this head. After a rebase, the diff also includes what the default branch gained.\n")
@@ -818,8 +818,8 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []gitws.Mark
 		fmt.Fprintln(&b, fence)
 		return nil
 	}
-	fmt.Fprintf(&b, "\nSearch terms: %s\n", strings.Join(o.scoutReport.Searched, ", "))
-	for i, c := range o.scoutReport.Candidates {
+	fmt.Fprintf(&b, "\nSearch terms: %s\n", strings.Join(o.ScoutReport.Searched, ", "))
+	for i, c := range o.ScoutReport.Candidates {
 		fmt.Fprintf(&b, "\n## Candidate %d\n\nAdded responsibility: %s\n", i+1, c.Does)
 		if err := writeRange(c.Added); err != nil {
 			return "", err
@@ -924,24 +924,24 @@ func writePlan(b *strings.Builder, p *issue.Plan) {
 }
 
 // planBrief asks the planner to plan the issue.
-func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
+func (s *Kindling) planBrief(ctx context.Context, o issue.Snapshot) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	if o.replan == nil {
+	if o.Replan == nil {
 		b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Plan the work needed to meet the issue's Done-when.\n")
 		writeTriageGuidance(&b, o, config.RolePlanner)
 		return b.String(), nil
 	}
-	if o.replan.Role == issue.RoleKindling {
+	if o.Replan.Role == issue.RoleKindling {
 		return s.stopPlanBrief(ctx, o, &b)
 	}
 	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
-	t, target := o.replan.Triage, o.replan.TriageTarget
-	if completion := o.ledger.CeilingRemainder(); completion != nil {
+	t, target := o.Replan.Triage, o.Replan.TriageTarget
+	if completion := o.Ledger.CeilingRemainder(); completion != nil {
 		fmt.Fprintf(&b, "\nThe completed part #%d delivered this outcome, now out of scope: %s\nReturn this exact line in excluded_outcome and describe the delivered work as out of scope in the new plan. Plan only the rewritten issue.\n\n%s\n", completion.Replan.SplitPart, t.MovedOutcome, t.Guidance)
 		return b.String(), nil
 	}
@@ -952,13 +952,13 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 		return b.String(), nil
 	}
 
-	doc, err := s.store.load(o.issue.Number)
+	doc, err := s.store.Load(o.Issue.Number)
 	if err != nil {
 		return "", err
 	}
 	old := doc.LatestPlan(target.PlanStarted)
 	if old == nil || strings.TrimSpace(old.Text) == "" {
-		return "", fmt.Errorf("the plan selected for revision is missing from issue #%d", o.issue.Number)
+		return "", fmt.Errorf("the plan selected for revision is missing from issue #%d", o.Issue.Number)
 	}
 	fmt.Fprintf(&b, "\n## Prior plan for revision\n\nRevise this plan using the issue and triage guidance.\n\n%s\n", old.Text)
 	if review := doc.PullRequests[target.PR].LatestReview(); review != nil {
@@ -969,7 +969,7 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 }
 
 // rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.
-func (s *Kindling) rebaseFixBrief(ctx context.Context, o observed, clean bool, report string) (string, error) {
+func (s *Kindling) rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -990,15 +990,15 @@ default branch. %s /work holds the result, and it fails the checks:
 
 Make the smallest change that makes the checks pass while keeping both what
 the default branch changed and what the pull request does.
-`, o.pr.Number, how, report)
+`, o.PR.Number, how, report)
 	// A design's drafts are its designer's, so the fixer returns none for it.
-	if !o.design() {
-		writeDrafts(&b, o.followUps, addDraftsNote)
+	if !o.Design() {
+		writeDrafts(&b, o.FollowUps, addDraftsNote)
 	}
 	return b.String(), nil
 }
 
-func (s *Kindling) recheckBrief(ctx context.Context, o observed) (string, error) {
+func (s *Kindling) recheckBrief(ctx context.Context, o issue.Snapshot) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -1019,14 +1019,14 @@ build on the way. Decide whether the review still holds for the new head.
   blob hashes removed. Start from it.
 
 ## The review of %s: %s
-`, o.pr.Number, issue.ShortSHA(o.review.Head), issue.ShortSHA(o.pr.Head.SHA), issue.ShortSHA(o.review.Head), o.review.Verdict)
-	writeReview(&b, o.review)
+`, o.PR.Number, issue.ShortSHA(o.Review.Head), issue.ShortSHA(o.PR.Head.SHA), issue.ShortSHA(o.Review.Head), o.Review.Verdict)
+	writeReview(&b, o.Review)
 	return b.String(), nil
 }
 
 // checkFixBrief asks the fixer to make a change that fails the checks pass
 // them, without changing what it says.
-func (s *Kindling) checkFixBrief(ctx context.Context, o observed, failure string) (string, error) {
+func (s *Kindling) checkFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -1046,13 +1046,13 @@ broken link or a malformed table. Keep what the change decides and says.
 // stopPlanBrief completes the brief of a plan that kindling asked for, in place
 // of triage, because an issue that went to the implementer without a plan did
 // not converge.
-func (s *Kindling) stopPlanBrief(ctx context.Context, o observed, b *strings.Builder) (string, error) {
-	target := o.replan.TriageTarget
+func (s *Kindling) stopPlanBrief(ctx context.Context, o issue.Snapshot, b *strings.Builder) (string, error) {
+	target := o.Replan.TriageTarget
 	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a plan for the issue above. The issue went to an implementer without a plan and stopped before it converged, so plan with what that attempt found.\n")
 	fmt.Fprintf(b, "\n## Why it stopped\n\n%s\n", issue.Neutralise(target.Stop))
-	writeHandovers(b, o.ledger, o.authorRole())
+	writeHandovers(b, o.Ledger, o.AuthorRole())
 	if target.PR != 0 {
-		doc, err := s.store.load(o.issue.Number)
+		doc, err := s.store.Load(o.Issue.Number)
 		if err != nil {
 			return "", err
 		}

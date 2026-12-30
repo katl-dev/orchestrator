@@ -520,9 +520,9 @@ func renderArchitecture(a issue.Attempt) string {
 // architectureRevision syncs branches once and fetches the PR ref if needed
 // while the PR head is missing. The head brings its ancestors with it, and a
 // rewritten head missing from the mirror is on neither ref we fetch.
-func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev string, synced *bool) (bool, error) {
+func (s *Kindling) architectureRevision(ctx context.Context, o issue.Snapshot, rev string, synced *bool) (bool, error) {
 	found := s.ws.HasCommit(ctx, rev)
-	head := o.pr.Head.SHA
+	head := o.PR.Head.SHA
 	if !found && !*synced && !s.ws.HasCommit(ctx, head) {
 		if err := s.ws.Sync(ctx); err != nil {
 			return false, err
@@ -531,7 +531,7 @@ func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev str
 		if !s.ws.HasCommit(ctx, head) {
 			// Fetching the PR ref is safe to repeat. Check the pinned
 			// revision below in case the observed head has changed.
-			ref := fmt.Sprintf("refs/pull/%d/head", o.pr.Number)
+			ref := fmt.Sprintf("refs/pull/%d/head", o.PR.Number)
 			if _, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
 				return false, err
 			}
@@ -539,7 +539,7 @@ func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev str
 		found = s.ws.HasCommit(ctx, rev)
 	}
 	if !found && rev == head {
-		return false, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.pr.Number)
+		return false, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.PR.Number)
 	}
 	if !found {
 		if err := ctx.Err(); err != nil {
@@ -549,11 +549,11 @@ func (s *Kindling) architectureRevision(ctx context.Context, o observed, rev str
 	return found, nil
 }
 
-func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed) ([]architectureFollowUp, error) {
-	head := o.pr.Head.SHA
+func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o issue.Snapshot) ([]architectureFollowUp, error) {
+	head := o.PR.Head.SHA
 	synced := false
 	available := map[string]bool{}
-	return architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
+	return architectureFollowUps(o.Ledger.Attempts, head, o.PlanScope(), func(rev, path string) ([]string, error) {
 		if _, checked := available[rev]; !checked {
 			found, err := s.architectureRevision(ctx, o, rev, &synced)
 			if err != nil {
@@ -561,7 +561,7 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed)
 			}
 			available[rev] = found
 			if !found {
-				s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+				s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.Issue.Number, "head", rev)
 			}
 		}
 		if !available[rev] {
@@ -572,9 +572,16 @@ func (s *Kindling) architectureFollowUpsForHead(ctx context.Context, o observed)
 	})
 }
 
+// previewArchitectureDrafts is what merging the head would file from its
+// architectural judgments, for a review to count.
+func (s *Kindling) previewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error) {
+	return s.architectureDraftsForHead(ctx, o, new(spreadFiling))
+}
+
 // architectureDraftsForHead previews the drafts while reviewing and selects
-// the same surviving judgments at merge.
-func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) ([]issue.Draft, error) {
+// the same surviving judgments at merge. It records in filing what filing the
+// spread drafts needs.
+func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *issue.Snapshot, filing *spreadFiling) ([]issue.Draft, error) {
 	followUps, err := s.architectureFollowUpsForHead(ctx, *o)
 	if err != nil {
 		return nil, err
@@ -583,17 +590,17 @@ func (s *Kindling) architectureDraftsForHead(ctx context.Context, o *observed) (
 	for _, f := range followUps {
 		duplicates = append(duplicates, f.draft)
 	}
-	spreadDrafts, err := s.spreadDraftsForHead(ctx, o, duplicates)
+	spreadDrafts, err := s.spreadDraftsForHead(ctx, o, filing, duplicates)
 	if err != nil {
 		return nil, err
 	}
-	if o.pr.Merged {
+	if o.PR.Merged {
 		// Existing author and review drafts have their usual allocation. A
 		// spread correction that cannot fit is reported without blocking closure.
-		remaining := max(0, s.config().Limits.FiledDrafts-len(o.followUps)-len(reviewFollowUps(*o))-len(duplicates))
+		remaining := max(0, s.config().Limits.FiledDrafts-len(o.FollowUps)-len(reviewFollowUps(*o))-len(duplicates))
 		if remaining < len(spreadDrafts) {
 			for _, d := range spreadDrafts[remaining:] {
-				o.spreadUnfiled = append(o.spreadUnfiled, d.Key+": filing limit")
+				filing.spreadUnfiled = append(filing.spreadUnfiled, d.Key+": filing limit")
 			}
 			spreadDrafts = spreadDrafts[:remaining]
 		}

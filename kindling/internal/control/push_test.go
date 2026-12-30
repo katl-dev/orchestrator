@@ -362,12 +362,12 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 
 func TestPushFailureBreaksHarnessStreak(t *testing.T) {
 	failed := failedImpl("", 0)
-	o := observed{issue: openIssue(), plan: inForce, ledger: issue.Ledger{Attempts: []issue.Attempt{failed, failed}}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: issue.Ledger{Attempts: []issue.Attempt{failed, failed}}}}
 	if got := derive(o, withTriage); got.kind != actEscalate || got.statement.Cause != issue.CauseHarness {
 		t.Fatalf("two harness failures = %+v, want harness hold", got)
 	}
 
-	o.ledger.Attempts = []issue.Attempt{failed, kindlingRow(issue.OutcomePushFailed, withHead("missed")), failed}
+	o.Ledger.Attempts = []issue.Attempt{failed, kindlingRow(issue.OutcomePushFailed, withHead("missed")), failed}
 	if got := derive(o, withTriage); got.kind != actImplement {
 		t.Errorf("harness failures around a rejected push = %v (%s), want implement", got.kind, got.reason)
 	}

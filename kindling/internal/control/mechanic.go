@@ -34,18 +34,18 @@ type mechanicalTask struct {
 
 // attempt returns the attempt's ledger entry, with outcome done only when the
 // task's check passed, and the follow-ups it drafted.
-func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w workTree, t mechanicalTask) (issue.Attempt, []issue.Draft, error) {
+func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o issue.Snapshot, w workTree, t mechanicalTask) (issue.Attempt, []issue.Draft, error) {
 	cfg := m.cfg()
-	n, role, nit := o.issue.Number, t.role, t.nit
+	n, role, nit := o.Issue.Number, t.role, t.nit
 	profiles := cfg.Roles[role].Profiles
 	profile := profiles[0]
 	if !nit {
-		profile = escalate(o.ledger, role, profiles, 0)
+		profile = escalate(o.Ledger, role, profiles, 0)
 	}
 	rec := issue.Attempt{Role: role, Profile: profile, From: t.from, EnvID: w.envID(), Started: time.Now(), Nit: nit, Purpose: t.purpose}
 	if nit {
-		rec.PlanStarted = o.planScope()
-		rec.PR = o.pr.Number
+		rec.PlanStarted = o.PlanScope()
+		rec.PR = o.PR.Number
 	}
 	r := rounds{
 		max:       1,
@@ -84,11 +84,11 @@ func (m *mechanic) attempt(ctx context.Context, slot jobSlot, o observed, w work
 	}
 	// Only the fixer for an ordinary issue can add follow-ups. They
 	// join those in force, so a key in force may not be reused.
-	keeps := !nit && role == config.RoleFixer && !o.design() && !o.spike()
+	keeps := !nit && role == config.RoleFixer && !o.Design() && !o.Spike()
 	if keeps {
 		r.refusalRound = true
 		r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
-			return m.text.checkResultDrafts(ctx, n, role, res.Drafts, cfg.Limits.AuthorFollowUps, o.followUps)
+			return m.text.checkResultDrafts(ctx, n, role, res.Drafts, cfg.Limits.AuthorFollowUps, o.FollowUps)
 		}
 	}
 	res, err := r.run(rec, t.brief, "")

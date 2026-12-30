@@ -79,10 +79,10 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			}
 			f, head, _ := spreadFixture(t, h, name == "test only", minAdded)
 			o := spreadObserve(t, f)
-			if len(o.spreadHead.Candidates) != 1 {
-				t.Fatalf("repeated edits = %+v", o.spreadHead)
+			if len(o.SpreadHead.Candidates) != 1 {
+				t.Fatalf("repeated edits = %+v", o.SpreadHead)
 			}
-			c := o.spreadHead.Candidates[0]
+			c := o.SpreadHead.Candidates[0]
 			var instances []issue.Instance
 			if name != "test only" {
 				report := scoutResult{Searched: []string{"resolver"}}
@@ -131,8 +131,8 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 			f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
 			f.record(append(f.ledger(), rebasedRow(head, rebased))...)
 			o = spreadObserve(t, f)
-			if len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
-				t.Fatalf("unchanged rebase repeats review: %+v", o.spreadHead)
+			if len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+				t.Fatalf("unchanged rebase repeats review: %+v", o.SpreadHead)
 			}
 			if len(f.commentsOn(70, "Repeated-edit answers")) != 1 {
 				t.Fatal("spread decision not published once")
@@ -147,7 +147,7 @@ func TestSpreadRefusedJudgment(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, _, _ := spreadFixture(t, h, true, 100)
 	o := spreadObserve(t, f)
-	c := o.spreadHead.Candidates[0]
+	c := o.SpreadHead.Candidates[0]
 	a := answerSpread(c, "consolidate")
 	a.Candidates[0].Evidence = []string{"unknown"}
 	h.results = []string{
@@ -189,8 +189,8 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			o = spreadObserve(t, f)
-			if len(o.spreadHead.Candidates) != 1 || o.scoutReport == nil || len(o.scoutReport.Candidates) != 1 {
-				t.Fatalf("expected both kinds of candidate, got %+v and %+v", o.spreadHead, o.scoutReport)
+			if len(o.SpreadHead.Candidates) != 1 || o.ScoutReport == nil || len(o.ScoutReport.Candidates) != 1 {
+				t.Fatalf("expected both kinds of candidate, got %+v and %+v", o.SpreadHead, o.ScoutReport)
 			}
 			instance := duplicateInstance()
 			instance.Existing[0].Path = "existing.go"
@@ -203,8 +203,8 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 					outcome = issue.OutcomeAbandoned
 				}
 				f.record(append(f.ledger(), issue.Attempt{
-					Role: config.RoleArchitecture, Head: head, PR: 70, PlanStarted: o.planScope(),
-					Outcome: outcome, Candidates: 1, SpreadCandidates: o.spreadHead.Candidates,
+					Role: config.RoleArchitecture, Head: head, PR: 70, PlanStarted: o.PlanScope(),
+					Outcome: outcome, Candidates: 1, SpreadCandidates: o.SpreadHead.Candidates,
 				})...)
 			} else {
 				// A valid duplicate decision without the spread answer
@@ -226,8 +226,8 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("failed combined judgment lost duplicate retry: %+v", act)
 			}
-			if len(o.spreadHead.Candidates) != 0 || o.scoutReport == nil || len(o.scoutReport.Candidates) != 1 {
-				t.Fatalf("retry evidence = %+v and %+v", o.spreadHead, o.scoutReport)
+			if len(o.SpreadHead.Candidates) != 0 || o.ScoutReport == nil || len(o.ScoutReport.Candidates) != 1 {
+				t.Fatalf("retry evidence = %+v and %+v", o.SpreadHead, o.ScoutReport)
 			}
 			refuseRetry := name == "refusal limit" || name == "timeout then refused"
 			if refuseRetry {
@@ -308,7 +308,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				f.add(github.Issue{Number: 91, Title: "Repeated edit Old New", Body: "a.go b.go c.go d.go\n\n**Done when:** Resolve the repository name."})
 			}
 			o := spreadObserve(t, f)
-			c := o.spreadHead.Candidates[0]
+			c := o.SpreadHead.Candidates[0]
 			a := answerSpread(c, "issue")
 			a.Correction = &roles.SpreadCorrection{
 				Title: "Resolve the repository name", Kind: "task",
@@ -317,7 +317,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			}
 			var instances []issue.Instance
 			if name == "covered" {
-				_, matches, err := f.s.spreadBrief(ctx, o)
+				_, matches, err := f.s.spreadBrief(ctx, o.Snapshot)
 				if err != nil || !matches[0].Matches[91] {
 					t.Fatalf("missing offered match: %v, %v", matches, err)
 				}
@@ -325,7 +325,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				a.CoveredBy, a.Correction = &number, nil
 			}
 			if name == "intake" {
-				d, err := spreadDraft(a, o.spreadHead.Candidates, 70)
+				d, err := spreadDraft(a, o.SpreadHead.Candidates, 70)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -338,7 +338,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 				// A scout supplies the existing site for the joint judgment.
 				candidate := duplicateCandidate()
 				candidate.Sites[0].At.Path = "existing.go"
-				o.scoutReport = &issue.ScoutReport{Candidates: []issue.Candidate{candidate}}
+				o.ScoutReport = &issue.ScoutReport{Candidates: []issue.Candidate{candidate}}
 			}
 			h.results = []string{mustJSON(archResult{Status: "judged", Instances: instances, SpreadAnswers: []roles.SpreadAnswer{a}})}
 			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
@@ -402,8 +402,8 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 	h := &scriptedReviewer{}
 	f, head, _ := spreadFixture(t, h, false, 100)
 	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 5 })
-	if o := spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
-		t.Fatalf("below-floor change reached architectural review: %+v", o.spreadHead)
+	if o := spreadObserve(t, f); len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+		t.Fatalf("below-floor change reached architectural review: %+v", o.SpreadHead)
 	}
 	f.configure(func(c *config.Config) { c.Spread.RepeatFiles = 4 })
 	f.repo.Run(f.repo.Origin, "branch", "stack-parent", head)
@@ -413,7 +413,7 @@ func TestSpreadHeadFloorAndOwnBase(t *testing.T) {
 		st.PR.Base.Ref = "stack-parent"
 	})
 	f.record(implemented(child, 0))
-	if o := spreadObserve(t, f); len(o.spreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
-		t.Fatalf("stack parent's edits reached child's architectural review: %+v", o.spreadHead)
+	if o := spreadObserve(t, f); len(o.SpreadHead.Candidates) != 0 || derive(o, f.s.config().Limits).kind != actReview {
+		t.Fatalf("stack parent's edits reached child's architectural review: %+v", o.SpreadHead)
 	}
 }

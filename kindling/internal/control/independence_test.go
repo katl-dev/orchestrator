@@ -219,8 +219,8 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.review != nil || o.reviewRole() != config.RoleRiskyReviewer {
-		t.Fatalf("review = %+v, role = %s, want a first risky review", o.review, o.reviewRole())
+	if o.Review != nil || o.ReviewRole() != config.RoleRiskyReviewer {
+		t.Fatalf("review = %+v, role = %s, want a first risky review", o.Review, o.ReviewRole())
 	}
 	if err := runReviewJob(f.s, ctx, jobOf(o), o, "two/d/low", "two/c/low"); err != nil {
 		t.Fatal(err)
@@ -644,10 +644,10 @@ func TestJudgeWithoutAProfileFailsItsJob(t *testing.T) {
 func TestRecheckAndArchitectureChooseAProfileFirst(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Roles = nil
-	o := observed{issue: openIssue(), pr: openPR("head", true), review: &issue.Review{Head: "reviewed"}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), PR: openPR("head", true), Review: &issue.Review{Head: "reviewed"}}}
 
 	for name, m := range map[string]modelJob{"recheck": f.s.recheck, "architecture": f.s.archReview} {
-		update, err := m.run(t.Context(), nil, o)
+		update, err := m.run(t.Context(), nil, o.Snapshot)
 		if update != nil || err == nil || err.Error() != "no profile is configured" {
 			t.Errorf("%s: update = %v, err = %v, want only the failed choice", name, update, err)
 		}

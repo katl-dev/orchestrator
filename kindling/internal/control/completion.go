@@ -44,7 +44,7 @@ func legacyDisplayCompletion(d issue.Document, pr *github.PR, last *issue.Attemp
 	switch d.Closing.Marker {
 	case issue.KeyMarker(issue.KindClosing, "obsolete"):
 		if d.MovedRequirements != nil {
-			if decision, _ := (observed{ledger: d.Ledger}).pendingClosure(); decision != nil {
+			if decision, _ := (observed{Snapshot: issue.Snapshot{Ledger: d.Ledger}}).PendingClosure(); decision != nil {
 				return issue.Completion{Decision: decision.Started}
 			}
 		}
@@ -107,18 +107,18 @@ func (s *Kindling) recoverCompletion(ctx context.Context, v github.Observation, 
 	case !landed && legacyDisplay:
 		err = s.rekeyLegacyClosing(ctx, n, *doc.Closing, pending.Completion)
 	default:
-		err = s.store.settleCompletion(n, landed, pending)
+		err = s.settleCompletion(n, landed, pending)
 	}
 	if err == nil {
-		*doc, err = s.store.load(n)
+		*doc, err = s.store.Load(n)
 	}
 	return err
 }
 
 // The intent is consumed in the same transaction as the row. A repeat can
 // only find the same completed PR or decision, so it adds no second row.
-func (s *issueStore) settleCompletion(n int, landed bool, recovered *issue.PendingCompletion) error {
-	_, err := s.update(n, func(d *issue.Document) bool {
+func (s *Kindling) settleCompletion(n int, landed bool, recovered *issue.PendingCompletion) error {
+	_, err := s.store.Update(n, func(d *issue.Document) bool {
 		pending := d.Completing
 		if pending == nil {
 			pending = recovered
@@ -142,5 +142,5 @@ func (s *Kindling) closeCompletedIssue(ctx context.Context, n int) error {
 	if err := s.gh.CloseIssue(ctx, n); err != nil {
 		return err
 	}
-	return s.store.settleCompletion(n, true, nil)
+	return s.settleCompletion(n, true, nil)
 }

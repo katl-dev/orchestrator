@@ -22,7 +22,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if err != nil {
 		return observed{}, err
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return observed{}, err
 	}
@@ -53,27 +53,28 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	}
 	// The spend class includes label marks even for designs and before a head exists.
 	risk := s.config().Risk.Label
-	risky := o.risk.risky() || risk != "" && (o.issue.HasLabel(risk) || o.pr != nil && o.pr.HasLabel(risk))
-	if !risky && o.pr != nil && o.pr.Merged && !o.design() {
+	risky := o.Risk.Risky() || risk != "" && (o.Issue.HasLabel(risk) || o.PR != nil && o.PR.HasLabel(risk))
+	if !risky && o.PR != nil && o.PR.Merged && !o.Design() {
 		risky, err = s.mergedSpendRisk(ctx, o)
 		if err != nil {
 			return o, err
 		}
 	}
-	o.spend, err = s.store.observeSpend(o.issue.Number, doc, s.config().Limits, risky)
-	if err != nil || o.issue.State != "open" || o.held() || o.ledger.Escalated() || o.pr != nil && o.pr.Merged {
+	spent, err := s.observeSpend(o.Issue.Number, doc, s.config().Limits, risky)
+	o.Spend, o.spendRisky = spent.Spend, spent.risky
+	if err != nil || o.Issue.State != "open" || o.held() || o.Ledger.Escalated() || o.PR != nil && o.PR.Merged {
 		return o, err
 	}
-	if o.spend.outcome == issues.AtCeiling {
+	if o.Spend.Outcome == issues.AtCeiling {
 		if grant, fault := o.legacyCeilingFault(); grant != nil && grant.CeilingDiagnosis == nil {
 			// Promote the old deferral once. The timestamp identifies the
 			// same completed unblock across observation and restart.
-			_, err = s.store.update(o.issue.Number, func(d *issue.Document) bool {
+			_, err = s.store.Update(o.Issue.Number, func(d *issue.Document) bool {
 				for i := range d.Ledger.Attempts {
 					a := &d.Ledger.Attempts[i]
 					if a.Started.Equal(grant.Started) && a.CeilingDiagnosis == nil {
 						a.CeilingDiagnosis = fault
-						o.ledger = d.Ledger
+						o.Ledger = d.Ledger
 						return true
 					}
 				}
@@ -82,14 +83,14 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			if err != nil {
 				return o, err
 			}
-			if o.pr != nil && o.faultRole(*fault) != fault.Role {
+			if o.PR != nil && o.FaultRole(*fault) != fault.Role {
 				// Promotion changes which interrupted step owns the head.
 				o.selectReview()
 			}
 		}
 	}
-	if fault, grants := o.ledger.CeilingFault(); fault != nil {
-		_, finished, failed := recoveryResult(grants)
+	if fault, grants := o.Ledger.CeilingFault(); fault != nil {
+		_, finished, failed := issue.RecoveryResult(grants)
 		if !finished && !failed {
 			o.needsBuild, err = s.observeRebuild(ctx, o)
 			if errors.Is(err, errUnverifiedFix) {
@@ -105,16 +106,16 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 // review and judge verdict still describe its risk, and its squash commit
 // retains the changed paths even after the branch has been deleted.
 func (s *Kindling) mergedSpendRisk(ctx context.Context, o observed) (bool, error) {
-	head := o.pr.Head.SHA
-	if o.review != nil && o.review.Risky && o.ledger.KeptChange(head, o.review.Head) {
+	head := o.PR.Head.SHA
+	if o.Review != nil && o.Review.Risky && o.Ledger.KeptChange(head, o.Review.Head) {
 		return true, nil
 	}
-	if _, enabled := s.config().Roles[config.RoleRiskJudge]; enabled && !o.spike() {
-		if mark, _ := o.ledger.JudgedRisk(head, o.planScope()); mark != nil {
+	if _, enabled := s.config().Roles[config.RoleRiskJudge]; enabled && !o.Spike() {
+		if mark, _ := o.Ledger.JudgedRisk(head, o.PlanScope()); mark != nil {
 			return true, nil
 		}
 	}
-	paths, merged := s.config().Risk.Paths, o.pr.MergeCommitSHA
+	paths, merged := s.config().Risk.Paths, o.PR.MergeCommitSHA
 	if len(paths) == 0 || merged == "" {
 		return false, nil
 	}
@@ -140,51 +141,56 @@ func (s *Kindling) issueAuthor(i github.Issue) string {
 
 func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, doc issue.Document) (observed, error) {
 	o := observed{
-		issue: v.Issue, branchHead: v.BranchHead, author: s.issueAuthor(v.Issue),
-		queueConfigured: s.config().Merge.Queue, defaultBranch: s.defaultBranch,
+		Snapshot: issue.Snapshot{
+			Issue:      v.Issue,
+			BranchHead: v.BranchHead,
+			Author:     s.issueAuthor(v.Issue),
+		},
+		queueConfigured: s.config().Merge.Queue,
+		defaultBranch:   s.defaultBranch,
 	}
 	var err error
-	o.ledger, o.suspended = doc.Ledger, doc.Suspended
+	o.Ledger, o.Suspended = doc.Ledger, doc.Suspended
 	if o.recordedPRHeld, err = s.recordedPRHeld(ctx, v, doc.Ledger); err != nil {
 		return o, err
 	}
-	o.epicSplit = doc.EpicSplit
+	o.EpicSplit = doc.EpicSplit
 	o.architectureStats = architectureStats(doc)
 	var planned *issue.Attempt
-	o.replan, planned = o.ledger.Replan()
+	o.Replan, planned = o.Ledger.Replan()
 	switch {
-	case o.replan == nil:
-		o.plan = doc.LatestPlan()
+	case o.Replan == nil:
+		o.Plan = doc.LatestPlan()
 	case planned != nil:
-		o.plan = doc.LatestPlan(planned.Started)
+		o.Plan = doc.LatestPlan(planned.Started)
 	}
-	if o.plan != nil && o.ledger.SupersededPlan(o.plan) {
-		o.plan = nil
+	if o.Plan != nil && o.Ledger.SupersededPlan(o.Plan) {
+		o.Plan = nil
 	}
 	risk := s.config().Risk.Label
-	o.noPlan = o.issue.HasLabel(labelNoPlan) && (risk == "" || !o.issue.HasLabel(risk))
-	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, issue.MarkerPrefix(issue.KindOrigin))
-	if o.spawned {
+	o.noPlan = o.Issue.HasLabel(labelNoPlan) && (risk == "" || !o.Issue.HasLabel(risk))
+	o.Spawned = s.trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
+	if o.Spawned {
 		// An unreadable marker leaves the generation at zero.
-		if mark, err := s.originOf(o.issue); err == nil && mark != nil {
-			o.generation = mark.generation()
+		if mark, err := s.originOf(o.Issue); err == nil && mark != nil {
+			o.Generation = mark.generation()
 		}
 	}
-	pr := o.ledger.WithoutCompletedPR(o.issue, v.PR)
-	if pr != nil && pr.Merged && o.issue.State == "closed" && !o.spike() {
-		o.closingRecorded, err = s.observeClosing(ctx, o.issue.Number, pr, doc)
+	pr := o.Ledger.WithoutCompletedPR(o.Issue, v.PR)
+	if pr != nil && pr.Merged && o.Issue.State == "closed" && !o.Spike() {
+		o.closingRecorded, err = s.observeClosing(ctx, o.Issue.Number, pr, doc)
 		if err != nil {
 			return o, err
 		}
 	}
-	if o.spike() && pr != nil && pr.Merged {
+	if o.Spike() && pr != nil && pr.Merged {
 		o.investigation = doc.Ledger.MergedInvestigation(pr.Head.SHA)
 		if o.investigation == nil {
 			pr = nil
 		}
 	}
 	if pr != nil && (pr.State == "open" || pr.Merged) {
-		o.pr = pr
+		o.PR = pr
 	}
 	recordedIssues := make(map[int]github.Issue)
 	// Within a pass, the ceiling, credit and blocker decisions use one
@@ -199,34 +205,34 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		return ghIssue, err
 	}
-	if completion := o.ledger.CeilingRemainder(); completion != nil && completion.Replan.SplitPart > 0 && o.issue.State == "open" && !o.held() && (o.pr == nil || !o.pr.Merged) {
+	if completion := o.Ledger.CeilingRemainder(); completion != nil && completion.Replan.SplitPart > 0 && o.Issue.State == "open" && !o.held() && (o.PR == nil || !o.PR.Merged) {
 		part, err := readRecordedIssue(completion.Replan.SplitPart)
 		if err != nil {
 			return o, fmt.Errorf("observe ceiling split part #%d: %w", completion.Replan.SplitPart, err)
 		}
 		o.remainderPart = part
 	}
-	if o.issue.State == "open" && !o.held() && o.generation < maxTriageGeneration && o.ledger.Triages() >= s.config().Limits.Triages {
-		for _, n := range o.ledger.SplitParts() {
+	if o.Issue.State == "open" && !o.held() && o.Generation < maxTriageGeneration && o.Ledger.Triages() >= s.config().Limits.Triages {
+		for _, n := range o.Ledger.SplitParts() {
 			part, err := readRecordedIssue(n)
 			if err != nil {
 				return o, fmt.Errorf("observe split part #%d: %w", n, err)
 			}
 			if splitPartDelivered(part) {
-				o.landedSplits++
+				o.LandedSplits++
 			}
 		}
 	}
 	switch {
-	case o.spike(): // The investigation record owns spike follow-ups.
+	case o.Spike(): // The investigation record owns spike follow-ups.
 	case pr != nil && pr.Merged:
-		o.drafts, o.followUps, o.unassignedDrafts = doc.MergedAuthorDrafts(pr.Head.SHA, o.authorRole())
-	case o.design():
-		o.drafts = doc.DraftsInForce()
-	case !o.applyingPlan():
-		o.followUps = doc.FollowUpsInForce()
-		if o.pr != nil {
-			_, o.headFollowUps, _ = doc.MergedAuthorDrafts(o.pr.Head.SHA, o.authorRole())
+		o.Drafts, o.FollowUps, o.unassignedDrafts = doc.MergedAuthorDrafts(pr.Head.SHA, o.AuthorRole())
+	case o.Design():
+		o.Drafts = doc.DraftsInForce()
+	case !o.ApplyingPlan():
+		o.FollowUps = doc.FollowUpsInForce()
+		if o.PR != nil {
+			_, o.HeadFollowUps, _ = doc.MergedAuthorDrafts(o.PR.Head.SHA, o.AuthorRole())
 		}
 	}
 	merged := pr != nil && pr.Merged
@@ -235,7 +241,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			o.blockedBy = append(o.blockedBy, b.Number)
 		}
 		// An open ancestor's blockers hold the issue as its own do.
-		ancestors, err := s.lineage(ctx, o.issue.Parent, nil)
+		ancestors, err := s.lineage(ctx, o.Issue.Parent, nil)
 		if err != nil {
 			return o, err
 		}
@@ -247,10 +253,10 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			}
 		}
 	}
-	if !merged || o.ledger.AwaitsDiagnosedFix() {
+	if !merged || o.Ledger.AwaitsDiagnosedFix() {
 		// The dependency read can lag kindling's links. Check the state of
 		// each recorded prerequisite that GitHub did not list as open.
-		for _, n := range o.ledger.HeldBlockers() {
+		for _, n := range o.Ledger.HeldBlockers() {
 			if slices.Contains(o.blockedBy, n) {
 				continue
 			}
@@ -262,25 +268,25 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				o.blockedBy = append(o.blockedBy, n)
 			}
 		}
-		if fault, _ := o.ledger.CeilingFault(); fault == nil && o.issue.State == "open" && !o.held() {
+		if fault, _ := o.Ledger.CeilingFault(); fault == nil && o.Issue.State == "open" && !o.held() {
 			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
-				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
+				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.Issue.Number, "err", err)
 			}
 		}
 	}
-	if stop := o.releasedPrerequisite(); stop != nil {
+	if stop := o.ReleasedPrerequisite(); stop != nil {
 		// A model wrote the numbers, so one that does not exist is not open.
-		for _, n := range stop.Need.NamedIssues(o.issue.Number) {
+		for _, n := range stop.Need.NamedIssues(o.Issue.Number) {
 			b, err := s.recordedIssue(ctx, n)
 			if err != nil {
 				return o, fmt.Errorf("observe named prerequisite #%d: %w", n, err)
 			}
 			if b.State == "open" && b.PullRequest == nil {
-				o.namedOpen = append(o.namedOpen, n)
+				o.NamedOpen = append(o.NamedOpen, n)
 			}
 		}
 	}
-	if isParent(o.issue) {
+	if isParent(o.Issue) {
 		if err := s.observeSubIssues(ctx, &o); err != nil {
 			return o, err
 		}
@@ -290,21 +296,21 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	}
 	records := doc.PullRequests[pr.Number]
 	o.labelCopies = records.Labels
-	o.latestReview = records.LatestReview()
-	if o.pr == nil {
+	o.LatestReview = records.LatestReview()
+	if o.PR == nil {
 		return o, nil
 	}
 	for _, review := range records.Reviews {
-		if pr.Merged || !o.applyingPlan() && review.Value.PlanStarted.Equal(o.planScope()) {
-			o.reviews = append(o.reviews, review.Value)
+		if pr.Merged || !o.ApplyingPlan() && review.Value.PlanStarted.Equal(o.PlanScope()) {
+			o.Reviews = append(o.Reviews, review.Value)
 		}
 	}
-	if len(o.reviews) > 0 {
-		o.review = &o.reviews[len(o.reviews)-1]
+	if len(o.Reviews) > 0 {
+		o.Review = &o.Reviews[len(o.Reviews)-1]
 	}
 	if pr.Merged {
-		if o.issue.State == "open" && !o.design() {
-			o.archFollowUps, err = s.architectureDraftsForHead(ctx, &o)
+		if o.Issue.State == "open" && !o.Design() {
+			o.archFollowUps, err = s.architectureDraftsForHead(ctx, &o.Snapshot, &o.spreadFiling)
 			if err != nil {
 				return o, fmt.Errorf("observe architectural follow-ups: %w", err)
 			}
@@ -323,8 +329,8 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 			return o, err
 		}
 		base := s.defaultRef()
-		if !o.spike() {
-			for _, n := range o.ledger.RecordedPrerequisites() {
+		if !o.Spike() {
+			for _, n := range o.Ledger.RecordedPrerequisites() {
 				if slices.Contains(o.blockedBy, n) {
 					continue
 				}
@@ -346,7 +352,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				if err != nil {
 					return o, err
 				}
-				o.prerequisites = append(o.prerequisites, mergedPrerequisite{issue: n, commit: commit, inHead: inHead})
+				o.Prerequisites = append(o.Prerequisites, issue.MergedPrerequisite{Issue: n, Commit: commit, InHead: inHead})
 			}
 		}
 		// Without paths, git diff would list every changed file.
@@ -360,28 +366,28 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 				return o, err
 			}
 		}
-		if !o.designReview() {
-			o.risk.label = risk != "" && (o.issue.HasLabel(risk) || pr.HasLabel(risk))
+		if !o.DesignReview() {
+			o.Risk.Label = risk != "" && (o.Issue.HasLabel(risk) || pr.HasLabel(risk))
 			if len(s.config().Risk.Paths) > 0 {
-				if o.risk.paths, err = s.ws.BranchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
+				if o.Risk.Paths, err = s.ws.BranchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
 					return o, err
 				}
 			}
-			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
-				o.risk.judged, o.risk.unjudged = o.ledger.JudgedRisk(pr.Head.SHA, o.planScope())
+			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.Risk.Risky() && !o.Spike() {
+				o.Risk.Judged, o.riskUnjudged = o.Ledger.JudgedRisk(pr.Head.SHA, o.PlanScope())
 			}
 		}
 		o.selectReview()
 	}
-	if !o.designReview() {
+	if !o.DesignReview() {
 		if err := s.observeArchitecture(ctx, &o, records); err != nil {
 			return o, err
 		}
 	}
 	if pr.State == "open" {
-		facts := o.spreadHead
-		if o.designReview() || o.spike() {
-			facts, err = s.measureSpread(ctx, o, nil)
+		facts := o.SpreadHead
+		if o.DesignReview() || o.Spike() {
+			facts, err = s.measureSpread(ctx, o.Snapshot, nil)
 			if err != nil {
 				// These roles do not owe a spread review. Missing
 				// movement facts grant no ordering preference.
@@ -402,7 +408,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 	if err != nil {
 		return o, err
 	}
-	o.ci, o.ciFailed = summariseCI(runs)
+	o.CI, o.CIFailed = summariseCI(runs)
 	if pr.State == "open" {
 		mq, err := s.gh.MergeQueue(ctx, s.defaultBranch, pr.Number)
 		if err != nil {
@@ -410,7 +416,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 		}
 		o.mergeQueue = mq
 		o.overlap.Queued = mq.Queued
-		if o.ci == ciSuccess && !o.conflict && o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
+		if o.CI == issue.CISuccess && !o.conflict && o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
 			if err := s.observeMergeGroup(ctx, &o, records.Interruptions); err != nil {
 				return o, err
 			}
@@ -420,7 +426,7 @@ func (s *Kindling) observeIssueState(ctx context.Context, v github.Observation, 
 }
 
 func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records []issue.MergeInterruption) error {
-	pr, head := o.pr.Number, o.pr.Head.SHA
+	pr, head := o.PR.Number, o.PR.Head.SHA
 	first, ownCause := true, false
 	recorded := false
 	for _, r := range records {
@@ -428,7 +434,7 @@ func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records [
 			if first {
 				return nil
 			}
-			if r.Cause == o.issue.Number {
+			if r.Cause == o.Issue.Number {
 				ownCause, recorded = true, true
 				break
 			}
@@ -443,7 +449,7 @@ func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records [
 		}
 		if r.Head == head {
 			first = false
-			ownCause = ownCause || r.Cause == o.issue.Number
+			ownCause = ownCause || r.Cause == o.Issue.Number
 		}
 	}
 
@@ -467,7 +473,7 @@ func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records [
 		if behind {
 			// A stale group may have failed because of its base. Let the
 			// normal queue path try again on the current base.
-			s.log.Info("re-queueing on the moved default branch", "issue", o.issue.Number, "pr", pr, "head", issue.ShortSHA(head), "group", sha)
+			s.log.Info("re-queueing on the moved default branch", "issue", o.Issue.Number, "pr", pr, "head", issue.ShortSHA(head), "group", sha)
 			return nil
 		}
 	}
@@ -485,21 +491,21 @@ func (s *Kindling) observeMergeGroup(ctx context.Context, o *observed, records [
 // a rejection. A failed rebase repair diagnosed at the ceiling instead owes
 // the author handover and must retain the outstanding rejection in its brief.
 func (o *observed) selectReview() {
-	fault, _ := o.ledger.CeilingFault()
-	authorRepair := fault != nil && o.faultRole(*fault.CeilingDiagnosis) != fault.CeilingDiagnosis.Role
-	head := o.pr.Head.SHA
-	o.review, o.rereview = nil, false
-	for i := len(o.reviews) - 1; i >= 0; i-- {
-		r := &o.reviews[i]
-		if !r.MatchesRequirement(o.ledger) || o.risk.risky() && !r.Risky {
+	fault, _ := o.Ledger.CeilingFault()
+	authorRepair := fault != nil && o.FaultRole(*fault.CeilingDiagnosis) != fault.CeilingDiagnosis.Role
+	head := o.PR.Head.SHA
+	o.Review, o.Rereview = nil, false
+	for i := len(o.Reviews) - 1; i >= 0; i-- {
+		r := &o.Reviews[i]
+		if !r.MatchesRequirement(o.Ledger) || o.Risk.Risky() && !r.Risky {
 			continue
 		}
-		if !authorRepair && !o.rereview && (r.Head == head || o.ledger.RewriteOf(head, r.Head)) && r.Verdict != issue.OutcomeApprove &&
-			o.ledger.AwaitsDiagnosedReview(head, o.planScope()) {
-			o.rereview = true
+		if !authorRepair && !o.Rereview && (r.Head == head || o.Ledger.RewriteOf(head, r.Head)) && r.Verdict != issue.OutcomeApprove &&
+			o.Ledger.AwaitsDiagnosedReview(head, o.PlanScope()) {
+			o.Rereview = true
 			continue
 		}
-		o.review = r
+		o.Review = r
 		break
 	}
 }
@@ -512,9 +518,9 @@ var (
 )
 
 func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed, error) {
-	grant := o.ledger.LastGrant()
-	fault, grants := o.ledger.CeilingFault()
-	_, finished, failed := recoveryResult(grants)
+	grant := o.Ledger.LastGrant()
+	fault, grants := o.Ledger.CeilingFault()
+	_, finished, failed := issue.RecoveryResult(grants)
 	strict := fault != nil && !finished && !failed
 	if strict {
 		grant = fault
@@ -673,43 +679,43 @@ func (s *Kindling) mergedBlockerCommit(ctx context.Context, n int) (string, erro
 }
 
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records issue.PullRequestRecords) error {
-	head := o.pr.Head.SHA
+	head := o.PR.Head.SHA
 	cfg := s.config().Architecture
-	if !o.spike() && len(cfg.Code)+len(cfg.Tests) > 0 {
+	if !o.Spike() && len(cfg.Code)+len(cfg.Tests) > 0 {
 		readCtx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		measurement := spreadMeasurement{s: s, o: *o, accounts: true, heads: map[string]spread.Head{}}
+		measurement := spreadMeasurement{s: s, o: o.Snapshot, accounts: true, heads: map[string]spread.Head{}}
 		measured, err := measurement.measure(readCtx, head)
 		if err != nil {
 			return err
 		}
 		if len(measured.Discarded) > 0 {
-			s.log.Info("discarded author decision sites", "pr", o.pr.Number, "sites", measured.Discarded)
+			s.log.Info("discarded author decision sites", "pr", o.PR.Number, "sites", measured.Discarded)
 		}
-		o.spreadHead, err = measurement.pending(readCtx, measured)
+		o.SpreadHead, err = measurement.pending(readCtx, measured)
 		if err != nil {
 			return err
 		}
 	}
 	o.minAdded = cfg.MinAdded
 	o.rerunLines = cfg.RerunLines
-	scope := o.planScope()
+	scope := o.PlanScope()
 	pending := map[string]*issue.Attempt{}
-	for i := range o.ledger.Attempts {
-		a := &o.ledger.Attempts[i]
+	for i := range o.Ledger.Attempts {
+		a := &o.Ledger.Attempts[i]
 		switch {
 		case a.Role == config.RoleScout && a.Outcome == issue.OutcomeDone:
 			// A wider search supplements the earlier reports, even on a
 			// later head. A replacement starts the search over.
-			if a.Trigger == issue.ScoutUnrecorded || o.scout != nil && a.Head != o.scout.Head && a.Trigger != issue.ScoutMore {
+			if a.Trigger == issue.ScoutUnrecorded || o.Scout != nil && a.Head != o.Scout.Head && a.Trigger != issue.ScoutMore {
 				clear(pending)
 			}
-			o.scout = a
+			o.Scout = a
 			if a.PlanStarted.Equal(scope) {
 				pending[issue.TimeKey(a.Started)] = a
 			}
 		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
-			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != issue.OutcomeMore && !a.ArchJudgment() && a.PR == o.pr.Number {
+			if len(pending) == 0 && len(a.SpreadCandidates) > 0 && a.Outcome != issue.OutcomeMore && !a.ArchJudgment() && a.PR == o.PR.Number {
 				// Spread is settled by the attempt. A pending scout report,
 				// however, keeps its usual retries until a valid judgment.
 				// An empty pending set is the live-state counterpart of !a.MixedArchReview().
@@ -719,10 +725,10 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 			case issue.OutcomeMore:
 				o.arch = a
 			case issue.OutcomeStructured, issue.OutcomeRestructure:
-				o.arch, o.latestJudged = a, a
-				o.judged = append(o.judged, a.Instances...)
-				if o.ledger.KeptChange(head, a.Head) {
-					o.judgedOnHead = append(o.judgedOnHead, a.Instances...)
+				o.arch, o.LatestJudged = a, a
+				o.Judged = append(o.Judged, a.Instances...)
+				if o.Ledger.KeptChange(head, a.Head) {
+					o.JudgedOnHead = append(o.JudgedOnHead, a.Instances...)
 				}
 				// A judgment settles the search. A request for more keeps it open.
 				clear(pending)
@@ -738,15 +744,15 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		o.prLines = prLines
 	}
 	kept := false
-	if o.scout != nil {
-		kept = o.ledger.KeptChange(head, o.scout.Head)
+	if o.Scout != nil {
+		kept = o.Ledger.KeptChange(head, o.Scout.Head)
 		if !kept {
-			ancestor, err := s.ws.Ancestor(ctx, s.ws.Mirror(), o.scout.Head, head)
+			ancestor, err := s.ws.Ancestor(ctx, s.ws.Mirror(), o.Scout.Head, head)
 			if err != nil {
 				return err
 			}
 			if ancestor {
-				base = o.scout.Head
+				base = o.Scout.Head
 			}
 		}
 	}
@@ -758,7 +764,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		}
 	}
 	if len(pending) > 0 && o.addedSince < max(cfg.MinAdded, 1) {
-		report := issue.ScoutReport{Head: head, Started: o.scout.Started}
+		report := issue.ScoutReport{Head: head, Started: o.Scout.Started}
 		needsReplacement := false
 		for _, record := range records.Scouts {
 			r := &record.Value
@@ -787,7 +793,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		}
 		o.scoutNeedsReplacement = needsReplacement
 		if !needsReplacement {
-			o.scoutReport = &report
+			o.ScoutReport = &report
 		}
 	}
 	return nil
@@ -796,10 +802,10 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 // observeSubIssues reads the complete direct membership of a parent.
 func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 	var err error
-	if o.subIssues, err = s.gh.SubIssues(ctx, o.issue.Number); err != nil {
+	if o.subIssues, err = s.gh.SubIssues(ctx, o.Issue.Number); err != nil {
 		return err
 	}
-	o.pendingMembership, err = s.store.pendingFiling(o.issue.Number)
+	o.pendingMembership, err = s.store.PendingFiling(o.Issue.Number)
 	return err
 }
 
@@ -821,7 +827,7 @@ func (s *Kindling) observeClosing(ctx context.Context, n int, pr *github.PR, doc
 	// Preserve the legacy filing confirmation under its PR identity so a
 	// later observation does not need the closing comment.
 	var recorded bool
-	_, err = s.store.update(n, func(d *issue.Document) bool {
+	_, err = s.store.Update(n, func(d *issue.Document) bool {
 		if last, _ := d.Ledger.LastCompletion(); last != nil || d.Closing != nil {
 			recorded = d.Ledger.CompletedPR(pr.Number)
 			return false
@@ -839,7 +845,7 @@ func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login 
 		return nil, err
 	}
 	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-		_, published := s.store.published.Load(c.ID)
+		published := s.store.Published(c.ID)
 		return published
 	})
 	return findMarker[issue.Closing](comments, trusted, issue.KindClosing)
@@ -853,18 +859,18 @@ func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login 
 // rebase or a resolver has since done to the diff: only a later author attempt
 // answers it. It still withholds the approval until the maintainer reviews again.
 func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string) error {
-	head := o.pr.Head.SHA
+	head := o.PR.Head.SHA
 	var err error
 	if o.change, err = s.ws.ChangeID(ctx, base, head); err != nil {
 		return err
 	}
-	reviews, err := s.gh.Reviews(ctx, o.pr.Number)
+	reviews, err := s.gh.Reviews(ctx, o.PR.Number)
 	if err != nil {
 		return err
 	}
 	v := reviewVerdicts(reviews, s.trusted, s.self)
 	o.requested = v.requests
-	author := o.ledger.AuthorStarted(head, o.authorRole())
+	author := o.Ledger.AuthorStarted(head, o.AuthorRole())
 	for _, r := range v.requests {
 		if r.SubmittedAt.After(author) {
 			o.asked = true
@@ -906,9 +912,9 @@ func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change st
 // comment answers any request for the same author attempt and plan, whatever
 // change it named, so a reply to an earlier request still reaches the author.
 func (s *Kindling) observeReady(o *observed, requests []issue.DisplayRecord[issue.Ready], prComments []github.Comment) {
-	author := o.ledger.AuthorStarted(o.pr.Head.SHA, o.authorRole())
+	author := o.Ledger.AuthorStarted(o.PR.Head.SHA, o.AuthorRole())
 	for _, r := range requests {
-		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) {
+		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.PlanScope()) {
 			continue
 		}
 		if r.Value.Change == o.change {
@@ -924,9 +930,9 @@ func (s *Kindling) observeReady(o *observed, requests []issue.DisplayRecord[issu
 
 // summariseCI reduces a head's Actions jobs to one state. A cancelled or skipped
 // job counts as neither passing nor failing.
-func summariseCI(runs []github.Job) (ciState, []github.Job) {
+func summariseCI(runs []github.Job) (issue.CIState, []github.Job) {
 	if len(runs) == 0 {
-		return ciNone, nil
+		return issue.CINone, nil
 	}
 	var failed []github.Job
 	pending := false
@@ -940,11 +946,11 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 	}
 	switch {
 	case len(failed) > 0:
-		return ciFailure, failed
+		return issue.CIFailure, failed
 	case pending:
-		return ciPending, nil
+		return issue.CIPending, nil
 	}
-	return ciSuccess, nil
+	return issue.CISuccess, nil
 }
 
 func prNumber(pr *github.PR) int {

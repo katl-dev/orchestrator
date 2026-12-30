@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -233,7 +234,7 @@ func drainFixture() *Kindling {
 
 func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(context.Context, *job) error) {
 	t.Helper()
-	o := observed{issue: github.Issue{Number: n}}
+	o := observed{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}
 	if err := s.start(ctx, o, action{kind: actPlan}, "plan", run); err != nil {
 		t.Fatal(err)
 	}

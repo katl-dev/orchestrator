@@ -29,13 +29,13 @@ type reviewJob struct {
 		ChangesSince(ctx context.Context, dir, prev string) (string, error)
 	}
 	text interface {
-		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) planHistory
-		reviewBrief(ctx context.Context, o observed, haveChanges bool) (string, error)
-		checkerBrief(ctx context.Context, o observed, findings []finderFinding, haveChanges bool) (string, error)
+		planHistory(ctx context.Context, n int, plan *issue.Plan, head string) issue.PlanHistory
+		reviewBrief(ctx context.Context, o issue.Snapshot, haveChanges bool) (string, error)
+		checkerBrief(ctx context.Context, o issue.Snapshot, findings []finderFinding, haveChanges bool) (string, error)
 	}
 	// filing previews whether what the review would file can be filed.
 	filing interface {
-		architectureDraftsForHead(ctx context.Context, o *observed) ([]issue.Draft, error)
+		previewArchitectureDrafts(ctx context.Context, o *issue.Snapshot) ([]issue.Draft, error)
 		checkDrafts(ctx context.Context, source int, drafts []issue.Draft) (map[int]github.Issue, error)
 		checkDraftCount(count int) error
 	}
@@ -45,7 +45,7 @@ type reviewJob struct {
 type reviewing struct {
 	*reviewJob
 	c    jobContext
-	o    observed
+	o    issue.Snapshot
 	work workTree
 
 	files          map[string]string
@@ -57,12 +57,12 @@ type reviewing struct {
 	rec, checker   issue.Attempt
 }
 
-func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	head := o.pr.Head.SHA
-	role := o.reviewRole()
+func (j *reviewJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	head := o.PR.Head.SHA
+	role := o.ReviewRole()
 	previous := ""
-	if o.latestReview != nil && o.latestReview.Risky == (role == config.RoleRiskyReviewer) {
-		previous = o.latestReview.Profile
+	if o.LatestReview != nil && o.LatestReview.Risky == (role == config.RoleRiskyReviewer) {
+		previous = o.LatestReview.Profile
 	}
 	profile, err := j.judges.profile(o, role, previous)
 	if err != nil {
@@ -70,8 +70,8 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Up
 	}
 	// Both are chosen before either runs, so that no finding is paid for
 	// without a profile to check it.
-	r := &reviewing{reviewJob: j, c: c, o: o, fileFollowUps: !o.spike() && !o.design()}
-	r.checkerProfile, err = j.judges.profile(o, config.RoleChecker, o.ledger.LastProfile(config.RoleChecker))
+	r := &reviewing{reviewJob: j, c: c, o: o, fileFollowUps: !o.Spike() && !o.Design()}
+	r.checkerProfile, err = j.judges.profile(o, config.RoleChecker, o.Ledger.LastProfile(config.RoleChecker))
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Up
 	}
 	r.rec = issue.Attempt{
 		Role: role, Profile: profile, Head: head, EnvID: r.work.envID(), Started: started,
-		PlanStarted: o.planScope(),
+		PlanStarted: o.PlanScope(),
 	}
 	result, err := r.find(ctx, brief)
 	if err != nil {
@@ -93,7 +93,7 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Up
 		return issue.Completed{r.rec}, nil
 	}
 	if len(result.Findings) == 0 {
-		return r.verdict(judgeReview(result, nil, o.review, r.added, r.fileFollowUps, o.headFollowUps)), nil
+		return r.verdict(judgeReview(result, nil, o.Review, r.added, r.fileFollowUps, o.HeadFollowUps)), nil
 	}
 	return r.check(ctx, result)
 }
@@ -101,7 +101,7 @@ func (j *reviewJob) run(ctx context.Context, c jobContext, o observed) (issue.Up
 // prepare checks out the head and returns the finder's brief with what goes
 // beside it.
 func (r *reviewing) prepare(ctx context.Context) (string, error) {
-	n, head := r.o.issue.Number, r.o.pr.Head.SHA
+	n, head := r.o.Issue.Number, r.o.PR.Head.SHA
 	work, err := r.c.open(ctx, head)
 	if err != nil {
 		return "", err
@@ -111,21 +111,21 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r.o.planHistory = r.text.planHistory(ctx, n, r.o.plan, head)
+	r.o.PlanHistory = r.text.planHistory(ctx, n, r.o.Plan, head)
 	r.files = map[string]string{"diff.patch": diff}
 	if r.fileFollowUps {
-		r.archDrafts, err = r.filing.architectureDraftsForHead(ctx, &r.o)
+		r.archDrafts, err = r.filing.previewArchitectureDrafts(ctx, &r.o)
 		if err != nil {
 			return "", fmt.Errorf("preview architectural follow-ups: %w", err)
 		}
 	}
-	if r.o.review != nil {
-		changes, err := r.git.ChangesSince(ctx, work.dir(), r.o.review.Head)
+	if r.o.Review != nil {
+		changes, err := r.git.ChangesSince(ctx, work.dir(), r.o.Review.Head)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", err
 			}
-			r.log.Warn("read the changes since the earlier review without capping findings", "issue", n, "from", r.o.review.Head, "err", err)
+			r.log.Warn("read the changes since the earlier review without capping findings", "issue", n, "from", r.o.Review.Head, "err", err)
 		} else {
 			r.files["changes.patch"] = changes
 			r.haveChanges = true
@@ -136,9 +136,9 @@ func (r *reviewing) prepare(ctx context.Context) (string, error) {
 }
 
 func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, error) {
-	o, head, rec := r.o, r.o.pr.Head.SHA, &r.rec
+	o, head, rec := r.o, r.o.PR.Head.SHA, &r.rec
 	turn := jobTurn{text: brief, files: r.files}
-	if o.returnable() {
+	if o.Returnable() {
 		extended, err := withLowRisk(r.cfg().Templates[rec.Role].Schema())
 		if err != nil {
 			return reviewerResult{}, err
@@ -146,7 +146,7 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 		turn.schema = extended
 	}
 	counts := headLines{ws: r.git, ctx: ctx, rev: head, counts: map[string]int{}, contents: map[string][]string{}}
-	validation := reviewContext(o.review)
+	validation := reviewContext(o.Review)
 	validation.HeadLine = counts.headLine
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
@@ -157,7 +157,7 @@ func (r *reviewing) find(ctx context.Context, brief string) (reviewerResult, err
 		}
 		raw := run.result
 		var reason string
-		if o.returnable() {
+		if o.Returnable() {
 			var problems []string
 			raw, reason, problems = splitLowRisk(raw)
 			if len(problems) > 0 {
@@ -193,19 +193,19 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 	o := r.o
 	// The finder's checkpoint keeps its spend while the checker runs.
 	r.checker = issue.Attempt{
-		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.pr.Head.SHA, EnvID: r.work.envID(), Started: time.Now(),
-		PlanStarted: o.planScope(),
+		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.PR.Head.SHA, EnvID: r.work.envID(), Started: time.Now(),
+		PlanStarted: o.PlanScope(),
 	}
 	var review issue.Review
 	checkBrief, err := r.text.checkerBrief(ctx, o, result.Findings, r.haveChanges)
 	if err != nil {
 		return nil, err
 	}
-	c := reviewContext(o.review)
+	c := reviewContext(o.Review)
 	for _, f := range result.Findings {
 		c.Elsewhere = append(c.Elsewhere, f.Facts.Elsewhere)
 	}
-	for _, d := range o.headFollowUps {
+	for _, d := range o.HeadFollowUps {
 		c.FollowUpKeys = append(c.FollowUpKeys, d.Key)
 	}
 	readChecks := func(run jobReply) ([]string, error) {
@@ -217,7 +217,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		if len(problems) > 0 {
 			return problems, nil
 		}
-		review = judgeReview(result, checks, o.review, r.added, r.fileFollowUps, o.headFollowUps)
+		review = judgeReview(result, checks, o.Review, r.added, r.fileFollowUps, o.HeadFollowUps)
 		for _, d := range followUpDrafts(review.Findings) {
 			if len(d.Body) > maxDraftBody {
 				problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))
@@ -243,31 +243,31 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 
 // verdict completes the review with the attempts that reached it.
 func (r *reviewing) verdict(review issue.Review) issue.Update {
-	o, head := r.o, r.o.pr.Head.SHA
+	o, head := r.o, r.o.PR.Head.SHA
 	checked := !r.checker.Started.IsZero()
 	if review.Verdict == issue.OutcomeApprove && slices.ContainsFunc(review.Findings, func(f issue.Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
 		review.Nits.Status = issue.NitPending
 	}
-	review.Head, review.Profile, review.PlanStarted = head, r.rec.Profile, o.planScope()
-	_, review.RequirementRevision = o.ledger.RequirementDirection()
+	review.Head, review.Profile, review.PlanStarted = head, r.rec.Profile, o.PlanScope()
+	_, review.RequirementRevision = o.Ledger.RequirementDirection()
 	review.ReviewerRole = r.rec.Role
 	review.Risky = r.rec.Role == config.RoleRiskyReviewer
-	review.Family, review.Author = r.judges.relation(o.ledger.Writer(head), r.rec.Profile)
+	review.Family, review.Author = r.judges.relation(o.Ledger.Writer(head), r.rec.Profile)
 	if checked {
-		if family, author := r.judges.relation(o.ledger.Writer(head), r.checker.Profile); family == "same" {
+		if family, author := r.judges.relation(o.Ledger.Writer(head), r.checker.Profile); family == "same" {
 			review.CheckerSameFamily, review.Author = true, author
 		}
 	}
 	if r.fileFollowUps {
 		// Surface the combined filing limit before merge. It does not decide
 		// the verdict, and filing checks it again against the merged batch.
-		count := len(o.headFollowUps) + len(followUpDrafts(review.Findings)) + len(r.archDrafts)
+		count := len(o.HeadFollowUps) + len(followUpDrafts(review.Findings)) + len(r.archDrafts)
 		if err := r.filing.checkDraftCount(count); err != nil {
 			review.FilingWarning = err.Error()
 		}
 	}
 	r.rec.Outcome = review.Verdict
-	update := recordedReview{pr: o.pr.Number, review: review, rec: r.rec}
+	update := recordedReview{pr: o.PR.Number, review: review, rec: r.rec}
 	if checked {
 		r.checker.Outcome = issue.OutcomeVerified
 		update.checks = []issue.Attempt{r.checker}
@@ -297,7 +297,7 @@ func (r recordedReview) Apply(n int, d *issue.Document) error {
 
 // refusals checks every finding's draft before the checker runs, since
 // any of the findings could become a follow-up.
-func (j *reviewJob) refusals(ctx context.Context, o observed, findings []finderFinding) ([]string, error) {
+func (j *reviewJob) refusals(ctx context.Context, o issue.Snapshot, findings []finderFinding) ([]string, error) {
 	var problems []string
 	for i, f := range findings {
 		path := fmt.Sprintf("findings[%d]", i)
@@ -309,7 +309,7 @@ func (j *reviewJob) refusals(ctx context.Context, o observed, findings []finderF
 		if len(d.Body) > maxDraftBody {
 			problems = append(problems, path+": the sites and Done-when exceed the filing size limit")
 		}
-		if _, err := j.filing.checkDrafts(ctx, o.issue.Number, drafts); err != nil {
+		if _, err := j.filing.checkDrafts(ctx, o.Issue.Number, drafts); err != nil {
 			var r refusal
 			if !errors.As(err, &r) {
 				return nil, err

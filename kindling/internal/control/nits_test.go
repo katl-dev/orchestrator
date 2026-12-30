@@ -314,7 +314,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if o.risk.unjudged {
+			if o.riskUnjudged {
 				t.Fatal("the ordinary risk judgment did not carry to the nit head")
 			}
 			requireNext(t, f, actMerge)
@@ -655,7 +655,7 @@ func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 	if act := step(o, testLimits); act.kind != actRebase {
 		t.Fatalf("behind legacy review: %v", act)
 	}
-	o.review.Nits.Status = issue.NitPending
+	o.Review.Nits.Status = issue.NitPending
 	if act := step(o, testLimits); act.kind != actRebase {
 		t.Fatalf("behind with nits: %v", act)
 	}
@@ -667,12 +667,12 @@ func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"head":"h","verdict":"approve"}`), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	o.review = &legacy
+	o.Review = &legacy
 	if act := step(o, testLimits); act.kind != actMerge {
 		t.Fatalf("up-to-date legacy review: %v", act)
 	}
 
-	o.ledger.Attempts = []issue.Attempt{doneRow(config.RoleFixer, withFrom("start"), withHead("h"), func(a *issue.Attempt) { a.Nit = true })}
+	o.Ledger.Attempts = []issue.Attempt{doneRow(config.RoleFixer, withFrom("start"), withHead("h"), func(a *issue.Attempt) { a.Nit = true })}
 	o.groupFailed = []github.Job{{Name: "merge group"}}
 	if act := step(o, testLimits); act.kind != actImplement {
 		t.Fatalf("merge-group failure on a nit head: %v", act)

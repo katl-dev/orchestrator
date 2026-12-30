@@ -76,7 +76,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 			t.Fatal(err)
 		}
 		head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
-		if head == o.pr.Head.SHA {
+		if head == o.PR.Head.SHA {
 			t.Fatal("rebase did not rewrite the head")
 		}
 		f.reopenStore()
@@ -163,8 +163,8 @@ func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 				t.Fatalf("expected one passing delivery, got %+v and %d launches", got, len(h.specs))
 			}
 			o := spreadObserve(t, f)
-			if len(o.spreadHead.Candidates) != 0 || len(o.spreadHead.Discarded) != 1 || o.spreadHead.Discarded[0] != sites[0] {
-				t.Fatalf("formatter-invalidated account = %+v", o.spreadHead)
+			if len(o.SpreadHead.Candidates) != 0 || len(o.SpreadHead.Discarded) != 1 || o.SpreadHead.Discarded[0] != sites[0] {
+				t.Fatalf("formatter-invalidated account = %+v", o.SpreadHead)
 			}
 		})
 	}

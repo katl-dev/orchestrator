@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -78,7 +79,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	// attach and clear its checkpoint between the graph read and the store read.
 	s.placementMu.Lock()
 	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, nil)
-	splitParents, splitErr := s.store.splitParents()
+	splitParents, splitErr := splitParents(s.store)
 	s.placementMu.Unlock()
 	if err != nil && ctx.Err() != nil {
 		return // interrupted by the drain or the hard stop
@@ -164,7 +165,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			heldHomes[i.Number] = true
 		}
 	}
-	beforeRetirement, err := s.store.membership()
+	beforeRetirement, err := s.store.Membership()
 	if err != nil {
 		s.log.Error("read membership before retiring refused filings", "err", err)
 		return
@@ -172,7 +173,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	protected := maps.Clone(open)
 	pendingHomes := map[int]bool{}
 	checkedHomes := map[int]bool{} // whether the observation was conclusive
-	for n := range beforeRetirement.refusedHomes {
+	for n := range beforeRetirement.RefusedHomes {
 		if open[n] || heldHomes[n] {
 			continue
 		}
@@ -187,17 +188,17 @@ func (s *Kindling) resync(ctx context.Context) {
 			heldHomes[n] = true
 		// The graph may predate this observation. A home that reopened
 		// in between is live and keeps its filing state.
-		case o.issue.State == "open" || o.unfinishedFiling():
+		case o.Issue.State == "open" || o.unfinishedFiling():
 			protected[n] = true
 			pendingHomes[n] = true
 		}
 	}
 	// Retirement also checks the ledger where release can still be recorded.
-	if err := s.store.retireRefusedFilings(heldHomes, protected); err != nil {
+	if err := s.store.RetireRefusedFilings(heldHomes, protected); err != nil {
 		s.log.Error("retire refused filings", "err", err)
 		return
 	}
-	membership, err := s.store.membership()
+	membership, err := s.store.Membership()
 	if err != nil {
 		s.log.Error("read membership state", "err", err)
 		return
@@ -211,10 +212,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 	for _, i := range issues {
-		_, joined := membership.joined[i.Number]
+		_, joined := membership.Joined[i.Number]
 		// An unfinished filing can have installed a blocker on its own
 		// home. Resume that operation even if ordinary work would wait.
-		if s.selectsIndependently(i) || joined && isEpic(i) || membership.homes[i.Number] {
+		if s.selectsIndependently(i) || joined && isEpic(i) || membership.Homes[i.Number] {
 			pick(i)
 		}
 	}
@@ -239,7 +240,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			joined = append(joined, i.Number)
 		}
 	}
-	if err := s.store.joinEpics(joined); err != nil {
+	if err := s.store.JoinEpics(joined); err != nil {
 		s.log.Error("record joined epics", "err", err)
 		return
 	}
@@ -259,7 +260,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		if !pr.Merged || !ok {
 			continue
 		}
-		doc, err := s.store.load(n)
+		doc, err := s.store.Load(n)
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 			continue
@@ -280,7 +281,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	// Read joined epics that disappeared from the open graph to confirm
 	// closure, whether it was manual or its response was lost.
-	for n := range membership.joined {
+	for n := range membership.Joined {
 		live[n] = true
 		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
 			recovery = append(recovery, n)
@@ -289,7 +290,7 @@ func (s *Kindling) resync(ctx context.Context) {
 
 	// A close can land without a response, and work can be suspended when
 	// an issue closes. Neither needs a PR to be recovered.
-	interrupted, err := s.store.interruptedIssues(ctx)
+	interrupted, err := s.store.InterruptedIssues(ctx)
 	releaseComplete := err == nil
 	if err != nil {
 		s.log.Error("list interrupted issues", "err", err)
@@ -303,7 +304,7 @@ func (s *Kindling) resync(ctx context.Context) {
 
 	// A home outside the sets above stays live while its own observation
 	// shows unfinished filing, even off the recent PR page.
-	for n := range membership.homes {
+	for n := range membership.Homes {
 		if live[n] {
 			continue
 		}
@@ -322,7 +323,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		// The graph may predate this observation if the home reopened
 		// after the listing.
-		if o.issue.State == "open" || o.unfinishedFiling() {
+		if o.Issue.State == "open" || o.unfinishedFiling() {
 			pendingHomes[n] = true
 		}
 	}
@@ -336,7 +337,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	// resync retires the refused draft identities.
 	if releaseComplete {
 		s.placementMu.Lock()
-		err := s.store.releaseFilings(live)
+		err := s.store.ReleaseFilings(live)
 		s.placementMu.Unlock()
 		if err != nil {
 			s.log.Error("release abandoned filings", "err", err)
@@ -357,7 +358,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	capCandidates := map[int]int{}
 	for _, i := range chosen {
 		n := i.Number
-		doc, err := s.store.load(n)
+		doc, err := s.store.Load(n)
 		if err != nil {
 			s.log.Error("read issue state", "issue", n, "err", err)
 		}
@@ -374,15 +375,15 @@ func (s *Kindling) resync(ctx context.Context) {
 		if doc.Suspended != nil {
 			started[n] = true
 		}
-		if err == nil && !membership.homes[n] && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
+		if err == nil && !membership.Homes[n] && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
-			o := observed{issue: i, ledger: doc.Ledger.WithoutSpentDiagnosis(), blockedBy: blockedBy[n]}
-			if stop := o.releasedPrerequisite(); stop != nil {
+			o := observed{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, blockedBy: blockedBy[n]}
+			if stop := o.ReleasedPrerequisite(); stop != nil {
 				for _, b := range stop.Need.NamedIssues(n) {
 					if _, open := localByNumber[b]; open {
-						o.namedOpen = append(o.namedOpen, b)
+						o.NamedOpen = append(o.NamedOpen, b)
 					}
 				}
 			}
@@ -473,7 +474,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		_, hasPlace := s.lane[n]
 		_, planHeld := s.heldPlans[n]
 		s.listed[n] = fingerprint(i, blockersOf[n], pr)
-		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.homes[n] ||
+		if sweep || ((withPR[n] || isParent(i)) && !held(i, pr)) || landed[n] || membership.Homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
 			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.capped[n] || planHeld || s.seen[n] != s.listed[n] {
 			queue = append(queue, n)
@@ -493,7 +494,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	// A refused filing can outlive selection of its home and the open PR
 	// pass above. Queue a release-only pass if the issue label is gone.
-	for n := range membership.refusedHomes {
+	for n := range membership.RefusedHomes {
 		if i, open := localByNumber[n]; open && openPR[n] == nil && !selected[n] && s.selects(i) &&
 			!i.HasLabel(labelActionNeeded) && !s.unverifiedDraft(i, membership) {
 			queue = append(queue, n)
@@ -501,7 +502,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	// An open epic can lose admission while a close claim is outstanding.
 	// Reconcile the claim even if selection now excludes it.
-	for n, claimed := range membership.joined {
+	for n, claimed := range membership.Joined {
 		if claimed {
 			queue = append(queue, n)
 		}
@@ -630,7 +631,7 @@ type ancestor struct {
 // holds the issues already read, by number, and gains those this walk reads; a
 // nil memo starts empty. The walk stops at an issue it has seen.
 func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([]ancestor, error) {
-	parents, err := s.store.splitParents()
+	parents, err := splitParents(s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -797,10 +798,10 @@ func (s *Kindling) selects(i github.Issue) bool {
 
 // unverifiedDraft also recognises a create with a lost response, before the
 // controller has had a chance to bind its issue number.
-func (s *Kindling) unverifiedDraft(i github.Issue, m membershipState) bool {
-	if m.pending[i.Number] {
+func (s *Kindling) unverifiedDraft(i github.Issue, m store.Membership) bool {
+	if m.Pending[i.Number] {
 		return true
 	}
 	o, err := s.originOf(i)
-	return err == nil && o != nil && m.origins[o.For][o.key()]
+	return err == nil && o != nil && m.Origins[o.For][o.key()]
 }

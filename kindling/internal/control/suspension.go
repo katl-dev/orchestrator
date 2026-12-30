@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
 
 var errCeilingReobserve = errors.New("observe settled suspended work before another ceiling grant")
@@ -20,8 +21,8 @@ func predatesState(sj issue.SuspendedJob) bool {
 }
 
 // Moving the owned checkpoints out of Running makes a repeated suspension a no-op.
-func (s *issueStore) suspend(n int, owned []time.Time, sj issue.SuspendedJob, runs map[time.Time]*issue.StoredRun) error {
-	_, err := s.update(n, func(d *issue.Document) bool {
+func suspendAttempts(st *store.Store, n int, owned []time.Time, sj issue.SuspendedJob, runs map[time.Time]*issue.StoredRun) error {
+	_, err := st.Update(n, func(d *issue.Document) bool {
 		sj.Attempts = nil
 		d.Running = slices.DeleteFunc(d.Running, func(a issue.Attempt) bool {
 			if !slices.ContainsFunc(owned, a.Started.Equal) {
@@ -40,9 +41,9 @@ func (s *issueStore) suspend(n int, owned []time.Time, sj issue.SuspendedJob, ru
 }
 
 // Both dispositions consume the suspended record atomically. A repeat finds no record.
-func (s *issueStore) takeSuspended(n int, resume bool) (*issue.SuspendedJob, error) {
+func takeSuspended(st *store.Store, n int, resume bool) (*issue.SuspendedJob, error) {
 	var sj *issue.SuspendedJob
-	_, err := s.update(n, func(d *issue.Document) bool {
+	_, err := st.Update(n, func(d *issue.Document) bool {
 		sj = d.Suspended
 		if sj == nil {
 			return false
@@ -63,29 +64,6 @@ func (s *issueStore) takeSuspended(n int, resume bool) (*issue.SuspendedJob, err
 	return sj, err
 }
 
-func (s *issueStore) interruptedIssues(ctx context.Context) ([]int, error) {
-	s.dbMu.RLock()
-	defer s.dbMu.RUnlock()
-	if s.db == nil {
-		return nil, errors.New("kindling store is closed")
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT number FROM issues
-		WHERE json_type(document, '$.suspended') = 'object' OR json_type(document, '$.completing') = 'object'`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var issues []int
-	for rows.Next() {
-		var n int
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		issues = append(issues, n)
-	}
-	return issues, rows.Err()
-}
-
 func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
 	sj, attempts, runs, err := j.handover()
 	if err != nil {
@@ -99,7 +77,7 @@ func (s *Kindling) suspendJob(ctx context.Context, j *job) error {
 		return err
 	}
 	sj.Head = head
-	return s.store.suspend(j.issue, attempts, sj, runs)
+	return suspendAttempts(s.store, j.issue, attempts, sj, runs)
 }
 
 func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *issue.SuspendedJob) error {
@@ -114,7 +92,7 @@ func (s *Kindling) restoreSuspended(ctx context.Context, j *job, sj *issue.Suspe
 		}
 		resume = err == nil && head == sj.Head
 	}
-	sj, err := s.store.takeSuspended(j.issue, resume)
+	sj, err := takeSuspended(s.store, j.issue, resume)
 	if err != nil {
 		return err
 	}

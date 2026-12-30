@@ -1,6 +1,7 @@
-// Package issue holds what kindling stores about one issue: its document, the
-// ledger of attempts with the queries over it, the records the document keeps,
-// and the change a job returns to it. Its functions say what is true of an
+// Package issue holds what kindling stores about one issue and what a job is
+// given of what was observed of it: its document, the ledger of attempts with
+// the queries over it, the records the document keeps, the Snapshot a job reads
+// and the change it returns. Its functions say what is true of an
 // issue. What should happen next, the limits and configuration that decides it,
 // and every read or write outside memory belong to its callers.
 //

@@ -141,7 +141,7 @@ type subscriber struct {
 }
 
 // Open opens an initialised store for the configured repository.
-// Deliberate duplication: kindling/internal/control also checks SQLite integrity
+// Deliberate duplication: kindling/internal/control/store also checks SQLite integrity
 // and opens in WAL mode. Joining is worthwhile if kindling adopts this store.
 func Open(ctx context.Context, path, repository string) (*Store, error) {
 	identity, err := inspect(ctx, path, repository)

@@ -58,18 +58,18 @@ const (
 // issues filed to unblock one another is bounded as triage's is, so a wrong
 // diagnosis still reaches the maintainer.
 func (s *Kindling) diagnosable(o observed, cause string) bool {
-	if o.ledger.CeilingTriage() != nil || o.ledger.CeilingRemainder() != nil {
+	if o.Ledger.CeilingTriage() != nil || o.Ledger.CeilingRemainder() != nil {
 		return false
 	}
 	if _, ok := s.config().Roles[config.RoleDiagnoser]; !ok {
 		return false
 	}
-	if d, _ := o.ledger.LastDiagnosis(); d != nil && d.Purpose == issue.PurposeCeilingDiagnosis {
+	if d, _ := o.Ledger.LastDiagnosis(); d != nil && d.Purpose == issue.PurposeCeilingDiagnosis {
 		return false
 	}
 	switch cause {
 	case issue.CauseHarness:
-		if o.spend.outcome == issues.AtCeiling {
+		if o.Spend.Outcome == issues.AtCeiling {
 			return false
 		}
 	}
@@ -79,15 +79,15 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 		return false
 	}
 	// A deferral would abandon a closure that is part way through.
-	if closure, _ := o.pendingClosure(); closure != nil {
+	if closure, _ := o.PendingClosure(); closure != nil {
 		return false
 	}
-	return o.issue.State == "open" && o.generation < maxTriageGeneration &&
-		o.ledger.RunsSinceRelease(config.RoleDiagnoser) == 0
+	return o.Issue.State == "open" && o.Generation < maxTriageGeneration &&
+		o.Ledger.RunsSinceRelease(config.RoleDiagnoser) == 0
 }
 
 func diagnosed(o observed) action {
-	last := o.ledger.Last()
+	last := o.Ledger.Last()
 	t := last.Triage
 	if t.Action != issue.TriageMaintainer {
 		return action{kind: actUnblock, reason: "diagnosed: " + t.Reason}
@@ -110,7 +110,7 @@ type diagnoseJob struct {
 // diagnosisFacts is what the diagnoser is told of the stop.
 type diagnosisFacts interface {
 	stopStreams(n int) (map[string]string, error)
-	diagnosisBrief(ctx context.Context, o observed, st issue.Statement, files map[string]string) (string, error)
+	diagnosisBrief(ctx context.Context, o issue.Snapshot, st issue.Statement, files map[string]string) (string, error)
 }
 
 // diagnoseOrder is the stop the loop would otherwise raise.
@@ -126,14 +126,14 @@ type diagnoseWork struct {
 	diagnoseOrder
 }
 
-func (j diagnoseWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
+func (j diagnoseWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
 	rec := issue.Attempt{Role: config.RoleDiagnoser, Started: time.Now(), Statement: &j.stop}
 	if j.ceiling != nil {
 		rec.Purpose, rec.CeilingDiagnosis = issue.PurposeCeilingDiagnosis, j.ceiling
 	}
 	// The attempt that stopped may have met a broken harness, so prefer the other.
 	var stopped *string
-	for _, a := range o.ledger.Attempts {
+	for _, a := range o.Ledger.Attempts {
 		if a.Profile != "" {
 			stopped = &a.Profile
 		}
@@ -162,8 +162,8 @@ func (j diagnoseWork) run(ctx context.Context, c jobContext, o observed) (issue.
 
 // decide returns the decision, or nil with the outcome recorded on rec when
 // the attempt ended without a result.
-func (j diagnoseWork) decide(ctx context.Context, c jobContext, o observed, rec *issue.Attempt) (*issue.Triage, error) {
-	files, err := j.facts.stopStreams(o.issue.Number)
+func (j diagnoseWork) decide(ctx context.Context, c jobContext, o issue.Snapshot, rec *issue.Attempt) (*issue.Triage, error) {
+	files, err := j.facts.stopStreams(o.Issue.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func (s *Kindling) stopStreams(n int) (map[string]string, error) {
 	return files, nil
 }
 
-func (s *Kindling) diagnosisBrief(ctx context.Context, o observed, st issue.Statement, files map[string]string) (string, error) {
+func (s *Kindling) diagnosisBrief(ctx context.Context, o issue.Snapshot, st issue.Statement, files map[string]string) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -266,11 +266,11 @@ func (s *Kindling) diagnosisBrief(ctx context.Context, o observed, st issue.Stat
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
+	if err := s.writeLinkedWork(ctx, &b, o.Issue.Number); err != nil {
 		return "", err
 	}
 	fmt.Fprintf(&b, "\n# Task\n\nKindling is about to ask the maintainer to unblock issue #%d. Find the cause and decide what follows. /work holds the default branch, read-only.\n\n## What the maintainer would be told\n\n**%s.** %s\n\n%s\n\n%s\n",
-		o.issue.Number, issue.Neutralise(st.Summary), issue.Neutralise(st.Blocks), issue.Neutralise(st.Why), issue.Neutralise(st.Do))
+		o.Issue.Number, issue.Neutralise(st.Summary), issue.Neutralise(st.Blocks), issue.Neutralise(st.Why), issue.Neutralise(st.Do))
 	s.writeStop(&b, o)
 
 	b.WriteString("\n## The running kindling\n\n")
@@ -289,7 +289,7 @@ func (s *Kindling) diagnosisBrief(ctx context.Context, o observed, st issue.Stat
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(&b, "- /launch/%s\n", name)
 	}
-	if err := s.writeOpenIssues(ctx, &b, o.issue.Number); err != nil {
+	if err := s.writeOpenIssues(ctx, &b, o.Issue.Number); err != nil {
 		return "", err
 	}
 	return b.String(), nil

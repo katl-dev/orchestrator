@@ -49,7 +49,7 @@ func (f *fixture) windowStep(path string, i int) string {
 
 func (f *fixture) windowDoc() spreadDocument {
 	f.t.Helper()
-	doc, err := f.s.store.loadSpread()
+	doc, err := f.s.spreadRow().Load()
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestWindowPendingAcrossSettingsUpgrade(t *testing.T) {
 	}
 	settings["RevisitPercent"] = json.RawMessage(marshal(t, want.RevisitPercent))
 	raw["Settings"] = json.RawMessage(marshal(t, settings))
-	if _, err := f.s.store.db.Exec("UPDATE spread_review SET document = ? WHERE id = 1", marshal(t, raw)); err != nil {
+	if _, err := f.database().Exec("UPDATE spread_review SET document = ? WHERE id = 1", marshal(t, raw)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -301,7 +301,7 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 			t.Fatalf("%s disposition = %+v, want a successful judgment at count 2", path, d)
 		}
 	}
-	if err := f.s.store.grantRunning(7, issue.Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
+	if err := (issueLaunches{store: f.s.store, n: 7}).grant(issue.Attempt{Started: time.Now(), Role: config.RoleChecker}, f.s.config().Limits, false); !errors.Is(err, errSpendCap) {
 		t.Fatalf("ordinary issue grant at zero cap = %v, want %v", err, errSpendCap)
 	}
 }
@@ -427,7 +427,7 @@ func TestWindowRecoveryLostCreate(t *testing.T) {
 		t.Fatal("covered key rejudged")
 	}
 	var zero int
-	if err := f.s.store.db.QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&zero); err != nil || zero != 0 {
+	if err := f.database().QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&zero); err != nil || zero != 0 {
 		t.Fatalf("repository persisted as issue: %d, %v", zero, err)
 	}
 }
@@ -502,7 +502,7 @@ func TestWindowStartedRecovery(t *testing.T) {
 				t.Fatalf("failure retry: %+v", got)
 			}
 			var rows int
-			if err := f.s.store.db.QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&rows); err != nil || rows != 0 {
+			if err := f.database().QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&rows); err != nil || rows != 0 {
 				t.Fatalf("the launch was kept as an issue's: %d, %v", rows, err)
 			}
 			f.windowStep("a.go", 5)
@@ -530,7 +530,7 @@ func TestWindowFailureReasonBounded(t *testing.T) {
 	a := windowAnswer(hotKey("a.go"), "leave")
 	candidate := "@someone\n" + strings.Repeat("界", 500)
 	a.Candidates[0].Candidate = candidate
-	if err := f.s.store.editSpread(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 		d.Pending.Evidence = ev
 		d.Pending.Attempt = &issue.Attempt{Role: config.RoleArchitecture, Head: d.Cursor}
 		d.Pending.Raw = json.RawMessage(mustJSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{a}}))
@@ -563,7 +563,7 @@ func TestWindowFailureReasonBounded(t *testing.T) {
 	}
 	f.reserveSpread()
 	raw := "old @someone\n" + strings.Repeat("界", 500)
-	if err := f.s.store.editSpread(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 		k := d.Dispositions[key]
 		k.Reason = raw
 		d.Dispositions[key] = k
@@ -685,7 +685,7 @@ func TestWindowMissingHistory(t *testing.T) {
 		f.windowStep("a.go", i+2)
 	}
 	f.reserveSpread()
-	if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.reconcileSpreadWindow(context.Background()); err == nil {
@@ -738,7 +738,7 @@ func TestWindowUndispatchedEndIsSpent(t *testing.T) {
 	const missing = "missing"
 	// Simulate a reserved end no longer present in the mirror, keeping the
 	// reservation, cursor and summary identified by the same end.
-	if err := f.s.store.editSpread(func(d *spreadDocument) {
+	if err := f.s.spreadRow().Edit(func(d *spreadDocument) {
 		d.Summaries[missing] = d.Summaries[d.Cursor]
 		delete(d.Summaries, d.Cursor)
 		d.Cursor, d.Pending.End = missing, missing
@@ -830,7 +830,7 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 			defer cancel()
 			switch state {
 			case "missing history":
-				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
+				if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Pending.End = "missing" }); err != nil {
 					t.Fatal(err)
 				}
 				if err := f.s.reconcileSpreadWindow(ctx); err == nil {
@@ -853,7 +853,7 @@ func TestWindowDoesNotBlockReadyMerge(t *testing.T) {
 					t.Fatalf("window job = %+v", j)
 				}
 			default:
-				if err := f.s.store.editSpread(func(d *spreadDocument) { d.Pending.Attempt = &issue.Attempt{Role: config.RoleArchitecture} }); err != nil {
+				if err := f.s.spreadRow().Edit(func(d *spreadDocument) { d.Pending.Attempt = &issue.Attempt{Role: config.RoleArchitecture} }); err != nil {
 					t.Fatal(err)
 				}
 				f.windowPass()

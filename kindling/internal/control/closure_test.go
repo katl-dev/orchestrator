@@ -25,7 +25,7 @@ func closeFinding(t *testing.T) string {
 
 func moveQueueRequirements() issue.ClosureResult {
 	return issue.ClosureResult{
-		Verdict: closureClose, Reason: "The shared queue superseded this issue.",
+		Verdict: issue.ClosureClose, Reason: "The shared queue superseded this issue.",
 		Account: []issue.RequirementDisposition{
 			{Quote: "Keep the queue observable.", Disposition: "met", Evidence: "The shared queue publishes health on the default branch."},
 			{Quote: "Reports start time.", Disposition: "moved", Issue: 30},
@@ -89,7 +89,7 @@ func TestTriageBriefShowsCurrentLinkedWork(t *testing.T) {
 // Rejects a controller that writes on the triager's closure recommendation
 // or sends the original stop straight to an author after disagreement.
 func TestDesignerDisagreementReturnsToTriage(t *testing.T) {
-	f, h := closureFixture(t, issue.ClosureResult{Verdict: closureStands, Reason: "The shared queue is only used for reads."}, true,
+	f, h := closureFixture(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The shared queue is only used for reads."}, true,
 		marshal(t, issue.Triage{Action: issue.TriageMaintainer, Reason: "Resolve which queue owns writes."}))
 	f.replanStep(actTriage)
 	f.replanStep(actAssessClosure)
@@ -174,7 +174,7 @@ func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 					return strings.Contains(c.Body, issue.MarkerPrefix(issue.KindClosing))
 				})
 			})
-			parentObservation := observed{issue: st.view(20)}
+			parentObservation := observed{Snapshot: issue.Snapshot{Issue: st.view(20)}}
 			if err := f.s.observeSubIssues(context.Background(), &parentObservation); err != nil {
 				t.Fatal(err)
 			}
@@ -192,7 +192,7 @@ func TestClosureRefusesUnverifiedAssessmentOrTarget(t *testing.T) {
 			r := moveQueueRequirements()
 			switch name {
 			case "unsure":
-				r = issue.ClosureResult{Verdict: closureUnsure, Reason: "The queue contract is unresolved."}
+				r = issue.ClosureResult{Verdict: issue.ClosureUnsure, Reason: "The queue contract is unresolved."}
 			case "missing disposition":
 				r.Account[0].Disposition = ""
 			case "drop without decision":

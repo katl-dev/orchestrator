@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -165,8 +166,8 @@ func TestSpreadHistoryWindow(t *testing.T) {
 // work as zero.
 func TestSpreadMergeCostsFromStore(t *testing.T) {
 	dir := t.TempDir()
-	store := newIssueStore(dir)
-	if _, _, err := store.create("o/r"); err != nil {
+	st := store.New(dir)
+	if _, _, err := st.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
@@ -192,7 +193,7 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	zero := row(3, config.RoleImplementer, 0)
 	zero.FixRounds = new(0)
 	zero.Usage = []issue.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: 100}}}
-	if err := store.edit(7, func(d *issue.Document) {
+	if err := st.Edit(7, func(d *issue.Document) {
 		d.Ledger.Attempts = []issue.Attempt{old, prepare, author, failed, unknown, later, row(3, issue.RoleKindling, 0)}
 	}); err != nil {
 		t.Fatal(err)
@@ -200,7 +201,7 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	checked := []spread.CheckedDecision{{Decision: "Choose a route", Sites: []spread.CheckedSite{
 		{DecisionSite: roles.DecisionSite{Path: "route.go", Line: 5}, Digest: "checked"},
 	}}}
-	if err := store.edit(7, func(d *issue.Document) {
+	if err := st.Edit(7, func(d *issue.Document) {
 		d.SpreadMerges = map[int]issue.SpreadMerge{
 			11: {Revision: "second", Decisions: checked},
 			13: {Revision: "stale", Decisions: checked},
@@ -208,20 +209,20 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.edit(8, func(d *issue.Document) {
+	if err := st.Edit(8, func(d *issue.Document) {
 		d.Ledger.Attempts = []issue.Attempt{zero}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.close(); err != nil {
+	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store = newIssueStore(dir)
-	t.Cleanup(func() { _ = store.close() })
-	if err := store.connect(); err != nil {
+	st = store.New(dir)
+	t.Cleanup(func() { _ = st.Close() })
+	if _, _, err := st.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.open("o/r"); err != nil {
+	if _, err := st.Open("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	pr := func(number, closes, date int, sha string) github.PR {
@@ -238,7 +239,7 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	deleted.Head.Repo = nil
 	changes := []spread.Change{{Commit: "second"}, {Commit: "direct"}, {Commit: "third"}, {Commit: "zero"}, {Commit: "fork"}, {Commit: "deleted"}}
 	prs := []github.PR{pr(13, 7, 7, "third"), pr(10, 7, 2, "first"), fork, deleted, pr(11, 7, 5, "second"), pr(12, 8, 5, "zero")}
-	if err := attributeHistory(changes, prs, "main", "o/r", store); err != nil {
+	if err := attributeHistory(changes, prs, "main", "o/r", st); err != nil {
 		t.Fatal(err)
 	}
 	second := changes[0].Cost
@@ -278,16 +279,16 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 // based on the order of the input slices. A start exactly at the shared merge
 // time belongs to the following merge.
 func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
-	store := newIssueStore(t.TempDir())
-	if _, _, err := store.create("o/r"); err != nil {
+	st := store.New(t.TempDir())
+	if _, _, err := st.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.close() })
+	t.Cleanup(func() { _ = st.Close() })
 	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
 	row := func(n int, role string, dollars float64) issue.Attempt {
 		return issue.Attempt{Role: role, Started: day(n), Outcome: issue.OutcomeDone, Cost: dollars}
 	}
-	if err := store.edit(7, func(d *issue.Document) {
+	if err := st.Edit(7, func(d *issue.Document) {
 		d.Ledger.Attempts = []issue.Attempt{
 			row(1, config.RoleImplementer, 1),
 			row(2, config.RoleImplementer, 2),
@@ -311,7 +312,7 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 				slices.Reverse(prs)
 				slices.Reverse(changes)
 			}
-			if err := attributeHistory(changes, prs, "main", "o/r", store); err != nil {
+			if err := attributeHistory(changes, prs, "main", "o/r", st); err != nil {
 				t.Fatal(err)
 			}
 			total := 0

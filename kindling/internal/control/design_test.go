@@ -24,12 +24,17 @@ func fixed(outcome, from, head string) issue.Attempt {
 
 // designPR is a design issue's open PR head h1, with the given CI state and
 // ledger, and an approving review.
-func designPR(ci ciState, ledger ...issue.Attempt) observed {
+func designPR(ci issue.CIState, ledger ...issue.Attempt) observed {
 	return observed{
-		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false), ci: ci,
-		review:   &issue.Review{Head: "h1", Verdict: issue.OutcomeApprove},
-		ledger:   issue.Ledger{Attempts: ledger},
-		ciFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+		Snapshot: issue.Snapshot{
+			Author:   config.RoleDesigner,
+			Issue:    openIssue(),
+			PR:       openPR("h1", false),
+			CI:       ci,
+			Review:   &issue.Review{Head: "h1", Verdict: issue.OutcomeApprove},
+			Ledger:   issue.Ledger{Attempts: ledger},
+			CIFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+		},
 	}
 }
 
@@ -64,14 +69,14 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 		{name: "replacement plan", replan: new(attemptRow(config.RoleTriager))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := observed{author: config.RoleDesigner, issue: f.state().view(7), replan: tt.replan}
+			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7), Replan: tt.replan}}
 			if tt.fix != nil {
-				o.pr = openPR(tt.fix.head, false)
+				o.PR = openPR(tt.fix.head, false)
 			}
 			if tt.replan != nil {
-				o.plan = inForce
+				o.Plan = inForce
 			}
-			brief, err := f.s.implementBrief(ctx, o, tt.fix)
+			brief, err := f.s.implementBrief(ctx, o.Snapshot, tt.fix)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +101,7 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 		})
 	}
 
-	brief, err := f.s.implementBrief(ctx, observed{issue: f.state().Issue}, nil)
+	brief, err := f.s.implementBrief(ctx, issue.Snapshot{Issue: f.state().Issue}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +112,8 @@ func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
 	f := newFixture(t)
 	f.keepEpics(nil)
 
-	o := observed{author: config.RoleDesigner, issue: f.state().view(7)}
-	brief, err := f.s.implementBrief(context.Background(), o, nil)
+	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7)}}
+	brief, err := f.s.implementBrief(context.Background(), o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +130,8 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	if err := f.s.keepEpics(ctx, nil); err == nil {
 		t.Fatal("expected the first epic read to fail")
 	}
-	o := observed{author: config.RoleDesigner, issue: f.state().view(7)}
-	brief, err := f.s.implementBrief(ctx, o, nil)
+	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().view(7)}}
+	brief, err := f.s.implementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +143,7 @@ func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	}, []string{"There are no open epics."})
 
 	f.keepEpics(nil)
-	brief, err = f.s.implementBrief(ctx, o, nil)
+	brief, err = f.s.implementBrief(ctx, o.Snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,12 +159,12 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 	for name, role := range map[string]string{"designer": config.RoleDesigner, "legacy implementer": config.RoleImplementer} {
 		t.Run(name, func(t *testing.T) {
 			a := endedRow(role, issue.OutcomeChecksFailed)
-			o := observed{author: config.RoleDesigner, issue: openIssue(), ledger: issue.Ledger{Attempts: []issue.Attempt{a, a, a}}}
+			o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: openIssue(), Ledger: issue.Ledger{Attempts: []issue.Attempt{a, a, a}}}}
 			act := derive(o, limits)
 			if act.kind != actTriage || !triageOf(act).final || !strings.Contains(act.reason, "3 designer attempts") {
 				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.kind, act.reason)
 			}
-			o.ledger.Attempts = o.ledger.Attempts[:2]
+			o.Ledger.Attempts = o.Ledger.Attempts[:2]
 			if act := derive(o, limits); act.kind != actImplement {
 				t.Errorf("after 2 attempts: %v, want another attempt", act.kind)
 			}
@@ -167,7 +172,7 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 	}
 
 	// The implementer's attempts on an ordinary issue are not the designer's.
-	o := observed{issue: openIssue(), plan: inForce, ledger: issue.Ledger{Attempts: []issue.Attempt{designed(issue.OutcomeChecksFailed, ""), designed(issue.OutcomeChecksFailed, ""), designed(issue.OutcomeChecksFailed, "")}}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Plan: inForce, Ledger: issue.Ledger{Attempts: []issue.Attempt{designed(issue.OutcomeChecksFailed, ""), designed(issue.OutcomeChecksFailed, ""), designed(issue.OutcomeChecksFailed, "")}}}}
 	if act := derive(o, limits); act.kind != actImplement {
 		t.Errorf("designer entries limited an ordinary issue: %v", act.kind)
 	}
@@ -213,16 +218,16 @@ func TestDesignReviewGatesMerge(t *testing.T) {
 		{name: "approved on own paths", own: true, verdict: issue.OutcomeApprove, want: actAskMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := designPR(ciSuccess, designDone("h1"))
+			o := designPR(issue.CISuccess, designDone("h1"))
 			o.queueConfigured, o.mergeQueue.On = true, true
 			if tc.own {
 				o.own = []string{"kindling/README.md"}
 			}
 			if tc.verdict == "" {
-				o.review = nil
+				o.Review = nil
 			} else {
-				o.review.Verdict = tc.verdict
-				o.ledger.Attempts = append(o.ledger.Attempts, reviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
+				o.Review.Verdict = tc.verdict
+				o.Ledger.Attempts = append(o.Ledger.Attempts, reviewRow(config.RoleDesignReviewer, tc.verdict, "h1"))
 			}
 			if entry, ok := o.laneEntry(); !ok || entry.inLane != tc.inLane {
 				t.Errorf("lane = %+v, want in lane %t", entry, tc.inLane)
@@ -240,16 +245,16 @@ func TestDesignReviewExhaustion(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		attempts, rounds int
-		ci               ciState
+		ci               issue.CIState
 	}{
-		{name: "rounds", attempts: 3, rounds: 1, ci: ciSuccess},
-		{name: "rounds with failing CI", attempts: 3, rounds: 1, ci: ciFailure},
-		{name: "designer attempts", attempts: 1, rounds: 3, ci: ciSuccess},
-		{name: "designer attempts with failing CI", attempts: 1, rounds: 3, ci: ciFailure},
+		{name: "rounds", attempts: 3, rounds: 1, ci: issue.CISuccess},
+		{name: "rounds with failing CI", attempts: 3, rounds: 1, ci: issue.CIFailure},
+		{name: "designer attempts", attempts: 1, rounds: 3, ci: issue.CISuccess},
+		{name: "designer attempts with failing CI", attempts: 1, rounds: 3, ci: issue.CIFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := designPR(tc.ci, designDone("h1"), reviewRow(config.RoleDesignReviewer, issue.OutcomeDesign, "h1"))
-			o.review.Verdict = issue.OutcomeDesign
+			o.Review.Verdict = issue.OutcomeDesign
 			limits := withTriage
 			limits.Attempts, limits.ReviewRounds = tc.attempts, tc.rounds
 			act := derive(o, limits)
@@ -274,7 +279,7 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := designPR(ciFailure, append([]issue.Attempt{designDone("h1")}, tt.attempts...)...)
+			o := designPR(issue.CIFailure, append([]issue.Attempt{designDone("h1")}, tt.attempts...)...)
 			o.behind = true
 			if act := derive(o, withTriage); act.kind != actRebase {
 				t.Errorf("derive = %v (%s), want rebase", act.kind, act.reason)
@@ -285,8 +290,8 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 
 // Regression for the rule above being applied to every issue.
 func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
-	o := designPR(ciSuccess, implemented("h1", 1))
-	o.author, o.review = "", nil
+	o := designPR(issue.CISuccess, implemented("h1", 1))
+	o.Author, o.Review = "", nil
 	if act := derive(o, testLimits); act.kind != actReview {
 		t.Errorf("green unreviewed ordinary PR: %v, want review", act.kind)
 	}
@@ -295,7 +300,7 @@ func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 // Wrong implementation: resuming the designer for a failed CI run, as for an
 // ordinary issue, or fixing without bound.
 func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
-	o := designPR(ciFailure, designDone("h1"))
+	o := designPR(issue.CIFailure, designDone("h1"))
 	act := derive(o, testLimits)
 	if act.kind != actFix || fixOf(act) == nil || fixOf(act).head != "h1" || len(fixOf(act).ci) != 1 {
 		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
@@ -303,28 +308,28 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 
 	// The fixer's pushed fix is a rebase-like rewrite: the designer still
 	// authored the head, and a second failure is fixed once more.
-	o = designPR(ciFailure, designDone("h1"), fixDone("h1", "h2"))
-	o.pr = openPR("h2", false)
+	o = designPR(issue.CIFailure, designDone("h1"), fixDone("h1", "h2"))
+	o.PR = openPR("h2", false)
 	if act := derive(o, testLimits); act.kind != actFix {
 		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
 	}
 
 	// A fixer that left the head failing the checks sends it to final triage.
-	o = designPR(ciFailure, designDone("h1"), fixed(issue.OutcomeChecksFailed, "h1", ""))
+	o = designPR(issue.CIFailure, designDone("h1"), fixed(issue.OutcomeChecksFailed, "h1", ""))
 	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).final {
 		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
 	}
 
 	// The loop is bounded by the attempt limit.
-	o = designPR(ciFailure, designDone("h1"),
+	o = designPR(issue.CIFailure, designDone("h1"),
 		fixDone("h1", "h2"), fixDone("h2", "h3"), fixDone("h3", "h4"))
-	o.pr = openPR("h4", false)
+	o.PR = openPR("h4", false)
 	if act := derive(o, testLimits); act.kind != actTriage || !triageOf(act).final {
 		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
 	}
 
 	// The maintainer's request for changes still goes to the designer.
-	o = designPR(ciSuccess, designDone("h1"))
+	o = designPR(issue.CISuccess, designDone("h1"))
 	o.asked = true
 	if act := derive(o, testLimits); act.kind != actImplement {
 		t.Errorf("maintainer asked for changes: %v, want the designer", act.kind)

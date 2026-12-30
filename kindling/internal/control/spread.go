@@ -22,22 +22,22 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-func (s *Kindling) spreadBase(o observed) string {
-	if o.pr.Merged {
-		return o.pr.MergeCommitSHA + "^"
+func (s *Kindling) spreadBase(o issue.Snapshot) string {
+	if o.PR.Merged {
+		return o.PR.MergeCommitSHA + "^"
 	}
-	if o.pr.Base.Ref != "" {
-		return "origin/" + o.pr.Base.Ref
+	if o.PR.Base.Ref != "" {
+		return "origin/" + o.PR.Base.Ref
 	}
 	return s.defaultRef()
 }
 
-func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[string]bool, accounts ...spread.DecisionAccount) (spread.Head, error) {
-	head := o.pr.Head.SHA
-	if o.pr.Merged {
-		head = o.pr.MergeCommitSHA
+func (s *Kindling) measureSpread(ctx context.Context, o issue.Snapshot, selected map[string]bool, accounts ...spread.DecisionAccount) (spread.Head, error) {
+	head := o.PR.Head.SHA
+	if o.PR.Merged {
+		head = o.PR.MergeCommitSHA
 		if head == "" {
-			return spread.Head{}, fmt.Errorf("merged PR #%d has no merge commit SHA", o.pr.Number)
+			return spread.Head{}, fmt.Errorf("merged PR #%d has no merge commit SHA", o.PR.Number)
 		}
 	}
 	cfg := s.config()
@@ -54,23 +54,23 @@ func (s *Kindling) measureSpread(ctx context.Context, o observed, selected map[s
 	return spread.MeasureHead(git, base, head, cfg.Architecture.Classify, cfg.Spread, accounts...)
 }
 
-func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []spread.Evidence, error) {
+func (s *Kindling) spreadBrief(ctx context.Context, o issue.Snapshot) (string, []spread.Evidence, error) {
 	var b strings.Builder
-	if len(o.spreadHead.Candidates) == 0 {
-		writeDiscardedSites(&b, o.spreadHead.Discarded)
+	if len(o.SpreadHead.Candidates) == 0 {
+		writeDiscardedSites(&b, o.SpreadHead.Discarded)
 		return clipSpreadContext(b.String()), nil, nil
 	}
 	all, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
 		return "", nil, err
 	}
-	corpus := s.spreadCorpus(all, o.issue.Number)
+	corpus := s.spreadCorpus(all, o.Issue.Number)
 	scorer := issues.NewScorer(corpus)
-	fmt.Fprintf(&b, "\n## Repeated edits and author decisions (thresholds %d and %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, s.config().Spread.DecisionFiles, o.spreadHead.OmittedCandidates)
-	writeDiscardedSites(&b, o.spreadHead.Discarded)
-	structure := o.spreadHead.Structure
+	fmt.Fprintf(&b, "\n## Repeated edits and author decisions (thresholds %d and %d paths, %d candidates omitted)\n", s.config().Spread.RepeatFiles, s.config().Spread.DecisionFiles, o.SpreadHead.OmittedCandidates)
+	writeDiscardedSites(&b, o.SpreadHead.Discarded)
+	structure := o.SpreadHead.Structure
 	if len(structure.Moves)+len(structure.Splits)+len(structure.NameEdits) > 0 {
-		fmt.Fprintf(&b, "Spread uses %d remaining paths out of %d changed paths. Structural work includes %d moves, %d splits and %d paths with name substitutions.\n", len(o.spreadHead.RemainingPaths), len(o.spreadHead.Paths), len(structure.Moves), len(structure.Splits), len(structure.NameEdits))
+		fmt.Fprintf(&b, "Spread uses %d remaining paths out of %d changed paths. Structural work includes %d moves, %d splits and %d paths with name substitutions.\n", len(o.SpreadHead.RemainingPaths), len(o.SpreadHead.Paths), len(structure.Moves), len(structure.Splits), len(structure.NameEdits))
 		// The complete records remain in the measurement. Only show a few
 		// examples here so the context cannot crowd out the actual candidates.
 		const examples = 3
@@ -92,7 +92,7 @@ func (s *Kindling) spreadBrief(ctx context.Context, o observed) (string, []sprea
 	preamble := clipSpreadContext(b.String())
 	b.Reset()
 	b.WriteString(preamble)
-	candidates := o.spreadHead.Candidates
+	candidates := o.SpreadHead.Candidates
 	remaining := spread.MaxEvidenceBytes - b.Len()
 	// Keep room to identify each ranked match even if its excerpt is short.
 	const minimumMatchBytes = 80
@@ -241,20 +241,20 @@ const unitContextText = "\n## Units gaining code files\n\nThis change adds code 
 
 // unitContext annotates a review that is already due. Whatever makes the
 // window's rows unavailable only omits the note.
-func (s *Kindling) unitContext(o observed, rendered int) string {
-	if len(o.spreadHead.Structure.Creations) == 0 {
+func (s *Kindling) unitContext(o issue.Snapshot, rendered int) string {
+	if len(o.SpreadHead.Structure.Creations) == 0 {
 		return ""
 	}
-	doc, err := s.store.loadSpread()
+	doc, err := s.spreadRow().Load()
 	if err != nil {
-		s.log.Warn("read unit context", "pr", o.pr.Number, "err", err)
+		s.log.Warn("read unit context", "pr", o.PR.Number, "err", err)
 		return ""
 	}
 	summary, found := doc.Summaries[doc.Cursor]
 	if !found || !samePathClasses(summary.Paths, windowPaths(s.config().Architecture)) {
 		return ""
 	}
-	note, ok := spread.NewUnitNote(doc.Cursor, summary.Units, o.spreadHead, func(key spread.Key) int {
+	note, ok := spread.NewUnitNote(doc.Cursor, summary.Units, o.SpreadHead, func(key spread.Key) int {
 		return doc.Dispositions[windowKey(key)].Issue
 	}, rendered, len(unitContextText)+1)
 	if !ok {
@@ -408,18 +408,18 @@ type spreadBinding struct {
 	Cohort       []spread.HeadIdentity
 }
 
-func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplicates []issue.Draft) ([]issue.Draft, error) {
+func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, filing *spreadFiling, duplicates []issue.Draft) ([]issue.Draft, error) {
 	cfg := s.config().Architecture
 	if len(cfg.Code)+len(cfg.Tests) == 0 {
 		return nil, nil
 	}
 	byHead := map[string][]spreadJudgment{}
 	var first string
-	author, _ := o.ledger.Authorship(o.pr.Head.SHA, config.RoleImplementer, false)
-	recordAccount := o.pr.Merged && author != nil && author.DecisionAccount != nil && len(author.DecisionAccount.Groups) > 0
+	author, _ := o.Ledger.Authorship(o.PR.Head.SHA, config.RoleImplementer, false)
+	recordAccount := o.PR.Merged && author != nil && author.DecisionAccount != nil && len(author.DecisionAccount.Groups) > 0
 	accounts := recordAccount
-	for i, a := range o.ledger.Attempts {
-		if a.PR != o.pr.Number || !a.ArchJudgment() {
+	for i, a := range o.Ledger.Attempts {
+		if a.PR != o.PR.Number || !a.ArchJudgment() {
 			continue
 		}
 		kinds := map[string]spread.CandidateKind{}
@@ -445,26 +445,26 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	}
 	readCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if o.pr.Merged {
-		if o.pr.MergeCommitSHA == "" {
-			detail, err := s.gh.PR(readCtx, o.pr.Number)
+	if o.PR.Merged {
+		if o.PR.MergeCommitSHA == "" {
+			detail, err := s.gh.PR(readCtx, o.PR.Number)
 			if err != nil {
 				return nil, err
 			}
 			if !detail.Merged || detail.MergeCommitSHA == "" {
-				return nil, fmt.Errorf("merged PR #%d has no merge commit SHA", o.pr.Number)
+				return nil, fmt.Errorf("merged PR #%d has no merge commit SHA", o.PR.Number)
 			}
-			pr := *o.pr
+			pr := *o.PR
 			pr.MergeCommitSHA = detail.MergeCommitSHA
-			o.pr = &pr
+			o.PR = &pr
 		}
 		// Fetch the squash before measuring source heads against its parent.
-		if !s.ws.HasCommit(readCtx, o.pr.MergeCommitSHA) {
+		if !s.ws.HasCommit(readCtx, o.PR.MergeCommitSHA) {
 			if err := s.ws.Sync(readCtx); err != nil {
 				return nil, err
 			}
-			if !s.ws.HasCommit(readCtx, o.pr.MergeCommitSHA) {
-				return nil, fmt.Errorf("merge commit %s for PR #%d is missing after fetch", o.pr.MergeCommitSHA, o.pr.Number)
+			if !s.ws.HasCommit(readCtx, o.PR.MergeCommitSHA) {
+				return nil, fmt.Errorf("merge commit %s for PR #%d is missing after fetch", o.PR.MergeCommitSHA, o.PR.Number)
 			}
 		}
 	}
@@ -490,7 +490,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	var account []spread.DecisionAccount
 	if accounts {
 		var err error
-		prHead, err = measurement.measure(readCtx, o.pr.Head.SHA)
+		prHead, err = measurement.measure(readCtx, o.PR.Head.SHA)
 		if err != nil {
 			return nil, err
 		}
@@ -500,15 +500,15 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 	if err != nil {
 		return nil, err
 	}
-	if o.pr.Merged {
-		o.spreadMerged = &issue.SpreadMerge{Revision: head.Revision}
+	if o.PR.Merged {
+		filing.spreadMerged = &issue.SpreadMerge{Revision: head.Revision}
 		for _, group := range head.Decisions {
 			if len(group.Sites) > 0 {
-				o.spreadMerged.Decisions = append(o.spreadMerged.Decisions, group)
+				filing.spreadMerged.Decisions = append(filing.spreadMerged.Decisions, group)
 			}
 		}
 		if len(head.Discarded) > 0 {
-			s.log.Info("discarded author decision sites at merge", "pr", o.pr.Number, "sites", head.Discarded)
+			s.log.Info("discarded author decision sites at merge", "pr", o.PR.Number, "sites", head.Discarded)
 		}
 	}
 	evidence := spreadFilingEvidence{
@@ -532,15 +532,15 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 		corpus[i+1] = issues.Text{Title: duplicate.Title, Body: duplicate.Body}
 	}
 	var drafts []issue.Draft
-	for i, a := range o.ledger.Attempts {
-		if a.PR != o.pr.Number || !a.ArchJudgment() {
+	for i, a := range o.Ledger.Attempts {
+		if a.PR != o.PR.Number || !a.ArchJudgment() {
 			continue
 		}
 		for _, answer := range a.SpreadAnswers {
 			if answer.Decision != "issue" {
 				continue
 			}
-			key := spreadKey(answer, o.pr.Number)
+			key := spreadKey(answer, o.PR.Number)
 			citations, candidates, cohort := evidence.correction(a, i, answer.Candidates)
 			if len(citations) == 0 {
 				continue
@@ -555,16 +555,16 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 				}
 				if problem == "" && s.trusts(ghIssue.User.Login) && !isEpic(ghIssue) {
 					binding.Issue = *answer.CoveredBy
-					o.spreadBindings = append(o.spreadBindings, binding)
-				} else if o.pr.Merged {
-					o.spreadUnfiled = append(o.spreadUnfiled, fmt.Sprintf("%s: coverage #%d is no longer admitted open work", key, *answer.CoveredBy))
+					filing.spreadBindings = append(filing.spreadBindings, binding)
+				} else if o.PR.Merged {
+					filing.spreadUnfiled = append(filing.spreadUnfiled, fmt.Sprintf("%s: coverage #%d is no longer admitted open work", key, *answer.CoveredBy))
 				}
 				continue
 			}
-			d, err := spreadDraft(answer, candidates, o.pr.Number)
+			d, err := spreadDraft(answer, candidates, o.PR.Number)
 			if err != nil {
-				if o.pr.Merged {
-					o.spreadUnfiled = append(o.spreadUnfiled, key+": "+err.Error())
+				if o.PR.Merged {
+					filing.spreadUnfiled = append(filing.spreadUnfiled, key+": "+err.Error())
 				}
 				continue
 			}
@@ -575,7 +575,7 @@ func (s *Kindling) spreadDraftsForHead(ctx context.Context, o *observed, duplica
 			} else {
 				drafts = append(drafts, d)
 			}
-			o.spreadBindings = append(o.spreadBindings, binding)
+			filing.spreadBindings = append(filing.spreadBindings, binding)
 		}
 	}
 	return drafts, nil
@@ -721,7 +721,7 @@ func captureDecisionAccount(work string, groups []roles.DecisionGroup) spread.De
 // author decisions at merge.
 type spreadMeasurement struct {
 	s            *Kindling
-	o            observed
+	o            issue.Snapshot
 	accounts     bool
 	synced       bool
 	heads        map[string]spread.Head
@@ -744,7 +744,7 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 	var account spread.DecisionAccount
 	var revisions []string
 	if m.accounts {
-		author, rewrites := m.o.ledger.Authorship(revision, config.RoleImplementer, false)
+		author, rewrites := m.o.Ledger.Authorship(revision, config.RoleImplementer, false)
 		if author != nil {
 			if author.DecisionAccount != nil {
 				account = *author.DecisionAccount
@@ -873,7 +873,7 @@ type spreadJudgment struct {
 // A measured absence retires an identifier, even if the same edit returns.
 func (m *spreadMeasurement) carry(ctx context.Context, byHead map[string][]spreadJudgment, first string) (map[spreadJudgment]string, error) {
 	carried := map[spreadJudgment]string{}
-	current := m.o.pr.Head.SHA
+	current := m.o.PR.Head.SHA
 	if first == current {
 		// These judgments already use the PR head's identifiers. Filing can
 		// check them against the squash without recovering its source branch.
@@ -883,7 +883,7 @@ func (m *spreadMeasurement) carry(ctx context.Context, byHead map[string][]sprea
 		return carried, nil
 	}
 	var previous spread.Head
-	for step, revision := range spreadRevisions(m.o.ledger.Attempts, first, current) {
+	for step, revision := range spreadRevisions(m.o.Ledger.Attempts, first, current) {
 		head, err := m.measure(ctx, revision)
 		if err != nil {
 			return nil, err
@@ -937,7 +937,7 @@ func spreadIDs(head spread.Head) map[string]bool {
 // A nit delivery settles the author identities it leaves on its head
 // without creating a judgment or a filing.
 func (m *spreadMeasurement) nitSettled(head spread.Head) []string {
-	if !m.accounts || m.o.ledger.NitDelivery(head.Revision) == nil {
+	if !m.accounts || m.o.Ledger.NitDelivery(head.Revision) == nil {
 		return nil
 	}
 	var ids []string
@@ -953,8 +953,8 @@ func (m *spreadMeasurement) pending(ctx context.Context, head spread.Head) (spre
 	byHead := map[string][]spreadJudgment{}
 	var first string
 	settled := map[string]bool{}
-	for i, a := range m.o.ledger.Attempts {
-		if a.PR != m.o.pr.Number || a.Outcome == issue.OutcomeMore || len(a.SpreadCandidates) == 0 {
+	for i, a := range m.o.Ledger.Attempts {
+		if a.PR != m.o.PR.Number || a.Outcome == issue.OutcomeMore || len(a.SpreadCandidates) == 0 {
 			continue
 		}
 		for _, c := range a.SpreadCandidates {

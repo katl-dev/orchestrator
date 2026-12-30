@@ -1,6 +1,7 @@
 package issue
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -101,4 +102,15 @@ func (d *Document) DropNits(pr int, source Review, reason string) {
 			record.Display.Pending = true
 		}
 	})
+}
+
+// TriageDraftKey is the key of a draft that triage filed by its start alone.
+func TriageDraftKey(started time.Time) string {
+	return fmt.Sprintf("triage-%d", started.UnixNano())
+}
+
+// ClosureDraftKey is the filing identity of a closure assessment's draft, which
+// its registrations and origin markers hold.
+func ClosureDraftKey(started time.Time, key string) string {
+	return TriageDraftKey(started) + "-closure-" + key
 }

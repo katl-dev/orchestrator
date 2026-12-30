@@ -57,12 +57,12 @@ func TestDeriveReleasedPrerequisite(t *testing.T) {
 		o    observed
 		want actionKind
 	}{
-		{"link before planning", observed{issue: openIssue(), namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actUnblock},
-		{"inside a replan", observed{issue: openIssue(), replan: replan, namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actUnblock},
-		{"a blocker GitHub records", observed{issue: openIssue(), blockedBy: []int{30}, namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actWait},
-		{"one link already recorded", observed{issue: openIssue(), blockedBy: []int{30}, namedOpen: []int{30, 31}, ledger: released(config.RolePlanner, blockedNeed)}, actUnblock},
-		{"every named issue closed", observed{issue: openIssue(), ledger: released(config.RolePlanner, blockedNeed)}, actPlan},
-		{"another kind of stop", observed{issue: openIssue(), ledger: released(config.RolePlanner, other)}, actPlan},
+		{"link before planning", observed{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}}, actUnblock},
+		{"inside a replan", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Replan: replan, NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}}, actUnblock},
+		{"a blocker GitHub records", observed{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30}, Ledger: released(config.RolePlanner, blockedNeed)}, blockedBy: []int{30}}, actWait},
+		{"one link already recorded", observed{Snapshot: issue.Snapshot{Issue: openIssue(), NamedOpen: []int{30, 31}, Ledger: released(config.RolePlanner, blockedNeed)}, blockedBy: []int{30}}, actUnblock},
+		{"every named issue closed", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: released(config.RolePlanner, blockedNeed)}}, actPlan},
+		{"another kind of stop", observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: released(config.RolePlanner, other)}}, actPlan},
 	} {
 		got := derive(tc.o, limits)
 		if got.kind != tc.want {
@@ -100,11 +100,13 @@ func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := observed{
-				issue:     openIssue(),
-				pr:        tc.pr,
-				ci:        ciSuccess,
-				review:    &issue.Review{Head: "h1", Verdict: issue.OutcomeApprove},
-				ledger:    issue.Ledger{Attempts: slices.Concat(linked, tc.after)},
+				Snapshot: issue.Snapshot{
+					Issue:  openIssue(),
+					PR:     tc.pr,
+					CI:     issue.CISuccess,
+					Review: &issue.Review{Head: "h1", Verdict: issue.OutcomeApprove},
+					Ledger: issue.Ledger{Attempts: slices.Concat(linked, tc.after)},
+				},
 				blockedBy: tc.blockers,
 			}
 			got := derive(o, withTriage)
@@ -159,13 +161,13 @@ func TestReleasedPrerequisiteApplies(t *testing.T) {
 		want bool
 	}{
 		{"planner", observed{}, config.RolePlanner, true},
-		{"planner with a kept pull request", observed{pr: open}, config.RolePlanner, true},
+		{"planner with a kept pull request", observed{Snapshot: issue.Snapshot{PR: open}}, config.RolePlanner, true},
 		{"implementer without a pull request", observed{}, config.RoleImplementer, true},
-		{"implementer with an open pull request", observed{pr: open}, config.RoleImplementer, true},
-		{"at the generation bound", observed{generation: maxTriageGeneration}, config.RolePlanner, true},
+		{"implementer with an open pull request", observed{Snapshot: issue.Snapshot{PR: open}}, config.RoleImplementer, true},
+		{"at the generation bound", observed{Snapshot: issue.Snapshot{Generation: maxTriageGeneration}}, config.RolePlanner, true},
 	} {
-		tc.o.issue, tc.o.ledger = openIssue(), issue.Ledger{Attempts: stoppedBy(tc.role, blockedNeed)}
-		if got := tc.o.releasedPrerequisite() != nil; got != tc.want {
+		tc.o.Issue, tc.o.Ledger = openIssue(), issue.Ledger{Attempts: stoppedBy(tc.role, blockedNeed)}
+		if got := tc.o.ReleasedPrerequisite() != nil; got != tc.want {
 			t.Errorf("%s: applies = %v, want %v", tc.name, got, tc.want)
 		}
 	}

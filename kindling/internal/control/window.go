@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -157,8 +158,8 @@ type windowController struct {
 		Sync(ctx context.Context) error
 	}
 	store interface {
-		loadSpread() (spreadDocument, error)
-		editSpread(edit func(*spreadDocument)) error
+		Load() (spreadDocument, error)
+		Edit(edit func(*spreadDocument)) error
 	}
 	history interface {
 		historyGit(ctx context.Context) func(...string) ([]byte, error)
@@ -182,15 +183,21 @@ type windowController struct {
 	borrow func() (c jobContext, showStep func(string) func(), done func())
 }
 
+// spreadRow is the stored spread document. Stored settings decode over the
+// defaults so a row written before a field existed can still be measured.
+func (s *Kindling) spreadRow() store.SpreadRow[spreadDocument] {
+	return store.Spread(s.store, func() spreadDocument { return spreadDocument{Settings: spread.Defaults()} })
+}
+
 func (s *Kindling) windowController() *windowController {
 	return &windowController{
-		cfg: s.config, base: s.defaultRef, log: s.log, mirror: s.ws, store: s.store,
+		cfg: s.config, base: s.defaultRef, log: s.log, mirror: s.ws, store: s.spreadRow(),
 		history: s, tracker: s.gh, issues: s, filing: s, borrow: s.lendWindow,
 	}
 }
 
 func (s *Kindling) lendWindow() (jobContext, func(string) func(), func()) {
-	j := &job{issue: windowJob, Kind: "window-review", Started: time.Now(), record: windowLaunches{s.store}}
+	j := &job{issue: windowJob, Kind: "window-review", Started: time.Now(), record: windowLaunches{s.spreadRow()}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.window = j
@@ -203,7 +210,9 @@ func (s *Kindling) lendWindow() (jobContext, func(string) func(), func()) {
 
 // windowLaunches keeps the review's launch in the spread document. The review
 // is no issue's, so no spend cap admits or refuses it.
-type windowLaunches struct{ store *issueStore }
+type windowLaunches struct {
+	store store.SpreadRow[spreadDocument]
+}
 
 func (windowLaunches) admit(time.Time, config.Limits, bool) error { return nil }
 
@@ -217,7 +226,7 @@ func (w windowLaunches) save(a issue.Attempt, result json.RawMessage) error {
 	if result == nil {
 		a.Outcome, a.Detail = "", ""
 	}
-	return w.store.editSpread(func(d *spreadDocument) {
+	return w.store.Edit(func(d *spreadDocument) {
 		d.Pending.Attempt = &a
 		d.Pending.Raw = result
 	})
@@ -228,7 +237,7 @@ func (s *Kindling) reconcileSpreadWindow(ctx context.Context) error {
 }
 
 func (r *windowController) reconcile(ctx context.Context) error {
-	doc, err := r.store.loadSpread()
+	doc, err := r.store.Load()
 	if err != nil {
 		return err
 	}
@@ -241,7 +250,7 @@ func (r *windowController) reconcile(ctx context.Context) error {
 	if err := r.reserve(ctx, doc); err != nil {
 		return err
 	}
-	doc, err = r.store.loadSpread()
+	doc, err = r.store.Load()
 	if err != nil || doc.Pending == nil {
 		return err
 	}
@@ -284,7 +293,7 @@ func (r *windowController) reserve(ctx context.Context, doc spreadDocument) erro
 		d.ImportedWindowCorrections = doc.ImportedWindowCorrections
 	}
 	if end == "" {
-		return r.store.editSpread(func(d *spreadDocument) {
+		return r.store.Edit(func(d *spreadDocument) {
 			saveCorrections(d)
 			d.settleCorrections(true)
 		})
@@ -297,7 +306,7 @@ func (r *windowController) reserve(ctx context.Context, doc spreadDocument) erro
 		if err != nil {
 			return err
 		}
-		return r.store.editSpread(func(d *spreadDocument) {
+		return r.store.Edit(func(d *spreadDocument) {
 			saveCorrections(d)
 			d.advance(end, steps, names)
 			d.settleCorrections(true)
@@ -326,7 +335,7 @@ func (r *windowController) reserve(ctx context.Context, doc spreadDocument) erro
 	}
 	// The cursor, the names relative to it and the selection become visible
 	// atomically before dispatch.
-	return r.store.editSpread(func(d *spreadDocument) {
+	return r.store.Edit(func(d *spreadDocument) {
 		reset := d.Settings.Window != cfg.Spread.Window || !samePathClasses(d.Paths, paths)
 		saveCorrections(d)
 		d.advance(end, steps, names)
@@ -648,7 +657,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 			return err
 		}
 		p.Evidence = evidence
-		if err := r.store.editSpread(func(d *spreadDocument) {
+		if err := r.store.Edit(func(d *spreadDocument) {
 			d.Pending.Evidence = evidence
 			d.Summaries[p.End] = doc.Summaries[p.End]
 		}); err != nil {
@@ -664,7 +673,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 			return err
 		}
 	}
-	doc, err := r.store.loadSpread()
+	doc, err := r.store.Load()
 	if err != nil || doc.Pending == nil {
 		return err
 	}
@@ -675,7 +684,7 @@ func (r *windowController) resume(ctx context.Context, doc spreadDocument) error
 // only shifts which pass reaches the limit, including a crash before failWindow.
 func (r *windowController) undispatched(err error) error {
 	var failed *issue.Attempt
-	if storeErr := r.store.editSpread(func(d *spreadDocument) {
+	if storeErr := r.store.Edit(func(d *spreadDocument) {
 		p := d.Pending
 		p.Undispatched++
 		p.UndispatchedErr = err.Error()
@@ -756,7 +765,7 @@ func (r *windowController) checkout(ctx context.Context, c jobContext, rev strin
 }
 
 func (r *windowController) checkpoint(rec issue.Attempt, answers []roles.SpreadAnswer, drafts []issue.Draft) error {
-	return r.store.editSpread(func(d *spreadDocument) {
+	return r.store.Edit(func(d *spreadDocument) {
 		p := d.Pending
 		p.Attempt, p.Answers, p.Drafts, p.Validated, p.Raw = &rec, answers, drafts, true, nil
 	})
@@ -768,7 +777,7 @@ func windowReason(s string) string {
 }
 
 func (r *windowController) fail(rec issue.Attempt) error {
-	return r.store.editSpread(func(d *spreadDocument) {
+	return r.store.Edit(func(d *spreadDocument) {
 		summary := d.Summaries[d.Pending.End]
 		summary.Attempt = &rec
 		d.Summaries[d.Pending.End] = summary
@@ -818,7 +827,7 @@ func (r *windowController) file(ctx context.Context, showStep func(string) func(
 			bindings[d.Key] = stood[i].Issue.Number
 		}
 	}
-	return r.store.editSpread(func(d *spreadDocument) {
+	return r.store.Edit(func(d *spreadDocument) {
 		summary := d.Summaries[p.End]
 		summary.Attempt, summary.Answers, summary.Unfiled = p.Attempt, p.Answers, unfiled
 		d.Summaries[p.End] = summary

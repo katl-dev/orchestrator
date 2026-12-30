@@ -10,9 +10,9 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 )
 
-type jobFunc func(context.Context, jobContext, observed) (issue.Update, error)
+type jobFunc func(context.Context, jobContext, issue.Snapshot) (issue.Update, error)
 
-func (f jobFunc) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
+func (f jobFunc) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
 	return f(ctx, c, o)
 }
 
@@ -62,10 +62,10 @@ func TestFailedJobStoresWhatFinished(t *testing.T) {
 	failure := errors.New("the next step failed")
 	finished := doneRow(config.RoleScout, withStarted(time.Now()))
 	finished.Cost = 1.5
-	m := jobFunc(func(context.Context, jobContext, observed) (issue.Update, error) {
+	m := jobFunc(func(context.Context, jobContext, issue.Snapshot) (issue.Update, error) {
 		return issue.Completed{finished}, failure
 	})
-	o := observed{issue: openIssue()}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
 
 	for range 2 {
 		if err := f.s.perform(m, o)(t.Context(), jobOf(o)); !errors.Is(err, failure) {
@@ -108,7 +108,7 @@ type fakeFacts struct{}
 
 func (fakeFacts) stopStreams(int) (map[string]string, error) { return nil, nil }
 
-func (fakeFacts) diagnosisBrief(context.Context, observed, issue.Statement, map[string]string) (string, error) {
+func (fakeFacts) diagnosisBrief(context.Context, issue.Snapshot, issue.Statement, map[string]string) (string, error) {
 	return "why did it stop", nil
 }
 
@@ -133,7 +133,7 @@ func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 			c := &fakeContext{ask: func(*issue.Attempt, jobTurn) (jobReply, error) { return jobReply{}, tt.err }}
 			stop := issue.Statement{Cause: issue.CauseHarness}
 
-			update, err := j.with(diagnoseOrder{stop: stop}).run(t.Context(), c, observed{issue: openIssue()})
+			update, err := j.with(diagnoseOrder{stop: stop}).run(t.Context(), c, issue.Snapshot{Issue: openIssue()})
 
 			if !tt.spent {
 				if update != nil || !errors.Is(err, tt.err) {

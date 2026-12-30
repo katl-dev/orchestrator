@@ -42,11 +42,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
-	membership, err := s.store.membership()
+	membership, err := s.store.Membership()
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	// Retire joined epics once closure is observed, including a manual
 	// close or a close response lost before the claim was released.
-	claimed, joined := membership.joined[n]
+	claimed, joined := membership.Joined[n]
 	if joined && v.Issue.State == "closed" {
 		return s.finishEpicClose(v.Issue)
 	}
@@ -63,15 +63,15 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if s.selects(v.Issue) && !held(v.Issue, v.PR) && !doc.Ledger.Escalated() && isParent(v.Issue) {
 			// Resume before publishing pending displays: the closing account
 			// may describe membership that changed since an interrupted write.
-			return s.closeParent(ctx, observed{issue: v.Issue})
+			return s.closeParent(ctx, observed{Snapshot: issue.Snapshot{Issue: v.Issue}})
 		}
-		if err := s.store.releaseEpic(n, false); err != nil {
+		if err := s.store.ReleaseEpic(n, false); err != nil {
 			return err
 		}
 	}
 
 	if selected != nil && !selected[n] {
-		return s.reconcileUnselected(ctx, v, doc, membership.refusedHomes[n])
+		return s.reconcileUnselected(ctx, v, doc, membership.RefusedHomes[n])
 	}
 	if head, pending := doc.PendingHead(); pending {
 		// The recorded head on the branch or PR means the push landed. The
@@ -93,7 +93,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err := s.settlePush(ctx, n, landed); err != nil {
 			return err
 		}
-		doc, err = s.store.load(n)
+		doc, err = s.store.Load(n)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return err
 	}
 	if v.Issue.State != "open" && doc.Suspended != nil {
-		if _, err := s.store.takeSuspended(n, false); err != nil {
+		if _, err := takeSuspended(s.store, n, false); err != nil {
 			return err
 		}
 	}
@@ -117,7 +117,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err := s.publishPending(ctx, n); err != nil {
 		return err
 	}
-	doc, err = s.store.load(n)
+	doc, err = s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -128,26 +128,26 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.stepMu.Lock()
 	unlockStep := sync.OnceFunc(s.stepMu.Unlock)
 	defer unlockStep()
-	if selected != nil && !s.selects(o.issue) {
+	if selected != nil && !s.selects(o.Issue) {
 		return nil
 	}
 	if err := s.recoverArchitectureRecords(ctx, o, doc); err != nil {
 		return err
 	}
 	// Finish an interrupted handoff even when the source has already closed.
-	if o.unfinishedFiling() && o.ledger.Raised() {
-		return s.finishHold(ctx, o.issue, o.pr)
+	if o.unfinishedFiling() && o.Ledger.Raised() {
+		return s.finishHold(ctx, o.Issue, o.PR)
 	}
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
-	if last := o.ledger.Last(); o.issue.State == "open" && last != nil && o.ledger.PendingCeilingSplit() == nil &&
+	if last := o.Ledger.Last(); o.Issue.State == "open" && last != nil && o.Ledger.PendingCeilingSplit() == nil &&
 		(last.Outcome == issue.OutcomeReplanned || last.Outcome == issue.OutcomeRefused || last.Outcome == issue.OutcomeEscalated || last.Outcome == issue.OutcomeReleased) &&
-		strings.Contains(o.issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
+		strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindSplit)) {
 		if err := s.clearSplitMarker(ctx, n); err != nil {
 			return err
 		}
 	}
-	if o.suspended != nil || o.pr != nil || len(o.ledger.Attempts) > 0 {
+	if o.Suspended != nil || o.PR != nil || len(o.Ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
 	if err := s.linkRequirementDecisions(ctx, o, doc); err != nil {
@@ -174,7 +174,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			act.statement.Blocks += "\n\nThe diagnoser is disabled."
 		}
 	}
-	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
+	if (o.Design() || o.Spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
 			act = awaitBlockers(o)
@@ -193,12 +193,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
-	if o.suspended != nil {
+	if o.Suspended != nil {
 		// Restricted triage cannot adopt an ordinary triager's saved run,
 		// even on the same head. Settle that identity before admission.
-		if act.restricted && len(o.suspended.Attempts) > 0 &&
-			o.suspended.Attempts[0].Attempt.Purpose != issue.PurposeCeilingTriage {
-			if _, err := s.store.takeSuspended(n, false); err != nil {
+		if act.restricted && len(o.Suspended.Attempts) > 0 &&
+			o.Suspended.Attempts[0].Attempt.Purpose != issue.PurposeCeilingTriage {
+			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
 			s.sched.Add(n)
@@ -209,35 +209,35 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			if act.statement.Cause != issue.CauseSpend && act.statement.Cause != issue.CauseCeiling {
 				break
 			}
-			if _, err := s.store.takeSuspended(n, false); err != nil {
+			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
-			doc, err := s.store.load(n)
+			doc, err := s.store.Load(n)
 			if err != nil {
 				return err
 			}
-			o.ledger, o.suspended = doc.Ledger, nil
+			o.Ledger, o.Suspended = doc.Ledger, nil
 		case actFileDrafts, actGroom:
 			// Filing may still need the diagnosis that suspended during filing.
-			if o.suspended.Kind == "diagnosis" {
+			if o.Suspended.Kind == "diagnosis" {
 				break
 			}
 			fallthrough
 		case actMerge, actQueue, actCloseMet, actCloseParent, actApplyClosure:
-			if _, err := s.store.takeSuspended(n, false); err != nil {
+			if _, err := takeSuspended(s.store, n, false); err != nil {
 				return err
 			}
-			doc, err := s.store.load(n)
+			doc, err := s.store.Load(n)
 			if err != nil {
 				return err
 			}
-			o.ledger, o.suspended = doc.Ledger, nil
+			o.Ledger, o.Suspended = doc.Ledger, nil
 		}
 	}
 
 	capWait, atLimit := atCap(o, s.config().Limits)
 	planWait, planningHeld := atPlannedAhead(o, limits)
-	capped := atLimit && o.pr == nil && act == capWait
+	capped := atLimit && o.PR == nil && act == capWait
 	s.mu.Lock()
 	if capped {
 		s.markCappedLocked(n)
@@ -251,7 +251,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if s.heldPlans == nil {
 			s.heldPlans = map[int]priority{}
 		}
-		explicit := explicitPriority(o.issue)
+		explicit := explicitPriority(o.Issue)
 		s.heldPlans[n] = explicit
 		// Capacity or the first sync may have settled since noteLane read it.
 		s.requeuePlanIfReadyLocked(n, explicit, s.config().Limits)
@@ -273,17 +273,17 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		slot := s.sched.Snapshot().Slots[n]
 		waiting := need == sched.JobSlot && slot.Waits || slot.Claims
-		switch o.issue.State {
+		switch o.Issue.State {
 		case "closed":
 			s.showIssueStatus(ctx, n, statusDone)
 		default:
 			s.showIssueStage(ctx, n, stage, waiting)
 		}
 	}()
-	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
+	if o.PR != nil && o.PR.State == "open" && !o.PR.Merged {
 		// The display is best effort. The next observation repairs a partial update.
-		if err := s.showStage(ctx, o.pr, stage); err != nil {
-			s.log.Warn("show pull request stage", "pr", o.pr.Number, "err", err)
+		if err := s.showStage(ctx, o.PR, stage); err != nil {
+			s.log.Warn("show pull request stage", "pr", o.PR.Number, "err", err)
 		}
 	}
 	if s.setStatus(o, act) {
@@ -337,37 +337,37 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// The step lock serializes merges. Each merge needs an observation
 		// begun after the previous merge call, which may have landed even if
 		// its response was lost. A fresh pass sees that the PR already merged.
-		if o.pr.Draft {
-			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+		if o.PR.Draft {
+			if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
 				return err
 			}
 		}
-		msg, err := s.gh.CommitMessage(ctx, o.pr.Head.SHA)
+		msg, err := s.gh.CommitMessage(ctx, o.PR.Head.SHA)
 		if err != nil {
 			return err
 		}
-		title, body := squashMessage(msg, n, o.pr.Number)
-		err = s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body)
+		title, body := squashMessage(msg, n, o.PR.Number)
+		err = s.gh.Merge(ctx, o.PR.Number, o.PR.Head.SHA, title, body)
 		s.merges.Add(1)
 		if err != nil {
 			return err
 		}
-		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", issue.ShortSHA(o.pr.Head.SHA))
+		s.log.Info("merged", "issue", n, "pr", o.PR.Number, "head", issue.ShortSHA(o.PR.Head.SHA))
 		s.requeueAfterMerge(n)
 		return nil
 	case actQueue:
-		if o.pr.Draft {
-			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+		if o.PR.Draft {
+			if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
 				return err
 			}
 		}
 		// Enqueue inline like a merge so GitHub receives PRs in reconcile order.
 		// This pass read isInMergeQueue as false. After a lost response the
 		// next pass reads it as true, and GitHub refuses a duplicate entry.
-		if err := s.gh.Enqueue(ctx, o.pr.Number, o.pr.Head.SHA); err != nil {
+		if err := s.gh.Enqueue(ctx, o.PR.Number, o.PR.Head.SHA); err != nil {
 			return err
 		}
-		s.log.Info("queued", "issue", n, "pr", o.pr.Number, "head", issue.ShortSHA(o.pr.Head.SHA))
+		s.log.Info("queued", "issue", n, "pr", o.PR.Number, "head", issue.ShortSHA(o.PR.Head.SHA))
 		return nil
 	case actRecordInterruption:
 		return s.recordMergeInterruption(ctx, o)
@@ -376,14 +376,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actCloseMet:
 		return s.closeMet(ctx, o)
 	case actOpenPR:
-		head := o.branchHead
+		head := o.BranchHead
 		var title, summary string
 		var kept issue.KeptPR
 		a := o.pendingKeptUpdate()
 		if a != nil {
-			head, kept = a.Head, issue.KeptPR{Number: o.pr.Number, Head: a.Head}
+			head, kept = a.Head, issue.KeptPR{Number: o.PR.Number, Head: a.Head}
 		} else {
-			a = o.ledger.LastAuthor(o.authorRole()) // the delivery that holds the branch
+			a = o.Ledger.LastAuthor(o.AuthorRole()) // the delivery that holds the branch
 		}
 		if a != nil && a.KeptPRSummary != nil {
 			title, summary = a.KeptPRTitle, *a.KeptPRSummary
@@ -421,7 +421,7 @@ func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind s
 }
 
 func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context, *job) error) error {
-	n := o.issue.Number
+	n := o.Issue.Number
 
 	// mu is held from the check of the cap until the lane and running record the
 	// job, so that no other issue takes the same place under the cap, and nobody
@@ -431,7 +431,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		s.mu.Unlock()
 		return nil
 	}
-	firstImplementation := act.kind == actImplement && o.pr == nil
+	firstImplementation := act.kind == actImplement && o.PR == nil
 	if firstImplementation {
 		o.openPRs = s.countLaneLocked(n)
 		if wait, capped := atCap(o, s.config().Limits); capped {
@@ -454,12 +454,12 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		s.setLaneLocked(n, laneEntry{owned: true})
 		s.removeReadyImplementationLocked(n)
 	}
-	head := o.branchHead
-	if o.pr != nil {
-		head = o.pr.Head.SHA
+	head := o.BranchHead
+	if o.PR != nil {
+		head = o.PR.Head.SHA
 	}
-	remainder := o.ledger.CeilingRemainder() != nil
-	j := &job{issue: n, slotted: slot, recovery: act.recovery, remainder: remainder, atCeiling: o.spend.outcome == issues.AtCeiling || act.atCeiling || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spend.risky, snapshot: issue.SuspendedJob{Kind: kind, Expected: head}}
+	remainder := o.Ledger.CeilingRemainder() != nil
+	j := &job{issue: n, slotted: slot, recovery: act.recovery, remainder: remainder, atCeiling: o.Spend.Outcome == issues.AtCeiling || act.atCeiling || act.recovery || act.restricted || remainder, stage: prStage(o, act), Kind: kind, Started: time.Now(), risky: o.spendRisky, snapshot: issue.SuspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
@@ -470,7 +470,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	s.jobs.Add(1)
 	go func() {
 		defer s.jobs.Done()
-		err := s.restoreSuspended(ctx, j, o.suspended)
+		err := s.restoreSuspended(ctx, j, o.Suspended)
 		if err == nil {
 			err = run(ctx, j)
 		}
@@ -500,7 +500,9 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 				detail = switchStopDetail
 			}
 			if settle {
-				if _, settleErr := s.store.settleRunning(n, attempts, outcome, detail); settleErr != nil {
+				if _, settleErr := s.store.Update(n, func(d *issue.Document) bool {
+					return d.Settle(n, attempts, outcome, detail)
+				}); settleErr != nil {
 					s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
 					err = errors.Join(err, settleErr)
 				}
@@ -523,12 +525,17 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 // survives an interrupted close, and every retry observes the state before
 // publishing the keyed comment or closing the issue.
 func (s *Kindling) closeParent(ctx context.Context, o observed) error {
-	n := o.issue.Number
-	mark, err := s.originOf(o.issue)
+	n := o.Issue.Number
+	mark, err := s.originOf(o.Issue)
 	if err != nil {
 		return err
 	}
-	claimed, err := s.store.claimEpic(n, mark)
+	var source int
+	var key string
+	if mark != nil {
+		source, key = mark.For, mark.key()
+	}
+	claimed, err := s.store.ClaimEpic(n, source, key)
 	if err != nil || !claimed {
 		return err
 	}
@@ -539,15 +546,15 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	if v.Issue.State == "closed" {
 		return s.finishEpicClose(v.Issue)
 	}
-	o.issue, o.pr = v.Issue, v.PR
-	if !isParent(o.issue) || !s.selects(o.issue) || o.held() {
-		return s.store.releaseEpic(n, false)
+	o.Issue, o.PR = v.Issue, v.PR
+	if !isParent(o.Issue) || !s.selects(o.Issue) || o.held() {
+		return s.store.ReleaseEpic(n, false)
 	}
 	if err := s.observeSubIssues(ctx, &o); err != nil {
 		return err
 	}
 	if parent(o).kind != actCloseParent {
-		return s.store.releaseEpic(n, false)
+		return s.store.ReleaseEpic(n, false)
 	}
 	var b strings.Builder
 	b.WriteString("Every direct sub-issue is closed, so kindling closes this issue:\n\n")
@@ -576,7 +583,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 }
 
 func (s *Kindling) finishEpicClose(i github.Issue) error {
-	if err := s.store.releaseEpic(i.Number, true); err != nil {
+	if err := s.store.ReleaseEpic(i.Number, true); err != nil {
 		return err
 	}
 	if n := s.gh.ParentOf(i); n != 0 {
@@ -591,12 +598,12 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 	if !o.labelsReconcilable() {
 		return nil
 	}
-	labelled := o.pr.HasLabel(labelMaintainerMerge)
+	labelled := o.PR.HasLabel(labelMaintainerMerge)
 	switch {
 	case len(o.own) > 0 && !labelled:
-		return s.gh.AddLabel(ctx, o.pr.Number, labelMaintainerMerge)
+		return s.gh.AddLabel(ctx, o.PR.Number, labelMaintainerMerge)
 	case len(o.own) == 0 && labelled:
-		return s.gh.RemoveLabel(ctx, o.pr.Number, labelMaintainerMerge)
+		return s.gh.RemoveLabel(ctx, o.PR.Number, labelMaintainerMerge)
 	}
 	return nil
 }
@@ -607,7 +614,7 @@ func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation
 	if !s.selects(v.Issue) || doc.Ledger.Raised() {
 		return nil
 	}
-	o := observed{issue: v.Issue, pr: v.PR, ledger: doc.Ledger}
+	o := observed{Snapshot: issue.Snapshot{Issue: v.Issue, PR: v.PR, Ledger: doc.Ledger}}
 	var err error
 	if o.recordedPRHeld, err = s.recordedPRHeld(ctx, v, doc.Ledger); err != nil {
 		return err
@@ -617,10 +624,10 @@ func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation
 		return s.recordHold(ctx, o)
 	case o.held():
 		return nil
-	case refusedHome && o.ledger.Escalated():
+	case refusedHome && o.Ledger.Escalated():
 		return s.release(ctx, o)
-	case o.pr != nil && o.canShowPRLabels():
-		o.labelCopies = doc.PullRequests[o.pr.Number].Labels
+	case o.PR != nil && o.canShowPRLabels():
+		o.labelCopies = doc.PullRequests[o.PR.Number].Labels
 		return s.mirrorLabels(ctx, o)
 	}
 	return nil
@@ -628,13 +635,13 @@ func (s *Kindling) reconcileUnselected(ctx context.Context, v github.Observation
 
 // Reconcile labels only on an open PR of an open, unheld issue.
 func (o observed) labelsReconcilable() bool {
-	return o.issue.State == "open" && !o.held() && o.pr != nil && o.pr.State == "open"
+	return o.Issue.State == "open" && !o.held() && o.PR != nil && o.PR.State == "open"
 }
 
 // Defer label displays while a decision may dispose of the pull request.
 func (o observed) canShowPRLabels() bool {
-	pendingTriage := o.ledger.Last()
-	decision, _ := o.pendingClosure()
+	pendingTriage := o.Ledger.Last()
+	decision, _ := o.PendingClosure()
 	return decision == nil && (pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.Replans())
 }
 
@@ -648,25 +655,25 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 		return nil
 	}
 	issues := s.config().Issues
-	desired := areaLabels(o.issue)
+	desired := areaLabels(o.Issue)
 	for _, label := range []string{labelTask, labelEpic, labelBug, issues.DesignLabel, issues.DesignKind, issues.SpikeLabel} {
-		if label != "" && o.issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
+		if label != "" && o.Issue.HasLabel(label) && !strings.HasPrefix(label, "kindling/") &&
 			!strings.HasPrefix(label, labelPriorityPrefix) && !slices.Contains(desired, label) {
 			desired = append(desired, label)
 		}
 	}
 	for _, label := range desired {
-		if o.pr.HasLabel(label) {
+		if o.PR.HasLabel(label) {
 			continue
 		}
 		if !slices.Contains(o.labelCopies, label) {
-			if err := s.store.edit(o.issue.Number, func(d *issue.Document) {
-				d.EditPR(o.pr.Number, func(p *issue.PullRequestRecords) { p.Labels = append(p.Labels, label) })
+			if err := s.store.Edit(o.Issue.Number, func(d *issue.Document) {
+				d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) { p.Labels = append(p.Labels, label) })
 			}); err != nil {
 				return err
 			}
 		}
-		if err := s.gh.AddLabel(ctx, o.pr.Number, label); err != nil {
+		if err := s.gh.AddLabel(ctx, o.PR.Number, label); err != nil {
 			return err
 		}
 	}
@@ -675,9 +682,9 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 		if slices.Contains(desired, label) {
 			continue
 		}
-		if o.pr.HasLabel(label) {
+		if o.PR.HasLabel(label) {
 			if latestLabelActors == nil {
-				events, err := s.gh.IssueEvents(ctx, o.pr.Number)
+				events, err := s.gh.IssueEvents(ctx, o.PR.Number)
 				if err != nil {
 					return err
 				}
@@ -691,13 +698,13 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 				}
 			}
 			if s.self != "" && latestLabelActors[label] == s.self {
-				if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
+				if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
 					return err
 				}
 			}
 		}
-		if err := s.store.edit(o.issue.Number, func(d *issue.Document) {
-			d.EditPR(o.pr.Number, func(p *issue.PullRequestRecords) {
+		if err := s.store.Edit(o.Issue.Number, func(d *issue.Document) {
+			d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) {
 				p.Labels = slices.DeleteFunc(p.Labels, func(l string) bool { return l == label })
 			})
 		}); err != nil {
@@ -710,24 +717,24 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 	// REST may leave field names unresolved after a failed lookup. Until
 	// the Priority field can be identified, an unnamed selection is not
 	// evidence that the priority was cleared.
-	if o.issue.FieldOption(priorityField) == "" && slices.ContainsFunc(o.issue.FieldValues, func(v github.IssueFieldValue) bool {
+	if o.Issue.FieldOption(priorityField) == "" && slices.ContainsFunc(o.Issue.FieldValues, func(v github.IssueFieldValue) bool {
 		return v.FieldName == "" && v.Option != nil
 	}) {
 		return nil
 	}
-	want := explicitPriority(o.issue)
+	want := explicitPriority(o.Issue)
 	for option := p3; option <= p0; option++ {
 		label := labelPriorityPrefix + priorityOptions[option]
-		if option != want && o.pr.HasLabel(label) {
-			if err := s.gh.RemoveLabel(ctx, o.pr.Number, label); err != nil {
+		if option != want && o.PR.HasLabel(label) {
+			if err := s.gh.RemoveLabel(ctx, o.PR.Number, label); err != nil {
 				return err
 			}
 		}
 	}
 	if want != unprioritised {
 		label := labelPriorityPrefix + priorityOptions[want]
-		if !o.pr.HasLabel(label) {
-			return s.gh.AddLabel(ctx, o.pr.Number, label)
+		if !o.PR.HasLabel(label) {
+			return s.gh.AddLabel(ctx, o.PR.Number, label)
 		}
 	}
 	return nil
@@ -738,21 +745,21 @@ func (s *Kindling) mirrorLabels(ctx context.Context, o observed) error {
 // the store holds no request for the head's change, which detects a repeat. The
 // comment names no head, so it stays true across rebases that keep the change.
 func (s *Kindling) askMerge(ctx context.Context, o observed) error {
-	if o.pr.Draft {
-		if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+	if o.PR.Draft {
+		if err := s.gh.MarkReady(ctx, o.PR.Number); err != nil {
 			return err
 		}
 	}
-	request := issue.Ready{Author: o.ledger.AuthorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope(), Change: o.change}
+	request := issue.Ready{Author: o.Ledger.AuthorStarted(o.PR.Head.SHA, o.AuthorRole()), PlanStarted: o.PlanScope(), Change: o.change}
 	approval := "approved"
-	if o.review != nil {
-		approval = "approved by `" + o.review.Profile + "`"
+	if o.Review != nil {
+		approval = "approved by `" + o.Review.Profile + "`"
 	}
 	paths := make([]string, len(o.own))
 	for i, p := range o.own {
 		paths[i] = "`" + issue.Neutralise(p) + "`"
 	}
-	merge := fmt.Sprintf("Kindling closes #%d after the merge, once the issues the change drafts are filed.", o.issue.Number)
+	merge := fmt.Sprintf("Kindling closes #%d after the merge, once the issues the change drafts are filed.", o.Issue.Number)
 	body := fmt.Sprintf(`**This pull request changes kindling and is ready for your approval.** It is %s and green. It changes these paths of kindling's own: %s.
 
 Kindling runs outside the sandbox, so a change to it needs your approval before it merges. Approve it with an approving review on this pull request, and kindling then merges it. Kindling keeps this pull request rebased, checked and reviewed meanwhile. A rebase that keeps the change keeps your approval and posts nothing here; a head whose change differs needs your approval again, which is asked for in a new comment.
@@ -761,11 +768,11 @@ To merge it yourself instead, squash-merge it:
 
     gh pr merge %d --repo %s --squash
 
-%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: either is taken as a change request and sent to the author.`, approval, strings.Join(paths, ", "), o.pr.Number, s.config().Repo, merge)
-	s.log.Info("ready for the maintainer to approve", "issue", o.issue.Number, "pr", o.pr.Number)
-	return s.recordDisplay(ctx, o.issue.Number, func(d *issue.Document) {
-		d.EditPR(o.pr.Number, func(p *issue.PullRequestRecords) {
-			issue.AddRecord(&p.MergeRequests, request, o.pr.Number, issue.KeyMarker(issue.KindReady, request.Key()), body)
+%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: either is taken as a change request and sent to the author.`, approval, strings.Join(paths, ", "), o.PR.Number, s.config().Repo, merge)
+	s.log.Info("ready for the maintainer to approve", "issue", o.Issue.Number, "pr", o.PR.Number)
+	return s.recordDisplay(ctx, o.Issue.Number, func(d *issue.Document) {
+		d.EditPR(o.PR.Number, func(p *issue.PullRequestRecords) {
+			issue.AddRecord(&p.MergeRequests, request, o.PR.Number, issue.KeyMarker(issue.KindReady, request.Key()), body)
 		})
 	})
 }
@@ -774,7 +781,9 @@ To merge it yourself instead, squash-merge it:
 // first, so it never overwrites an entry written since the job observed it.
 // A reconcile pass has no job and passes nil for j.
 func (s *Kindling) appendAttempt(ctx context.Context, j *job, n int, a issue.Attempt) error {
-	added, err := s.store.completeAttempt(n, a)
+	added, err := s.store.Update(n, func(d *issue.Document) bool {
+		return d.CompleteAttempt(n, a)
+	})
 	if err != nil {
 		return err
 	}

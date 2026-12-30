@@ -18,7 +18,7 @@ type scoutJob struct {
 	base func() string
 	git  scoutGit
 	text interface {
-		issueText(ctx context.Context, o observed) (string, error)
+		issueText(ctx context.Context, o issue.Snapshot) (string, error)
 	}
 }
 
@@ -46,9 +46,9 @@ type scoutWork struct {
 	scoutOrder
 }
 
-func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	head := o.pr.Head.SHA
-	rec := issue.Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: j.trigger}
+func (j scoutWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	head := o.PR.Head.SHA
+	rec := issue.Attempt{Role: config.RoleScout, Profile: j.profile(o), Head: head, Started: time.Now(), PlanStarted: o.PlanScope(), Trigger: j.trigger}
 	work, err := c.open(ctx, head)
 	if err != nil {
 		return nil, err
@@ -58,15 +58,15 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (issue.Upd
 		return nil, err
 	}
 	files := map[string]string{"diff.patch": diff}
-	if o.scout != nil {
+	if o.Scout != nil {
 		// The scouted head must still be an ancestor: after a rebase the
 		// changes since it would mix in the default branch's work.
-		descends, err := j.git.Ancestor(ctx, work.dir(), o.scout.Head, "HEAD")
+		descends, err := j.git.Ancestor(ctx, work.dir(), o.Scout.Head, "HEAD")
 		if err != nil {
 			return nil, err
 		}
 		if descends {
-			changes, err := j.git.ChangesSince(ctx, work.dir(), o.scout.Head)
+			changes, err := j.git.ChangesSince(ctx, work.dir(), o.Scout.Head)
 			if err != nil {
 				return nil, err
 			}
@@ -127,7 +127,7 @@ func (j scoutWork) run(ctx context.Context, c jobContext, o observed) (issue.Upd
 
 	rec.Candidates = len(result.Candidates)
 	report := issue.ScoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
-	return scouted{pr: o.pr.Number, report: report, rec: rec}, nil
+	return scouted{pr: o.PR.Number, report: report, rec: rec}, nil
 }
 
 // scouted stores a finished report with the attempt that produced it.
@@ -145,14 +145,14 @@ func (r scouted) Apply(n int, d *issue.Document) error {
 	return nil
 }
 
-func (j scoutWork) brief(ctx context.Context, o observed, marks []gitws.Mark, haveChanges bool) (string, error) {
+func (j scoutWork) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, haveChanges bool) (string, error) {
 	text, err := j.text.issueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	fmt.Fprintf(&b, "\n# Task\n\nScout pull request #%d for existing code that does what its change adds. /work is the read-only head. /launch/diff.patch shows what the change adds against the merge base.\n", o.pr.Number)
+	fmt.Fprintf(&b, "\n# Task\n\nScout pull request #%d for existing code that does what its change adds. /work is the read-only head. /launch/diff.patch shows what the change adds against the merge base.\n", o.PR.Number)
 	if haveChanges {
 		b.WriteString("The changes since the last scout report are in /launch/changes.patch.\n")
 	}
@@ -168,9 +168,9 @@ func (j scoutWork) brief(ctx context.Context, o observed, marks []gitws.Mark, ha
 	return b.String(), nil
 }
 
-func (j *scoutJob) profile(o observed) string {
-	misses := o.ledger.SincePlan(o.planScope(), func(a issue.Attempt) bool {
+func (j *scoutJob) profile(o issue.Snapshot) string {
+	misses := o.Ledger.SincePlan(o.PlanScope(), func(a issue.Attempt) bool {
 		return a.Role == config.RoleArchitecture && a.Outcome == issue.OutcomeMore && a.Class().Active(issue.KindJudge)
 	})
-	return escalate(o.ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
+	return escalate(o.Ledger, config.RoleScout, j.cfg().Roles[config.RoleScout].Profiles, misses)
 }

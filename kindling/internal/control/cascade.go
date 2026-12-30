@@ -85,7 +85,7 @@ func (c cascade) triageStep(order triageOrder) action {
 // ordinaryTriageStep is a triage that is final once the issue's allowance is
 // spent.
 func (c cascade) ordinaryTriageStep(o observed, limits config.Limits, reason string) action {
-	return c.triageStep(triageOrder{reason: reason, final: !triageable(o, limits)})
+	return c.triageStep(triageOrder{reason: reason, final: !triageable(o.Snapshot, limits)})
 }
 
 // jobName is what status shows for a step's job, and what a suspended run
@@ -93,7 +93,7 @@ func (c cascade) ordinaryTriageStep(o observed, limits config.Limits, reason str
 func jobName(o observed, k actionKind) string {
 	switch k {
 	case actReview:
-		if o.reviewRole() == config.RoleRiskyReviewer {
+		if o.ReviewRole() == config.RoleRiskyReviewer {
 			return "risky-review"
 		}
 	case actArchReview:

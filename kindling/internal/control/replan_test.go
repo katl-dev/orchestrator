@@ -425,7 +425,7 @@ func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
 		if next := derive(o, f.s.config().Limits); next.kind != tc.next {
 			t.Errorf("with #32 %s, next = %s (%s), want %s", tc.state, next.kind, next.reason, tc.next)
 		}
-		if allowance := attemptAllowance(o.ledger, config.RoleImplementer, 1, o.blockedBy); allowance != 1+tc.credit {
+		if allowance := attemptAllowance(o.Ledger, config.RoleImplementer, 1, o.blockedBy); allowance != 1+tc.credit {
 			t.Errorf("with #32 %s, allowance = %d, want %d", tc.state, allowance, 1+tc.credit)
 		}
 	}
@@ -697,7 +697,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("KINDLING_TEST_GIT", git)
-	t.Setenv("KINDLING_TEST_STORE", f.s.store.path)
+	t.Setenv("KINDLING_TEST_STORE", f.s.store.Path())
 	t.Setenv("KINDLING_TEST_PUSH_SNAPSHOT", snapshot)
 	t.Setenv("KINDLING_TEST_LAND_PUSH", "")
 	if land {
@@ -1108,7 +1108,7 @@ func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
 				st.Parent, st.Parents = 20, map[int]int{21: 20}
 				st.Edges = map[int][]int{8: {7}, 9: {7}, 21: {7}}
 			})
-			if err := f.s.store.edit(8, func(d *issue.Document) {
+			if err := f.s.store.Edit(8, func(d *issue.Document) {
 				d.Ledger.Attempts = []issue.Attempt{{Role: issue.RoleKindling, Outcome: issue.OutcomeDeferred, Blockers: []int{7}}}
 			}); err != nil {
 				t.Fatal(err)

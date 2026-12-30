@@ -47,9 +47,9 @@ type rebaseJob struct {
 		Amend(ctx context.Context, dir string) (string, error)
 	}
 	text interface {
-		conflictBrief(ctx context.Context, o observed, conflicted []string, author bool) (string, error)
-		investigateBrief(ctx context.Context, o observed, fix *fixInput, profile string) (string, []int, error)
-		rebaseFixBrief(ctx context.Context, o observed, clean bool, report string) (string, error)
+		conflictBrief(ctx context.Context, o issue.Snapshot, conflicted []string, author bool) (string, error)
+		investigateBrief(ctx context.Context, o issue.Snapshot, fix *fixInput, profile string) (string, []int, error)
+		rebaseFixBrief(ctx context.Context, o issue.Snapshot, clean bool, report string) (string, error)
 	}
 }
 
@@ -71,11 +71,11 @@ type rebaseState struct {
 // purpose is the grant purpose that the rebase's own attempts must carry, or ""
 // to leave it to the loop. A clean rebase never reaches the author, so its
 // turns must leave the author's ceiling replacement available.
-func (st *rebaseState) purpose(o observed) string {
+func (st *rebaseState) purpose(o issue.Snapshot) string {
 	switch {
 	case !st.Clean || !st.Escalated:
 		return ""
-	case o.ledger.CeilingRemainder() != nil:
+	case o.Ledger.CeilingRemainder() != nil:
 		return issue.PurposeCeilingRemainder
 	}
 	return attemptPurpose(issue.Attempt{Role: config.RoleFixer})
@@ -85,7 +85,7 @@ func (st *rebaseState) purpose(o observed) string {
 type rebasing struct {
 	*rebaseJob
 	c    jobContext
-	o    observed
+	o    issue.Snapshot
 	work workTree
 	st   *rebaseState
 
@@ -93,14 +93,14 @@ type rebasing struct {
 	rebased string          // the head of the rebase, before any fix
 }
 
-func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	from := o.pr.Head.SHA
+func (j *rebaseJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	from := o.PR.Head.SHA
 	work, err := c.checkout(ctx, from, false)
 	if err != nil {
 		return nil, err
 	}
 	// The loop sends a conflict the resolver gave up on to the author.
-	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.ledger.ResolverGaveUp(from)}}
+	r := &rebasing{rebaseJob: j, c: c, o: o, work: work, st: &rebaseState{Escalated: o.Ledger.ResolverGaveUp(from)}}
 	if !c.resume(rebaseKey, r.st) {
 		if err := r.replay(ctx); err != nil {
 			return nil, err
@@ -141,7 +141,7 @@ func (j *rebaseJob) run(ctx context.Context, c jobContext, o observed) (issue.Up
 // replay rebases the head onto the base, or leaves its whole change on the base
 // with conflict markers for a model to resolve.
 func (r *rebasing) replay(ctx context.Context) (err error) {
-	n, from, base, work := r.o.issue.Number, r.o.pr.Head.SHA, r.base(), r.work.dir()
+	n, from, base, work := r.o.Issue.Number, r.o.PR.Head.SHA, r.base(), r.work.dir()
 	if r.st.Clean, err = r.git.Rebase(ctx, work, base); err != nil || r.st.Clean {
 		return err
 	}
@@ -160,9 +160,9 @@ func (r *rebasing) replay(ctx context.Context) (err error) {
 	// prerequisites present in that checkout.
 	o := r.o
 	if r.st.Escalated {
-		o.prerequisites = slices.Clone(o.prerequisites)
-		for i := range o.prerequisites {
-			if o.prerequisites[i].inHead, err = r.git.Contains(ctx, r.git.Mirror(), base, o.prerequisites[i].commit); err != nil {
+		o.Prerequisites = slices.Clone(o.Prerequisites)
+		for i := range o.Prerequisites {
+			if o.Prerequisites[i].InHead, err = r.git.Contains(ctx, r.git.Mirror(), base, o.Prerequisites[i].Commit); err != nil {
 				return err
 			}
 		}
@@ -176,10 +176,10 @@ func (r *rebasing) replay(ctx context.Context) (err error) {
 
 // escalate has the author resolve the conflict the resolver could not.
 func (r *rebasing) escalate(ctx context.Context) (issue.Update, error) {
-	o, from := r.o, r.o.pr.Head.SHA
-	profile, _ := chooseAuthor(o.ledger, o.authorRole(), r.cfg().Roles[o.authorRole()].Profiles, r.canResume)
+	o, from := r.o, r.o.PR.Head.SHA
+	profile, _ := chooseAuthor(o.Ledger, o.AuthorRole(), r.cfg().Roles[o.AuthorRole()].Profiles, r.canResume)
 	d := delivery{work: r.work, expected: from, profile: profile, brief: r.st.Brief, conflicted: r.st.Conflicted, files: r.st.Files}
-	if _, resumed := resumedDelivery(r.c); o.spike() && !resumed {
+	if _, resumed := resumedDelivery(r.c); o.Spike() && !resumed {
 		var err error
 		d.brief, d.dependants, err = r.text.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: r.st.Conflicted}, profile)
 		if err != nil {
@@ -211,7 +211,7 @@ func (r *rebasing) spent(ctx context.Context, err error) (issue.Update, error) {
 // resolve has the resolver commit a resolution that can be prepared. Without
 // one the conflict goes to the implementer.
 func (r *rebasing) resolve(ctx context.Context) (bool, error) {
-	from, work, conflicted := r.o.pr.Head.SHA, r.work, r.st.Conflicted
+	from, work, conflicted := r.o.PR.Head.SHA, r.work, r.st.Conflicted
 	message, err := r.git.CommitMessage(ctx, work.dir(), from)
 	if err != nil {
 		return false, err
@@ -276,7 +276,7 @@ func prepareResolution(ctx context.Context, work workTree) error {
 // deliver checks the rebased head, has the fixer repair a failure once, and
 // returns the push of what results.
 func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update, error) {
-	n, from, o, st, work := r.o.issue.Number, r.o.pr.Head.SHA, r.o, r.st, r.work
+	n, from, o, st, work := r.o.Issue.Number, r.o.PR.Head.SHA, r.o, r.st, r.work
 
 	// A shell that does not load fails the checks the way a failing check does:
 	// the fixer repairs it in the base's shell.
@@ -338,7 +338,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	recs := r.recs
 	if st.Clean {
 		row := issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeRebased, Head: r.rebased, From: from, Started: time.Now()}
-		if writer := o.ledger.Writer(from); writer != nil {
+		if writer := o.Ledger.Writer(from); writer != nil {
 			row.Profile = *writer
 		}
 		recs = append([]issue.Attempt{row}, recs...)
@@ -359,8 +359,8 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	}
 	recs[final].Head = head
 	var carry *issue.PushReview
-	if !o.rereview && st.Clean && head == r.rebased && o.review != nil && o.review.Head == from {
-		carry = &issue.PushReview{PR: o.pr.Number, Source: *o.review, Note: "kindling rebased it onto the base without conflicts."}
+	if !o.Rereview && st.Clean && head == r.rebased && o.Review != nil && o.Review.Head == from {
+		carry = &issue.PushReview{PR: o.PR.Number, Source: *o.Review, Note: "kindling rebased it onto the base without conflicts."}
 	}
 	r.log.Info("rebased", "issue", n, "from", issue.ShortSHA(from), "to", issue.ShortSHA(head), "resolved", !st.Clean, "checks_passed", passed)
 	return issue.Delivery{Batch: recs, Final: final, Expected: from, Drafts: followUps, Carry: carry}, nil

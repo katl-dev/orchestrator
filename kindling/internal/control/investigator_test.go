@@ -91,7 +91,7 @@ func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{issue: f.state().Issue, author: config.RoleInvestigator},
+			if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Author: config.RoleInvestigator}},
 				work, delivery{profile: "two/c/low", dependants: []int{10}}); err != nil {
 				t.Fatal(err)
 			}
@@ -233,7 +233,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	brief, _, err := f.s.investigateBrief(ctx, observed{issue: f.state().Issue}, nil, "two/c/low")
+	brief, _, err := f.s.investigateBrief(ctx, issue.Snapshot{Issue: f.state().Issue}, nil, "two/c/low")
 	if err != nil {
 		t.Fatal(err)
 	}

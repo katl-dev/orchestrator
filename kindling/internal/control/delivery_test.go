@@ -88,7 +88,7 @@ func (g publicationGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 	const reviewPost = "POST /repos/o/r/issues/70/comments"
 	ensurePR := func(ctx context.Context, s *Kindling, j *job, o observed) error {
-		return s.ensurePR(ctx, j, o.issue.Number, "Deliver change", "Delivery summary", issue.KeptPR{})
+		return s.ensurePR(ctx, j, o.Issue.Number, "Deliver change", "Delivery summary", issue.KeptPR{})
 	}
 	for _, tc := range []struct {
 		name       string
@@ -108,34 +108,34 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		{
 			name: "record review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
-				return s.storeUpdate(ctx, j, recordedReview{pr: o.pr.Number, review: *o.review, rec: rec})
+				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
+				return s.storeUpdate(ctx, j, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
 			name: "carry review", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
 				rec := reviewRow(config.RoleRechecker, issue.OutcomeHolds, "rebased", withStarted(time.Now()))
-				return s.storeUpdate(ctx, j, recordedCarry{pr: o.pr.Number, source: *o.review, head: "rebased", note: "Review still applies.", rec: rec})
+				return s.storeUpdate(ctx, j, recordedCarry{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
 			name: "record scout", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				rec := doneRow(config.RoleScout, withHead(o.pr.Head.SHA), withStarted(time.Now()))
-				return s.storeUpdate(ctx, j, scouted{pr: o.pr.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
+				rec := doneRow(config.RoleScout, withHead(o.PR.Head.SHA), withStarted(time.Now()))
+				return s.storeUpdate(ctx, j, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{
 			name: "record architecture", request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.pr.Number, rec: issue.Attempt{Started: time.Now(), Head: o.pr.Head.SHA}, show: true})
+				return s.storeUpdate(ctx, j, recordedJudgment{pr: o.PR.Number, rec: issue.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
 			},
 		},
 		{
 			name: "drop nits", seedReview: true,
 			publish: func(ctx context.Context, s *Kindling, j *job, o observed) error {
-				return s.storeUpdate(ctx, j, droppedNits{pr: o.pr.Number, source: *o.review, reason: "The edit did not pass checks."})
+				return s.storeUpdate(ctx, j, droppedNits{pr: o.PR.Number, source: *o.Review, reason: "The edit did not pass checks."})
 			},
 		},
 	} {
@@ -143,22 +143,22 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			f := newFixture(t)
 			s, ctx := f.s, t.Context()
 			s.setSlots(1)
-			o := observed{issue: openIssue()}
-			n := o.issue.Number
+			o := observed{Snapshot: issue.Snapshot{Issue: openIssue()}}
+			n := o.Issue.Number
 			if !tc.createPR {
-				o.pr = openPR("original", true)
-				o.pr.Head.Ref = branchName(n)
-				f.edit(func(st *ghState) { st.PR = o.pr })
-				o.review = &issue.Review{Head: o.pr.Head.SHA, Verdict: issue.OutcomeApprove}
+				o.PR = openPR("original", true)
+				o.PR.Head.Ref = branchName(n)
+				f.edit(func(st *ghState) { st.PR = o.PR })
+				o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: issue.OutcomeApprove}
 			}
 			request := tc.request
 			if tc.seedReview {
-				o.review.Nits.Status = issue.NitPending
-				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.pr.Head.SHA, withStarted(time.Now()))
-				if err := s.storeUpdate(ctx, &job{issue: n}, recordedReview{pr: o.pr.Number, review: *o.review, rec: rec}); err != nil {
+				o.Review.Nits.Status = issue.NitPending
+				rec := reviewRow(config.RoleReviewer, issue.OutcomeApprove, o.PR.Head.SHA, withStarted(time.Now()))
+				if err := s.storeUpdate(ctx, &job{issue: n}, recordedReview{pr: o.PR.Number, review: *o.Review, rec: rec}); err != nil {
 					t.Fatal(err)
 				}
-				review := f.document().PullRequests[o.pr.Number].Reviews[0]
+				review := f.document().PullRequests[o.PR.Number].Reviews[0]
 				request = fmt.Sprintf("PATCH /repos/o/r/issues/comments/%d", review.Display.ID)
 			}
 
@@ -243,7 +243,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{issue: openIssue()}, work, delivery{profile: "two/c/low"}); err != nil {
+				if err := runDelivery(f.s, ctx, &job{issue: 7}, observed{Snapshot: issue.Snapshot{Issue: openIssue()}}, work, delivery{profile: "two/c/low"}); err != nil {
 					t.Fatal(err)
 				}
 				if len(h.specs) != i+1 {
@@ -341,7 +341,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.implementBrief(ctx, o, &fixInput{head: base})
+		brief, err := f.s.implementBrief(ctx, o.Snapshot, &fixInput{head: base})
 		if err != nil {
 			t.Fatal(err)
 		}

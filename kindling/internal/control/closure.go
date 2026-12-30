@@ -16,12 +16,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-const (
-	closureClose  = "close"
-	closureStands = "stands"
-	closureUnsure = "unsure"
-)
-
 // The source changing is found when assessing and again when transferring.
 const (
 	sourceChanged               = refusal("The source issue scope changed after triage.")
@@ -58,60 +52,8 @@ var closureSchema = json.RawMessage(strings.ReplaceAll(`{
   }
 }`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
 
-func closureDraftKey(started time.Time, key string) string {
-	return (origin{Started: started}).key() + "-closure-" + key
-}
-
 func closureScope(i github.Issue) string {
 	return tracker.BodyRevision(fmt.Sprintf("%d\n%d\n%s\n%s", i.Parent, i.SubIssues.Total, i.Title, stripMarkers(i.Body)))
-}
-
-// pendingClosure reads the active decision and its assessment, if any.
-// A released hold can resume a transfer or a failed assessment only when its
-// original ledger entries still exist. The body marker contributes scheduling,
-// not authority.
-func (o observed) pendingClosure() (decision, assessment *issue.Attempt) {
-	attempts := slices.DeleteFunc(slices.Clone(o.ledger.Attempts), func(a issue.Attempt) bool { return a.Purpose == issue.PurposeEpicSplit })
-	for n := len(attempts); n > 0; n = len(attempts) {
-		last := attempts[n-1]
-		if last.Outcome == issue.OutcomeReleased {
-			// A release resumes only what it held part way through.
-			below := n
-			for below >= 2 && attempts[below-1].Outcome == issue.OutcomeReleased && attempts[below-2].Outcome == issue.OutcomeEscalated {
-				below -= 2
-			}
-			if below == n || below == 0 || attempts[below-1].Outcome != closureClose && !unanswered(attempts[below-1]) {
-				return nil, nil
-			}
-			attempts = attempts[:below]
-			continue
-		}
-		if last.ClosureFor.IsZero() {
-			break
-		}
-		if assessment == nil && !unanswered(last) {
-			assessment = &last
-		}
-		attempts = attempts[:n-1]
-	}
-	if len(attempts) == 0 {
-		return nil, nil
-	}
-	last := &attempts[len(attempts)-1]
-	if assessment != nil && !last.Started.Equal(assessment.ClosureFor) {
-		return nil, nil
-	}
-	if last.Role != config.RoleTriager || last.Final || last.Triage == nil || last.Triage.Action != issue.TriageClose || last.Outcome != issue.OutcomeDone {
-		return nil, nil
-	}
-	return last, assessment
-}
-
-// unanswered reports whether a is an assessment run that ended without an
-// answer and may be run again. The one granted at the spend ceiling stands
-// however it ended.
-func unanswered(a issue.Attempt) bool {
-	return !a.ClosureFor.IsZero() && a.Purpose != issue.PurposeCeilingClosure && (a.Outcome == issue.OutcomeStopped || issue.HarnessFailure(a.Outcome))
 }
 
 // closureJob has the designer assess a triager's recommendation to close an
@@ -120,16 +62,16 @@ type closureJob struct {
 	cfg  func() *config.Config
 	base func() string
 	text interface {
-		issueText(ctx context.Context, o observed) (string, error)
+		issueText(ctx context.Context, o issue.Snapshot) (string, error)
 		writeLinkedWork(ctx context.Context, b *strings.Builder, n int) error
 	}
 }
 
-func (j *closureJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	n := o.issue.Number
-	decision, _ := o.pendingClosure()
+func (j *closureJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	n := o.Issue.Number
+	decision, _ := o.PendingClosure()
 	t, target := decision.Triage, decision.TriageTarget
-	if target == nil || closureScope(o.issue) != target.SourceScope {
+	if target == nil || closureScope(o.Issue) != target.SourceScope {
 		return issue.Completed{refusedDecision(sourceChanged.Error())}, nil
 	}
 	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Evidence) == "" ||
@@ -157,10 +99,10 @@ func (j *closureJob) run(ctx context.Context, c jobContext, o observed) (issue.U
 	cfg := j.cfg()
 	role := config.RoleDesigner
 	rec := issue.Attempt{
-		Role: role, Profile: escalate(o.ledger, role, cfg.Roles[role].Profiles, 0),
+		Role: role, Profile: escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0),
 		Started: time.Now(), EnvID: work.envID(), ClosureFor: decision.Started,
 	}
-	atCeiling := decision.Purpose == issue.PurposeCeilingTriage || o.spend.outcome == issues.AtCeiling
+	atCeiling := decision.Purpose == issue.PurposeCeilingTriage || o.Spend.Outcome == issues.AtCeiling
 	allowFiling := triageable(o, cfg.Limits)
 	if decision.Purpose == issue.PurposeCeilingTriage {
 		allowFiling = target.AllowFiling
@@ -186,7 +128,7 @@ func (j *closureJob) run(ctx context.Context, c jobContext, o observed) (issue.U
 		if atCeiling && !allowFiling && len(result.Drafts) > 0 {
 			return []string{"The ceiling closure cannot file drafts at the filing bound."}, nil
 		}
-		if err := validateClosure(result, o.issue); err != nil {
+		if err := validateClosure(result, o.Issue); err != nil {
 			return []string{err.Error()}, nil
 		}
 		rec.Outcome, rec.Detail = result.Verdict, result.Reason
@@ -234,12 +176,12 @@ func validateClosure(r issue.ClosureResult, source github.Issue) error {
 		return refusal("The closure assessment has no reason.")
 	}
 	switch r.Verdict {
-	case closureStands, closureUnsure:
+	case issue.ClosureStands, issue.ClosureUnsure:
 		if len(r.Account)+len(r.Replacements)+len(r.Drafts) != 0 {
 			return refusal("An assessment that does not recommend closure must leave the account, replacements and drafts empty.")
 		}
 		return nil
-	case closureClose:
+	case issue.ClosureClose:
 	default:
 		return refusal("The closure assessment has no supported verdict.")
 	}
@@ -287,25 +229,25 @@ func validateClosure(r issue.ClosureResult, source github.Issue) error {
 }
 
 func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
-	decision, assessment := o.pendingClosure()
+	decision, assessment := o.PendingClosure()
 	var rejected refusal
 	err := s.transferClosure(ctx, o, decision, assessment)
 	if errors.As(err, &rejected) {
-		doc, err := s.store.load(o.issue.Number)
+		doc, err := s.store.Load(o.Issue.Number)
 		if err != nil {
 			return err
 		}
-		if p := doc.EpicSplit; p != nil && p.Source == o.issue.Number && p.Refusals >= 2 {
-			return s.appendAttempt(ctx, nil, o.issue.Number, issue.Attempt{
+		if p := doc.EpicSplit; p != nil && p.Source == o.Issue.Number && p.Refusals >= 2 {
+			return s.appendAttempt(ctx, nil, o.Issue.Number, issue.Attempt{
 				Role: issue.RoleKindling, Outcome: issue.OutcomeFilingRefused, Started: time.Now(), Detail: rejected.Error(),
 			})
 		}
 		// The same condition the assessment checks takes the same route here.
 		if rejected == sourceChanged || rejected == sourceChangedDuringTransfer {
-			if err := s.appendAttempt(ctx, nil, o.issue.Number, refusedDecision(rejected.Error())); err != nil {
+			if err := s.appendAttempt(ctx, nil, o.Issue.Number, refusedDecision(rejected.Error())); err != nil {
 				return err
 			}
-			s.sched.Add(o.issue.Number)
+			s.sched.Add(o.Issue.Number)
 			return nil
 		}
 		if assessment.Purpose == issue.PurposeCeilingClosure || decision.Purpose == issue.PurposeCeilingTriage {
@@ -317,14 +259,14 @@ func (s *Kindling) applyClosure(ctx context.Context, o observed) error {
 }
 
 func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, assessment *issue.Attempt) error {
-	if assessment.Outcome != closureClose {
+	if assessment.Outcome != issue.ClosureClose {
 		return refusal("The designer could not establish that the issue should close. " + assessment.Detail)
 	}
-	target, n := decision.TriageTarget, o.issue.Number
-	if target == nil || closureScope(o.issue) != target.SourceScope {
+	target, n := decision.TriageTarget, o.Issue.Number
+	if target == nil || closureScope(o.Issue) != target.SourceScope {
 		return sourceChanged
 	}
-	doc, err := s.store.load(n)
+	doc, err := s.store.Load(n)
 	if err != nil {
 		return err
 	}
@@ -332,17 +274,17 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	k := slices.IndexFunc(doc.ClosureAssessments, func(rec issue.DisplayRecord[issue.ClosureResult]) bool {
 		return rec.Display.Marker == key
 	})
-	if k < 0 || doc.ClosureAssessments[k].Value.Verdict != closureClose {
+	if k < 0 || doc.ClosureAssessments[k].Value.Verdict != issue.ClosureClose {
 		return refusal("The recorded closure account is missing or does not match the ledger.")
 	}
 	r := doc.ClosureAssessments[k].Value
 	if assessment.Purpose == issue.PurposeCeilingClosure && (assessment.TriageTarget == nil || !assessment.TriageTarget.AllowFiling) && len(r.Drafts) > 0 {
 		return refusal("The ceiling closure cannot file drafts at the filing bound.")
 	}
-	if err := validateClosure(r, o.issue); err != nil {
+	if err := validateClosure(r, o.Issue); err != nil {
 		return err
 	}
-	if _, err := s.checkTriagePR(ctx, n, o.pr, o.branchHead, target, true); err != nil {
+	if _, err := s.checkTriagePR(ctx, n, o.PR, o.BranchHead, target, true); err != nil {
 		return err
 	}
 	destinations, err := s.closureDestinations(ctx, r.Replacements)
@@ -361,12 +303,12 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 		return err
 	}
 	prepare := func() error {
-		if target.PR != 0 && !strings.Contains(o.issue.Body, marker) {
-			marked := o.issue.Body + "\n\n" + marker
+		if target.PR != 0 && !strings.Contains(o.Issue.Body, marker) {
+			marked := o.Issue.Body + "\n\n" + marker
 			if len(marked) > issue.MaxCommentBody {
 				return refusal("There is no room in the source issue for the pending closure marker.")
 			}
-			if err := s.replaceIssueBody(ctx, o.issue, marked); err != nil {
+			if err := s.replaceIssueBody(ctx, o.Issue, marked); err != nil {
 				return err
 			}
 		}
@@ -381,8 +323,8 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	drafts := slices.Clone(r.Drafts)
 	for k := range drafts {
 		drafts[k].Distinct = true
-		drafts[k].Generation = o.generation + 1
-		drafts[k].OriginKey = closureDraftKey(decision.Started, drafts[k].Key)
+		drafts[k].Generation = o.Generation + 1
+		drafts[k].OriginKey = issue.ClosureDraftKey(decision.Started, drafts[k].Key)
 	}
 	var verified []github.Issue
 	verify := func(filed []standing) error {
@@ -563,7 +505,7 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, decision *issue.Att
 	if current.State != "closed" || current.StateReason != "not_planned" {
 		return fmt.Errorf("issue #%d is not yet closed as not planned", n)
 	}
-	return s.store.settleCompletion(n, true, nil)
+	return s.settleCompletion(n, true, nil)
 }
 
 func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *issue.TriageTarget) (bool, error) {

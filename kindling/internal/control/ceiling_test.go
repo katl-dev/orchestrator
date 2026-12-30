@@ -463,7 +463,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			if allowance := attemptAllowance(d.Ledger, tc.role, limit, nil); allowance != limit {
 				t.Fatalf("allowance = %d, want %d", allowance, limit)
 			}
-			if (observed{ledger: d.Ledger}).replacesRole(tc.role) {
+			if (observed{Snapshot: issue.Snapshot{Ledger: d.Ledger}}).ReplacesRole(tc.role) {
 				t.Fatal("replacement bypass is still available")
 			}
 		})
@@ -1645,10 +1645,13 @@ func TestCeilingBelowLimit(t *testing.T) {
 // lead to ceiling diagnosis wait for the queue to dispose of the entry first.
 func TestCeilingActionOwnsPath(t *testing.T) {
 	o := observed{
-		issue: openIssue(), pr: openPR("h1", false),
+		Snapshot: issue.Snapshot{
+			Issue: openIssue(),
+			PR:    openPR("h1", false),
+		},
 		mergeQueue: github.MergeQueueState{Queued: true},
 	}
-	o.spend.outcome = issues.AtCeiling
+	o.Spend.Outcome = issues.AtCeiling
 	for _, cause := range []string{issue.CauseNeed, issue.CauseParent, issue.CauseUnassignedDrafts, issue.CauseSpend, issue.CauseCeiling, issue.CauseHarness} {
 		act := action{kind: actEscalate, reason: "original stop", statement: &issue.Statement{Cause: cause}}
 		if got := ceilingAction(o, act, spendLimits()); got != act {
@@ -1689,7 +1692,7 @@ func TestCeilingActionMaintainerNeed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := tc.observed
-			o.issue, o.ledger = openIssue(), ledger
+			o.Issue, o.Ledger = openIssue(), ledger
 			original := issue.Statement{
 				Summary: "Grant access", Blocks: "The migration record is restricted.",
 				Why: "The maintainer owns the record.", Do: "Grant read access to the record.",
@@ -1978,9 +1981,11 @@ func TestCeilingSplitGroupsFullEpic(t *testing.T) {
 // Grouping requires a new model grant and must still stop at the outer cap.
 func TestCeilingSplitGroupingHonorsSpendCap(t *testing.T) {
 	o := observed{
-		issue:     openIssue(),
-		epicSplit: &issue.EpicSplit{},
-		spend:     issueSpend{outcome: issues.AtCap},
+		Snapshot: issue.Snapshot{
+			Issue:     openIssue(),
+			EpicSplit: &issue.EpicSplit{},
+			Spend:     issue.Spend{Outcome: issues.AtCap},
+		},
 	}
 	if next := derive(o, spendLimits()); next.kind != actEscalate || next.statement == nil || next.statement.Cause != issue.CauseSpend {
 		t.Fatalf("next = %s (%s), want a spend hold", next.kind, next.reason)
@@ -2435,7 +2440,7 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 
 func TestCeilingClosureStands(t *testing.T) {
 	f, h := diagnosisFixture(t, `{"action":"scope","reason":"Scope may be obsolete","affected_attempts":[]}`, closeFinding(t),
-		marshal(t, issue.ClosureResult{Verdict: closureStands, Reason: "The issue still needs work."}))
+		marshal(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The issue still needs work."}))
 	f.s.config().Limits = spendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.seedReplan(issue.OutcomeDesign, attemptRow(""))
@@ -2651,8 +2656,8 @@ func TestCeilingRemainderObservation(t *testing.T) {
 			if len(o.blockedBy) != 0 {
 				t.Errorf("blockers = %v, want none", o.blockedBy)
 			}
-			if tc.atLimit && o.landedSplits != 0 {
-				t.Errorf("landed splits = %d, want no credit for a ceiling split", o.landedSplits)
+			if tc.atLimit && o.LandedSplits != 0 {
+				t.Errorf("landed splits = %d, want no credit for a ceiling split", o.LandedSplits)
 			}
 		})
 	}

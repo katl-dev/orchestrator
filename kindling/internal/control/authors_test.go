@@ -78,9 +78,15 @@ func nitsUnderTest() (*nitsJob, observed) {
 		cfg: get, base: func() string { return "origin/main" }, git: nitsGit{},
 		mechanic: &mechanic{cfg: get, canResume: func(string) bool { return true }, halt: func() error { return nil }},
 	}
-	o := observed{issue: openIssue(), pr: openPR("approved", true), review: &issue.Review{
-		Findings: []issue.Finding{{Location: issue.Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
-	}}
+	o := observed{
+		Snapshot: issue.Snapshot{
+			Issue: openIssue(),
+			PR:    openPR("approved", true),
+			Review: &issue.Review{
+				Findings: []issue.Finding{{Location: issue.Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
+			},
+		},
+	}
 	return j, o
 }
 
@@ -105,7 +111,7 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 			ask: func(*issue.Attempt, jobTurn) (jobReply, error) { return jobReply{}, errSwitching },
 		}
 
-		update, err := j.run(t.Context(), c, o)
+		update, err := j.run(t.Context(), c, o.Snapshot)
 
 		if resuming && (len(c.turns) != 1 || update != nil || !errors.Is(err, errSwitching)) {
 			t.Errorf("resumed: %d turns, update %+v, err %v; want the agent asked again", len(c.turns), update, err)
@@ -126,7 +132,7 @@ func TestStoppedNitsStoreNothing(t *testing.T) {
 		return jobReply{}, context.Canceled
 	}}
 
-	update, err := j.run(ctx, c, o)
+	update, err := j.run(ctx, c, o.Snapshot)
 
 	if update != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("update %+v, err %v; want only the stop", update, err)
@@ -143,7 +149,7 @@ func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	}}
 	tree := &fakeTree{}
 
-	rec, _, err := m.attempt(t.Context(), fakeSlot{c}, observed{issue: openIssue()}, tree, mechanicalTask{
+	rec, _, err := m.attempt(t.Context(), fakeSlot{c}, issue.Snapshot{Issue: openIssue()}, tree, mechanicalTask{
 		role: config.RoleResolver, check: func() (bool, string, error) { return true, "", nil },
 	})
 

@@ -370,7 +370,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	var order []int
 	for n := range launched {
 		order = append(order, n)
-		doc, err := f.s.store.load(n)
+		doc, err := f.s.store.Load(n)
 		if err != nil || !slices.ContainsFunc(doc.Ledger.Attempts, func(a issue.Attempt) bool { return a.Role == config.RoleDesigner }) {
 			t.Errorf("issue %d did not reach the designer: ledger %v, error %v", n, doc.Ledger.Attempts, err)
 		}

@@ -58,7 +58,7 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 		st.Others = map[int]otherIssue{6: {Issue: ghIssue}}
 		st.OtherPRs = []github.PR{*peer}
 	})
-	if err := f.s.store.edit(6, func(d *issue.Document) {
+	if err := f.s.store.Edit(6, func(d *issue.Document) {
 		d.EditPR(peer.Number, func(p *issue.PullRequestRecords) {
 			p.Reviews = append(p.Reviews, issue.DisplayRecord[issue.Review]{Value: issue.Review{Head: peerHead, Verdict: issue.OutcomeApprove}})
 		})
@@ -214,7 +214,7 @@ func TestReconcileReobservesAfterInterveningDependencyLink(t *testing.T) {
 			if len(made) != 1 || made[0].State != "open" || !slices.Equal(edges, []int{made[0].Number}) {
 				t.Fatalf("wanted one open draft blocking #%d, got drafts %v and blockers %v", tc.blocked, made, edges)
 			}
-			doc, err := s.store.load(task)
+			doc, err := s.store.Load(task)
 			if err != nil {
 				t.Fatal(err)
 			}

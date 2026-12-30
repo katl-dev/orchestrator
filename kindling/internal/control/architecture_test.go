@@ -248,8 +248,8 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 				t.Fatal(err)
 			}
 			o = observe()
-			if o.scout == nil || o.scout.Candidates != 1 || o.scoutReport == nil {
-				t.Fatalf("scouted attempt = %+v, report = %+v", o.scout, o.scoutReport)
+			if o.Scout == nil || o.Scout.Candidates != 1 || o.ScoutReport == nil {
+				t.Fatalf("scouted attempt = %+v, report = %+v", o.Scout, o.ScoutReport)
 			}
 			if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "candidates[0].sites[0].at") {
 				t.Fatalf("scout did not resume to repair the out-of-file range: %+v", h.specs)
@@ -257,7 +257,7 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("second action = %v, want architecture review", act)
 			}
-			profile, err := f.s.judges.profile(o, config.RoleArchitecture, "")
+			profile, err := f.s.judges.profile(o.Snapshot, config.RoleArchitecture, "")
 			if err != nil || profile != "two/c/low" {
 				t.Fatalf("architecture profile = %q, %v", profile, err)
 			}
@@ -336,7 +336,7 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			o.scoutReport = &issue.ScoutReport{Head: head, Candidates: []issue.Candidate{first, second}}
+			o.ScoutReport = &issue.ScoutReport{Head: head, Candidates: []issue.Candidate{first, second}}
 			if err := runArchReview(f.s, ctx, jobOf(o), o, "two/c/low"); err != nil {
 				t.Fatal(err)
 			}
@@ -433,11 +433,11 @@ func TestScoutSiteFiltering(t *testing.T) {
 			}
 
 			o = observe()
-			if o.scout == nil || o.scout.Refused || o.scout.Detail != "" || o.scout.Candidates != 1 {
-				t.Fatalf("scout attempt = %+v, want one candidate without a refusal or detail", o.scout)
+			if o.Scout == nil || o.Scout.Refused || o.Scout.Detail != "" || o.Scout.Candidates != 1 {
+				t.Fatalf("scout attempt = %+v, want one candidate without a refusal or detail", o.Scout)
 			}
-			if o.scoutReport == nil || !reflect.DeepEqual(o.scoutReport.Candidates, []issue.Candidate{valid}) {
-				t.Fatalf("stored report = %+v, want only the valid candidate", o.scoutReport)
+			if o.ScoutReport == nil || !reflect.DeepEqual(o.ScoutReport.Candidates, []issue.Candidate{valid}) {
+				t.Fatalf("stored report = %+v, want only the valid candidate", o.ScoutReport)
 			}
 			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
 				t.Fatalf("next action = %+v, want architecture review", act)
@@ -506,8 +506,12 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{
-				issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
-				ledger: issue.Ledger{Attempts: tt.attempts},
+				Snapshot: issue.Snapshot{
+					Issue:  openIssue(),
+					PR:     openPR(tt.head, true),
+					CI:     issue.CISuccess,
+					Ledger: issue.Ledger{Attempts: tt.attempts},
+				},
 			}
 			if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{Scouts: tt.records}); err != nil {
 				t.Fatal(err)
@@ -522,14 +526,14 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 			if tt.want != actArchReview {
 				return
 			}
-			if o.scoutReport == nil || o.scoutReport.Head != tt.head {
-				t.Fatalf("report = %+v, want current head", o.scoutReport)
+			if o.ScoutReport == nil || o.ScoutReport.Head != tt.head {
+				t.Fatalf("report = %+v, want current head", o.ScoutReport)
 			}
 			if tt.siteLine == 0 {
-				if len(o.scoutReport.Candidates) != 0 {
-					t.Fatalf("report = %+v, want no candidates", o.scoutReport)
+				if len(o.ScoutReport.Candidates) != 0 {
+					t.Fatalf("report = %+v, want no candidates", o.ScoutReport)
 				}
-			} else if cs := o.scoutReport.Candidates; len(cs) != 1 || cs[0].Added.Line != 4 || cs[0].Sites[0].At.Line != tt.siteLine {
+			} else if cs := o.ScoutReport.Candidates; len(cs) != 1 || cs[0].Added.Line != 4 || cs[0].Sites[0].At.Line != tt.siteLine {
 				t.Errorf("carried candidates = %+v, want added line 4 and existing line %d", cs, tt.siteLine)
 			}
 		})
@@ -1060,8 +1064,12 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 		{rebased, []issue.Attempt{scout, rebasedRow(head, rebased)}},
 	} {
 		o := observed{
-			issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
-			ledger: issue.Ledger{Attempts: tt.attempts},
+			Snapshot: issue.Snapshot{
+				Issue:  openIssue(),
+				PR:     openPR(tt.head, true),
+				CI:     issue.CISuccess,
+				Ledger: issue.Ledger{Attempts: tt.attempts},
+			},
 		}
 		if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
 			t.Fatal(err)
@@ -1113,8 +1121,12 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 			f.configure(func(c *config.Config) { c.Architecture.MinAdded = tt.floor })
 			judged := issue.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: tt.judgment, Instances: []issue.Instance{in}}
 			o := observed{
-				issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
-				ledger: issue.Ledger{Attempts: []issue.Attempt{scout, judged, implemented(tt.head, 0)}},
+				Snapshot: issue.Snapshot{
+					Issue:  openIssue(),
+					PR:     openPR(tt.head, true),
+					CI:     issue.CISuccess,
+					Ledger: issue.Ledger{Attempts: []issue.Attempt{scout, judged, implemented(tt.head, 0)}},
+				},
 			}
 			if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
 				t.Fatal(err)
@@ -1155,8 +1167,11 @@ func TestObserveArchitectureSizeGate(t *testing.T) {
 			})
 			judged := issue.Attempt{Role: config.RoleArchitecture, PR: tt.judgedPR, Head: tt.judgedHead, Outcome: issue.OutcomeStructured}
 			o := observed{
-				issue: openIssue(), pr: pr,
-				ledger: issue.Ledger{Attempts: []issue.Attempt{judged}},
+				Snapshot: issue.Snapshot{
+					Issue:  openIssue(),
+					PR:     pr,
+					Ledger: issue.Ledger{Attempts: []issue.Attempt{judged}},
+				},
 			}
 			err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{})
 			if (err != nil) != tt.wantErr {
@@ -1296,10 +1311,17 @@ func TestArchitectureRerunSize(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{
-				pr:   pr,
-				arch: tt.latest, latestJudged: tt.latest, review: tt.review,
-				addedSince: tt.addedSince, minAdded: 1, prLines: tt.prLines, rerunLines: tt.rerunLines,
-				spreadHead: spread.Head{Candidates: []spread.Candidate{{ID: "edit"}}},
+				Snapshot: issue.Snapshot{
+					PR:           pr,
+					LatestJudged: tt.latest,
+					Review:       tt.review,
+					SpreadHead:   spread.Head{Candidates: []spread.Candidate{{ID: "edit"}}},
+				},
+				arch:       tt.latest,
+				addedSince: tt.addedSince,
+				minAdded:   1,
+				prLines:    tt.prLines,
+				rerunLines: tt.rerunLines,
 			}
 			if got := architectureStep(o, "current").kind; got != tt.want {
 				t.Errorf("architecture step = %s, want %s", got, tt.want)

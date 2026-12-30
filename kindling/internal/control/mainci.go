@@ -44,7 +44,7 @@ func (s *Kindling) watchDefaultBranch(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if state, failed := summariseCI(runs); state == ciFailure {
+	if state, failed := summariseCI(runs); state == issue.CIFailure {
 		if err := s.fileDefaultBranchFailure(ctx, sha, failed); err != nil {
 			return err
 		}

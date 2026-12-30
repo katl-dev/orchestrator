@@ -5,6 +5,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -72,7 +73,7 @@ func architectureStep(o observed, head string) action { return testCascade().arc
 // adopted only by a job of the same name.
 func TestJobNames(t *testing.T) {
 	ordinary := observed{}
-	risky := observed{risk: riskMarks{label: true}}
+	risky := observed{Snapshot: issue.Snapshot{Risk: issue.RiskMarks{Label: true}}}
 	for _, tc := range []struct {
 		kind actionKind
 		o    observed
@@ -123,7 +124,7 @@ func TestImplementStepStage(t *testing.T) {
 // Rejects launching a diagnosis the ceiling asked for as ordinary work, which
 // the ceiling would refuse.
 func TestCeilingDiagnosisIsMarkedAtTheCeiling(t *testing.T) {
-	o := observed{issue: openIssue(), spend: issueSpend{outcome: issues.AtCeiling, ceiling: 5}}
+	o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Spend: issue.Spend{Outcome: issues.AtCeiling, Ceiling: 5}}}
 	got := ceilingAction(o, action{kind: actImplement, reason: "no pull request yet"}, spendLimits())
 	if got.kind != actDiagnose || !got.atCeiling || got.job == nil {
 		t.Fatalf("next = %+v, want a diagnosis job granted at the ceiling", got)

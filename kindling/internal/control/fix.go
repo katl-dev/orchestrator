@@ -21,7 +21,7 @@ type fixJob struct {
 		Amend(ctx context.Context, dir string) (string, error)
 	}
 	text interface {
-		checkFixBrief(ctx context.Context, o observed, failure string) (string, error)
+		checkFixBrief(ctx context.Context, o issue.Snapshot, failure string) (string, error)
 		ciExcerpt(ctx context.Context, id int64) string
 		writeInterruptedJobs(ctx context.Context, b *strings.Builder, jobs []github.Job, limit int)
 		outsidePaths(ctx context.Context, work, role string) (string, error)
@@ -38,7 +38,7 @@ type fixWork struct {
 	fixOrder
 }
 
-func (j fixWork) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
+func (j fixWork) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
 	head := j.fix.head
 	work, err := c.checkout(ctx, head, false)
 	if err != nil {
@@ -65,7 +65,7 @@ func (j fixWork) run(ctx context.Context, c jobContext, o observed) (issue.Updat
 		rec, drafts, err = j.mechanic.attempt(ctx, slot, o, work, mechanicalTask{
 			role: config.RoleFixer, from: head, brief: brief,
 			check: func() (bool, string, error) {
-				if report, err := j.text.outsidePaths(ctx, work.dir(), o.authorRole()); err != nil || report != "" {
+				if report, err := j.text.outsidePaths(ctx, work.dir(), o.AuthorRole()); err != nil || report != "" {
 					return false, report, err
 				}
 				return work.check(ctx, nil, true)
@@ -95,7 +95,7 @@ func (j fixWork) run(ctx context.Context, c jobContext, o observed) (issue.Updat
 	return issue.Completed{rec}, err
 }
 
-func (j fixWork) brief(ctx context.Context, o observed, unloadable string) (string, error) {
+func (j fixWork) brief(ctx context.Context, o issue.Snapshot, unloadable string) (string, error) {
 	var failures strings.Builder
 	if j.fix.group {
 		failures.WriteString(mergeGroupEvidence + "\n\n")

@@ -24,13 +24,13 @@ type recheckJob struct {
 		Interdiff(ctx context.Context, dir, base, reviewed, head string) (string, error)
 	}
 	text interface {
-		recheckBrief(ctx context.Context, o observed) (string, error)
+		recheckBrief(ctx context.Context, o issue.Snapshot) (string, error)
 	}
 }
 
-func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (issue.Update, error) {
-	head, reviewed := o.pr.Head.SHA, o.review.Head
-	profile, err := j.judges.profile(o, config.RoleRechecker, o.ledger.LastProfile(config.RoleRechecker))
+func (j *recheckJob) run(ctx context.Context, c jobContext, o issue.Snapshot) (issue.Update, error) {
+	head, reviewed := o.PR.Head.SHA, o.Review.Head
+	profile, err := j.judges.profile(o, config.RoleRechecker, o.Ledger.LastProfile(config.RoleRechecker))
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +43,7 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (issue.U
 	if err != nil {
 		return nil, err
 	}
-	rec := issue.Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.envID(), Started: started, PlanStarted: o.planScope()}
+	rec := issue.Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.envID(), Started: started, PlanStarted: o.PlanScope()}
 	before, err := j.git.Git(ctx, work.dir(), nil, "diff", j.base()+"..."+reviewed)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -58,7 +58,7 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (issue.U
 		return nil, err
 	}
 	if changes == "" {
-		if o.replacesRole(config.RoleReviewer) {
+		if o.ReplacesRole(config.RoleReviewer) {
 			rec.Purpose = issue.PurposeCeilingRecovery
 		}
 		// Nothing differs between the reviewed change and the rebased one, so
@@ -82,15 +82,15 @@ func (j *recheckJob) run(ctx context.Context, c jobContext, o observed) (issue.U
 	}
 	// CarryReview copies the source review, so the family relation of this
 	// head's author goes on the copy, not on the original review.
-	src := *o.review
+	src := *o.Review
 	finding := fmt.Sprintf("`%s` found that kindling's rebase onto the base kept the change.", rec.Profile)
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
 	} else {
-		src.Family, src.Author = j.judges.relation(o.ledger.Writer(head), rec.Profile)
+		src.Family, src.Author = j.judges.relation(o.Ledger.Writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
-	return recordedCarry{pr: o.pr.Number, source: src, head: head, note: note, rec: rec}, nil
+	return recordedCarry{pr: o.PR.Number, source: src, head: head, note: note, rec: rec}, nil
 }
 
 // recordedCarry stores a rechecker's attempt with the review it carries to the head.

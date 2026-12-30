@@ -28,8 +28,8 @@ type laneEntry struct {
 // kindling that holds such an approval takes its place in the merge lane and
 // counts against the cap like any other.
 func (o observed) owned() bool {
-	return o.issue.State == "open" && !o.held() &&
-		o.pr != nil && o.pr.State == "open" && !o.pr.Merged && (len(o.own) == 0 || o.maintainerApproved)
+	return o.Issue.State == "open" && !o.held() &&
+		o.PR != nil && o.PR.State == "open" && !o.PR.Merged && (len(o.own) == 0 || o.maintainerApproved)
 }
 
 // approved reports whether the head holds an approving review. A head that
@@ -37,19 +37,19 @@ func (o observed) owned() bool {
 // has just been rebased keeps its place in the lane. A head under diagnosed
 // recovery counts only once its full review approves it.
 func (o observed) approved() bool {
-	if o.review == nil || o.review.Verdict != issue.OutcomeApprove {
+	if o.Review == nil || o.Review.Verdict != issue.OutcomeApprove {
 		return false
 	}
-	head := o.pr.Head.SHA
-	return (o.review.Head == head && !o.rereview) || o.carriesRebasedReview(head)
+	head := o.PR.Head.SHA
+	return (o.Review.Head == head && !o.Rereview) || o.carriesRebasedReview(head)
 }
 
 // carriesRebasedReview reports whether a head rebases the reviewed one and
 // carries that review while its recheck is owed, provided no recheck was
 // refused. Diagnosed recovery owes a full review and never carries one.
 func (o observed) carriesRebasedReview(head string) bool {
-	return !o.rereview && o.review != nil && o.review.Head != head &&
-		o.ledger.RewriteOf(head, o.review.Head) && !o.ledger.RecheckRefused(head, o.planScope())
+	return !o.Rereview && o.Review != nil && o.Review.Head != head &&
+		o.Ledger.RewriteOf(head, o.Review.Head) && !o.Ledger.RecheckRefused(head, o.PlanScope())
 }
 
 // laneEntry is o's place in the merge order, false without an open pull request.
@@ -57,15 +57,15 @@ func (o observed) carriesRebasedReview(head string) bool {
 // and whose CI has not failed, pending included. It leaves out pull requests
 // waiting on their issue's open prerequisites or a merge-group interruption.
 func (o observed) laneEntry() (laneEntry, bool) {
-	if o.pr == nil || o.pr.State != "open" || o.pr.Merged {
+	if o.PR == nil || o.PR.State != "open" || o.PR.Merged {
 		return laneEntry{}, false
 	}
 	owned := o.owned() && !o.waitsOnBlockers() && o.waitForInterruption == 0
-	resolvingScope := o.ledger.ScopeDiagnosis() != nil && o.ledger.CeilingRemainder() == nil
+	resolvingScope := o.Ledger.ScopeDiagnosis() != nil && o.Ledger.CeilingRemainder() == nil
 	return laneEntry{
-		pr:      o.pr.Number,
+		pr:      o.PR.Number,
 		owned:   owned,
-		inLane:  owned && !resolvingScope && !o.conflict && o.ci != ciFailure && o.approved(),
+		inLane:  owned && !resolvingScope && !o.conflict && o.CI != issue.CIFailure && o.approved(),
 		behind:  o.behind,
 		overlap: o.overlap,
 	}, true
@@ -74,7 +74,7 @@ func (o observed) laneEntry() (laneEntry, bool) {
 // atCap reports whether a first implementation must wait for the cap on open
 // pull requests, and the wait that says so.
 func atCap(o observed, limits config.Limits) (action, bool) {
-	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs || (o.pr == nil && continuesImplementation(o.suspended)) {
+	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs || (o.PR == nil && continuesImplementation(o.Suspended)) {
 		return action{}, false
 	}
 	return action{kind: actWait, reason: fmt.Sprintf("%d open pull requests or first implementations yet to open one (limits.open_prs is %d)", o.openPRs, limits.OpenPRs)}, true
@@ -84,7 +84,7 @@ func atCap(o observed, limits config.Limits) (action, bool) {
 // direct-delivery trial cannot assign either arm while the issue is held.
 func atPlannedAhead(o observed, limits config.Limits) (action, bool) {
 	if limits.PlannedAhead == 0 || limits.OpenPRs == 0 || o.p0 ||
-		(o.suspended != nil && o.suspended.Kind == actPlan.String()) {
+		(o.Suspended != nil && o.Suspended.Kind == actPlan.String()) {
 		return action{}, false
 	}
 	free := max(0, limits.OpenPRs-o.openPRs)
@@ -123,11 +123,11 @@ func (s *Kindling) setLaneLocked(n int, entry laneEntry) {
 // settleImplementationLocked keeps a place for work about to open a pull
 // request or to resume. A fresh run or retry claims its place at admission.
 func (s *Kindling) settleImplementationLocked(o observed, act action) {
-	if o.pr != nil {
+	if o.PR != nil {
 		return
 	}
-	n := o.issue.Number
-	if act.kind == actOpenPR || (act.kind == actImplement && continuesImplementation(o.suspended)) {
+	n := o.Issue.Number
+	if act.kind == actOpenPR || (act.kind == actImplement && continuesImplementation(o.Suspended)) {
 		s.setLaneLocked(n, laneEntry{owned: true})
 		return
 	}
@@ -149,8 +149,8 @@ func (s *Kindling) markCappedLocked(n int) {
 }
 
 func (s *Kindling) settleReadyImplementationLocked(o observed, ready bool) {
-	n := o.issue.Number
-	if !ready || o.pr != nil || o.p0 || continuesImplementation(o.suspended) || len(o.blockedBy) > 0 ||
+	n := o.Issue.Number
+	if !ready || o.PR != nil || o.p0 || continuesImplementation(o.Suspended) || len(o.blockedBy) > 0 ||
 		(s.selected != nil && !s.selected[n]) {
 		s.removeReadyImplementationLocked(n)
 		return
@@ -216,7 +216,7 @@ func (s *Kindling) requeuePlansLocked() {
 // each time and never stored.
 func (s *Kindling) noteLane(o *observed) {
 	entry, open := o.laneEntry()
-	n := o.issue.Number
+	n := o.Issue.Number
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -226,7 +226,7 @@ func (s *Kindling) noteLane(o *observed) {
 		s.setLaneLocked(n, entry)
 	} else {
 		delete(s.listedPRs, n)
-		if o.pr == nil && o.issue.State == "open" && selected && previous.pr == 0 {
+		if o.PR == nil && o.Issue.State == "open" && selected && previous.pr == 0 {
 			entry = previous // The next action settles any first implementation.
 		} else {
 			delete(s.lane, n)
@@ -236,7 +236,7 @@ func (s *Kindling) noteLane(o *observed) {
 	if previous.owned && !entry.owned {
 		s.requeueCappedLocked()
 	}
-	s.noteCapacityLocked(n, explicitPriority(o.issue), o)
+	s.noteCapacityLocked(n, explicitPriority(o.Issue), o)
 	o.laneAhead = 0
 	if entry.inLane {
 		best, bestIssue := entry, n
@@ -305,7 +305,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 		return act
 	}
 	subject := o.overlap
-	subject.Ready = subject.Head == o.branchHead
+	subject.Ready = subject.Head == o.BranchHead
 	// Kindling has no release controller, so only effective p0 applies here.
 	subject.Top = o.p0
 	s.mu.Lock()
@@ -343,7 +343,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 			continue
 		}
 		fresh := peer.overlap
-		if peer.branchHead != fresh.Head || !s.selects(peer.issue) || !peer.owned() || peer.ledger.Raised() {
+		if peer.BranchHead != fresh.Head || !s.selects(peer.Issue) || !peer.owned() || peer.Ledger.Raised() {
 			continue
 		}
 		fresh.Ready = mergeReady(s.cascade().derive(peer, s.config().Limits))

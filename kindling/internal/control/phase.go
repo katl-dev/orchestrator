@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -16,34 +15,17 @@ import (
 
 const maxPushFailures = 2
 
-type ciState int
-
-const (
-	ciNone ciState = iota // no CI jobs on the head yet
-	ciPending
-	ciSuccess
-	ciFailure
-)
-
 // observed is everything kindling knows about one issue, read from GitHub
-// and the issue store on each reconcile.
+// and the issue store on each reconcile. The Snapshot is what a job is given;
+// the rest only the loop reads.
 type observed struct {
-	epicSplit     *issue.EpicSplit
+	issue.Snapshot
+
 	investigation *issue.Attempt
-	suspended     *issue.SuspendedJob
-	issue         github.Issue
-	// author is the role that writes the issue's change: the designer for a
-	// design issue, otherwise the implementer. Empty means the implementer.
-	author string
-	// pr is the branch's open pull request, else its merged one, else nil. A
-	// pull request closed without merging is ignored, so the next attempt
-	// opens a new one.
-	pr          *github.PR
-	branchHead  string   // kindling branch's commit, or empty when it does not exist
-	blockedBy   []int    // open issues GitHub records as blocking this one; read until the PR merges
-	conflict    bool     // the open PR conflicts with its base
-	behind      bool     // the open PR's head lacks commits the default branch has
-	labelCopies []string // labels kindling recorded as its copies on pr
+	blockedBy     []int    // open issues GitHub records as blocking this one; read until the PR merges
+	conflict      bool     // the open PR conflicts with its base
+	behind        bool     // the open PR's head lacks commits the default branch has
+	labelCopies   []string // labels kindling recorded as its copies on pr
 	// recordedPRHeld says a pull request covered by the hold still carries
 	// kindling/action-needed, even if it is closed or merged.
 	recordedPRHeld bool
@@ -65,27 +47,13 @@ type observed struct {
 	// implementation with at least this issue's effective priority.
 	readyImplementations int
 
-	ledger          issue.Ledger
-	spend           issueSpend     // includes the lower crossing for scope resolution
-	reviews         []issue.Review // every review of the PR, oldest first
-	review          *issue.Review  // the latest applicable review, of whichever head
-	rereview        bool           // a diagnosed rejection needs a fresh review
-	plan            *issue.Plan    // the plan in force, if its comment exists
-	planHistory     planHistory    // matching merges up to the job's checkout base
-	replan          *issue.Attempt // the latest accepted triage decision
-	latestReview    *issue.Review  // prior review for triage and profile selection, regardless of plan
-	ci              ciState
-	ciFailed        []github.Job // the failing Actions jobs, when ci is ciFailure
 	queueConfigured bool
 	mergeQueue      github.MergeQueueState // zero until the queue is read
 	defaultBranch   string
-	spawned         bool         // kindling filed this issue
-	generation      int          // triage filings in the chain that produced this issue
-	landedSplits    int          // applied splits whose parts are closed as completed
 	remainderPart   github.Issue // current observation of the ceiling split part
 	needsBuild      *rebuildNeed
 	recoveryProblem error
-	prerequisites   []mergedPrerequisite
+	spendRisky      bool // the class that chose Spend's allowances
 
 	groupFailed         []github.Job // failed merge-group jobs to send to fix
 	groupInterrupted    []github.Job // interrupted jobs in the same group
@@ -93,30 +61,23 @@ type observed struct {
 	interruptedGroup    string       // commit for an interruption to record, when known
 	waitForInterruption int          // open cause of a recorded repeat interruption
 
-	scout                 *issue.Attempt
-	scoutReport           *issue.ScoutReport // pending reports with locations in the current head
-	scoutNeedsReplacement bool               // a pending report is missing or its ranges changed
+	scoutNeedsReplacement bool // a pending report is missing or its ranges changed
 	arch                  *issue.Attempt
-	latestJudged          *issue.Attempt
-	judged                []issue.Instance
-	judgedOnHead          []issue.Instance
 	architectureStats     ArchitectureStats
 	addedSince            int
 	minAdded              int
 	rerunLines            int // minimum PR size for reruns after an earlier judgment
 	// prLines counts additions and deletions against the default branch's merge
 	// base when the size gate applies. A skipped measurement leaves it zero.
-	prLines        int
-	spreadHead     spread.Head
-	spreadMerged   *issue.SpreadMerge
-	spreadBindings []spreadBinding
-	spreadUnfiled  []string
-	archFollowUps  []issue.Draft
-	headFollowUps  []issue.Draft // author drafts that would file if this open head merged
+	prLines int
+	spreadFiling
+	archFollowUps []issue.Draft
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
-	own  []string
-	risk riskMarks
+	own []string
+	// riskUnjudged is set when the judge has yet to see the head's change and
+	// nothing else marks it.
+	riskUnjudged bool
 	// change identifies the head's change when own is not empty, and
 	// maintainerApproved says that a trusted login's approving review holds for it.
 	// requested holds the trusted logins' standing requests for changes. The
@@ -132,18 +93,18 @@ type observed struct {
 	// subIssues are the sub-issues of a parent, open and closed.
 	subIssues         []github.Issue
 	pendingMembership bool
-	// Drafts and follow-ups in force. Once merged, these come from the
-	// author and fixers on the merged head's rewrite chain.
-	drafts    *issue.AttemptDrafts
-	followUps []issue.Draft
 	// Stored follow-ups needing a maintainer's decision when the merged
 	// head has no recorded author.
 	unassignedDrafts []issue.Draft
 	closingRecorded  bool
+}
 
-	// namedOpen holds the issues still open that the prerequisite need behind a
-	// released hold names, as releasedPrerequisite selects it.
-	namedOpen []int
+// spreadFiling is what previewing a head's spread drafts found for filing
+// them at merge.
+type spreadFiling struct {
+	spreadMerged   *issue.SpreadMerge
+	spreadBindings []spreadBinding
+	spreadUnfiled  []string
 }
 
 type rebuildNeed struct {
@@ -249,25 +210,8 @@ type action struct {
 	statement  *issue.Statement // actEscalate: what to tell the maintainer
 }
 
-// authorRole is the role whose attempts write the issue's change, are limited,
-// escalated and resumed.
-func (o observed) authorRole() string {
-	if o.author == "" {
-		return config.RoleImplementer
-	}
-	return o.author
-}
-
-// design reports whether the issue is labelled as a design and uses the designer.
-func (o observed) design() bool { return o.authorRole() == config.RoleDesigner }
-
-// designReview reports whether a design can use the design reviewer alone.
-func (o observed) designReview() bool { return o.design() && !o.ledger.OwesCodeReview() }
-
-func (o observed) spike() bool { return o.authorRole() == config.RoleInvestigator }
-
 func (o observed) unfinishedFiling() bool {
-	return o.issue.State == "closed" && o.pr != nil && o.pr.Merged && !o.spike() && !o.closingRecorded
+	return o.Issue.State == "closed" && o.PR != nil && o.PR.Merged && !o.Spike() && !o.closingRecorded
 }
 
 // reasonActionNeeded is the status of a held issue, which waits on the
@@ -279,31 +223,22 @@ func held(ghIssue github.Issue, pr *github.PR) bool {
 		pr != nil && pr.State == "open" && !pr.Merged && pr.HasLabel(labelActionNeeded)
 }
 
-// releasedPrerequisite returns the stop behind a released hold so observation
-// can check whether its named prerequisites are still open.
-func (o observed) releasedPrerequisite() *issue.Attempt {
-	if o.issue.State != "open" {
-		return nil
-	}
-	return o.ledger.BeforeTriage().ReleasedPrerequisite()
-}
-
 func (o observed) prerequisiteToLink(limits config.Limits) *issue.Attempt {
-	last := o.ledger.Last()
+	last := o.Ledger.Last()
 	if last == nil {
 		return nil
 	}
 	stop := last
 	if last.Outcome == issue.OutcomeReleased {
-		if !slices.ContainsFunc(o.namedOpen, func(n int) bool { return !slices.Contains(o.blockedBy, n) }) {
+		if !slices.ContainsFunc(o.NamedOpen, func(n int) bool { return !slices.Contains(o.blockedBy, n) }) {
 			return nil
 		}
-		stop = o.releasedPrerequisite()
+		stop = o.ReleasedPrerequisite()
 	}
-	if !stop.PrerequisiteStop() || len(stop.Need.NamedIssues(o.issue.Number)) == 0 {
+	if !stop.PrerequisiteStop() || len(stop.Need.NamedIssues(o.Issue.Number)) == 0 {
 		return nil
 	}
-	if issue.MechanicalRole(stop.Role) && o.ledger.LinkedStops(stop.Role) >= limits.Attempts {
+	if issue.MechanicalRole(stop.Role) && o.Ledger.LinkedStops(stop.Role) >= limits.Attempts {
 		return nil
 	}
 	return stop
@@ -311,14 +246,14 @@ func (o observed) prerequisiteToLink(limits config.Limits) *issue.Attempt {
 
 // held reports whether a label holds the issue. A covered pull request can
 // keep a hold in force after it closes.
-func (o observed) held() bool { return o.recordedPRHeld || held(o.issue, o.pr) }
+func (o observed) held() bool { return o.recordedPRHeld || held(o.Issue, o.PR) }
 
 // openPRHeld reports whether the open pull request itself carries the label.
-func (o observed) openPRHeld() bool { return held(github.Issue{}, o.pr) }
+func (o observed) openPRHeld() bool { return held(github.Issue{}, o.PR) }
 
 // needsHoldPR reports whether the labelled open PR needs to join the recorded hold.
 func (o observed) needsHoldPR() bool {
-	return o.ledger.Escalated() && o.openPRHeld() && issues.ShouldCoverHoldPR(o.ledger.Last().CoveredPRs(), o.pr.Number)
+	return o.Ledger.Escalated() && o.openPRHeld() && issues.ShouldCoverHoldPR(o.Ledger.Last().CoveredPRs(), o.PR.Number)
 }
 
 func escalation(cause, reason string, facts ...string) action {
@@ -343,10 +278,10 @@ type fixInput struct {
 // waitsOnBlockers reports whether derive holds o's issue on its open blockers. laneEntry
 // uses it too, so a pull request that derive holds is never ahead of another in the lane.
 func (o observed) waitsOnBlockers() bool {
-	if o.ledger.CeilingRemainder() != nil && (o.remainderPart.State == "open" || len(o.blockedBy) > 0) {
+	if o.Ledger.CeilingRemainder() != nil && (o.remainderPart.State == "open" || len(o.blockedBy) > 0) {
 		return true
 	}
-	grant := o.ledger.LastGrant()
+	grant := o.Ledger.LastGrant()
 	return grant != nil && (grant.Outcome == issue.OutcomeDeferred || grant.Outcome == issue.OutcomeLinked) && len(o.blockedBy) > 0
 }
 
@@ -361,7 +296,7 @@ func mergeReady(act action) bool {
 // so a restart or a repeated reconcile reaches the same decision.
 func (c cascade) derive(o observed, limits config.Limits) action {
 	act := c.deriveNext(o, limits)
-	if o.spend.outcome == issues.AtCap {
+	if o.Spend.Outcome == issues.AtCap {
 		switch act.kind {
 		case actNone, actRecordHold, actRelease, actOpenPR, actUnblock, actApplyClosure, actApplyRequirement:
 			// Respect existing holds and finish delivery and recorded unblock
@@ -370,77 +305,77 @@ func (c cascade) derive(o observed, limits config.Limits) action {
 			if act.statement.Category == issue.CategoryRequirement {
 				return act
 			}
-			return o.spend.hold()
+			return spendHold(o.Spend)
 		default:
-			return o.spend.hold()
+			return spendHold(o.Spend)
 		}
 	}
 	return c.ceilingAction(o, act, limits)
 }
 
 func (c cascade) deriveNext(o observed, limits config.Limits) action {
-	o.ledger = o.ledger.WithoutSpentDiagnosis()
-	closure, assessment := o.pendingClosure()
+	o.Ledger = o.Ledger.WithoutSpentDiagnosis()
+	closure, assessment := o.PendingClosure()
 	switch {
-	case o.issue.State != "open" && (isEpic(o.issue) || !o.unfinishedFiling()):
+	case o.Issue.State != "open" && (isEpic(o.Issue) || !o.unfinishedFiling()):
 		return action{kind: actNone, reason: "issue closed"}
 	// While any hold label is set, kindling only completes the hold record.
-	case o.held() && (!o.ledger.Escalated() || o.needsHoldPR()):
+	case o.held() && (!o.Ledger.Escalated() || o.needsHoldPR()):
 		return action{kind: actRecordHold, reason: "labelled " + labelActionNeeded}
 	case o.held():
 		return action{kind: actNone, reason: reasonActionNeeded}
-	case o.ledger.Escalated():
+	case o.Ledger.Escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
-	case o.pr != nil && o.pr.Merged && o.filingRefused():
-		return action{kind: actNone, reason: "filing refused after release: " + o.ledger.Last().Detail}
+	case o.PR != nil && o.PR.Merged && o.filingRefused():
+		return action{kind: actNone, reason: "filing refused after release: " + o.Ledger.Last().Detail}
 	case o.closureRefused():
-		return action{kind: actNone, reason: "epic split filing refused after release: " + o.ledger.Last().Detail}
-	case o.epicSplit != nil && o.epicSplit.Groups == nil && o.epicSplit.Failure == "":
+		return action{kind: actNone, reason: "epic split filing refused after release: " + o.Ledger.Last().Detail}
+	case o.EpicSplit != nil && o.EpicSplit.Groups == nil && o.EpicSplit.Failure == "":
 		return action{kind: actAssessEpicSplit, reason: "group a full epic", job: c.jobs.grouping}
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	// An issue that is not an epic is worked whether or not it has sub-issues.
-	case isParent(o.issue):
+	case isParent(o.Issue):
 		return parent(o)
-	case isEpic(o.issue):
+	case isEpic(o.Issue):
 		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
 	case o.unfinishedFiling():
 		return filing(o)
-	case o.pr != nil && o.pr.Merged && (o.ledger.CeilingTriage() != nil || o.ledger.PendingCeilingSplit() != nil ||
-		closure != nil && (o.spend.outcome == issues.AtCeiling || assessment != nil && assessment.Purpose == issue.PurposeCeilingClosure)):
-		if o.spike() {
+	case o.PR != nil && o.PR.Merged && (o.Ledger.CeilingTriage() != nil || o.Ledger.PendingCeilingSplit() != nil ||
+		closure != nil && (o.Spend.Outcome == issues.AtCeiling || assessment != nil && assessment.Purpose == issue.PurposeCeilingClosure)):
+		if o.Spike() {
 			return grooming(o)
 		}
 		return filing(o)
-	case o.ledger.PendingCeilingSplit() != nil:
+	case o.Ledger.PendingCeilingSplit() != nil:
 		return action{kind: actUnblock, reason: "apply the recorded ceiling split"}
-	case o.ledger.Diagnosed():
+	case o.Ledger.Diagnosed():
 		return diagnosed(o)
 	case closure != nil && assessment == nil:
-		if hold, held := failedRunsHold(o.ledger); held {
+		if hold, held := failedRunsHold(o.Ledger); held {
 			return hold
 		}
 		return action{kind: actAssessClosure, reason: closure.Triage.Reason, job: c.jobs.closure}
-	case assessment != nil && assessment.Outcome == closureStands:
+	case assessment != nil && assessment.Outcome == issue.ClosureStands:
 		reason := closure.TriageTarget.Stop + "\n\nThe designer found that the issue still stands. " + assessment.Detail
-		return c.triageStep(triageOrder{reason: reason, followClosure: true, final: !triageable(o, limits)})
+		return c.triageStep(triageOrder{reason: reason, followClosure: true, final: !triageable(o.Snapshot, limits)})
 	case assessment != nil:
 		return action{kind: actApplyClosure, reason: assessment.Detail}
 	// A merged pull request's issue waits only on a blocker its diagnosis linked.
-	case o.pr != nil && o.pr.Merged && len(o.blockedBy) > 0:
+	case o.PR != nil && o.PR.Merged && len(o.blockedBy) > 0:
 		return awaitBlockers(o)
-	case o.pr != nil && o.pr.Merged && o.needsBuild != nil:
+	case o.PR != nil && o.PR.Merged && o.needsBuild != nil:
 		return awaitBuild(*o.needsBuild)
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
 	// respected like any other.
-	case o.pr != nil && o.pr.Merged:
-		if o.spike() {
+	case o.PR != nil && o.PR.Merged:
+		if o.Spike() {
 			return grooming(o)
 		}
 		return filing(o)
 
 	}
 
-	last := o.ledger.Last()
+	last := o.Ledger.Last()
 	if last != nil && last.Role == config.RoleRequirementJudge && last.Requirement != nil {
 		if act, pending := c.requirementNext(o, limits, last); pending {
 			return act
@@ -449,17 +384,17 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 	switch {
 	case last != nil && last.Outcome == issue.OutcomeRefused:
 		// An assessment belongs to the decision it assesses.
-		earlier := issue.Ledger{Attempts: o.ledger.Attempts[:o.ledger.LastIndex()]}
+		earlier := issue.Ledger{Attempts: o.Ledger.Attempts[:o.Ledger.LastIndex()]}
 		for a := earlier.Last(); a != nil && !a.ClosureFor.IsZero(); a = earlier.Last() {
 			earlier.Attempts = earlier.Attempts[:earlier.LastIndex()]
 		}
 		prior := earlier.Last()
-		released := o.releasedPrerequisite()
+		released := o.ReleasedPrerequisite()
 		if prior != nil && (issue.MechanicalRole(prior.Role) || prior.Outcome == issue.OutcomeReleased &&
-			(o.generation >= maxTriageGeneration || released != nil && issue.MechanicalRole(released.Role))) {
+			(o.Generation >= maxTriageGeneration || released != nil && issue.MechanicalRole(released.Role))) {
 			// Resume the ordinary mechanical fallback, or continue after a
 			// release where final triage would hand the issue straight back.
-			o.namedOpen = nil
+			o.NamedOpen = nil
 			break
 		}
 		failure := "Kindling could not link the named issues"
@@ -494,22 +429,22 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 		// A trusted login approved this change: merge it as any other.
 		return act
 	case merging && len(o.own) > 0 && o.ready:
-		return action{kind: actWait, waitStage: "Needs approval", reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.pr.Number)}
+		return action{kind: actWait, waitStage: "Needs approval", reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.PR.Number)}
 	case merging && len(o.own) > 0:
-		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
+		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.PR.Number)}
 	}
 	return act
 }
 
 func (o observed) filingRefused() bool {
-	last := o.ledger.Last()
-	return last != nil && last.Outcome == issue.OutcomeFilingRefused && last.Head == o.pr.Head.SHA
+	last := o.Ledger.Last()
+	return last != nil && last.Outcome == issue.OutcomeFilingRefused && last.Head == o.PR.Head.SHA
 }
 
 // Only applyClosure records a filing refusal with no head. It is terminal
 // until the maintainer's hold and release append later ledger entries.
 func (o observed) closureRefused() bool {
-	last := o.ledger.Last()
+	last := o.Ledger.Last()
 	return last != nil && last.Outcome == issue.OutcomeFilingRefused && last.Head == ""
 }
 
@@ -528,23 +463,11 @@ func awaitBlockers(o observed) action {
 // the issue closed. A design whose draft record is missing is the
 // exception, because closing would drop the work silently.
 func filing(o observed) action {
-	if o.design() && o.drafts == nil {
-		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are missing from the store", o.pr.Number)
+	if o.Design() && o.Drafts == nil {
+		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are missing from the store", o.PR.Number)
 		return escalation(issue.CauseDrafts, reason, reason)
 	}
-	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts", o.pr.Number, len(o.mergedDrafts()))}
-}
-
-// authorDrafts returns the drafts in force: a design's, or the follow-ups of any
-// other issue.
-func (o observed) authorDrafts() []issue.Draft {
-	if o.design() {
-		if o.drafts == nil {
-			return nil
-		}
-		return o.drafts.Drafts
-	}
-	return o.followUps
+	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts", o.PR.Number, len(o.mergedDrafts()))}
 }
 
 // parent decides only from complete, nonempty direct membership.
@@ -552,7 +475,7 @@ func parent(o observed) action {
 	if o.pendingMembership {
 		return action{kind: actWait, reason: "parent: waiting for filing to finish"}
 	}
-	if len(o.subIssues) == 0 || len(o.subIssues) != o.issue.SubIssues.Total {
+	if len(o.subIssues) == 0 || len(o.subIssues) != o.Issue.SubIssues.Total {
 		return action{kind: actWait, reason: "parent: incomplete sub-issue list"}
 	}
 	closed := 0
@@ -585,26 +508,26 @@ const maxFinalLinks = issues.MaxFinalLinks
 
 // triageable reports whether ordinary triage is available: the issue
 // is within the generation bound and has triage allowance left.
-func triageable(o observed, limits config.Limits) bool {
-	return o.ledger.CeilingTriage() == nil && o.ledger.CeilingRemainder() == nil &&
-		o.generation < maxTriageGeneration && o.ledger.Triages()-min(o.landedSplits, maxSplitCredits) < limits.Triages
+func triageable(o issue.Snapshot, limits config.Limits) bool {
+	return o.Ledger.CeilingTriage() == nil && o.Ledger.CeilingRemainder() == nil &&
+		o.Generation < maxTriageGeneration && o.Ledger.Triages()-min(o.LandedSplits, maxSplitCredits) < limits.Triages
 }
 
 // triaged follows the triager's latest attempt: its decision is carried out,
 // and a decision for the maintainer, or no decision, is handed over.
 func (c cascade) triaged(o observed, limits config.Limits) action {
-	last := o.ledger.Last()
+	last := o.Ledger.Last()
 	if issue.HarnessFailure(last.Outcome) && ordinaryTriage(*last) {
-		if hold, held := failedRunsHold(o.ledger); held {
+		if hold, held := failedRunsHold(o.Ledger); held {
 			return hold
 		}
 		// The triage is still owed for the reason it was before the failed run.
-		i := len(o.ledger.Attempts)
-		for i > 0 && (ordinaryTriage(o.ledger.Attempts[i-1]) && issue.HarnessFailure(o.ledger.Attempts[i-1].Outcome) ||
-			o.ledger.Attempts[i-1].Class().OperatorStopped) {
+		i := len(o.Ledger.Attempts)
+		for i > 0 && (ordinaryTriage(o.Ledger.Attempts[i-1]) && issue.HarnessFailure(o.Ledger.Attempts[i-1].Outcome) ||
+			o.Ledger.Attempts[i-1].Class().OperatorStopped) {
 			i--
 		}
-		o.ledger.Attempts = o.ledger.Attempts[:i]
+		o.Ledger.Attempts = o.Ledger.Attempts[:i]
 		return c.deriveNext(o, limits)
 	}
 	if last.Outcome != issue.OutcomeDone || last.Triage == nil {
@@ -634,7 +557,7 @@ func (c cascade) triaged(o observed, limits config.Limits) action {
 	if last.Final && t.Action != issue.TriageExisting {
 		return c.finalTriageEscalation(o, limits, last, fmt.Sprintf("The final triage returned %s, which only the maintainer may follow: %s", t.Action, t.Reason))
 	}
-	if last.Final && o.ledger.FinalLinks() > maxFinalLinks {
+	if last.Final && o.Ledger.FinalLinks() > maxFinalLinks {
 		return c.finalTriageEscalation(o, limits, last, fmt.Sprintf("The final triage returned %s after %d final links: %s", t.Action, maxFinalLinks, t.Reason))
 	}
 	return action{kind: actUnblock, reason: "triaged: " + t.Reason}
@@ -671,23 +594,17 @@ func (c cascade) finalTriageEscalation(o observed, limits config.Limits, triage 
 
 // stopReason is why the issue stopped before it was triaged.
 func (c cascade) stopReason(o observed, limits config.Limits) string {
-	o.ledger = o.ledger.BeforeTriage()
-	if last := o.ledger.Last(); last != nil && last.Outcome == issue.OutcomeStuck {
+	o.Ledger = o.Ledger.BeforeTriage()
+	if last := o.Ledger.Last(); last != nil && last.Outcome == issue.OutcomeStuck {
 		return last.Detail
 	}
 	return c.step(o, limits).reason
 }
 
-type mergedPrerequisite struct {
-	issue  int
-	commit string
-	inHead bool
-}
-
-func (o observed) missingPrerequisite() *mergedPrerequisite {
-	for i := range o.prerequisites {
-		if !o.prerequisites[i].inHead {
-			return &o.prerequisites[i]
+func (o observed) missingPrerequisite() *issue.MergedPrerequisite {
+	for i := range o.Prerequisites {
+		if !o.Prerequisites[i].InHead {
+			return &o.Prerequisites[i]
 		}
 	}
 	return nil
@@ -720,11 +637,11 @@ func ordinaryTriage(a issue.Attempt) bool {
 
 // step is derive before triage: what the issue's own history calls for.
 func (c cascade) step(o observed, limits config.Limits) action {
-	if last := o.ledger.Last(); last != nil {
+	if last := o.Ledger.Last(); last != nil {
 		switch {
 		case last.Outcome == issue.OutcomeStopped && last.Need != nil:
 			n := last.Need
-			named := n.NamedIssues(o.issue.Number)
+			named := n.NamedIssues(o.Issue.Number)
 			reason := fmt.Sprintf("the %s stopped (%s): %s", last.Role, n.Kind, n.Summary)
 			if n.Kind == issue.NeedPrerequisite && len(named) == 0 {
 				reason += " (the need named no prerequisite issue to link)"
@@ -745,17 +662,17 @@ func (c cascade) step(o observed, limits config.Limits) action {
 					blocks += "\n\nThe need names " + issueRefs(named) + "."
 				}
 				stop := escalation(issue.CauseStopped, reason, blocks)
-				if n.Kind == issue.NeedHandover && issue.Authored(*last, o.authorRole()) {
+				if n.Kind == issue.NeedHandover && issue.Authored(*last, o.AuthorRole()) {
 					return c.planFirst(o, limits, stop)
 				}
 				return stop
 			}
 		case last.Outcome == issue.OutcomeMet && last.Met != nil && !last.CompletedIssue():
 			reason := "the " + last.Role + " found the Done-when met"
-			if o.pr == nil {
+			if o.PR == nil {
 				return action{kind: actCloseMet, reason: reason}
 			}
-			reason = fmt.Sprintf("%s while PR #%d is open. %s Refs: %q", reason, o.pr.Number, last.Met.Account, last.Met.Refs)
+			reason = fmt.Sprintf("%s while PR #%d is open. %s Refs: %q", reason, o.PR.Number, last.Met.Account, last.Met.Refs)
 			return escalation(issue.CauseStopped, reason, reason)
 		case last.Outcome == issue.OutcomeMetUnchecked && last.Met != nil:
 			reason := fmt.Sprintf("the %s found the Done-when met but kindling could not check it: %s. %s Refs: %q",
@@ -763,16 +680,16 @@ func (c cascade) step(o observed, limits config.Limits) action {
 			return escalation(issue.CauseStopped, reason, reason)
 		}
 	}
-	n, onlyArchRefusals := o.ledger.TrailingHarnessFailures()
+	n, onlyArchRefusals := o.Ledger.TrailingHarnessFailures()
 	// Incomplete architecture can fall through to correctness review only
 	// when there is a pull request eligible for that review.
-	skipRefusals := onlyArchRefusals && o.pr != nil && !o.designReview()
+	skipRefusals := onlyArchRefusals && o.PR != nil && !o.DesignReview()
 	if n >= issue.MaxHarnessFailures && !skipRefusals {
-		return repeatedFailure(n, o.ledger.Last())
+		return repeatedFailure(n, o.Ledger.Last())
 	}
-	if n := o.ledger.TrailingPushFailures(); n >= maxPushFailures {
+	if n := o.Ledger.TrailingPushFailures(); n >= maxPushFailures {
 		reason := fmt.Sprintf("%d pushes failed to deliver a checked head", n)
-		for _, a := range slices.Backward(o.ledger.Current()) {
+		for _, a := range slices.Backward(o.Ledger.Current()) {
 			if a.Class().Is(issue.KindAuthor, issue.KindReviewAttempt, issue.KindJudge, issue.KindMechanical, issue.KindClosureAttempt, issue.KindKindling) && a.Outcome == issue.OutcomePushFailed {
 				return escalation(issue.CauseDelivery, reason, a.Detail)
 			}
@@ -781,31 +698,31 @@ func (c cascade) step(o observed, limits config.Limits) action {
 
 	// A released hold still has open prerequisites. When we cannot wait on
 	// their links, this gives triage the reason the issue stopped.
-	if len(o.namedOpen) > 0 {
+	if len(o.NamedOpen) > 0 {
 		if len(o.blockedBy) > 0 {
 			return awaitBlockers(o)
 		}
-		reason := "the maintainer released the hold while " + issueRefs(o.namedOpen) + ", which the stop names, remained open"
+		reason := "the maintainer released the hold while " + issueRefs(o.NamedOpen) + ", which the stop names, remained open"
 		return escalation(issue.CauseStopped, reason, reason)
 	}
 
-	if o.replan != nil {
-		if o.replan.Triage.Action == issue.TriageSplit && len(o.blockedBy) > 0 {
+	if o.Replan != nil {
+		if o.Replan.Triage.Action == issue.TriageSplit && len(o.blockedBy) > 0 {
 			return awaitBlockers(o)
 		}
-		if !o.planInForce() {
+		if !o.PlanInForce() {
 			return c.plan(o, limits)
 		}
-		if o.applyingPlan() {
-			target := o.replan.TriageTarget
-			if o.replan.Triage.PRDisposition == issue.PrKeep {
-				if o.pr == nil || o.pr.Number != target.PR {
+		if o.ApplyingPlan() {
+			target := o.Replan.TriageTarget
+			if o.Replan.Triage.PRDisposition == issue.PrKeep {
+				if o.PR == nil || o.PR.Number != target.PR {
 					return escalation(issue.CauseTriage, "the pull request kept for the replacement plan is no longer open", "The pull request kept for the replacement plan is no longer open.")
 				}
-			} else if o.pr != nil {
+			} else if o.PR != nil {
 				return escalation(issue.CauseTriage, "a pull request opened before delivery of the replacement plan", "A pull request opened before delivery of the replacement plan.")
 			}
-			if o.pr == nil {
+			if o.PR == nil {
 				if wait, ok := atCap(o, limits); ok {
 					return wait
 				}
@@ -820,15 +737,15 @@ func (c cascade) step(o observed, limits config.Limits) action {
 	if act, pending := c.resumeRequirement(o, limits); pending {
 		return act
 	}
-	if o.pr == nil {
-		if li := o.ledger.LastAuthor(o.authorRole()); o.branchHead != "" && li != nil && li.Outcome == issue.OutcomeDone && li.Head == o.branchHead {
+	if o.PR == nil {
+		if li := o.Ledger.LastAuthor(o.AuthorRole()); o.BranchHead != "" && li != nil && li.Outcome == issue.OutcomeDone && li.Head == o.BranchHead {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}
 		}
 		if len(o.blockedBy) > 0 {
 			return awaitBlockers(o)
 		}
-		if last := o.ledger.Last(); last != nil && last.Outcome == issue.OutcomeStopped &&
-			last.Need != nil && last.Need.Kind == issue.NeedHandover && issue.Authored(*last, o.authorRole()) {
+		if last := o.Ledger.Last(); last != nil && last.Outcome == issue.OutcomeStopped &&
+			last.Need != nil && last.Need.Kind == issue.NeedHandover && issue.Authored(*last, o.AuthorRole()) {
 			return c.implement(o, limits, nil, "retry after the handover")
 		}
 		if needsPlan(o) {
@@ -840,45 +757,45 @@ func (c cascade) step(o observed, limits config.Limits) action {
 		return c.implement(o, limits, nil, "no pull request yet")
 	}
 
-	head := o.pr.Head.SHA
-	reviewed := o.review != nil && o.review.Head == head && !o.rereview
-	rejected := reviewed && o.review.Verdict != issue.OutcomeApprove
+	head := o.PR.Head.SHA
+	reviewed := o.Review != nil && o.Review.Head == head && !o.Rereview
+	rejected := reviewed && o.Review.Verdict != issue.OutcomeApprove
 	missing := o.missingPrerequisite()
-	failedRepair := o.ci == ciFailure && !o.design() && o.ledger.FailedRebaseRepair(head) != nil
+	failedRepair := o.CI == issue.CIFailure && !o.Design() && o.Ledger.FailedRebaseRepair(head) != nil
 	switch {
-	case o.ci == ciFailure && o.ledger.NitDelivery(head) != nil:
+	case o.CI == issue.CIFailure && o.Ledger.NitDelivery(head) != nil:
 		return action{kind: actRestoreNits, reason: "CI failed on nit head " + issue.ShortSHA(head), job: c.jobs.restoreNits, free: true}
-	case (rejected || o.rereview || failedRepair) && !o.spike() && missing != nil:
-		return c.rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before continuing repair", missing.issue, missing.commit))
-	case o.conflict && !rejected && !o.rereview:
+	case (rejected || o.Rereview || failedRepair) && !o.Spike() && missing != nil:
+		return c.rebase(o, limits, fmt.Sprintf("incorporate #%d, which merged as %s, before continuing repair", missing.Issue, missing.Commit))
+	case o.conflict && !rejected && !o.Rereview:
 		// A pending recovery review or the author's answer to a rejection
 		// belongs on the reviewed head, before a resolver can rewrite it.
-		return c.rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
-	case o.ci == ciFailure && o.behind && !rejected && !o.rereview && !failedRepair:
+		return c.rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.PR.Number))
+	case o.CI == issue.CIFailure && o.behind && !rejected && !o.Rereview && !failedRepair:
 		// The old base may have caused the failure. For a rejected head,
 		// ciFix decides whether the author needs a rebase before retrying.
 		// A pending recovery review must precede the rebase.
 		// A rebase that already failed its repair goes to the author.
 		return c.rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", issue.ShortSHA(head)))
-	case o.ci == ciFailure && !o.rereview:
+	case o.CI == issue.CIFailure && !o.Rereview:
 		// Fixing CI would change the head before its owed recovery review.
-		return c.ciFix(o, limits, head, o.ciFailed, false, "CI failed on "+issue.ShortSHA(head))
+		return c.ciFix(o, limits, head, o.CIFailed, false, "CI failed on "+issue.ShortSHA(head))
 	case len(o.groupFailed) > 0 || o.groupOwnCause:
 		return c.ciFix(o, limits, head, o.groupFailed, true, "the merge group of "+issue.ShortSHA(head)+" failed")
 	case len(o.groupInterrupted) > 0:
 		return action{kind: actRecordInterruption, reason: "the merge group of " + issue.ShortSHA(head) + " was interrupted"}
-	case o.ci == ciPending:
+	case o.CI == issue.CIPending:
 		return action{kind: actWait, waitStage: "Running CI", reason: "CI running on " + issue.ShortSHA(head)}
 	case o.mergeQueue.Queued:
-		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
+		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
 	case o.asked:
 		reason := "the maintainer asked for changes"
 		fix := &fixInput{head: head, asked: true, requested: o.requested}
-		if o.design() && rejected {
-			fix.review = o.review
+		if o.Design() && rejected {
+			fix.review = o.Review
 			return c.fixReview(o, limits, fix, reason)
 		}
-		if o.ledger.RebasedTo(head) {
+		if o.Ledger.RebasedTo(head) {
 			// A maintainer request can still be active after the rebase
 			// that carried these findings forward.
 			fix.review = o.rejectionOn(head)
@@ -886,21 +803,21 @@ func (c cascade) step(o observed, limits config.Limits) action {
 		return c.implementOrRebase(o, limits, fix, reason)
 	// A cheap check that the rebase kept the change replaces a full review.
 	case !reviewed && o.carriesRebasedReview(head):
-		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", issue.ShortSHA(head), issue.ShortSHA(o.review.Head)), job: c.jobs.recheck}
+		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", issue.ShortSHA(head), issue.ShortSHA(o.Review.Head)), job: c.jobs.recheck}
 	}
-	if !o.designReview() {
+	if !o.DesignReview() {
 		if act := c.architectureStep(o, head); act.kind != actNone {
 			return act
 		}
 	}
 	switch {
-	case !o.designReview() && !reviewed && o.risk.unjudged:
+	case !o.DesignReview() && !reviewed && o.riskUnjudged:
 		return action{kind: actJudgeRisk, reason: "judge the risk of " + issue.ShortSHA(head), job: c.jobs.risk}
 	case !reviewed:
 		return action{kind: actReview, reason: "head " + issue.ShortSHA(head) + " not reviewed", job: c.jobs.review}
 	case rejected:
-		return c.fixReview(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
-	case o.ci != ciSuccess:
+		return c.fixReview(o, limits, &fixInput{head: head, review: o.Review}, "review asked for changes")
+	case o.CI != issue.CISuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
 		return action{kind: actWait, waitStage: "Waiting for CI", reason: "approved; waiting for CI to report on " + issue.ShortSHA(head)}
@@ -910,13 +827,13 @@ func (c cascade) step(o observed, limits config.Limits) action {
 		// the lane's head rebases, or every merge sends all the others to CI
 		// at once.
 		if o.laneUnsettled {
-			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.pr.Number)}
+			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.PR.Number)}
 		}
 		if o.laneAhead != 0 {
-			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.pr.Number, o.laneAhead)}
+			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.PR.Number, o.laneAhead)}
 		}
-		return c.rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
-	case reviewed && o.review.Nits.Status == issue.NitPending:
+		return c.rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.PR.Number))
+	case reviewed && o.Review.Nits.Status == issue.NitPending:
 		return action{kind: actNits, reason: "approved with unsettled nits", job: c.jobs.nits}
 	}
 	reason := "approved, green"
@@ -943,7 +860,7 @@ func (c cascade) step(o observed, limits config.Limits) action {
 // straight to the implementer, unless it carries the risk label. A replan plans
 // whatever the label, because step reaches the planner through o.replan.
 func needsPlan(o observed) bool {
-	return o.authorRole() == config.RoleImplementer && o.pr == nil && !o.planInForce() && !o.noPlan
+	return o.AuthorRole() == config.RoleImplementer && o.PR == nil && !o.PlanInForce() && !o.noPlan
 }
 
 // planFirst sends the stop of an implementer issue that has never had a plan
@@ -953,65 +870,36 @@ func needsPlan(o observed) bool {
 // leaves the stop to triage.
 func (c cascade) planFirst(o observed, limits config.Limits, stop action) action {
 	planner := config.RolePlanner
-	if stop.kind != actEscalate || o.authorRole() != config.RoleImplementer || o.replan != nil || o.plan != nil || o.ledger.LastPlanned() != nil ||
-		o.ledger.SpentAttempts(planner) >= attemptAllowance(o.ledger, planner, limits.Attempts, o.blockedBy) {
+	if stop.kind != actEscalate || o.AuthorRole() != config.RoleImplementer || o.Replan != nil || o.Plan != nil || o.Ledger.LastPlanned() != nil ||
+		o.Ledger.SpentAttempts(planner) >= attemptAllowance(o.Ledger, planner, limits.Attempts, o.blockedBy) {
 		return stop
 	}
 	return action{kind: actPlanStop, reason: stop.reason}
 }
 
-// planInForce reports whether the latest plan is the one the ledger's last
-// planner entry wrote. The plan is recorded after its entry, so an entry
-// without its plan means the planner must write it again.
-// Earlier ledgers recorded the planner as the architect, which counts.
-func (o observed) planInForce() bool {
-	if o.plan == nil || o.ledger.SupersededPlan(o.plan) {
-		return false
-	}
-	if o.replan != nil {
-		// observe only supplies the plan named by the ledger after a replan.
-		return true
-	}
-	planned := o.ledger.LastPlanned()
-	return planned == nil || o.plan.Started.Equal(planned.Started)
-}
-
-// planScope identifies the replacement plan for deliveries and reviews. Older
-// records have a zero scope and remain usable on issues without a replan.
-func (o observed) planScope() time.Time {
-	if o.replan != nil && o.plan != nil {
-		return o.plan.Started
-	}
-	return time.Time{}
-}
-
-func (o observed) applyingPlan() bool {
-	return o.replan != nil && o.ledger.PlanApplication(o.planScope()) == nil
-}
-
 // pendingKeptUpdate recovers the PR edit if the checked author delivery
 // reached the ledger before the PR displayed its new scope.
 func (o observed) pendingKeptUpdate() *issue.Attempt {
-	if o.replan == nil || o.pr == nil || o.replan.TriageTarget == nil || o.replan.TriageTarget.PR != o.pr.Number {
+	if o.Replan == nil || o.PR == nil || o.Replan.TriageTarget == nil || o.Replan.TriageTarget.PR != o.PR.Number {
 		return nil
 	}
-	a := o.ledger.PlanApplication(o.planScope())
-	if a == nil || a.KeptPRSummary == nil || a.Head != o.pr.Head.SHA {
+	a := o.Ledger.PlanApplication(o.PlanScope())
+	if a == nil || a.KeptPRSummary == nil || a.Head != o.PR.Head.SHA {
 		return nil
 	}
-	if a.KeptPRTitle != "" && a.KeptPRTitle != o.pr.Title ||
-		strings.TrimSpace(o.pr.Body) != strings.TrimSpace(deliveryPRBody(o.issue.Number, *a.KeptPRSummary)) {
+	if a.KeptPRTitle != "" && a.KeptPRTitle != o.PR.Title ||
+		strings.TrimSpace(o.PR.Body) != strings.TrimSpace(deliveryPRBody(o.Issue.Number, *a.KeptPRSummary)) {
 		return a
 	}
 	return nil
 }
 
 func (c cascade) plan(o observed, limits config.Limits) action {
-	if n := o.ledger.SpentAttempts(config.RolePlanner); n >= attemptAllowance(o.ledger, config.RolePlanner, limits.Attempts, o.blockedBy) && !o.replacesRole(config.RolePlanner) {
+	if n := o.Ledger.SpentAttempts(config.RolePlanner); n >= attemptAllowance(o.Ledger, config.RolePlanner, limits.Attempts, o.blockedBy) && !o.ReplacesRole(config.RolePlanner) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(issue.CauseBudget, reason, reason)
 	}
-	if o.pr == nil && o.replan == nil {
+	if o.PR == nil && o.Replan == nil {
 		if wait, held := atPlannedAhead(o, limits); held {
 			return wait
 		}
@@ -1024,14 +912,14 @@ func (c cascade) plan(o observed, limits config.Limits) action {
 // rejection asks for a design. The designer can settle an open decision within
 // the same round limit and goes directly to Action needed on exhaustion.
 func (c cascade) fixReview(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	count, latest := o.ledger.Rejections(o.planScope(), o.authorRole())
+	count, latest := o.Ledger.Rejections(o.PlanScope(), o.AuthorRole())
 	switch {
-	case latest == issue.OutcomeDesign && !o.design():
+	case latest == issue.OutcomeDesign && !o.Design():
 		reason := "the reviews did not converge: the latest asks for a design"
 		return c.planFirst(o, limits, escalation(issue.CauseBudget, reason, reason))
 	case count >= limits.ReviewRounds:
 		reason := fmt.Sprintf("the reviews did not converge: %d asked for changes", count)
-		if o.design() {
+		if o.Design() {
 			return escalation(issue.CauseDesignReview, reason, reason)
 		}
 		return c.planFirst(o, limits, escalation(issue.CauseBudget, reason, reason))
@@ -1049,29 +937,29 @@ func (c cascade) implementOrRebase(o observed, limits config.Limits, fix *fixInp
 }
 
 func (o observed) shouldRebaseAfterCheckFailure(head string) bool {
-	if !o.behind || o.spike() || o.rejectionOn(head) == nil {
+	if !o.behind || o.Spike() || o.rejectionOn(head) == nil {
 		return false
 	}
-	if job := o.suspended; job != nil && job.Kind == actImplement.String() && job.Expected == head {
+	if job := o.Suspended; job != nil && job.Kind == actImplement.String() && job.Expected == head {
 		return false
 	}
-	_, grants := o.ledger.CeilingFault()
-	if started, _, _ := recoveryResult(grants); started {
+	_, grants := o.Ledger.CeilingFault()
+	if started, _, _ := issue.RecoveryResult(grants); started {
 		return false
 	}
-	return o.ledger.AuthorEndedAfterFailedCheck(head, o.authorRole())
+	return o.Ledger.AuthorEndedAfterFailedCheck(head, o.AuthorRole())
 }
 
 // rebase first leaves a conflict to the resolver, which costs no author
 // attempt. A conflict it could not resolve goes to the author, so that rebase
 // counts against the author's attempts.
 func (c cascade) rebase(o observed, limits config.Limits, reason string) action {
-	if !o.ledger.ResolverGaveUp(o.pr.Head.SHA) {
+	if !o.Ledger.ResolverGaveUp(o.PR.Head.SHA) {
 		return c.rebaseStep(reason, false)
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.ledger.SpentAttempts(o.authorRole()); n >= attemptAllowance(o.ledger, o.authorRole(), limits.Attempts, o.blockedBy) && !o.replacesRole(o.authorRole()) {
-		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
+	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= attemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.blockedBy) && !o.ReplacesRole(o.AuthorRole()) {
+		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.AuthorRole())
 		return c.authorExhausted(o, limits, reason)
 	}
 	return c.rebaseStep(reason, true)
@@ -1086,9 +974,9 @@ func issueRefs(ns []int) string {
 }
 
 func (c cascade) implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.SpentAttempts(o.authorRole()); n >= attemptAllowance(o.ledger, o.authorRole(), limits.Attempts, o.blockedBy) && !o.replacesRole(o.authorRole()) {
-		reason = fmt.Sprintf("%d %s attempts", n, o.authorRole())
-		if last := issue.LastAuthorIn(o.ledger.SinceRelease(), o.authorRole()); last != nil {
+	if n := o.Ledger.SpentAttempts(o.AuthorRole()); n >= attemptAllowance(o.Ledger, o.AuthorRole(), limits.Attempts, o.blockedBy) && !o.ReplacesRole(o.AuthorRole()) {
+		reason = fmt.Sprintf("%d %s attempts", n, o.AuthorRole())
+		if last := issue.LastAuthorIn(o.Ledger.SinceRelease(), o.AuthorRole()); last != nil {
 			reason += "; the last ended " + last.Outcome
 		}
 		return c.authorExhausted(o, limits, reason)
@@ -1097,7 +985,7 @@ func (c cascade) implement(o observed, limits config.Limits, fix *fixInput, reas
 }
 
 func (c cascade) authorExhausted(o observed, limits config.Limits, reason string) action {
-	if o.design() && o.pr != nil && o.rejectionOn(o.pr.Head.SHA) != nil {
+	if o.Design() && o.PR != nil && o.rejectionOn(o.PR.Head.SHA) != nil {
 		return escalation(issue.CauseDesignReview, reason, reason)
 	}
 	return c.planFirst(o, limits, escalation(issue.CauseBudget, reason, reason))
@@ -1166,7 +1054,7 @@ func (c cascade) ciFix(o observed, limits config.Limits, head string, jobs []git
 	if group {
 		fix.interrupted = o.groupInterrupted
 	}
-	if o.design() {
+	if o.Design() {
 		if fix.review != nil {
 			return c.fixReview(o, limits, fix, reason)
 		}
@@ -1176,15 +1064,15 @@ func (c cascade) ciFix(o observed, limits config.Limits, head string, jobs []git
 		return c.fixChecks(o, limits, fix, reason)
 	}
 	if !group {
-		fix.repair = o.ledger.FailedRebaseRepair(head)
+		fix.repair = o.Ledger.FailedRebaseRepair(head)
 	}
 	return c.implementOrRebase(o, limits, fix, reason)
 }
 
 func (o observed) rejectionOn(head string) *issue.Review {
-	if !o.rereview && o.review != nil && o.review.Verdict != issue.OutcomeApprove &&
-		(o.review.Head == head || o.ledger.RewriteOf(head, o.review.Head)) {
-		return o.review
+	if !o.Rereview && o.Review != nil && o.Review.Verdict != issue.OutcomeApprove &&
+		(o.Review.Head == head || o.Ledger.RewriteOf(head, o.Review.Head)) {
+		return o.Review
 	}
 	return nil
 }
@@ -1194,7 +1082,7 @@ func (o observed) rejectionOn(head string) *issue.Review {
 // fixer attempts, goes to the maintainer.
 func (c cascade) fixChecks(o observed, limits config.Limits, fix *fixInput, reason string) action {
 	head := fix.head
-	if n := o.ledger.CurrentAttempts(config.RoleFixer); (n >= limits.Attempts || o.ledger.FixerFailed(head)) && !o.replacesRole(config.RoleFixer) {
+	if n := o.Ledger.CurrentAttempts(config.RoleFixer); (n >= limits.Attempts || o.Ledger.FixerFailed(head)) && !o.ReplacesRole(config.RoleFixer) {
 		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", issue.ShortSHA(head), n)
 		return escalation(issue.CauseBudget, reason, reason)
 	}
@@ -1204,50 +1092,44 @@ func (c cascade) fixChecks(o observed, limits config.Limits, fix *fixInput, reas
 // mergedDrafts returns the drafts filed when the pull request merged: a
 // design's, or the author and review follow-ups that apply to the merged head.
 func (o observed) mergedDrafts() []issue.Draft {
-	if o.design() {
-		return o.authorDrafts()
+	if o.Design() {
+		return o.AuthorDrafts()
 	}
-	return issue.JoinDrafts(o.followUps, reviewFollowUps(o), o.archFollowUps)
-}
-
-func (o observed) scoutRan(head, trigger string) bool {
-	return slices.ContainsFunc(o.ledger.Attempts, func(a issue.Attempt) bool {
-		return a.Role == config.RoleScout && a.Outcome == issue.OutcomeDone && a.Head == head && a.Trigger == trigger
-	})
+	return issue.JoinDrafts(o.FollowUps, reviewFollowUps(o.Snapshot), o.archFollowUps)
 }
 
 // Compare ledger order because wall-clock times can move back between runs.
 func (o observed) archFollowsScout() bool {
-	for i := len(o.ledger.Attempts) - 1; i >= 0; i-- {
-		a := o.ledger.Attempts[i]
+	for i := len(o.Ledger.Attempts) - 1; i >= 0; i-- {
+		a := o.Ledger.Attempts[i]
 		if a.Role == config.RoleArchitecture && a.Started.Equal(o.arch.Started) && a.Head == o.arch.Head && a.Outcome == o.arch.Outcome {
 			return true
 		}
-		if a.Role == config.RoleScout && a.Started.Equal(o.scout.Started) && a.Head == o.scout.Head && a.Trigger == o.scout.Trigger {
+		if a.Role == config.RoleScout && a.Started.Equal(o.Scout.Started) && a.Head == o.Scout.Head && a.Trigger == o.Scout.Trigger {
 			return false
 		}
 	}
-	return o.arch.Started.After(o.scout.Started)
+	return o.arch.Started.After(o.Scout.Started)
 }
 
 func (o observed) sizeGated(head string) bool {
-	return o.rerunLines > 0 && o.latestJudged != nil && o.latestJudged.PR == o.pr.Number &&
-		!o.ledger.KeptChange(head, o.latestJudged.Head)
+	return o.rerunLines > 0 && o.LatestJudged != nil && o.LatestJudged.PR == o.PR.Number &&
+		!o.Ledger.KeptChange(head, o.LatestJudged.Head)
 }
 
 func (c cascade) architectureStep(o observed, head string) action {
 	// The carried approval also settles scouting for the nit edit, even
 	// when the approved head had too little code to trigger a scout.
-	if o.review != nil && o.review.Head == head && o.review.Nits.Status == issue.NitMade && len(o.spreadHead.Candidates) == 0 {
+	if o.Review != nil && o.Review.Head == head && o.Review.Nits.Status == issue.NitMade && len(o.SpreadHead.Candidates) == 0 {
 		return action{}
 	}
 	if o.sizeGated(head) && o.prLines < o.rerunLines && !o.structureFinding() {
 		return action{}
 	}
-	if o.ledger.IncompleteArchitecture(head, o.planScope()) != nil {
+	if o.Ledger.IncompleteArchitecture(head, o.PlanScope()) != nil {
 		// Exhausting the scout's repair budget does not settle independent
 		// repeated-edit evidence.
-		if len(o.spreadHead.Candidates) > 0 {
+		if len(o.SpreadHead.Candidates) > 0 {
 			return action{kind: actArchReview, reason: "judge repeated edits on " + issue.ShortSHA(head), job: c.jobs.archReview}
 		}
 		return action{}
@@ -1255,38 +1137,38 @@ func (c cascade) architectureStep(o observed, head string) action {
 	scout := func(trigger, line string) action {
 		return action{kind: actScout, reason: "scout " + issue.ShortSHA(head) + " for similar code", job: c.jobs.scout.with(scoutOrder{trigger: trigger, line: line})}
 	}
-	archOnHead := o.arch != nil && o.ledger.KeptChange(head, o.arch.Head)
+	archOnHead := o.arch != nil && o.Ledger.KeptChange(head, o.arch.Head)
 	spreadSettledOnHead := archOnHead && len(o.arch.SpreadCandidates) > 0 && o.arch.Outcome != issue.OutcomeMore
 	if o.addedSince >= max(o.minAdded, 1) && !spreadSettledOnHead {
 		return scout(issue.ScoutAdded, "")
 	}
-	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
-	if archFollowsScout && o.arch.Outcome == issue.OutcomeMore && (archOnHead || o.scoutNeedsReplacement || o.scoutReport != nil) && !o.scoutRan(head, issue.ScoutMore) {
+	archFollowsScout := o.arch != nil && (o.Scout == nil || o.archFollowsScout())
+	if archFollowsScout && o.arch.Outcome == issue.OutcomeMore && (archOnHead || o.scoutNeedsReplacement || o.ScoutReport != nil) && !o.ScoutRan(head, issue.ScoutMore) {
 		return scout(issue.ScoutMore, o.arch.Detail)
 	}
-	if o.scout != nil && !archFollowsScout {
-		if o.scoutReport == nil && o.scoutNeedsReplacement {
+	if o.Scout != nil && !archFollowsScout {
+		if o.ScoutReport == nil && o.scoutNeedsReplacement {
 			return scout(issue.ScoutUnrecorded, "")
 		}
-		if o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 {
+		if o.ScoutReport != nil && len(o.ScoutReport.Candidates) > 0 {
 			return action{kind: actArchReview, reason: "judge the scout's candidates on " + issue.ShortSHA(head), job: c.jobs.archReview}
 		}
 	}
-	if len(o.spreadHead.Candidates) > 0 {
+	if len(o.SpreadHead.Candidates) > 0 {
 		return action{kind: actArchReview, reason: "judge repeated edits on " + issue.ShortSHA(head), job: c.jobs.archReview}
 	}
 	return action{}
 }
 
 func (o observed) structureFinding() bool {
-	return o.review != nil && slices.ContainsFunc(o.review.Findings, func(f issue.Finding) bool {
+	return o.Review != nil && slices.ContainsFunc(o.Review.Findings, func(f issue.Finding) bool {
 		return f.Verified != nil && f.Verified.Question == reviewpolicy.QuestionStructure
 	})
 }
 
 // replaceNote tells o's author how its result relates to the drafts in force.
-func (o observed) replaceNote() string {
-	if o.authorRole() == config.RoleImplementer {
+func replaceNote(o issue.Snapshot) string {
+	if o.AuthorRole() == config.RoleImplementer {
 		return replaceFollowUpsNote
 	}
 	return replaceDraftsNote

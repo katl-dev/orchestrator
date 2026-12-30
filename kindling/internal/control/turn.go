@@ -16,11 +16,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
@@ -95,12 +97,12 @@ type launchRecord interface {
 
 // issueLaunches keeps a launch in its issue's document.
 type issueLaunches struct {
-	store *issueStore
+	store *store.Store
 	n     int
 }
 
 func (l issueLaunches) admit(started time.Time, limits config.Limits, risky bool) error {
-	doc, err := l.store.load(l.n)
+	doc, err := l.store.Load(l.n)
 	if err != nil {
 		return err
 	}
@@ -110,18 +112,50 @@ func (l issueLaunches) admit(started time.Time, limits config.Limits, risky bool
 	return nil
 }
 
+// grant binds the first grant and its checkpoint in one store write. Later
+// launches of this identity are part of the existing bounded attempt. A
+// different attempt in the same job must pass admission again.
 func (l issueLaunches) grant(a issue.Attempt, limits config.Limits, risky bool) error {
-	return l.store.grantRunning(l.n, a, limits, risky)
+	var denied error
+	_, err := l.store.Update(l.n, func(d *issue.Document) bool {
+		if !admitsAttempt(*d, a.Started, limits, risky) {
+			denied = errSpendCap
+			return false
+		}
+		if a.Role == config.RoleRequirementJudge && !d.HasRunning(a.Started) {
+			stop := d.Ledger.Last()
+			if a.Requirement == nil || !localRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||
+				d.Ledger.RequirementGrantSpent() || slices.ContainsFunc(d.Running, func(prior issue.Attempt) bool {
+				return prior.Role == config.RoleRequirementJudge
+			}) {
+				denied = errRequirementGrant
+				return false
+			}
+			if documentSpend(*d, limits, risky).Outcome == issues.AtCeiling {
+				denied = errRequirementCeiling
+				return false
+			}
+		}
+		bindCeiling(d, limits, risky)
+		d.Checkpoint(a)
+		return true
+	})
+	if denied != nil {
+		return denied
+	}
+	return err
 }
 
 // A document that cannot be read cannot rule the launch out.
 func (l issueLaunches) holds(started time.Time) bool {
-	doc, err := l.store.load(l.n)
+	doc, err := l.store.Load(l.n)
 	return err != nil || doc.HasRunning(started)
 }
 
+// save replaces the checkpoint with the same attempt identity, so later
+// harness turns update the same entry even after a reload.
 func (l issueLaunches) save(a issue.Attempt, _ json.RawMessage) error {
-	return l.store.saveRunning(l.n, a)
+	return l.store.Edit(l.n, func(d *issue.Document) { d.Checkpoint(a) })
 }
 
 func (s *Kindling) recordOf(j *job) launchRecord {

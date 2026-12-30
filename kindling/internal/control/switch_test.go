@@ -593,8 +593,8 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 					t.Fatal(err)
 				}
 				var fix *fixInput
-				if o.pr != nil {
-					fix = &fixInput{head: o.pr.Head.SHA}
+				if o.PR != nil {
+					fix = &fixInput{head: o.PR.Head.SHA}
 				}
 				act := implementing(fix)
 				if err := s.start(t.Context(), o, act, "implement", func(ctx context.Context, j *job) error {
@@ -662,7 +662,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 func TestSwitchRanksSuspendedJobAheadOfFreshWork(t *testing.T) {
 	f := priorityFixture(t, labelTask)
 	f.add(labelled(8, labelTask))
-	if err := f.s.store.edit(8, func(d *issue.Document) {
+	if err := f.s.store.Edit(8, func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "implement"}
 	}); err != nil {
 		t.Fatal(err)

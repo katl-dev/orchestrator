@@ -3,14 +3,13 @@ package control
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
@@ -46,32 +45,15 @@ func (c SpreadCorrection) settled() bool {
 
 // headCorrections reads only rows with spread cohorts. The filing record joins
 // each original head finding to the actual issue, including intake matches.
-func (s *issueStore) headCorrections() (map[string]SpreadCorrection, error) {
-	s.dbMu.RLock()
-	defer s.dbMu.RUnlock()
-	rows, err := s.db.Query(`
-		SELECT json_extract(document, '$.spread_merges'), json_extract(document, '$.filed')
-		FROM issues WHERE json_type(document, '$.spread_merges') = 'object'
-			AND json_type(document, '$.filed') = 'object'`)
+func headCorrections(st *store.Store) (map[string]SpreadCorrection, error) {
+	documents, err := st.FiledMerges()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 	head := map[string]SpreadCorrection{}
-	for rows.Next() {
-		var mergesJSON, filedJSON string
-		if err := rows.Scan(&mergesJSON, &filedJSON); err != nil {
-			return nil, err
-		}
-		var merges map[int]issue.SpreadMerge
-		var filed map[int]map[string]int
-		if err := json.Unmarshal([]byte(mergesJSON), &merges); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(filedJSON), &filed); err != nil {
-			return nil, err
-		}
-		for pr, merge := range merges {
+	for _, document := range documents {
+		filed := document.Filed
+		for pr, merge := range document.Merges {
 			for key, cohort := range merge.Cohorts {
 				number := filed[pr][key]
 				if number == 0 {
@@ -86,7 +68,7 @@ func (s *issueStore) headCorrections() (map[string]SpreadCorrection, error) {
 			}
 		}
 	}
-	return head, rows.Err()
+	return head, nil
 }
 
 type correctionRange struct {
@@ -221,7 +203,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 		result.state, result.detail = correctionMissing, "standing issue unavailable"
 		return result, nil
 	}
-	doc, err := scan.s.store.load(n)
+	doc, err := scan.s.store.Load(n)
 	if err != nil {
 		return result, err
 	}
@@ -334,7 +316,7 @@ func (scan *correctionScan) rangeFor(ctx context.Context, n int, revision string
 func windowCorrectionID(end, key string) string { return "window:" + end + ":" + key }
 
 func (s *Kindling) scanCorrections(ctx context.Context, doc *spreadDocument, history []string, end string, settings spread.Settings, paths config.Architecture) error {
-	head, err := s.store.headCorrections()
+	head, err := headCorrections(s.store)
 	if err != nil {
 		return err
 	}

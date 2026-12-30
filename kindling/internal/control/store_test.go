@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -39,23 +40,14 @@ func (f *fixture) initStore() {
 
 func (f *fixture) reopenStore() {
 	f.t.Helper()
-	if err := f.s.store.close(); err != nil {
+	if err := f.s.store.Close(); err != nil {
 		f.t.Fatal(err)
 	}
-	// In place, so that whatever holds the store sees it reopened.
-	f.s.store.forget()
 	lock, _, err := f.s.openStore()
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	releaseFixtureStoreLock(f.t, lock)
-}
-
-// forget drops what a closed store still holds in memory, so that it reopens
-// as a new process's would.
-func (s *issueStore) forget() {
-	s.published.Clear()
-	s.locks.Clear()
 }
 
 func releaseFixtureStoreLock(t *testing.T, lock *os.File) {
@@ -100,8 +92,8 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 
 		requireNext(t, f, actImplement)
 		o, err = f.s.observe(ctx, 7)
-		if err != nil || o.plan == nil || o.plan.Text != "Keep the saved plan." || h.calls != 1 {
-			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.plan, h.calls, err)
+		if err != nil || o.Plan == nil || o.Plan.Text != "Keep the saved plan." || h.calls != 1 {
+			t.Fatalf("plan after reopening = %+v, harness calls = %d, error = %v", o.Plan, h.calls, err)
 		}
 		if err := f.s.appendAttempt(ctx, nil, 7, failedImpl("", 1)); err != nil {
 			t.Fatal(err)
@@ -159,7 +151,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief, err := f.s.implementBrief(ctx, o, fixOf(f.next()))
+		brief, err := f.s.implementBrief(ctx, o.Snapshot, fixOf(f.next()))
 		if err != nil || !strings.Contains(brief, "Please rename it.") || strings.Contains(brief, "edited display") {
 			t.Errorf("brief = %q, err = %v", brief, err)
 		}
@@ -184,10 +176,18 @@ func TestInitIgnoresLegacyDecisions(t *testing.T) {
 	})
 }
 
+// database opens the store's file beside the store, as another process would.
+func (f *fixture) database() *sql.DB {
+	f.t.Helper()
+	db := openTestDatabase(f.t, f.s.store.Path())
+	f.t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
 func (f *fixture) rawDocument(n int) ([]byte, bool) {
 	f.t.Helper()
 	var data []byte
-	switch err := f.s.store.db.QueryRow("SELECT document FROM issues WHERE number = ?", n).Scan(&data); err {
+	switch err := f.database().QueryRow("SELECT document FROM issues WHERE number = ?", n).Scan(&data); err {
 	case nil:
 		return data, true
 	case sql.ErrNoRows:
@@ -200,7 +200,7 @@ func (f *fixture) rawDocument(n int) ([]byte, bool) {
 
 func (f *fixture) writeRawDocument(n int, data string) {
 	f.t.Helper()
-	if _, err := f.s.store.db.Exec(`
+	if _, err := f.database().Exec(`
 		INSERT INTO issues (number, document) VALUES (?, ?)
 		ON CONFLICT(number) DO UPDATE SET document = excluded.document
 	`, n, data); err != nil {
@@ -247,8 +247,8 @@ func TestRunCreatesMissingStore(t *testing.T) {
 	// Exercise Run's close and reopen without concurrent forks holding the
 	// old lock descriptor until exec.
 	f := newSerialFixture(t)
-	path := f.s.store.path
-	if err := f.s.store.close(); err != nil {
+	path := f.s.store.Path()
+	if err := f.s.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -271,7 +271,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 		t.Fatalf("run changed issue 7 to %s", after)
 	}
 
-	if _, err := f.s.store.db.Exec("UPDATE store SET repository = 'other/repo'"); err != nil {
+	if _, err := f.database().Exec("UPDATE store SET repository = 'other/repo'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "other/repo") || !strings.Contains(err.Error(), path) {
@@ -279,149 +279,34 @@ func TestRunCreatesMissingStore(t *testing.T) {
 	}
 }
 
-// Rejects a format bump that strands older stores or rewrites their documents.
-func TestStoreUpgradesOlderFormats(t *testing.T) {
-	for old := 1; old < storeVersion; old++ {
-		t.Run(fmt.Sprint(old), func(t *testing.T) {
-			testStoreUpgrade(t, old)
-		})
-	}
-}
-
-func olderTestStore(t *testing.T, old int) (*issueStore, string) {
-	t.Helper()
-	s := newIssueStore(t.TempDir())
-	t.Cleanup(func() { _ = s.close() })
-	if _, _, err := s.create("o/r"); err != nil {
-		t.Fatal(err)
-	}
-	const document = `{"ledger": {"attempts": [{"cost": 7}]}}`
-	if _, err := s.db.Exec("INSERT INTO issues (number, document) VALUES (7, ?)", document); err != nil {
-		t.Fatal(err)
-	}
-	if old < 6 {
-		if _, err := s.db.Exec("DROP TABLE filings; DROP TABLE joined_epics"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.close(); err != nil {
-		t.Fatal(err)
-	}
-	return s, document
-}
-
-func testStoreUpgrade(t *testing.T, old int) {
-	t.Helper()
-	s, document := olderTestStore(t, old)
-	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
-		t.Fatalf("upgrade = %t, %d documents, %v", created, imported, err)
-	}
-	if _, err := s.open("o/r"); err != nil {
-		t.Fatal(err)
-	}
-	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != storeVersion {
-		t.Fatalf("format after upgrade = %d, error = %v", version, err)
-	}
-	var got string
-	if err := s.db.QueryRow("SELECT document FROM issues WHERE number = 7").Scan(&got); err != nil || got != document {
-		t.Fatalf("document after upgrade = %s, error = %v", got, err)
-	}
-	d, err := s.load(7)
-	if err != nil || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
-		t.Fatalf("loaded document after upgrade = %+v, error = %v", d, err)
-	}
-}
-
-// Checking ownership only after committing the upgrade strands the old store.
-func TestStoreRefusesOlderFormatForOtherRepository(t *testing.T) {
-	for old := 1; old < storeVersion; old++ {
-		t.Run(fmt.Sprint(old), func(t *testing.T) {
-			s, document := olderTestStore(t, old)
-			want := fmt.Sprintf(`%s: repository "o/r" and format %d, expected "x/y" and %d`, s.path, old, old)
-			if _, _, err := s.create("x/y"); err == nil || err.Error() != want {
-				t.Errorf("create with wrong repository = %v, want %s", err, want)
-			}
-			var version int
-			if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != old {
-				t.Fatalf("format after refusal = %d, want %d, error = %v", version, old, err)
-			}
-			var got string
-			if err := s.db.QueryRow("SELECT document FROM issues WHERE number = 7").Scan(&got); err != nil || got != document {
-				t.Fatalf("document after refusal = %s, error = %v", got, err)
-			}
-
-			if err := s.close(); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := s.create("o/r"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.open("o/r"); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != storeVersion {
-				t.Fatalf("format after corrected upgrade = %d, error = %v", version, err)
-			}
-		})
-	}
-}
-
 // A store left at version 1 lets a pre-suspension binary accept it and drop
 // the suspended result and spend on its next write.
 func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
-	s := newIssueStore(t.TempDir())
-	t.Cleanup(func() { _ = s.close() })
-	if _, _, err := s.create("o/r"); err != nil {
+	dir := t.TempDir()
+	s := store.New(dir)
+	t.Cleanup(func() { _ = s.Close() })
+	if _, _, err := s.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.open("o/r"); err != nil {
+	if _, err := s.Open("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	if err := s.saveRunning(7, attemptRow(config.RoleImplementer, withStarted(start), withCost(3))); err != nil {
+	if err := (issueLaunches{store: s, n: 7}).save(attemptRow(config.RoleImplementer, withStarted(start), withCost(3)), nil); err != nil {
 		t.Fatal(err)
 	}
 	runs := map[time.Time]*issue.StoredRun{start: {Result: json.RawMessage(replanDelivery)}}
-	if err := s.suspend(7, []time.Time{start}, issue.SuspendedJob{Kind: "implement"}, runs); err != nil {
+	if err := suspendAttempts(s, 7, []time.Time{start}, issue.SuspendedJob{Kind: "implement"}, runs); err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.load(7)
+	d, err := s.Load(7)
 	if err != nil || d.Suspended == nil || len(d.Suspended.Attempts) != 1 || d.Suspended.Attempts[0].Attempt.Cost != 3 {
 		t.Fatalf("suspended document = %+v, error = %v", d, err)
 	}
 	var version int
 	// Pre-suspension binaries accept only version 1.
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != storeVersion {
-		t.Fatalf("suspended store format = %d, want current (refused by version-1 binaries), error = %v", version, err)
-	}
-}
-
-// Rejects upgrading a store whose format belongs to a newer binary.
-func TestStoreRefusesNewerFormat(t *testing.T) {
-	s := newIssueStore(t.TempDir())
-	t.Cleanup(func() { _ = s.close() })
-	if _, _, err := s.create("o/r"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", storeVersion+1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.close(); err != nil {
-		t.Fatal(err)
-	}
-	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
-		t.Fatalf("create newer store = %t, %d documents, %v", created, imported, err)
-	}
-	if _, err := s.open("o/r"); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), fmt.Sprintf("format %d", storeVersion+1)) {
-		t.Fatalf("open newer store = %v, want error naming path and newer format", err)
-	}
-	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != storeVersion+1 {
-		t.Fatalf("format after refusal = %d, error = %v", version, err)
+	if err := openTestDatabase(t, s.Path()).QueryRow("PRAGMA user_version").Scan(&version); err != nil || version <= 1 {
+		t.Fatalf("suspended store format = %d, want one that version-1 binaries refuse, error = %v", version, err)
 	}
 }
 
@@ -433,8 +318,8 @@ func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 		d.Running = []issue.Attempt{attemptRow(config.RoleImplementer, withStarted(planStarted))}
 	})
 	f.writeRawDocument(8, `{"running":[{}],"ledger":{"attempts":{}}}`)
-	path := f.s.store.path
-	if err := f.s.store.close(); err != nil {
+	path := f.s.store.Path()
+	if err := f.s.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -450,7 +335,7 @@ func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 		t.Fatalf("issue 7 changed after issue 8 failed: %+v", d)
 	}
 
-	if _, _, err := f.s.store.create("o/r"); err != nil {
+	if _, _, err := f.s.store.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	f.writeRawDocument(8, `{"running":[{"role":"implementer","started":"2026-01-02T03:04:00Z"}]}`)
@@ -486,17 +371,18 @@ func TestImportIsAllOrNothing(t *testing.T) {
 	f.s.config().StateDir = t.TempDir()
 	f.restart()
 	s := f.s.store
+	legacy := filepath.Join(f.s.config().StateDir, "store")
 	documents := map[int][]byte{
 		7: []byte(`{"ledger":{"attempts":[{"cost":7}]}}`),
 		8: []byte("{"),
 	}
-	writeLegacyStore(t, s.legacy, documents)
+	writeLegacyStore(t, legacy, documents)
 
-	invalid := filepath.Join(s.legacy, "issues", "8.json")
+	invalid := filepath.Join(legacy, "issues", "8.json")
 	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), invalid) {
 		t.Fatalf("run = %v, want error naming %s", err, invalid)
 	}
-	db := openTestDatabase(t, s.path)
+	db := openTestDatabase(t, s.Path())
 	defer func() { _ = db.Close() }()
 	var version, tables int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
@@ -516,12 +402,12 @@ func TestImportIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.runToRepositoryRequest()
-	archive := s.legacy + ".imported"
-	if _, err := os.Stat(s.legacy); !os.IsNotExist(err) {
+	archive := legacy + ".imported"
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatalf("stat legacy store after import = %v", err)
 	}
 	for _, n := range []int{7, 8} {
-		if d := readDocumentAt(t, s.path, n); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != float64(n) {
+		if d := readDocumentAt(t, s.Path(), n); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != float64(n) {
 			t.Fatalf("imported issue %d = %+v", n, d)
 		}
 		if _, err := os.Stat(filepath.Join(archive, "issues", fmt.Sprintf("%d.json", n))); err != nil {
@@ -533,7 +419,7 @@ func TestImportIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.runToRepositoryRequest()
-	if d := readDocumentAt(t, s.path, 7); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
+	if d := readDocumentAt(t, s.Path(), 7); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
 		t.Fatalf("restart changed imported issue 7: %+v", d)
 	}
 }
@@ -541,7 +427,7 @@ func TestImportIsAllOrNothing(t *testing.T) {
 func TestRunHoldsStateLock(t *testing.T) {
 	f := newFixture(t)
 	stateDir := f.s.config().StateDir
-	lock, err := lockState(stateDir)
+	lock, err := store.LockState(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,8 +526,9 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 // Rejects dropping fields or legacy usage, and rebuilding the cache without
 // the addresses of displays on issues that have no startup work.
 func TestImportPreservesEveryDocumentState(t *testing.T) {
-	s := newIssueStore(t.TempDir())
-	t.Cleanup(func() { _ = s.close() })
+	dir := t.TempDir()
+	s := store.New(dir)
+	t.Cleanup(func() { _ = s.Close() })
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	pending := issue.Display{Destination: 7, Marker: "pending-key", Body: "Pending ledger", Pending: true}
 	published := func(id int64) issue.Display {
@@ -855,9 +742,9 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		}
 		files[7+i] = data
 	}
-	writeLegacyStore(t, s.legacy, files)
+	writeLegacyStore(t, filepath.Join(dir, "store"), files)
 
-	if created, count, err := s.create("o/r"); err != nil || !created || count != len(files) {
+	if created, count, err := s.Create("o/r"); err != nil || !created || count != len(files) {
 		t.Fatalf("create = %t, %d documents, %v", created, count, err)
 	}
 	for n, original := range files {
@@ -869,7 +756,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := s.load(n)
+		doc, err := s.Load(n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -881,15 +768,15 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			t.Errorf("issue %d imported as %s, want %s", n, got, want)
 		}
 	}
-	if _, err := s.open("o/r"); err != nil {
+	if _, err := s.Open("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	for id := int64(101); id <= 117; id++ {
-		if _, found := s.published.Load(id); !found {
+		if !s.Published(id) {
 			t.Errorf("published index is missing comment %d", id)
 		}
 	}
-	if _, found := s.published.Load(int64(0)); found {
+	if s.Published(0) {
 		t.Error("published index includes a pending comment without an ID")
 	}
 }
@@ -912,10 +799,10 @@ func requirePopulatedFields[T any](t *testing.T, values ...T) {
 func TestRunRefusesCorruptStore(t *testing.T) {
 	t.Run("garbage", func(t *testing.T) {
 		f := newFixture(t)
-		if err := f.s.store.close(); err != nil {
+		if err := f.s.store.Close(); err != nil {
 			t.Fatal(err)
 		}
-		path := f.s.store.path
+		path := f.s.store.Path()
 		garbage := bytes.Repeat([]byte{'x'}, 4096)
 		if err := os.WriteFile(path, garbage, 0o600); err != nil {
 			t.Fatal(err)
@@ -931,43 +818,32 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 	t.Run("truncated", func(t *testing.T) {
 		f := newFixture(t)
 		s := f.s.store
-		s.db.SetMaxIdleConns(0)
-		var mode string
-		if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
-			t.Fatalf("journal mode = %q, error = %v", mode, err)
-		}
-		var synchronous int
-		if err := s.db.QueryRow("PRAGMA synchronous").Scan(&synchronous); err != nil || synchronous != 2 {
-			t.Fatalf("synchronous = %d, error = %v", synchronous, err)
-		}
-		s.db.SetMaxIdleConns(1)
-
 		body := strings.Repeat("x", 2000)
 		for n := 1; n <= 300; n++ {
-			if err := s.edit(n, func(d *issue.Document) { d.Blocked = &issue.Display{Body: body} }); err != nil {
+			if err := s.Edit(n, func(d *issue.Document) { d.Blocked = &issue.Display{Body: body} }); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := s.close(); err != nil {
+		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
-		info, err := os.Stat(s.path)
+		info, err := os.Stat(s.Path())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Truncate(s.path, info.Size()/2); err != nil {
+		if err := os.Truncate(s.Path(), info.Size()/2); err != nil {
 			t.Fatal(err)
 		}
 		checkRefusal := func(message string) {
 			t.Helper()
-			before, err := os.ReadFile(s.path)
+			before, err := os.ReadFile(s.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), message) {
-				t.Fatalf("run with damaged store = %v, want %q and %s", err, message, s.path)
+			if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), s.Path()) || !strings.Contains(err.Error(), message) {
+				t.Fatalf("run with damaged store = %v, want %q and %s", err, message, s.Path())
 			}
-			if after, err := os.ReadFile(s.path); err != nil || !bytes.Equal(after, before) {
+			if after, err := os.ReadFile(s.Path()); err != nil || !bytes.Equal(after, before) {
 				t.Fatalf("run changed the damaged file, read error = %v", err)
 			}
 		}
@@ -975,7 +851,7 @@ func TestRunRefusesCorruptStore(t *testing.T) {
 
 		// A short file can be rejected by SQLite before quick_check runs.
 		// Restore its length with zeroes so metadata opens but pages remain damaged.
-		if err := os.Truncate(s.path, info.Size()); err != nil {
+		if err := os.Truncate(s.Path(), info.Size()); err != nil {
 			t.Fatal(err)
 		}
 		checkRefusal("failed its integrity check")
@@ -992,80 +868,36 @@ func TestStoreKeepsOriginalFiledReviewFollowUp(t *testing.T) {
 		Origin:   issue.ReviewFollowUpOrigin{Head: "merged-head", Round: 1, Finding: 1, At: issue.Location{Path: "lease.go", Line: 7}},
 		Revision: reviewIssueRevision("Refresh the lease", "The runner polls again."),
 	}
-	if err := f.s.store.recordReviewFollowUp(number, first); err != nil {
+	if err := f.s.recordReviewFollowUp(number, first); err != nil {
 		t.Fatal(err)
 	}
 	f.reopenStore()
 	replay := first
 	replay.Exclusion, replay.Revision = "changed-revision", reviewIssueRevision("Edited", "Edited body.")
-	if err := f.s.store.recordReviewFollowUp(number, replay); err != nil {
+	if err := f.s.recordReviewFollowUp(number, replay); err != nil {
 		t.Fatal(err)
 	}
 	match := replay
 	match.SourcePR, match.Exclusion = 71, "matched-issue"
-	if err := f.s.store.recordReviewFollowUp(number, match); err != nil {
+	if err := f.s.recordReviewFollowUp(number, match); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := f.s.store.load(number)
+	doc, err := f.s.store.Load(number)
 	if err != nil || !reflect.DeepEqual(doc.FiledReviewFollowUps, []issue.FiledReviewFollowUp{first, match}) {
 		t.Fatalf("stored review follow-ups = %+v, %v", doc.FiledReviewFollowUps, err)
-	}
-}
-
-// The exclusion is transactional and belongs to a batch, so one filing's
-// completion never releases another's reservation of the same epic.
-func TestStoreOrdersFilingAndEpicClaims(t *testing.T) {
-	f := newFixture(t)
-	s := f.s.store
-	if err := s.registerFiling(filingBatch{source: 7, home: 7}, []filingEndpoint{{number: 20, epic: true}, {key: "new-epic", epic: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.registerFiling(filingBatch{source: 8, home: 8}, []filingEndpoint{{number: 20, epic: true}}); err != nil {
-		t.Fatal(err)
-	}
-	f.reopenStore()
-	s = f.s.store
-	if claimed, err := s.claimEpic(100, &origin{For: 7, Key: "new-epic"}); err != nil || claimed {
-		t.Fatalf("unbound epic claim = %t, %v", claimed, err)
-	}
-	if err := s.registerFiling(filingBatch{source: 7, home: 7}, []filingEndpoint{{key: "new-epic", number: 100, epic: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if claimed, err := s.claimEpic(100, nil); err != nil || claimed {
-		t.Fatalf("bound epic claim = %t, %v", claimed, err)
-	}
-	if _, err := s.finishFiling(filingBatch{source: 7, home: 7}); err != nil {
-		t.Fatal(err)
-	}
-	if claimed, err := s.claimEpic(20, nil); err != nil || claimed {
-		t.Fatalf("claim during second filing = %t, %v", claimed, err)
-	}
-	if _, err := s.finishFiling(filingBatch{source: 8, home: 8}); err != nil {
-		t.Fatal(err)
-	}
-	if claimed, err := s.claimEpic(20, nil); err != nil || !claimed {
-		t.Fatalf("claim after both filings = %t, %v", claimed, err)
-	}
-	if err := s.registerFiling(filingBatch{source: 9, home: 9}, []filingEndpoint{{number: 30}, {number: 20}}); err == nil {
-		t.Fatal("registered a claimed epic")
-	}
-	if claimed, err := s.claimEpic(30, nil); err != nil || !claimed {
-		t.Fatalf("failed registration left a partial reservation: %t, %v", claimed, err)
-	}
-	m, err := s.membership()
-	if _, joined := m.joined[100]; err != nil || !joined {
-		t.Fatalf("verified created epic not joined: %v, %v", m.joined, err)
 	}
 }
 
 // Reject leaving reservations for a wholly retired filing, or keeping a
 // closure's parent reserved when its old account needs reassessment.
 func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
-	s := newIssueStore(t.TempDir())
-	t.Cleanup(func() { _ = s.close() })
-	if _, _, err := s.create("o/r"); err != nil {
+	s := store.New(t.TempDir())
+	t.Cleanup(func() { _ = s.Close() })
+	if _, _, err := s.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
+	db := openTestDatabase(t, s.Path())
+	t.Cleanup(func() { _ = db.Close() })
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	const retired = `{"key":"old-acceptance","kind":"task","parent":20,"accepts":true}`
 	const survivor = `{"key":"other-work","kind":"task","body":"Work.\n\n**Done when:** Done."}`
@@ -1077,7 +909,7 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 		"closure_assessments": []map[string]any{{
 			"display": issue.Display{Marker: issue.KeyMarker(issue.KindClosure, issue.TimeKey(started))},
 			"value": map[string]any{
-				"verdict": closureClose, "reason": "Transfer work",
+				"verdict": issue.ClosureClose, "reason": "Transfer work",
 				"account": []issue.RequirementDisposition{
 					{Quote: "First requirement", Disposition: "draft", Draft: "old-acceptance"},
 					{Quote: "Second requirement", Disposition: "draft", Draft: "other-work"},
@@ -1086,25 +918,25 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 			},
 		}},
 	}
-	if _, err := s.db.Exec("INSERT INTO issues(number, document) VALUES(7, ?)", marshal(t, doc)); err != nil {
+	if _, err := db.Exec("INSERT INTO issues(number, document) VALUES(7, ?)", marshal(t, doc)); err != nil {
 		t.Fatal(err)
 	}
-	oldAuthor := filingBatch{source: 70, home: 7, key: "old-acceptance"}
-	oldKey, keptKey := closureDraftKey(started, "old-acceptance"), closureDraftKey(started, "other-work")
-	oldClosure := filingBatch{source: 7, home: 7, key: oldKey + "," + keptKey}
-	if err := s.registerFiling(oldAuthor, []filingEndpoint{{number: 20, epic: true}, {key: "old-acceptance"}}); err != nil {
+	oldAuthor := store.Batch{Source: 70, Home: 7, Key: "old-acceptance"}
+	oldKey, keptKey := issue.ClosureDraftKey(started, "old-acceptance"), issue.ClosureDraftKey(started, "other-work")
+	oldClosure := store.Batch{Source: 7, Home: 7, Key: oldKey + "," + keptKey}
+	if err := s.RegisterFiling(oldAuthor, []store.Endpoint{{Number: 20, Epic: true}, {Key: "old-acceptance"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.registerFiling(oldClosure, []filingEndpoint{{number: 21, epic: true}, {key: oldKey}, {key: keptKey, number: 100}}); err != nil {
+	if err := s.RegisterFiling(oldClosure, []store.Endpoint{{Number: 21, Epic: true}, {Key: oldKey}, {Key: keptKey, Number: 100}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("PRAGMA user_version = 6"); err != nil {
+	if _, err := db.Exec("PRAGMA user_version = 6"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.create("o/r"); err != nil {
+	if _, _, err := s.Create("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := s.load(7)
+	loaded, err := s.Load(7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1116,262 +948,12 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 		t.Fatalf("obsolete closure account could still be applied: %+v", assessment)
 	}
 	for _, n := range []int{7, 20, 21} {
-		if pending, err := s.pendingFiling(n); err != nil || pending {
+		if pending, err := s.PendingFiling(n); err != nil || pending {
 			t.Errorf("#%d remains reserved: %t, %v", n, pending, err)
 		}
 	}
-	current := filingBatch{source: 7, home: 7, key: keptKey}
-	if bindings, err := s.filingBindings(current); err != nil || bindings[keptKey] != 100 {
+	current := store.Batch{Source: 7, Home: 7, Key: keptKey}
+	if bindings, err := s.FilingBindings(current); err != nil || bindings[keptKey] != 100 {
 		t.Errorf("surviving closure binding = %v, %v", bindings, err)
-	}
-}
-
-// Adopting a refused draft releases only its old draft identity. Other
-// refused drafts and another filing's active reservations remain pending.
-func TestStoreAdoptsOnlyVerifiedRefusedDrafts(t *testing.T) {
-	f := newFixture(t)
-	s := f.s.store
-	refused := filingBatch{source: 7, home: 7, key: "first"}
-	active := filingBatch{source: 8, home: 8, key: "active"}
-	adopting := filingBatch{source: 9, home: 9, key: "adopting"}
-	if err := s.registerFiling(refused, []filingEndpoint{
-		{key: "one"},
-		{key: "one", number: 100},
-		{key: "two"},
-		{key: "two", number: 101},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.refuseFiling(refused); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.registerFiling(active, []filingEndpoint{{key: "other", number: 100}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.registerFiling(adopting, nil); err != nil {
-		t.Fatal(err)
-	}
-	f.reopenStore()
-	s = f.s.store
-	if _, err := s.finishFiling(adopting, 100); err != nil {
-		t.Fatal(err)
-	}
-	m, err := s.membership()
-	if err != nil || m.origins[7]["one"] || !m.origins[7]["two"] || !m.pending[100] || !m.pending[101] || m.homes[7] || !m.homes[8] || m.homes[9] {
-		t.Fatalf("adoption did not preserve unrelated reservations: %+v, %v", m, err)
-	}
-}
-
-// Retirement must preserve active filings (even from the same home) and
-// both identities of a held draft, including the lost-create-response key.
-func TestStoreRetiresOnlyUnheldRefusedFilings(t *testing.T) {
-	f := newFixture(t)
-	s := f.s.store
-	held := filingBatch{source: 70, home: 7, key: "held"}
-	unheld := filingBatch{source: 80, home: 8, key: "unheld"}
-	spread := filingBatch{key: "spread"}
-	active := filingBatch{source: 80, home: 8, key: "active"}
-	escalated := filingBatch{source: 90, home: 9, key: "escalated"}
-	for k, batch := range []filingBatch{held, unheld, spread, active, escalated} {
-		n := 100 + k
-		if err := s.registerFiling(batch, []filingEndpoint{
-			{key: batch.key, epic: true},
-			{key: batch.key, number: n, epic: true},
-			{number: 20, epic: true},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if batch != active {
-			if err := s.refuseFiling(batch); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := s.edit(9, func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeEscalated})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	f.reopenStore()
-	s = f.s.store
-	protected := map[int]bool{7: true, 8: true, 9: true}
-	if err := s.retireRefusedFilings(map[int]bool{7: true}, protected); err != nil {
-		t.Fatal(err)
-	}
-	m, err := s.membership()
-	if err != nil || !m.pending[100] || m.pending[101] || m.pending[102] || !m.pending[103] ||
-		!m.origins[70]["held"] || m.origins[80]["unheld"] || m.origins[0]["spread"] || !m.origins[80]["active"] ||
-		!m.pending[104] || !m.origins[90]["escalated"] || m.homes[7] || !m.homes[8] || m.homes[9] {
-		t.Fatalf("membership after retirement = %+v, %v", m, err)
-	}
-	if claimed, err := s.claimEpic(101, &origin{For: 80, Key: "unheld"}); err != nil || !claimed {
-		t.Fatalf("claim after unheld refusal = %t, %v", claimed, err)
-	}
-	delete(protected, 9)
-	if err := s.retireRefusedFilings(map[int]bool{7: true}, protected); err != nil {
-		t.Fatal(err)
-	}
-	if claimed, err := s.claimEpic(104, &origin{For: 90, Key: "escalated"}); err != nil || !claimed {
-		t.Fatalf("claim after escalated home closed = %t, %v", claimed, err)
-	}
-	// Retrying a refused batch reactivates its identities before it writes.
-	if err := s.registerFiling(held, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.retireRefusedFilings(nil, protected); err != nil {
-		t.Fatal(err)
-	}
-	if pending, err := s.pendingFiling(100); err != nil || !pending {
-		t.Fatalf("retry reservation = %t, %v", pending, err)
-	}
-	if err := s.refuseFiling(held); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.retireRefusedFilings(nil, protected); err != nil {
-		t.Fatal(err)
-	}
-	if claimed, err := s.claimEpic(100, &origin{For: 70, Key: "held"}); err != nil || !claimed {
-		t.Fatalf("claim after final refusal = %t, %v", claimed, err)
-	}
-}
-
-// Reject leaving superseded reservations active, superseding another source's
-// batch, or retiring draft identities before the refusal retirement pass.
-func TestStoreReleasesAbandonedFilings(t *testing.T) {
-	s := newFixture(t).s.store
-	a := filingBatch{source: 7, home: 7, key: "first"}
-	b := filingBatch{source: 7, home: 7, key: "next"}
-	other := filingBatch{source: 9, home: 7, key: "other"}
-	spread := filingBatch{key: "spread"}
-	endpoints := []filingEndpoint{{number: 100, epic: true}, {key: "first"}, {key: "first", number: 101}}
-	register := func(batch filingBatch, endpoints ...filingEndpoint) {
-		t.Helper()
-		if err := s.registerFiling(batch, endpoints); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pending := func(n int, want bool) {
-		t.Helper()
-		if got, err := s.pendingFiling(n); err != nil || got != want {
-			t.Fatalf("pending #%d = %t, %v; want %t", n, got, err, want)
-		}
-	}
-	register(a, endpoints...)
-	register(other, filingEndpoint{number: 102, epic: true})
-	register(spread, filingEndpoint{number: 103, epic: true})
-	pending(100, true)
-	register(b)
-	if claimed, err := s.claimEpic(100, nil); err != nil || !claimed {
-		t.Fatalf("claim after supersession = %t, %v", claimed, err)
-	}
-	if err := s.releaseEpic(100, false); err != nil {
-		t.Fatal(err)
-	}
-	pending(101, true)
-	pending(102, true)
-	if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
-		t.Fatal(err)
-	}
-	pending(101, false)
-	register(a, endpoints...)
-	pending(100, true)
-	if err := s.releaseFilings(map[int]bool{7: true}); err != nil {
-		t.Fatal(err)
-	}
-	pending(100, true)
-	for range 2 {
-		if err := s.releaseFilings(nil); err != nil {
-			t.Fatal(err)
-		}
-		pending(100, false)
-		pending(101, true)
-		pending(102, false)
-		pending(103, true)
-	}
-	register(a, endpoints...)
-	if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
-		t.Fatal(err)
-	}
-	pending(100, true)
-	pending(101, true)
-}
-
-// A release interrupted after refusing the filing rows must still find the
-// unrefused split, and repeated release must archive it only once.
-func TestStoreReleasesAbandonedSplitAfterFilingRefusal(t *testing.T) {
-	s := newFixture(t).s.store
-	batch := filingBatch{source: 7, home: 7, key: "split"}
-	if err := s.registerFiling(batch, []filingEndpoint{{number: 30, epic: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.edit(7, func(d *issue.Document) {
-		d.EpicSplit = &issue.EpicSplit{Source: 7, Batch: batch.key, Epic: 30}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.refuseFiling(batch); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := s.releaseFilings(nil); err != nil {
-			t.Fatal(err)
-		}
-		doc, err := s.load(7)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if doc.EpicSplit != nil || len(doc.CompletedEpicSplits) != 1 || !doc.CompletedEpicSplits[0].Refused {
-			t.Fatalf("expected exactly one archived refusal: %+v, %+v", doc.EpicSplit, doc.CompletedEpicSplits)
-		}
-	}
-}
-
-// A stale label listing must preserve refused draft identities throughout
-// a recorded hold, including before the label write, until ledger release.
-func TestStoreRetainsRefusedFilingsDuringRecordedHold(t *testing.T) {
-	f := newFixture(t)
-	s := f.s.store
-	batch := filingBatch{source: 70, home: 7, key: "held"}
-	if err := s.registerFiling(batch, []filingEndpoint{
-		{key: "held", epic: true},
-		{key: "held", number: 100, epic: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.refuseFiling(batch); err != nil {
-		t.Fatal(err)
-	}
-	for _, outcome := range []string{issue.OutcomeRaised, issue.OutcomeEscalated} {
-		if err := s.edit(7, func(d *issue.Document) {
-			if last := d.Ledger.Last(); last != nil {
-				last.Outcome = outcome
-			} else {
-				d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: outcome})
-			}
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
-			t.Fatal(err)
-		}
-		m, err := s.membership()
-		if err != nil || !m.pending[100] || !m.origins[70]["held"] || m.homes[7] {
-			t.Fatalf("membership during %s hold = %+v, %v", outcome, m, err)
-		}
-	}
-	if err := s.edit(7, func(d *issue.Document) {
-		d.Ledger.Attempts = append(d.Ledger.Attempts, issue.Attempt{Role: issue.RoleKindling, Outcome: issue.OutcomeReleased})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.retireRefusedFilings(nil, map[int]bool{7: true}); err != nil {
-		t.Fatal(err)
-	}
-	m, err := s.membership()
-	if err != nil || m.pending[100] || m.origins[70]["held"] || m.homes[7] {
-		t.Fatalf("membership after release = %+v, %v", m, err)
-	}
-	if claimed, err := s.claimEpic(100, &origin{For: 70, Key: "held"}); err != nil || !claimed {
-		t.Fatalf("claim after release = %t, %v", claimed, err)
 	}
 }

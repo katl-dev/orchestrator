@@ -192,9 +192,9 @@ func TestResumeRejectedPRWithMergedPrerequisiteAfterRelease(t *testing.T) {
 			}
 			const role = config.RoleImplementer
 			limit := f.s.config().Limits.Attempts
-			spent := o.ledger.SpentAttempts(role)
-			allowance := attemptAllowance(o.ledger, role, limit, o.blockedBy)
-			rejections, _ := o.ledger.Rejections(o.planScope(), role)
+			spent := o.Ledger.SpentAttempts(role)
+			allowance := attemptAllowance(o.Ledger, role, limit, o.blockedBy)
+			rejections, _ := o.Ledger.Rejections(o.PlanScope(), role)
 			if spent != 0 || allowance != limit || rejections != 0 {
 				t.Fatalf("after release: spent %d, allowance %d, rejections %d, want 0, %d, 0", spent, allowance, rejections, limit)
 			}
@@ -399,8 +399,8 @@ func TestRejectedPRPrerequisiteOutsideDefaultBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(o.prerequisites) != 0 || f.s.ws.HasCommit(context.Background(), merged) != available {
-				t.Fatalf("observed prerequisites = %+v, want none (merge available: %t)", o.prerequisites, available)
+			if len(o.Prerequisites) != 0 || f.s.ws.HasCommit(context.Background(), merged) != available {
+				t.Fatalf("observed prerequisites = %+v, want none (merge available: %t)", o.Prerequisites, available)
 			}
 			if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
 				t.Fatalf("next = %+v, want implementation on %s", next, head)
@@ -432,8 +432,8 @@ func TestRejectedSpikeWithMergedPrerequisite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !o.spike() || len(o.prerequisites) != 0 {
-		t.Fatalf("spike = %t, prerequisites = %+v", o.spike(), o.prerequisites)
+	if !o.Spike() || len(o.Prerequisites) != 0 {
+		t.Fatalf("spike = %t, prerequisites = %+v", o.Spike(), o.Prerequisites)
 	}
 	if next := derive(o, f.s.config().Limits); next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
 		t.Fatalf("next = %+v, want investigation on %s", next, head)
@@ -491,12 +491,12 @@ func TestRejectedPROrdinaryOrderingWithPrerequisites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var want []mergedPrerequisite
+			var want []issue.MergedPrerequisite
 			if tc.inHead {
-				want = []mergedPrerequisite{{issue: 41, commit: merged, inHead: true}}
+				want = []issue.MergedPrerequisite{{Issue: 41, Commit: merged, InHead: true}}
 			}
-			if !slices.Equal(o.prerequisites, want) {
-				t.Errorf("observed prerequisites = %+v, want %+v", o.prerequisites, want)
+			if !slices.Equal(o.Prerequisites, want) {
+				t.Errorf("observed prerequisites = %+v, want %+v", o.Prerequisites, want)
 			}
 			next := derive(o, f.s.config().Limits)
 			if next.kind != actImplement || fixOf(next) == nil || fixOf(next).head != head {
@@ -800,7 +800,7 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 				if tc.released {
 					wait.ReleasedBlockers = []int{7}
 				}
-				if err := f.s.store.edit(31, func(d *issue.Document) {
+				if err := f.s.store.Edit(31, func(d *issue.Document) {
 					d.Ledger.Attempts = []issue.Attempt{wait}
 				}); err != nil {
 					t.Fatal(err)
@@ -925,7 +925,7 @@ func TestResolverPrerequisiteLinkLimitAcrossHeads(t *testing.T) {
 	for i := range testLimits.Attempts + 1 {
 		need := prerequisiteNeed(30 + i)
 		l.Attempts = append(l.Attempts, endedRow(config.RoleResolver, issue.OutcomeNotMechanical, withFrom(fmt.Sprint(i)), func(a *issue.Attempt) { a.Need = &need }))
-		o := observed{issue: openIssue(), ledger: l, pr: openPR(fmt.Sprint(i), true), conflict: true}
+		o := observed{Snapshot: issue.Snapshot{Issue: openIssue(), Ledger: l, PR: openPR(fmt.Sprint(i), true)}, conflict: true}
 		next := derive(o, testLimits)
 		if i == testLimits.Attempts {
 			if next.kind != actRebase || !next.escalated {
@@ -978,7 +978,7 @@ func TestPrerequisiteAndTriageDependencyCapacity(t *testing.T) {
 			f.add(github.Issue{Number: 30})
 			f.add(github.Issue{Number: 8})
 			f.edit(func(st *ghState) { st.Edges[8] = []int{7} })
-			if err := f.s.store.edit(8, func(d *issue.Document) {
+			if err := f.s.store.Edit(8, func(d *issue.Document) {
 				d.Ledger.Attempts = []issue.Attempt{{Role: issue.RoleKindling, Outcome: issue.OutcomeLinked, Blockers: []int{7}, Started: time.Now()}}
 			}); err != nil {
 				t.Fatal(err)
@@ -997,7 +997,7 @@ func TestPrerequisiteAndTriageDependencyCapacity(t *testing.T) {
 				!strings.Contains(last.Detail, detail) {
 				t.Fatalf("refusal = %+v, writes %v", last, f.state().Writes)
 			}
-			dependant, err := f.s.store.load(8)
+			dependant, err := f.s.store.Load(8)
 			if err != nil {
 				t.Fatal(err)
 			}

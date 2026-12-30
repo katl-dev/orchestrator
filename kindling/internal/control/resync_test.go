@@ -676,7 +676,7 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	allowFailure := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(allowFailure) })
 	t.Cleanup(finish)
-	if err := f.s.startFree(ctx, observed{issue: st.Issue, pr: st.PR}, action{kind: actRebase}, "rebase", func(context.Context, *job) error {
+	if err := f.s.startFree(ctx, observed{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR}}, action{kind: actRebase}, "rebase", func(context.Context, *job) error {
 		<-allowFailure
 		return errors.New("rebase failed")
 	}); err != nil {
