@@ -80,7 +80,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 	f.repo.Commit("main", map[string]string{"base.txt": "second base\n"}, "move base again")
 	f.s.config().Commands.Check = []string{"false"}
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			f.repo.Commit("main", map[string]string{"other.txt": "main\n"}, "move base")
 
 			ctx := context.Background()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +156,7 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	old := f.approvedPR(breakShell(t))
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

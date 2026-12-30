@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -292,7 +293,7 @@ func (f *fixture) must() {
 
 func (f *fixture) next() decide.Action {
 	f.t.Helper()
-	o, err := f.s.observe(context.Background(), 7)
+	o, err := f.s.reader.Read(context.Background(), 7)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -490,6 +491,6 @@ func assertOutcomes(t *testing.T, f *fixture, want string) {
 }
 
 // jobOf is a job for o's issue that no scheduler launched.
-func jobOf(o Observation) *attempt.Job {
+func jobOf(o observe.Observation) *attempt.Job {
 	return &attempt.Job{Issue: o.Issue.Number, Slotted: true}
 }

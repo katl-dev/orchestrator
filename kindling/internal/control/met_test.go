@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -51,7 +52,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			f.fakeDelivery(h)
 			// fakeDelivery commits a lock file, moving the default branch.
 			tip := f.repo.Run(f.repo.Origin, "rev-parse", "main")
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +224,7 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 			if rec.Outcome != ledger.OutcomeMetUnchecked || rec.Met == nil || !strings.Contains(rec.Met.Unchecked, tc.reason) {
 				t.Fatalf("attempt = %+v, evidence = %+v, want unchecked for %q", rec, rec.Met, tc.reason)
 			}
-			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{rec}}}}}
+			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{rec}}}}}
 			act := derive(o, decidetest.TriageLimits)
 			if act.Kind != decide.ActTriage || !strings.Contains(act.Reason, tc.reason) || !strings.Contains(act.Reason, claim.Account) {
 				t.Errorf("next = %s (%s), want triage with evidence", act.Kind, act.Reason)

@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 )
 
 // testCascade holds jobs that reach nothing, which is all deciding needs.
@@ -43,11 +44,13 @@ func ruled(limits config.Limits) decide.Cascade {
 	return c
 }
 
-func derive(o Observation, limits config.Limits) decide.Action { return ruled(limits).Derive(o.Facts) }
+func derive(o observe.Observation, limits config.Limits) decide.Action {
+	return ruled(limits).Derive(o.Facts)
+}
 
 // deriveUnder is derive under the rest of s's configuration, for an issue s
 // observed.
-func deriveUnder(s *Kindling, o Observation, limits config.Limits) decide.Action {
+func deriveUnder(s *Kindling, o observe.Observation, limits config.Limits) decide.Action {
 	c := testCascade()
 	c.Rules = s.rules()
 	c.Rules.Limits = limits
@@ -56,7 +59,7 @@ func deriveUnder(s *Kindling, o Observation, limits config.Limits) decide.Action
 }
 
 // deriveQueued is derive with merge.queue on.
-func deriveQueued(o Observation, limits config.Limits) decide.Action {
+func deriveQueued(o observe.Observation, limits config.Limits) decide.Action {
 	c := ruled(limits)
 	c.Rules.QueueConfigured = true
 	return c.Derive(o.Facts)
@@ -75,11 +78,11 @@ func freshAuthorOf(a decide.Action) bool {
 // Rejects renaming a job: status shows these names, and a suspended record is
 // adopted only by a job of the same name.
 func TestJobNames(t *testing.T) {
-	ordinary := Observation{}
-	risky := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Risk: issue.RiskMarks{Label: true}}}}
+	ordinary := observe.Observation{}
+	risky := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Risk: issue.RiskMarks{Label: true}}}}
 	for _, tc := range []struct {
 		kind decide.ActionKind
-		o    Observation
+		o    observe.Observation
 		want string
 	}{
 		{decide.ActImplement, ordinary, "implement"},
@@ -116,7 +119,7 @@ func TestImplementStepStage(t *testing.T) {
 		{decide.RepairFindings, "Fixing findings"},
 		{decide.RepairCI, "Fixing CI"},
 	} {
-		if got := prStage(Observation{}, decide.Action{Kind: decide.ActImplement, Repairs: tc.repairs}); got != tc.want {
+		if got := prStage(observe.Observation{}, decide.Action{Kind: decide.ActImplement, Repairs: tc.repairs}); got != tc.want {
 			t.Errorf("repairs %d: stage = %q, want %q", tc.repairs, got, tc.want)
 		}
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
@@ -470,7 +471,7 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 			if allowance := decide.AttemptAllowance(d.Ledger, tc.role, limit, nil); allowance != limit {
 				t.Fatalf("allowance = %d, want %d", allowance, limit)
 			}
-			if (Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: d.Ledger}}}).ReplacesRole(tc.role) {
+			if (observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: d.Ledger}}}).ReplacesRole(tc.role) {
 				t.Fatal("replacement bypass is still available")
 			}
 		})
@@ -694,7 +695,7 @@ func TestCeilingDiagnosedUpdateSucceedsBeforeHold(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2559,7 +2560,7 @@ func TestCeilingRemainderObservation(t *testing.T) {
 			}
 			f.transport.use(transport)
 
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil {
 				t.Fatalf("observe after %d part reads: %v", reads, err)
 			}

@@ -1,4 +1,8 @@
-package control
+// Package judgment owns the Requirement judge's recorded judgment: which
+// comments can affect it, whether it still applies to what the judge read,
+// whether a maintainer reversed it and where its pull requests point to it.
+// The job that asks for a judgment is jobs/requirement.
+package judgment
 
 import (
 	"cmp"
@@ -9,22 +13,49 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
-
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
+// GitHub is the reads a judgment is checked against.
+type GitHub interface {
+	Comments(ctx context.Context, n int) ([]github.Comment, error)
+	Observe(ctx context.Context, n int, branch string) (github.Observation, error)
+	IssueEvents(ctx context.Context, n int) ([]github.IssueEvent, error)
+}
+
+// Publisher records and publishes what a judgment settles.
+type Publisher interface {
+	Record(ctx context.Context, n int, edit func(*issue.Document)) error
+}
+
+// Judgments applies recorded judgments. All its fields are required.
+type Judgments struct {
+	GitHub    GitHub
+	Publisher Publisher
+	// Admitted reports whether a comment's text may reach a model.
+	Admitted func(github.Comment) bool
+	// Self is the account kindling acts as, and Trusted the configured logins.
+	Self    func() string
+	Trusted func() []string
+	// Selects reports whether the issue is still admitted for work.
+	Selects func(github.Issue) bool
+	// Wake queues another pass over an issue.
+	Wake func(n int)
+}
+
 // RequirementComments admits exactly the human comments that can affect the
 // choice. The revision includes edits even when the text is restored.
-func (s *Kindling) RequirementComments(ctx context.Context, n int) ([]github.Comment, error) {
-	comments, err := s.gh.Comments(ctx, n)
+func (j *Judgments) RequirementComments(ctx context.Context, n int) ([]github.Comment, error) {
+	comments, err := j.GitHub.Comments(ctx, n)
 	if err != nil {
 		return nil, err
 	}
 	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-		return !s.facts.Admitted(c) || strings.HasSuffix(c.User.Login, "[bot]") ||
-			c.User.Login == s.self && !slices.Contains(s.trusted, c.User.Login)
+		return !j.Admitted(c) || strings.HasSuffix(c.User.Login, "[bot]") ||
+			c.User.Login == j.Self() && !slices.Contains(j.Trusted(), c.User.Login)
 	})
 	slices.SortFunc(comments, func(a, b github.Comment) int {
 		if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {
@@ -35,50 +66,51 @@ func (s *Kindling) RequirementComments(ctx context.Context, n int) ([]github.Com
 	return comments, nil
 }
 
-// applyRequirement settles the stored result with the currently admitted
+// Apply settles the stored result with the currently admitted
 // inputs. Recording the disposition and its keyed display together lets
-// publication recover without applying a late answer or asking again.
-func (s *Kindling) applyRequirement(ctx context.Context, o Observation) error {
+// publication recover without applying a late answer or asking again. It
+// returns what it observed, unrecorded, when the issue has since been held.
+func (j *Judgments) Apply(ctx context.Context, o issue.Snapshot) (held *issue.Snapshot, err error) {
 	last := o.Ledger.Last()
-	j := last.Requirement
+	asked := last.Requirement
 	n := o.Issue.Number
-	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
+	v, err := j.GitHub.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v.PR = o.Ledger.WithoutCompletedPR(v.Issue, v.PR)
 	if issue.Held(v.Issue, v.PR) {
-		return s.holds.Record(ctx, issue.Snapshot{Issue: v.Issue, PR: v.PR})
+		return &issue.Snapshot{Issue: v.Issue, PR: v.PR}, nil
 	}
 	if v.Issue.State != "open" || v.PR != nil && v.PR.Merged {
-		return nil
+		return nil, nil
 	}
-	stop := o.Ledger.RequirementAuthor(j.Stop)
+	stop := o.Ledger.RequirementAuthor(asked.Stop)
 	why := ""
 	switch {
-	case !s.Selects(v.Issue):
+	case !j.Selects(v.Issue):
 		why = "The issue is no longer admitted."
 	case !answers.LocalRequirementStop(stop):
 		why = "The original stop no longer grants local authority."
-	case j.Answer == nil || last.Outcome != ledger.OutcomeDone:
+	case asked.Answer == nil || last.Outcome != ledger.OutcomeDone:
 		why = "The Requirement judge did not produce a usable answer. " + last.Detail
 	default:
-		comments, err := s.RequirementComments(ctx, n)
+		comments, err := j.RequirementComments(ctx, n)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		input := issue.RequirementInputsOf(v.Issue, v.PR, comments)
 		switch {
-		case j.Inputs.Issue != input.Issue:
+		case asked.Inputs.Issue != input.Issue:
 			why = "The admitted issue revision changed during judgment."
-		case j.Inputs.Comments != input.Comments:
+		case asked.Inputs.Comments != input.Comments:
 			why = "The admitted issue comments changed during judgment."
-		case j.Inputs.PR != input.PR || j.Inputs.Head != input.Head:
+		case asked.Inputs.PR != input.PR || asked.Inputs.Head != input.Head:
 			why = "The open pull request or its head changed during judgment."
 		}
 	}
 
-	err = s.publisher.Record(ctx, n, func(d *issue.Document) {
+	err = j.Publisher.Record(ctx, n, func(d *issue.Document) {
 		if a := d.Ledger.Last(); a == nil || !a.Started.Equal(last.Started) {
 			return
 		}
@@ -100,22 +132,24 @@ func (s *Kindling) applyRequirement(ctx context.Context, o Observation) error {
 		}
 	})
 	if err == nil {
-		s.sched.Add(n)
+		j.Wake(n)
 	}
-	return err
+	return nil, err
 }
 
-func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l ledger.Ledger) (*ledger.RequirementReversal, error) {
+// Reversal is the trusted comment a maintainer left during the hold that ends
+// l, which reverses the latest decision in force, or nil.
+func (j *Judgments) Reversal(ctx context.Context, o issue.Snapshot, l ledger.Ledger) (*ledger.RequirementReversal, error) {
 	active := l.RequirementDecisions()
 	if len(active) == 0 {
 		return nil, nil
 	}
-	j := active[len(active)-1]
+	decision := active[len(active)-1]
 	// The label event can predate Kindling's first observation of a manual
 	// hold. Read the interval from GitHub, with the observed hold as fallback.
 	hold := l.Last()
 	start := hold.Started
-	since := j.Applied
+	since := decision.Applied
 	for i := len(l.Attempts) - 2; i >= 0; i-- {
 		if prior := l.Attempts[i]; prior.Outcome == ledger.OutcomeReleased {
 			if prior.Started.After(since) {
@@ -141,7 +175,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l 
 		}
 	}
 	for _, n := range numbers {
-		events, err := s.gh.IssueEvents(ctx, n)
+		events, err := j.GitHub.IssueEvents(ctx, n)
 		if github.IsNotFound(err) && slices.Contains(covered, n) {
 			continue
 		}
@@ -173,7 +207,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l 
 			}
 		}
 	}
-	comments, err := s.RequirementComments(ctx, o.Issue.Number)
+	comments, err := j.RequirementComments(ctx, o.Issue.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +218,7 @@ func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l 
 		if at.Before(c.CreatedAt) {
 			at = c.CreatedAt
 		}
-		if slices.Contains(s.trusted, c.User.Login) && !at.Before(start) &&
+		if slices.Contains(j.Trusted(), c.User.Login) && !at.Before(start) &&
 			(end.IsZero() || !at.After(end)) && at.After(latestAt) {
 			latest, latestAt = c, at
 		}
@@ -192,23 +226,23 @@ func (s *Kindling) requirementReversal(ctx context.Context, o issue.Snapshot, l 
 	if latestAt.IsZero() {
 		return nil, nil
 	}
-	return &ledger.RequirementReversal{Stop: j.Stop, Comment: latest}, nil
+	return &ledger.RequirementReversal{Stop: decision.Stop, Comment: latest}, nil
 }
 
-// linkRequirementDecisions stages a pointer on each open PR for the issue.
+// Link stages a pointer on each open PR for the issue.
 // The issue notice URL is the persisted address and the stop key recovers
 // the pointer after a lost POST.
-func (s *Kindling) linkRequirementDecisions(ctx context.Context, o Observation, doc issue.Document) error {
+func (j *Judgments) Link(ctx context.Context, o decide.Facts, doc issue.Document) error {
 	if o.PR == nil || o.PR.State != "open" || o.Held() {
 		return nil
 	}
 	pr := o.PR.Number
 	var missing []issue.DisplayRecord[time.Time]
-	for _, j := range o.Ledger.RequirementDecisions() {
+	for _, decision := range o.Ledger.RequirementDecisions() {
 		for _, notice := range doc.Requirements {
-			if notice.Value.Equal(j.Stop) && notice.Display.URL != "" &&
+			if notice.Value.Equal(decision.Stop) && notice.Display.URL != "" &&
 				!slices.ContainsFunc(doc.PullRequests[pr].RequirementLinks, func(link issue.DisplayRecord[time.Time]) bool {
-					return link.Value.Equal(j.Stop)
+					return link.Value.Equal(decision.Stop)
 				}) {
 				missing = append(missing, notice)
 			}
@@ -217,7 +251,7 @@ func (s *Kindling) linkRequirementDecisions(ctx context.Context, o Observation, 
 	if len(missing) == 0 {
 		return nil
 	}
-	return s.publisher.Record(ctx, o.Issue.Number, func(d *issue.Document) {
+	return j.Publisher.Record(ctx, o.Issue.Number, func(d *issue.Document) {
 		d.EditPR(pr, func(p *issue.PullRequestRecords) {
 			for _, notice := range missing {
 				issue.AddRecord(&p.RequirementLinks, notice.Value, pr, issue.KeyMarker(issue.KindRequirementLink, ledger.TimeKey(notice.Value)),

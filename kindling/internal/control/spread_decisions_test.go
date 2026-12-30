@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -64,7 +65,7 @@ func authorSpreadFixture(t *testing.T, minAdded int) (*fixture, *scriptedReviewe
 	return f, h, head, files
 }
 
-func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o Observation, answers []roles.SpreadAnswer) {
+func runSpreadJudgment(t *testing.T, f *fixture, h *scriptedReviewer, o observe.Observation, answers []roles.SpreadAnswer) {
 	t.Helper()
 	if act := deriveUnder(f.s, o, f.s.config().Limits); act.Kind != decide.ActArchReview {
 		t.Fatalf("action = %+v, want architecture judgment", act)
@@ -492,8 +493,8 @@ func TestRepeatedSpreadCarriesWithoutFetchingMissingJudgedHead(t *testing.T) {
 	}
 
 	st := f.state()
-	o = Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR, Ledger: f.document().Ledger}}}
-	if err := f.s.observeArchitecture(ctx, &o, issue.PullRequestRecords{}); err != nil {
+	o = observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: st.Issue, PR: st.PR, Ledger: f.document().Ledger}}}
+	if err := f.s.reader.ReadArchitecture(ctx, &o, issue.PullRequestRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	if tokenCalls != 0 {

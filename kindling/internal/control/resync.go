@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
@@ -162,7 +163,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		if open[n] || heldHomes[n] {
 			continue
 		}
-		o, err := s.observe(ctx, n)
+		o, err := s.reader.Read(ctx, n)
 		checkedHomes[n] = err == nil || github.IsNotFound(err)
 		switch {
 		case github.IsNotFound(err):
@@ -297,7 +298,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			releaseComplete = releaseComplete && complete
 			continue
 		}
-		o, err := s.observe(ctx, n)
+		o, err := s.reader.Read(ctx, n)
 		if github.IsNotFound(err) {
 			continue
 		}
@@ -350,7 +351,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			if pr != nil {
 				capCandidates[n] = pr.Number
 			} else if err == nil {
-				last := doc.Ledger.LastAuthor(s.issueAuthor(i))
+				last := doc.Ledger.LastAuthor(s.reader.AuthorRole(i))
 				if decide.ContinuesImplementation(doc.Suspended) || doc.Push != nil || (last != nil && last.Outcome == ledger.OutcomeDone && last.Head != "") {
 					capCandidates[n] = 0
 				}
@@ -363,7 +364,7 @@ func (s *Kindling) resync(ctx context.Context) {
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
 			// A dependency write may have landed before the stop was settled.
 			// Reconcile it to finish any remaining links and record the wait.
-			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, BlockedBy: blockedBy[n]}}
+			o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: i, Ledger: doc.Ledger.WithoutSpentDiagnosis()}, BlockedBy: blockedBy[n]}}
 			if stop := o.ReleasedPrerequisite(); stop != nil {
 				for _, b := range stop.Need.NamedIssues(n) {
 					if _, open := localByNumber[b]; open {

@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/roles"
@@ -559,7 +560,7 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 	}
 	ctx := context.Background()
 	f.s.resync(ctx)
-	o, err := f.s.observe(ctx, 30)
+	o, err := f.s.reader.Read(ctx, 30)
 	selected := f.selection()
 	if err != nil || decide.Parent(o.Facts).Reason != "parent: waiting for filing to finish" || selected[100] {
 		t.Fatalf("interrupted filing not reserved: %v, %v, selection %v", decide.Parent(o.Facts), err, selected)
@@ -581,7 +582,7 @@ func TestResyncReleasesClosedHomeFiling(t *testing.T) {
 		t.Fatalf("reservation after failed closed PR read = %t, %v, failure remaining %q", pending, err, f.state().FailOn)
 	}
 	f.s.resync(ctx)
-	o, err = f.s.observe(ctx, 30)
+	o, err = f.s.reader.Read(ctx, 30)
 	selected = f.selection()
 	if err != nil || decide.Parent(o.Facts).Reason == "parent: waiting for filing to finish" || !selected[100] {
 		t.Fatalf("abandoned filing still reserved: %v, %v, selection %v", decide.Parent(o.Facts), err, selected)
@@ -699,7 +700,7 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 	}
 	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 30)
+	o, err := f.s.reader.Read(ctx, 30)
 	if err != nil || decide.Parent(o.Facts).Reason != "parent: waiting for filing to finish" || f.document().Closing != nil {
 		t.Fatalf("expected unfinished grooming reservation: %v, %v", decide.Parent(o.Facts), err)
 	}
@@ -710,7 +711,7 @@ func TestResyncReleasesClosedSpikeFiling(t *testing.T) {
 	if pending, err := f.s.store.PendingFiling(30); err != nil || pending {
 		t.Fatalf("closed spike reservation = %t, %v", pending, err)
 	}
-	o, err = f.s.observe(ctx, 30)
+	o, err = f.s.reader.Read(ctx, 30)
 	if err != nil || decide.Parent(o.Facts).Reason == "parent: waiting for filing to finish" {
 		t.Fatalf("closed spike still holds epic: %v, %v", decide.Parent(o.Facts), err)
 	}
@@ -920,7 +921,7 @@ func TestFilingRefusedDraftsRetireWhenHeldHomeCloses(t *testing.T) {
 		t.Fatalf("expected refusal after placement: %v, writes %v", err, f.state().Writes)
 	}
 	ctx := context.Background()
-	if err := f.s.handOver(ctx, Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue}}}, decide.FixedStatement(ledger.CauseTriage, err.Error())); err != nil {
+	if err := f.s.handOver(ctx, observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: f.state().Issue}}}, decide.FixedStatement(ledger.CauseTriage, err.Error())); err != nil {
 		t.Fatal(err)
 	}
 	assertHeld(t, f)
@@ -1081,7 +1082,7 @@ func TestFilingExcludesStaleEpicCloseAcrossRestart(t *testing.T) {
 		st.FailOn, st.Lost = "POST issues", true
 	})
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 20)
+	o, err := f.s.reader.Read(ctx, 20)
 	if err != nil || decide.Parent(o.Facts).Kind != decide.ActCloseParent {
 		t.Fatalf("initial observation: %+v, %v", o, err)
 	}

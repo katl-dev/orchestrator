@@ -247,7 +247,7 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			requireNext(t, f, decide.ActNits)
 			f.must()
 			f.s.inflight.Wait()
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -648,7 +648,7 @@ func TestNitPushRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := t.Context()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,6 +1,6 @@
-// Package control is kindling's control loop: it observes each selected issue
-// through GitHub and the store, has package decide choose one next step, takes
-// it and requeues.
+// Package control is kindling's control loop: it has package observe read each
+// selected issue, has package decide choose one next step, takes it and
+// requeues.
 // Models are called only inside jobs.
 package control
 
@@ -47,9 +47,12 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/judgment"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/mainci"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/obsolete"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
@@ -58,6 +61,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/triagepr"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/unblock"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -65,8 +70,12 @@ import (
 type Kindling struct {
 	publisher     *publish.Publisher
 	holds         *hold.Holder
+	judgments     *judgment.Judgments
+	unblocker     *unblock.Unblocker
+	closer        *obsolete.Closer
 	judges        judges.Chooser
 	consolidation *consolidation.Heads
+	reader        *observe.Reader
 	met           *author.MetChecker
 	jobs          decide.Jobs // the values a decided step's model job is built from
 	mechanic      *author.Mechanic
@@ -162,11 +171,17 @@ type Kindling struct {
 	briefs *author.Briefs
 }
 
+// requirementComments is the comments a triager reads beside a judgment.
+type requirementComments interface {
+	RequirementComments(ctx context.Context, n int) ([]github.Comment, error)
+}
+
 // loopText is the shared sections and the facts of an issue only the loop
 // holds.
 type loopText struct {
 	*Kindling
 	*facts.Facts
+	requirementComments
 }
 
 // authorText is what the jobs that change code read: the shared sections and
@@ -227,15 +242,19 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Published: s.store.Published,
 		Trusts: s.trusts, DefaultRef: s.defaultRef, Git: s.ws, Waits: s.publishedWaits,
 	}
-	told := loopText{s, s.facts}
 	s.publisher = &publish.Publisher{
 		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.trusts,
 		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.defaultBranch },
 	}
+	s.judgments = &judgment.Judgments{
+		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.Selects, Wake: s.sched.Add,
+		Self: func() string { return s.self }, Trusted: func() []string { return s.trusted },
+	}
+	told := loopText{s, s.facts, s.judgments}
 	s.holds = &hold.Holder{
 		Store: s.store, Publisher: s.publisher, GitHub: s.gh, Log: s.log, Wake: s.sched.Add,
 		Append:   func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
-		Reversal: s.requirementReversal, LastCheckReport: s.facts.LastCheckReport,
+		Reversal: s.judgments.Reversal, LastCheckReport: s.facts.LastCheckReport,
 	}
 	s.filer = filing.New(filing.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
@@ -243,6 +262,16 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		Recorded: s.RecordedIssue, OpenPRs: s.openPRsByIssue,
 		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
 	})
+	prs := &triagepr.Guard{GitHub: s.gh, Git: s.ws, Publisher: s.publisher}
+	s.unblocker = &unblock.Unblocker{
+		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher, Git: s.ws, Log: s.log,
+		Append:  func(ctx context.Context, n int, a ledger.Attempt) error { return s.appendAttempt(ctx, nil, n, a) },
+		Refresh: func(ctx context.Context) { s.inflight.Go(func() { s.resync(ctx) }) },
+	}
+	s.closer = &obsolete.Closer{
+		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher,
+		Repo: func() string { return s.gh.Repo }, Render: s.facts.Render,
+	}
 	s.main = mainci.New(s.gh, s.filer, func() string { return s.defaultBranch })
 	s.intake = intake.New(intake.Deps{
 		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
@@ -252,6 +281,12 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.display = stage.New(s.config, s.log, s.gh)
 	s.consolidation = consolidation.New(s.config, s.defaultRef, s.log, s.ws, s.gh, s.filer, s.trusts)
 	s.met = &author.MetChecker{Base: s.defaultRef, Git: s.ws}
+	s.reader = &observe.Reader{
+		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Git: s.ws, Filer: s.filer, Publisher: s.publisher,
+		Consolidation: s.consolidation, Updates: s.updates, Facts: s.facts, Recorded: s.RecordedIssue, Trusts: s.trusts,
+		TrustedLogins: func() []string { return s.trusted }, Self: func() string { return s.self },
+		DefaultBranch: func() string { return s.defaultBranch }, DefaultRef: s.defaultRef,
+	}
 	s.jobs.Review = reviewjob.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.consolidation, s.filer, s.gh)
 	s.jobs.Recheck = recheck.New(s.defaultRef, s.judges, s.ws, s.facts)
 	s.jobs.ArchReview = architecture.New(s.config, s.defaultRef, s.log, s.judges, s.ws, s.facts, s.gh, s.trusts, s.unitRows)
@@ -588,4 +623,15 @@ func (s *Kindling) finish(ctx context.Context) error {
 		return nil
 	}
 	return os.RemoveAll(s.attempts.ProfilesDir())
+}
+
+// RecordedIssue is issue n as a record names it. A missing recorded issue is
+// neither open nor completed. It neither blocks the source nor earns split
+// credit.
+func (s *Kindling) RecordedIssue(ctx context.Context, n int) (github.Issue, error) {
+	ghIssue, err := s.gh.Issue(ctx, n)
+	if github.IsNotFound(err) {
+		return github.Issue{}, nil
+	}
+	return ghIssue, err
 }

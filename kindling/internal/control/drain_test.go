@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -238,7 +239,7 @@ func drainFixture() *Kindling {
 
 func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(context.Context, *attempt.Job) error) {
 	t.Helper()
-	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}}
+	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: n}}}}
 	if err := s.start(ctx, o, decide.Action{Kind: decide.ActPlan}, "plan", run); err != nil {
 		t.Fatal(err)
 	}

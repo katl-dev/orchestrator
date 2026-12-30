@@ -155,7 +155,7 @@ func TestRequirementReplay(t *testing.T) {
 	if len(f.commentsOn(7, issue.MarkerPrefix(issue.KindRequirement))) != 1 || len(f.commentsOn(70, issue.MarkerPrefix(issue.KindRequirementLink))) != 1 {
 		t.Fatalf("decision and PR link were not each published once: %+v", f.state().Comments)
 	}
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.record(append(released, tc.rows...)...)
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -430,7 +430,7 @@ func TestRequirementStopBeforeLaunchKeepsGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := requirementFixture(t, nil)
 			recordRequirementStop(f, ledger.RequirementLocal)
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -557,7 +557,7 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 			if l.Last().Reversal == nil || len(l.RequirementDecisions()) != 0 || f.next().Kind != decide.ActImplement {
 				t.Fatalf("the release left the old judgment or review in force: reversal %+v, next %+v", l.Last().Reversal, f.next())
 			}
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}

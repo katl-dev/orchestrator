@@ -139,7 +139,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						f.s.sched.Done(n)
 					}
 				} else {
-					o, err := f.s.observe(ctx, 6)
+					o, err := f.s.reader.Read(ctx, 6)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -228,7 +228,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 					t.Fatalf("move did not deliver: %+v, writes %v", f.s.status[7], st.Writes)
 				}
 				if tc.twoMoves {
-					o, err := f.s.observe(ctx, 6)
+					o, err := f.s.reader.Read(ctx, 6)
 					if err != nil {
 						t.Fatal(err)
 					}

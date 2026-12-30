@@ -79,7 +79,7 @@ test "$(git status --porcelain -- delivery.txt)" = "?? delivery.txt"`
 			}
 			gate := blockAfterCommit(t, tc.blockAt)
 			ctx := t.Context()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -306,7 +306,7 @@ func TestLandedPushWithLostResponseDropsKeptWork(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	f.edit(func(st *githubtest.State) { st.Behind = 1 })
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

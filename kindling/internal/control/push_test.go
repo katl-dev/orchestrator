@@ -34,7 +34,7 @@ func TestCancelledAuthorPushRecovers(t *testing.T) {
 				"printf 'delivered\\n' > delivery.txt")
 			f.seedReplan("", decidetest.AttemptRow(""))
 			marker, log := f.stallPush(tc.land)
-			o, err := f.s.observe(t.Context(), 7)
+			o, err := f.s.reader.Read(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,7 +268,7 @@ func TestRejectedRebasePush(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

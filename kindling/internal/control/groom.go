@@ -12,17 +12,18 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/publish"
 )
 
-func (s *Kindling) groom(ctx context.Context, o Observation, hold func(ledger.Statement) error) error {
+func (s *Kindling) groom(ctx context.Context, o observe.Observation, hold func(ledger.Statement) error) error {
 	inv, n := o.Investigation, o.Issue.Number
 	dependants, err := s.gh.OpenDependants(ctx, n)
 	if err != nil {
 		return err
 	}
 
-	areas := areaLabels(o.Issue)
+	areas := issue.AreaLabels(o.Issue)
 	earlierReport := slices.ContainsFunc(o.Ledger.Attempts, func(a ledger.Attempt) bool {
 		return a.Completion != nil && a.Completion.PR != 0
 	})

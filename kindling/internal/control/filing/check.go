@@ -140,3 +140,17 @@ func (f *Filer) CheckDraft(ctx context.Context, source int, d issue.Draft) (stri
 	}
 	return "", err
 }
+
+// BodySetter rewrites an issue's body if it still reads as expected.
+type BodySetter interface {
+	SetIssueBody(ctx context.Context, n int, body, expected string) error
+}
+
+// ReplaceBody rewrites the body of i as read, refusing one edited since.
+func ReplaceBody(ctx context.Context, gh BodySetter, i github.Issue, body string) error {
+	err := gh.SetIssueBody(ctx, i.Number, body, i.Body)
+	if errors.Is(err, github.ErrIssueBodyChanged) {
+		return Refusal(fmt.Sprintf("Issue #%d changed before Kindling could rewrite its body.", i.Number))
+	}
+	return err
+}

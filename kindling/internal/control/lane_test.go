@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -36,8 +37,8 @@ func (f *fixture) entry(n int) lane.Entry {
 //
 // Deliberate duplication: lanePR in decide/lane_test.go builds the same facts. Join
 // them if a third package needs them.
-func lanePR(n int, edit ...func(*Observation)) Observation {
-	o := Observation{
+func lanePR(n int, edit ...func(*observe.Observation)) observe.Observation {
+	o := observe.Observation{
 		Facts: decide.Facts{
 			Snapshot: issue.Snapshot{
 				Issue:  github.Issue{Number: n, State: "open"},
@@ -55,21 +56,23 @@ func lanePR(n int, edit ...func(*Observation)) Observation {
 	return o
 }
 
-func upToDate(o *Observation)           { o.Behind = false }
-func ciRunning(o *Observation)          { o.CI = issue.CIPending }
-func ciFailing(o *Observation)          { o.CI = issue.CIFailure }
-func conflicting(o *Observation)        { o.Conflict = true }
-func maintainers(o *Observation)        { o.Own = []string{"kindling/main.go"} }
-func maintainerApproves(o *Observation) { o.MaintainerApproved = true }
+func upToDate(o *observe.Observation)           { o.Behind = false }
+func ciRunning(o *observe.Observation)          { o.CI = issue.CIPending }
+func ciFailing(o *observe.Observation)          { o.CI = issue.CIFailure }
+func conflicting(o *observe.Observation)        { o.Conflict = true }
+func maintainers(o *observe.Observation)        { o.Own = []string{"kindling/main.go"} }
+func maintainerApproves(o *observe.Observation) { o.MaintainerApproved = true }
 
-func holdIssue(o *Observation) { o.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}} }
+func holdIssue(o *observe.Observation) {
+	o.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
+}
 
-func rejectedReview(o *Observation) {
+func rejectedReview(o *observe.Observation) {
 	o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: ledger.OutcomeChanges}
 }
-func unreviewed(o *Observation) { o.Review = nil }
+func unreviewed(o *observe.Observation) { o.Review = nil }
 
-func rewriteLaneHead(o *Observation) {
+func rewriteLaneHead(o *observe.Observation) {
 	o.PR.Head.SHA = "h2"
 	o.Ledger = ledger.Ledger{Attempts: []ledger.Attempt{
 		decidetest.Implemented("h", 1),
@@ -77,8 +80,8 @@ func rewriteLaneHead(o *Observation) {
 	}}
 }
 
-func prerequisiteOutcome(blocker int, row ledger.Attempt) func(*Observation) {
-	return func(o *Observation) {
+func prerequisiteOutcome(blocker int, row ledger.Attempt) func(*observe.Observation) {
+	return func(o *observe.Observation) {
 		o.BlockedBy = []int{blocker}
 		a := row
 		a.Blockers = []int{blocker}
@@ -93,7 +96,7 @@ func bareKindling() *Kindling { return &Kindling{cfg: holding(&config.Config{})}
 
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
-func decideInLane(s *Kindling, limits config.Limits, subject int, all ...Observation) decide.Action {
+func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observe.Observation) decide.Action {
 	var decided decide.Action
 	for _, o := range all {
 		s.noteLane(&o)
@@ -170,7 +173,7 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 			})
 			var logs bytes.Buffer
 			f.clientLogs.capture(&logs, slog.LevelInfo)
-			o, err := f.s.observe(context.Background(), 7)
+			o, err := f.s.reader.Read(context.Background(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +222,7 @@ func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
 // a recheck still has to carry the review over to, leave the lane, which lets
 // the next one start its own rebase.
 func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
-	for name, head := range map[string]Observation{
+	for name, head := range map[string]observe.Observation{
 		"CI pending":               lanePR(3, upToDate, ciRunning),
 		"review not yet rechecked": lanePR(3, upToDate, ciRunning, rewriteLaneHead),
 	} {
@@ -235,10 +238,10 @@ func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
 // Reject letting a pull request that kindling would not merge, or that cannot
 // merge, block the others, however well it ranks.
 func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
-	for name, edit := range map[string]func(*Observation){
+	for name, edit := range map[string]func(*observe.Observation){
 		"left to the maintainer": maintainers,
 		"held by issue label":    holdIssue,
-		"held by pull request label": func(o *Observation) {
+		"held by pull request label": func(o *observe.Observation) {
 			o.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 		},
 		"waiting on a prerequisite": prerequisiteOutcome(5, decidetest.KindlingRow(ledger.OutcomeLinked)),
@@ -247,10 +250,10 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"changes requested":         rejectedReview,
 		"not reviewed":              unreviewed,
 		// Recovery owes a full review even when an earlier approval exists.
-		"recovery on reviewed head": func(o *Observation) {
+		"recovery on reviewed head": func(o *observe.Observation) {
 			o.Rereview = true
 		},
-		"recovery on rebased head": func(o *Observation) {
+		"recovery on rebased head": func(o *observe.Observation) {
 			ciRunning(o)
 			rewriteLaneHead(o)
 			o.Rereview = true
@@ -284,19 +287,19 @@ func TestAMaintainerMergedPullRequestIsStillRebased(t *testing.T) {
 func TestOpenPullRequestCap(t *testing.T) {
 	limits := decidetest.Limits
 	limits.OpenPRs = 2
-	withOpen := func(prs ...Observation) *Kindling {
+	withOpen := func(prs ...observe.Observation) *Kindling {
 		s := bareKindling()
 		for _, o := range prs {
 			s.noteLane(&o)
 		}
 		return s
 	}
-	under := func(s *Kindling, o Observation) decide.Action {
+	under := func(s *Kindling, o observe.Observation) decide.Action {
 		s.noteLane(&o)
 		return derive(o, limits)
 	}
-	fresh := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}}
-	two := []Observation{lanePR(11), lanePR(12)}
+	fresh := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}}
+	two := []observe.Observation{lanePR(11), lanePR(12)}
 
 	t.Run("an issue without a pull request starts below the cap", func(t *testing.T) {
 		if act := under(withOpen(two[0]), fresh); act.Kind != decide.ActImplement {
@@ -335,7 +338,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			limits := limits
 			limits.OpenPRs = tc.cap
-			var prs []Observation
+			var prs []observe.Observation
 			for i := range tc.cap {
 				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.Issue.Number, tc.row)))
 			}
@@ -356,13 +359,13 @@ func TestOpenPullRequestCap(t *testing.T) {
 		}
 	})
 	t.Run("a p0 is exempt", func(t *testing.T) {
-		urgent := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: githubtest.Prioritised(decidetest.OpenIssue(), "p0"), Plan: decidetest.InForce}}}
+		urgent := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: githubtest.Prioritised(decidetest.OpenIssue(), "p0"), Plan: decidetest.InForce}}}
 		if act := under(withOpen(two...), urgent); act.Kind != decide.ActImplement {
 			t.Errorf("%v (%s), want implement", act.Kind, act.Reason)
 		}
 	})
 	t.Run("planning is not held", func(t *testing.T) {
-		if act := under(withOpen(two...), Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}); act.Kind != decide.ActPlan {
+		if act := under(withOpen(two...), observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}}); act.Kind != decide.ActPlan {
 			t.Errorf("%v (%s), want plan", act.Kind, act.Reason)
 		}
 	})
@@ -615,10 +618,10 @@ func TestImplementationCapRecountsStaleObservations(t *testing.T) {
 	f.listCapPR(11)
 	f.add(labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	f.s.resync(ctx)
-	var observations []Observation
+	var observations []observe.Observation
 	var actions []decide.Action
 	for _, n := range []int{7, 8} {
-		o, err := f.s.observe(ctx, n)
+		o, err := f.s.reader.Read(ctx, n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1119,7 +1122,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f := setup(t, ordinaryPath)
 		f.s.resync(t.Context())
 		older := lanePR(12)
-		newer := lanePR(7, func(o *Observation) { o.PR.Number = 83 })
+		newer := lanePR(7, func(o *observe.Observation) { o.PR.Number = 83 })
 		f.s.noteLane(&older)
 		f.s.noteLane(&newer)
 		if newer.Place.Ahead != 82 || newer.Place.OpenPRs != 1 {
@@ -1198,10 +1201,10 @@ func TestAnApprovedChangeToKindlingJoinsTheLaneAndTheCap(t *testing.T) {
 	limits := decidetest.Limits
 	limits.OpenPRs = 2
 	s := bareKindling()
-	for _, o := range []Observation{lanePR(11), lanePR(12, maintainers, maintainerApproves)} {
+	for _, o := range []observe.Observation{lanePR(11), lanePR(12, maintainers, maintainerApproves)} {
 		s.noteLane(&o)
 	}
-	fresh := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}}
+	fresh := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}}
 	s.noteLane(&fresh)
 	if act := derive(fresh, limits); act.Kind != decide.ActWait || !strings.Contains(act.Reason, "2 open") {
 		t.Errorf("at the cap with an approved self-change: %v (%s), want a wait", act.Kind, act.Reason)

@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -140,7 +141,7 @@ func TestGroomMatchesOnlyUnlinkedDependant(t *testing.T) {
 			f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{10: {7}} })
 			pr := githubtest.OpenPR("report-head", true)
 			pr.Merged, pr.State = true, "closed"
-			o := Observation{
+			o := observe.Observation{
 				Facts: decide.Facts{
 					Snapshot: issue.Snapshot{
 						Issue:  f.state().Issue,

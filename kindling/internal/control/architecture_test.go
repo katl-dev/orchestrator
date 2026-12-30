@@ -13,7 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
@@ -104,9 +104,9 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			f.record(author)
 
 			ctx := context.Background()
-			observe := func() Observation {
+			observe := func() observe.Observation {
 				t.Helper()
-				o, err := f.s.observe(ctx, 7)
+				o, err := f.s.reader.Read(ctx, 7)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -205,7 +205,7 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 			second.Added.Line = 4
 			second.Does = "resolve the station label"
 			ctx := context.Background()
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 		{"replacement search with no findings", removed, []ledger.Attempt{scout, replacement}, records, 0, decide.ActReview},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := Observation{
+			o := observe.Observation{
 				Facts: decide.Facts{
 					Snapshot: issue.Snapshot{
 						Issue:  decidetest.OpenIssue(),
@@ -287,7 +287,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 					},
 				},
 			}
-			if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{Scouts: tt.records}); err != nil {
+			if err := f.s.reader.ReadArchitecture(context.Background(), &o, issue.PullRequestRecords{Scouts: tt.records}); err != nil {
 				t.Fatal(err)
 			}
 			act := derive(o, decidetest.Limits)
@@ -381,7 +381,7 @@ func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
 			f.postDrafts(author.Started, filingtest.LeaseDraft())
 			f.edit(func(st *githubtest.State) { st.PR.State, st.PR.Merged = "closed", true })
 			if match {
-				o, err := f.s.observe(context.Background(), 7)
+				o, err := f.s.reader.Read(context.Background(), 7)
 				if err != nil || len(o.ArchFollowUps) != 1 {
 					t.Fatalf("observe = %v, architecture drafts = %+v", err, o.ArchFollowUps)
 				}
@@ -594,7 +594,7 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		Findings: []issue.Finding{blockingAt("b.go", 3, issue.GroundRegression, 0)},
 	})
 	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
+	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +743,7 @@ func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
 			})
 			ctx := context.Background()
 			for _, want := range actions {
-				o, err := f.s.observe(ctx, 7)
+				o, err := f.s.reader.Read(ctx, 7)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -837,7 +837,7 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 		{fix, []ledger.Attempt{scout, decidetest.Implemented(fix, 0)}},
 		{rebased, []ledger.Attempt{scout, decidetest.RebasedRow(head, rebased)}},
 	} {
-		o := Observation{
+		o := observe.Observation{
 			Facts: decide.Facts{
 				Snapshot: issue.Snapshot{
 					Issue:  decidetest.OpenIssue(),
@@ -847,7 +847,7 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 				},
 			},
 		}
-		if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
+		if err := f.s.reader.ReadArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := deriveUnder(f.s, o, decidetest.Limits); got.Kind != decide.ActReview {
@@ -896,7 +896,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f.configure(func(c *config.Config) { c.Architecture.MinAdded = tt.floor })
 			judged := ledger.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: tt.judgment, Instances: []ledger.Instance{in}}
-			o := Observation{
+			o := observe.Observation{
 				Facts: decide.Facts{
 					Snapshot: issue.Snapshot{
 						Issue:  decidetest.OpenIssue(),
@@ -906,7 +906,7 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 					},
 				},
 			}
-			if err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
+			if err := f.s.reader.ReadArchitecture(context.Background(), &o, issue.PullRequestRecords{}); err != nil {
 				t.Fatal(err)
 			}
 			if o.AddedSince != tt.added {
@@ -915,47 +915,6 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 			act := deriveUnder(f.s, o, decidetest.Limits)
 			if act.Kind != tt.want || tt.want == decide.ActScout && decidetest.ScoutOf(act.Job).Trigger != issue.ScoutAdded {
 				t.Errorf("next action = %+v, want %s", act, tt.want)
-			}
-		})
-	}
-}
-
-// An unavailable head exposes both an unused size read and a skipped required read.
-func TestObserveArchitectureSizeGate(t *testing.T) {
-	f := newFixture(t)
-	f.repo.Fetch()
-	const head = "1111111111111111111111111111111111111111"
-	const earlier = "2222222222222222222222222222222222222222"
-	pr := githubtest.OpenPR(head, true)
-	for _, tt := range []struct {
-		name       string
-		rerunLines int
-		judgedPR   int
-		judgedHead string
-		wantErr    bool
-	}{
-		{"gate disabled", 0, pr.Number, earlier, false},
-		{"judged on this head", 700, pr.Number, head, false},
-		{"judged on another PR", 700, pr.Number + 1, earlier, false},
-		{"gate applies", 700, pr.Number, earlier, true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{RerunLines: tt.rerunLines}
-			})
-			judged := ledger.Attempt{Role: config.RoleArchitecture, PR: tt.judgedPR, Head: tt.judgedHead, Outcome: ledger.OutcomeStructured}
-			o := Observation{
-				Facts: decide.Facts{
-					Snapshot: issue.Snapshot{
-						Issue:  decidetest.OpenIssue(),
-						PR:     pr,
-						Ledger: ledger.Ledger{Attempts: []ledger.Attempt{judged}},
-					},
-				},
-			}
-			err := f.s.observeArchitecture(context.Background(), &o, issue.PullRequestRecords{})
-			if (err != nil) != tt.wantErr {
-				t.Errorf("observeArchitecture error = %v, want error: %t", err, tt.wantErr)
 			}
 		})
 	}
@@ -1024,7 +983,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1035,7 +994,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if err := f.s.perform(f.s.jobs.Scout.With(*decidetest.ScoutOf(act.Job)), o)(ctx, jobOf(o)); err != nil {
 				t.Fatal(err)
 			}
-			o, err = f.s.observe(ctx, 7)
+			o, err = f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1116,7 +1075,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			if err := f.s.storeUpdate(ctx, &attempt.Job{Issue: 7}, scouted{pr: 70, report: report, rec: scout}); err != nil {
 				t.Fatal(err)
 			}
-			o, err := f.s.observe(ctx, 7)
+			o, err := f.s.reader.Read(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1155,28 +1114,6 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 				t.Fatalf("next action = %s, want %s", act.Kind, tt.want)
 			}
 		})
-	}
-}
-
-// A replacement PR has its own denominator. Stored structure findings have no
-// effect on scout statistics, including on PRs with scout reports.
-func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
-	finding := issue.DisplayRecord[issue.Review]{Value: issue.Review{Findings: []issue.Finding{{Severity: "structure"}}}}
-	nonempty := issue.DisplayRecord[issue.ScoutReport]{Value: issue.ScoutReport{Candidates: []issue.Candidate{duplicateCandidate()}}}
-	doc := issue.Document{
-		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.ReviewRow(config.RoleArchitecture, ledger.OutcomeMore, "", decidetest.WithStarted(decidetest.PlanStarted))}},
-		PullRequests: map[int]issue.PullRequestRecords{
-			70: {
-				Scouts:        []issue.DisplayRecord[issue.ScoutReport]{nonempty, {}},
-				Architectures: []issue.DisplayRecord[time.Time]{{Value: decidetest.PlanStarted}}, Reviews: []issue.DisplayRecord[issue.Review]{finding},
-			},
-			71: {Scouts: []issue.DisplayRecord[issue.ScoutReport]{nonempty}, Reviews: []issue.DisplayRecord[issue.Review]{finding}},
-			72: {Reviews: []issue.DisplayRecord[issue.Review]{finding}},
-		},
-	}
-	want := status.ArchitectureStats{ScoutRuns: 3, EmptyScoutRuns: 1, ScoutedPRs: 2, More: 1}
-	if got := architectureStats(doc); got != want {
-		t.Errorf("architecture stats = %+v, want %+v", got, want)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -16,12 +17,12 @@ import (
 func TestPRStage(t *testing.T) {
 	for _, tt := range []struct {
 		want string
-		o    Observation
+		o    observe.Observation
 	}{
-		{"Running CI", Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CIPending}, BlockedBy: []int{9}}}},
-		{"Blocked", Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.KindlingRow(ledger.OutcomeDeferred)}}}, BlockedBy: []int{9}}}},
-		{"Resolving conflicts", Observation{Facts: decide.Facts{Conflict: true}}},
-		{"Review", Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CISuccess}}}},
+		{"Running CI", observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CIPending}, BlockedBy: []int{9}}}},
+		{"Blocked", observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CIPending, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.KindlingRow(ledger.OutcomeDeferred)}}}, BlockedBy: []int{9}}}},
+		{"Resolving conflicts", observe.Observation{Facts: decide.Facts{Conflict: true}}},
+		{"Review", observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{CI: issue.CISuccess}}}},
 		{"Fixing findings", rejected(decidetest.InForce, decidetest.Reviewed(ledger.OutcomeChanges))},
 	} {
 		o := tt.o

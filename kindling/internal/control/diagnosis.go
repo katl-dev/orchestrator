@@ -5,13 +5,14 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 )
 
 // diagnosable reports whether a stop for cause is diagnosed before it becomes
 // Action needed. An issue gets one diagnosis between releases and the chain of
 // issues filed to unblock one another is bounded as triage's is, so a wrong
 // diagnosis still reaches the maintainer.
-func (s *Kindling) diagnosable(o Observation, cause string) bool {
+func (s *Kindling) diagnosable(o observe.Observation, cause string) bool {
 	if o.Ledger.CeilingTriage() != nil || o.Ledger.CeilingRemainder() != nil {
 		return false
 	}

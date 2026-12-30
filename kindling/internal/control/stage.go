@@ -5,11 +5,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 )
 
 // A stage names the selected work even while it waits for a slot.
-func prStage(o Observation, act decide.Action) string {
+func prStage(o observe.Observation, act decide.Action) string {
 	switch act.Kind {
 	case decide.ActRecordHold, decide.ActNone:
 		if o.PR != nil && o.PR.HasLabel(issue.LabelActionNeeded) {

@@ -33,7 +33,7 @@ func TestCancelledCleanRebasePushCarriesReview(t *testing.T) {
 	f.repo.Commit("main", map[string]string{"base.txt": "new base\n"}, "move base")
 	f.edit(func(st *githubtest.State) { st.Behind, st.TrackPR = 1, true })
 
-	o, err := f.s.observe(t.Context(), 7)
+	o, err := f.s.reader.Read(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestCleanRebasesCarryReviewWithoutRepeatingIt(t *testing.T) {
 	rebase := func(baseContent string) issue.Display {
 		t.Helper()
 		f.repo.Commit("main", map[string]string{"base.txt": baseContent}, "move base")
-		o, err := f.s.observe(ctx, 7)
+		o, err := f.s.reader.Read(ctx, 7)
 		if err != nil {
 			t.Fatal(err)
 		}

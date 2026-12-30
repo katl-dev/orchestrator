@@ -15,14 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // idle reports whether the issue's last pass found no step to take.
@@ -32,7 +32,7 @@ func idle(is status.IssueState) bool {
 
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
-func (s *Kindling) setStatus(o Observation, act decide.Action) bool {
+func (s *Kindling) setStatus(o observe.Observation, act decide.Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if o.PR != nil && o.PR.Merged {
@@ -155,34 +155,6 @@ func (s *Kindling) spreadStatus() *window.Status {
 	return window.ReadStatus(s.spreadRow())
 }
 
-func architectureStats(doc issue.Document) status.ArchitectureStats {
-	var stats status.ArchitectureStats
-	more := map[string]bool{}
-	for _, a := range doc.Ledger.Attempts {
-		if a.Role == config.RoleArchitecture && a.Outcome == ledger.OutcomeMore {
-			more[ledger.TimeKey(a.Started)] = true
-		}
-	}
-	for _, pr := range doc.PullRequests {
-		if len(pr.Scouts) == 0 {
-			continue
-		}
-		stats.ScoutedPRs++
-		stats.ScoutRuns += len(pr.Scouts)
-		for _, r := range pr.Scouts {
-			if len(r.Value.Candidates) == 0 {
-				stats.EmptyScoutRuns++
-			}
-		}
-		for _, r := range pr.Architectures {
-			if more[ledger.TimeKey(r.Value)] {
-				stats.More++
-			}
-		}
-	}
-	return stats
-}
-
 func (s *Kindling) snapshot() status.Status {
 	spread := s.spreadStatus()
 	s.mu.Lock()
@@ -301,4 +273,11 @@ func (s *Kindling) serve() (*http.Server, error) {
 		}
 	}()
 	return srv, nil
+}
+
+func prNumber(pr *github.PR) int {
+	if pr == nil {
+		return 0
+	}
+	return pr.Number
 }
