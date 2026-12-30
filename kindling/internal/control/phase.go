@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
@@ -71,7 +72,7 @@ type observed struct {
 
 	scoutNeedsReplacement bool // a pending report is missing or its ranges changed
 	arch                  *ledger.Attempt
-	architectureStats     ArchitectureStats
+	architectureStats     status.ArchitectureStats
 	addedSince            int
 	minAdded              int
 	rerunLines            int // minimum PR size for reruns after an earlier judgment
@@ -155,7 +156,7 @@ const (
 func (k actionKind) String() string {
 	return [actCount]string{
 		actNone:             "none",
-		actWait:             "wait",
+		actWait:             status.ActionWait,
 		actAskMerge:         "ask-merge",
 		actRecordHold:       "record-hold",
 		actEscalate:         "escalate",

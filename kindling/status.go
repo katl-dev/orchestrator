@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/control"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
-func printCriticalPath(out io.Writer, issue int, path control.CriticalPath) error {
+func printCriticalPath(out io.Writer, issue int, path status.CriticalPath) error {
 	if len(path.Cycles) > 0 {
 		if _, err := fmt.Fprintf(out, "#%d has no critical path because of a dependency cycle\n", issue); err != nil {
 			return err
@@ -39,7 +39,7 @@ func printCriticalPath(out io.Writer, issue int, path control.CriticalPath) erro
 
 // printStatus shows slots, running jobs, started issues and dependency stalls.
 // Verbose mode adds every issue kindling tracks.
-func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {
+func printStatus(out io.Writer, st status.Status, verbose bool, now time.Time) error {
 	if st.Build != "" {
 		_, _ = fmt.Fprintln(out, st.Build)
 	}
@@ -60,19 +60,19 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 
 	// Started work waits on CI, review or the maintainer between jobs, so it is
 	// listed whether or not a job runs.
-	var started []control.IssueState
+	var started []status.IssueState
 	for _, is := range st.Issues {
 		if is.Started {
 			started = append(started, is)
 		}
 	}
 	shared := sharedBlockers(started)
-	started = slices.DeleteFunc(started, func(is control.IssueState) bool {
+	started = slices.DeleteFunc(started, func(is status.IssueState) bool {
 		return len(is.BlockedBy) > 0 && !slices.ContainsFunc(is.BlockedBy, func(n int) bool {
 			return len(shared[n]) == 0
 		})
 	})
-	slices.SortFunc(started, func(a, b control.IssueState) int {
+	slices.SortFunc(started, func(a, b status.IssueState) int {
 		if a.Waiting() != b.Waiting() {
 			if a.Waiting() {
 				return 1
@@ -116,11 +116,11 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 		// its issues in the snapshot's order; issues under no epic come last.
 		var total float64
 		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-		row := func(is control.IssueState) {
+		row := func(is status.IssueState) {
 			total += is.Spend
 			_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, truncate(is.Title, 40), is.Action, is.Spend, is.Reason)
 		}
-		section := func(heading string, issues []control.IssueState) {
+		section := func(heading string, issues []status.IssueState) {
 			_, _ = fmt.Fprintln(w)
 			_, _ = fmt.Fprintln(w, heading)
 			if len(issues) > 0 {
@@ -135,9 +135,9 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			if e.Empty {
 				heading += " (empty)"
 			}
-			section(heading, slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool { return is.Epic != e.Number }))
+			section(heading, slices.DeleteFunc(slices.Clone(st.Issues), func(is status.IssueState) bool { return is.Epic != e.Number }))
 		}
-		loose := slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool {
+		loose := slices.DeleteFunc(slices.Clone(st.Issues), func(is status.IssueState) bool {
 			return slices.ContainsFunc(st.Epics, func(e intake.EpicState) bool { return e.Number == is.Epic })
 		})
 		if len(loose) > 0 {
@@ -173,8 +173,8 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 	return printMeasures(out, st.Measures)
 }
 
-func sharedBlockers(started []control.IssueState) map[int][]control.IssueState {
-	shared := make(map[int][]control.IssueState)
+func sharedBlockers(started []status.IssueState) map[int][]status.IssueState {
+	shared := make(map[int][]status.IssueState)
 	for _, is := range started {
 		for _, n := range is.BlockedBy {
 			waiters := shared[n]
@@ -184,11 +184,11 @@ func sharedBlockers(started []control.IssueState) map[int][]control.IssueState {
 			}
 		}
 	}
-	maps.DeleteFunc(shared, func(_ int, waiters []control.IssueState) bool { return len(waiters) < 2 })
+	maps.DeleteFunc(shared, func(_ int, waiters []status.IssueState) bool { return len(waiters) < 2 })
 	return shared
 }
 
-func printSharedBlockers(out io.Writer, shared map[int][]control.IssueState) {
+func printSharedBlockers(out io.Writer, shared map[int][]status.IssueState) {
 	if len(shared) == 0 {
 		return
 	}
@@ -201,7 +201,7 @@ func printSharedBlockers(out io.Writer, shared map[int][]control.IssueState) {
 	})
 	for _, n := range blockers {
 		waiters := shared[n]
-		slices.SortFunc(waiters, func(a, b control.IssueState) int { return cmp.Compare(a.Number, b.Number) })
+		slices.SortFunc(waiters, func(a, b status.IssueState) int { return cmp.Compare(a.Number, b.Number) })
 		refs := make([]string, 0, len(waiters))
 		for _, is := range waiters {
 			ref := fmt.Sprintf("#%d", is.Number)
@@ -494,7 +494,7 @@ func printSpreadCost(out io.Writer, label string, cost spread.CohortCost) {
 		label, median(cost.Dollars, "$"), median(cost.Attempts, ""), median(cost.FixRounds, ""), cost.RecordedDollars, cost.InexactAttempts)
 }
 
-func printJobs(out io.Writer, st control.Status, now time.Time) error {
+func printJobs(out io.Writer, st status.Status, now time.Time) error {
 	const columns = "ISSUE\tJOB\tACTIVITY\tRUNNING\tSPEND\tLAST RESULT\tLINK"
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	heading, jobs := "jobs without a slot", st.SlotlessJobs
@@ -523,7 +523,7 @@ func printJobs(out io.Writer, st control.Status, now time.Time) error {
 	return w.Flush()
 }
 
-func printJob(w io.Writer, repo string, job control.JobState, now time.Time) {
+func printJob(w io.Writer, repo string, job status.JobState, now time.Time) {
 	issue, spend, last, link := "window review", "-", "-", "-"
 	if job.Number != 0 {
 		issue = fmt.Sprintf("#%d", job.Number)
@@ -540,7 +540,7 @@ func printJob(w io.Writer, repo string, job control.JobState, now time.Time) {
 	_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", issue, job.Kind, job.Activity, running, spend, last, link)
 }
 
-func printMeasures(out io.Writer, m control.Measures) error {
+func printMeasures(out io.Writer, m status.Measures) error {
 	if m.Merged == 0 {
 		_, err := fmt.Fprintln(out, "merged since start: none")
 		return err
@@ -571,7 +571,7 @@ func truncate(s string, n int) string {
 // first resync chose, saying so once while it waits. Before then the issues
 // are only those reconciled so far, and a table of them would read as all of
 // the work in progress.
-func awaitSynced(fetch func() (control.Status, error), out io.Writer, every time.Duration) (control.Status, error) {
+func awaitSynced(fetch func() (status.Status, error), out io.Writer, every time.Duration) (status.Status, error) {
 	announced := false
 	for {
 		st, err := fetch()

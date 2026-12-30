@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -387,7 +388,7 @@ func TestResyncReportsStalledSelection(t *testing.T) {
 	f.s.mu.Unlock()
 
 	for _, n := range []int{7, 25, 30} {
-		k := slices.IndexFunc(st.Issues, func(i IssueState) bool { return i.Number == n })
+		k := slices.IndexFunc(st.Issues, func(i status.IssueState) bool { return i.Number == n })
 		if k < 0 || !strings.Contains(st.Issues[k].Reason, "not worked: carries `kindling/skip`") {
 			t.Errorf("status for #%d lacks its blocker's reason: %+v", n, st.Issues)
 		}

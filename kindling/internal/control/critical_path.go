@@ -8,23 +8,18 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// CriticalPath reports the issues in work order, or the cycles they reach.
-type CriticalPath struct {
-	Path   []IssueState    `json:"path"`
-	Cycles []backlog.Cycle `json:"cycles"`
-}
-
 // criticalPathLocked resolves a listed target against the current graph and
 // status rows. The caller holds mu.
-func (s *Kindling) criticalPathLocked(g *backlog.Graph, target int64) CriticalPath {
+func (s *Kindling) criticalPathLocked(g *backlog.Graph, target int64) status.CriticalPath {
 	chain, cycles := g.Chain(target)
-	result := CriticalPath{Cycles: cycles}
+	result := status.CriticalPath{Cycles: cycles}
 	for _, node := range chain {
 		i, listed := node.Issue, node.Listed
-		row := IssueState{Number: i.Number, Action: actNone.String(), Reason: "not looked at yet"}
+		row := status.IssueState{Number: i.Number, Action: actNone.String(), Reason: "not looked at yet"}
 		onHold := false
 		if listed {
 			if observed, ok := s.status[i.Number]; ok {
@@ -56,7 +51,7 @@ func (s *Kindling) serveCriticalPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, listed := g.ID(n)
-	var result CriticalPath
+	var result status.CriticalPath
 	if listed {
 		result = s.criticalPathLocked(g, id)
 	}

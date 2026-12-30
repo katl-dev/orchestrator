@@ -5,15 +5,12 @@ package control
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -51,6 +48,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/selfupdate"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
@@ -120,14 +118,14 @@ type Kindling struct {
 	stop      chan struct{} // closed by Stop
 
 	mu        sync.Mutex
-	draining  bool                  // set by Drain
-	switching bool                  // set only by a switch drain, never by Stop
-	running   map[int]*attempt.Job  // runtime state: jobs in flight, lost on restart
-	window    *attempt.Job          // the window review, which is not an issue job
-	status    map[int]IssueState    // the last decision per issue, for the API
-	merged    map[int]ledger.Ledger // issues observed merged during this process
-	selected  map[int]bool          // the last successful resync
-	idle      string                // the idle summary last logged, or "" while there is work
+	draining  bool                      // set by Drain
+	switching bool                      // set only by a switch drain, never by Stop
+	running   map[int]*attempt.Job      // runtime state: jobs in flight, lost on restart
+	window    *attempt.Job              // the window review, which is not an issue job
+	status    map[int]status.IssueState // the last decision per issue, for the API
+	merged    map[int]ledger.Ledger     // issues observed merged during this process
+	selected  map[int]bool              // the last successful resync
+	idle      string                    // the idle summary last logged, or "" while there is work
 
 	updates *selfupdate.Updater // takes its own locks after mu
 	intake  *intake.Intake
@@ -243,7 +241,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 		drained:       make(chan struct{}),
 		stop:          make(chan struct{}),
 		running:       map[int]*attempt.Job{},
-		status:        map[int]IssueState{},
+		status:        map[int]status.IssueState{},
 		seen:          map[int]string{},
 		loggedStalls:  map[string]string{},
 		awaitingBuild: map[int]bool{},
@@ -376,21 +374,6 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 // Its prefix must change together with the fetch refspec configured by gitws.Workspace.Sync.
 func (s *Kindling) defaultRef() string {
 	return "origin/" + s.defaultBranch
-}
-
-// SocketPath returns where kindling for stateDir serves its API. A Unix socket
-// path is limited to about 100 bytes, which a state directory can exceed, so
-// the socket lives in the runtime directory under a name derived from the
-// state directory, and the state directory is the fallback.
-func SocketPath(stateDir string) string {
-	runtime := os.Getenv("XDG_RUNTIME_DIR")
-	if runtime == "" {
-		return filepath.Join(stateDir, "kindling.sock")
-	}
-	sum := sha256.Sum256([]byte(filepath.Clean(stateDir)))
-	// A folder of its own, so that the service can be given it without the
-	// session's other sockets.
-	return filepath.Join(runtime, "kindling", hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
 // Drain stops dequeueing, admission and resync. Admitted jobs can still take

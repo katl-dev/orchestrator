@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -666,7 +667,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	for j, blocker := range blockers {
 		blockedBy[j] = blocker.Number
 	}
-	s.status[i.Number] = IssueState{
+	s.status[i.Number] = status.IssueState{
 		Number: i.Number, Title: i.Title, Action: actWait.String(),
 		Started: s.status[i.Number].Started, PR: s.status[i.Number].PR,
 		Reason: reason, BlockedBy: blockedBy,

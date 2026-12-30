@@ -3,10 +3,8 @@ package control
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -19,42 +17,15 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 )
 
-// IssueState is what the API reports for one issue.
-type IssueState struct {
-	architecture ArchitectureStats
-	Number       int `json:"number"`
-	// Started is true while the issue has a pull request or recorded attempts and
-	// is open and selected; PR is that pull request, 0 when none is open.
-	Started bool    `json:"started,omitempty"`
-	PR      int     `json:"pr,omitempty"`
-	Title   string  `json:"title"`
-	Action  string  `json:"action"`
-	Reason  string  `json:"reason"`
-	Spend   float64 `json:"spend"`
-	Epic    int     `json:"epic,omitempty"` // the nearest open epic above the issue
-	// BlockedBy lists the open blockers the current action is waiting on.
-	BlockedBy []int `json:"blocked_by,omitempty"`
-	// Last is the result of the issue's latest ledger entry, LastAt when it began.
-	Last    string    `json:"last,omitempty"`
-	LastAt  time.Time `json:"last_at,omitzero"`
-	Updated time.Time `json:"updated"`
-}
-
-// Waiting reports whether the issue's last pass chose the wait action.
-func (is IssueState) Waiting() bool {
-	return is.Action == actWait.String()
-}
-
 // idle reports whether the issue's last pass found no step to take.
-func (is IssueState) idle() bool {
+func idle(is status.IssueState) bool {
 	return is.Action == actNone.String() || is.Waiting()
 }
 
@@ -86,10 +57,10 @@ func (s *Kindling) setStatus(o observed, act action) bool {
 	if act.waitOnBlockers {
 		blockedBy = slices.Clone(o.blockedBy)
 	}
-	s.status[o.Issue.Number] = IssueState{
+	s.status[o.Issue.Number] = status.IssueState{
 		Number: o.Issue.Number, Title: o.Issue.Title, Action: act.kind.String(), Reason: act.reason,
 		Started: o.PR != nil || len(o.Ledger.Attempts) > 0, PR: prNumber(o.PR), BlockedBy: blockedBy,
-		architecture: o.architectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
+		Architecture: o.architectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }
@@ -133,125 +104,6 @@ func (s *Kindling) logIfIdle() {
 	}
 }
 
-// Status is the API's view of kindling.
-type Status struct {
-	Measures     Measures           `json:"measures"`
-	Architecture ArchitectureStats  `json:"architecture"`
-	Spread       *window.Status     `json:"spread,omitempty"`
-	Repo         string             `json:"repo"`
-	Build        string             `json:"build,omitempty"`
-	Behind       string             `json:"behind,omitempty"`
-	Warnings     []string           `json:"warnings,omitempty"` // what the configuration sets and this build ignores
-	Slots        int                `json:"slots"`
-	SlotsUsed    int                `json:"slots_used"`
-	SlotRows     []SlotState        `json:"slot_rows"`
-	SlotlessJobs []JobState         `json:"slotless_jobs"`
-	Draining     bool               `json:"draining"`
-	Synced       bool               `json:"synced"` // the first resync is done and its issues are reconciled
-	Issues       []IssueState       `json:"issues"`
-	Epics        []intake.EpicState `json:"epics"`
-	Reports      []intake.Report    `json:"reports"`
-	Stalled      bool               `json:"stalled"`
-	DeadEnds     []backlog.DeadEnd  `json:"dead_ends"`
-	Cycles       []backlog.Cycle    `json:"cycles"`
-
-	// LegacyJobs is populated when reading a service that lacks slot rows.
-	// Its jobs have unknown slot occupancy.
-	LegacyJobs []JobState `json:"-"`
-}
-
-// SlotState describes a free slot or the job that holds it.
-type SlotState struct {
-	State string    `json:"state"`
-	Job   *JobState `json:"job,omitempty"`
-}
-
-// JobState describes a running job. Number is zero for the window review.
-type JobState struct {
-	Number   int       `json:"number"`
-	Kind     string    `json:"kind"`
-	Activity string    `json:"activity"`
-	Role     string    `json:"role,omitempty"`
-	Profile  string    `json:"profile,omitempty"`
-	Started  time.Time `json:"started"`
-	Spend    float64   `json:"spend"`
-	Last     string    `json:"last,omitempty"`
-	LastAt   time.Time `json:"last_at,omitzero"`
-}
-
-// statusResponse keeps the issue job field understood by installed clients.
-// The service can update independently of the installed binary.
-type statusResponse struct {
-	Status
-	Issues []statusIssue `json:"issues"`
-}
-
-type statusIssue struct {
-	IssueState
-	Job *legacyStatusJob `json:"job,omitempty"`
-}
-
-type legacyStatusJob struct {
-	Kind    string    `json:"kind"`
-	Role    string    `json:"role,omitempty"`
-	Profile string    `json:"profile,omitempty"`
-	Started time.Time `json:"started"`
-}
-
-func (st Status) response() statusResponse {
-	jobs := make(map[int]*legacyStatusJob)
-	add := func(j JobState) {
-		if j.Number != 0 {
-			jobs[j.Number] = &legacyStatusJob{Kind: j.Kind, Role: j.Role, Profile: j.Profile, Started: j.Started}
-		}
-	}
-	for _, slot := range st.SlotRows {
-		if slot.Job != nil {
-			add(*slot.Job)
-		}
-	}
-	for _, job := range st.SlotlessJobs {
-		add(job)
-	}
-	resp := statusResponse{Status: st}
-	for _, item := range st.Issues {
-		resp.Issues = append(resp.Issues, statusIssue{IssueState: item, Job: jobs[item.Number]})
-	}
-	return resp
-}
-
-// DecodeStatus reads the service's status, including the issue job list from
-// a service that does not report slot ownership. Legacy jobs are ordered by
-// issue number, and Issues keeps the service's order.
-func DecodeStatus(r io.Reader) (Status, error) {
-	var resp statusResponse
-	if err := json.NewDecoder(r).Decode(&resp); err != nil {
-		return Status{}, err
-	}
-	st := resp.Status
-	for _, item := range resp.Issues {
-		st.Issues = append(st.Issues, item.IssueState)
-		if j := item.Job; st.SlotRows == nil && j != nil {
-			activity := "activity unavailable"
-			if j.Role != "" {
-				activity = roleActivity(j.Role, j.Profile)
-			}
-			st.LegacyJobs = append(st.LegacyJobs, JobState{
-				Number: item.Number, Kind: j.Kind, Activity: activity, Role: j.Role, Profile: j.Profile,
-				Started: j.Started, Spend: item.Spend, Last: item.Last, LastAt: item.LastAt,
-			})
-		}
-	}
-	slices.SortFunc(st.LegacyJobs, func(a, b JobState) int {
-		return jobOrder(a.Number, b.Number)
-	})
-	return st, nil
-}
-
-func roleActivity(role, profile string) string {
-	return role + " (" + profile + ")"
-}
-
 func describeActivity(a attempt.Activity, st sched.Slot) string {
 	switch {
 	case st.Claims:
@@ -260,7 +112,7 @@ func describeActivity(a attempt.Activity, st sched.Slot) string {
 		}
 		return "waiting for a slot"
 	case a.Role != "":
-		return roleActivity(a.Role, a.Profile)
+		return status.RoleActivity(a.Role, a.Profile)
 	case a.Step != "":
 		return a.Step
 	default:
@@ -268,12 +120,12 @@ func describeActivity(a attempt.Activity, st sched.Slot) string {
 	}
 }
 
-func (s *Kindling) jobStateLocked(n int, j *attempt.Job, st sched.Slot) JobState {
+func (s *Kindling) jobStateLocked(n int, j *attempt.Job, st sched.Slot) status.JobState {
 	var a attempt.Activity
 	if j != nil {
 		a = j.Activity()
 	}
-	row := JobState{Activity: describeActivity(a, st)}
+	row := status.JobState{Activity: describeActivity(a, st)}
 	if n != windowJob {
 		is := s.status[n]
 		row.Number, row.Spend, row.Last, row.LastAt = n, is.Spend, is.Last, is.LastAt
@@ -302,15 +154,8 @@ func (s *Kindling) spreadStatus() *window.Status {
 	return window.ReadStatus(s.spreadRow())
 }
 
-type ArchitectureStats struct {
-	ScoutRuns      int `json:"scout_runs"`
-	EmptyScoutRuns int `json:"empty_scout_runs"`
-	ScoutedPRs     int `json:"scouted_prs"`
-	More           int `json:"more"`
-}
-
-func architectureStats(doc issue.Document) ArchitectureStats {
-	var stats ArchitectureStats
+func architectureStats(doc issue.Document) status.ArchitectureStats {
+	var stats status.ArchitectureStats
 	more := map[string]bool{}
 	for _, a := range doc.Ledger.Attempts {
 		if a.Role == config.RoleArchitecture && a.Outcome == ledger.OutcomeMore {
@@ -337,12 +182,12 @@ func architectureStats(doc issue.Document) ArchitectureStats {
 	return stats
 }
 
-func (s *Kindling) snapshot() Status {
+func (s *Kindling) snapshot() status.Status {
 	spread := s.spreadStatus()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.draining, Synced: s.synced, Spread: spread}
+	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.draining, Synced: s.synced, Spread: spread}
 	identity, behind := s.updates.Status()
 	st.Behind = behind
 	if len(cfg.Self.Sources) != 0 {
@@ -351,7 +196,7 @@ func (s *Kindling) snapshot() Status {
 	// A job starts and ends in running and in the scheduler under one hold of
 	// mu, so every held slot below has its job.
 	slots := s.sched.Snapshot().Slots
-	st.SlotRows = make([]SlotState, 0, cfg.Slots)
+	st.SlotRows = make([]status.SlotState, 0, cfg.Slots)
 	for _, n := range slices.SortedFunc(maps.Keys(slots), jobOrder) {
 		slot := slots[n]
 		if !slot.Held {
@@ -363,19 +208,19 @@ func (s *Kindling) snapshot() Status {
 			state = slot.Yields
 		}
 		j := s.jobStateLocked(n, s.statusJobLocked(n), slot)
-		st.SlotRows = append(st.SlotRows, SlotState{State: state, Job: &j})
+		st.SlotRows = append(st.SlotRows, status.SlotState{State: state, Job: &j})
 	}
 	for len(st.SlotRows) < cfg.Slots {
-		st.SlotRows = append(st.SlotRows, SlotState{State: "free"})
+		st.SlotRows = append(st.SlotRows, status.SlotState{State: "free"})
 	}
-	st.SlotlessJobs = []JobState{}
+	st.SlotlessJobs = []status.JobState{}
 	for _, n := range append(slices.Sorted(maps.Keys(s.running)), windowJob) {
 		j, slot := s.statusJobLocked(n), slots[n]
 		if j != nil && !slot.Held {
 			st.SlotlessJobs = append(st.SlotlessJobs, s.jobStateLocked(n, j, slot))
 		}
 	}
-	st.Measures = measure(s.merged)
+	st.Measures = status.Measure(s.merged)
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	st.Stalled = s.stalls.Stalled(len(s.running))
 	st.DeadEnds = slices.Clone(s.stalls.DeadEnds)
@@ -390,17 +235,17 @@ func (s *Kindling) snapshot() Status {
 		is.Epic = s.epicOf[is.Number]
 		is.BlockedBy = slices.Clone(is.BlockedBy)
 		st.Issues = append(st.Issues, is)
-		st.Architecture.ScoutRuns += is.architecture.ScoutRuns
-		st.Architecture.EmptyScoutRuns += is.architecture.EmptyScoutRuns
-		st.Architecture.ScoutedPRs += is.architecture.ScoutedPRs
-		st.Architecture.More += is.architecture.More
+		st.Architecture.ScoutRuns += is.Architecture.ScoutRuns
+		st.Architecture.EmptyScoutRuns += is.Architecture.EmptyScoutRuns
+		st.Architecture.ScoutedPRs += is.Architecture.ScoutedPRs
+		st.Architecture.More += is.Architecture.More
 	}
 	// Issues with a step to take come first, in the order they take slots; the
 	// rest follow by number.
 	sort.Slice(st.Issues, func(i, j int) bool {
 		a, b := st.Issues[i], st.Issues[j]
-		if a.idle() || b.idle() {
-			return !a.idle() || (b.idle() && a.Number < b.Number)
+		if idle(a) || idle(b) {
+			return !idle(a) || (idle(b) && a.Number < b.Number)
 		}
 		return s.ranks.Before(a.Number, b.Number)
 	})
@@ -409,12 +254,12 @@ func (s *Kindling) snapshot() Status {
 
 func (s *Kindling) serveStatus(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(s.snapshot().response())
+	_ = status.Encode(w, s.snapshot())
 }
 
 // serve answers the API on a Unix socket that only kindling's user can reach.
 func (s *Kindling) serve() (*http.Server, error) {
-	path := SocketPath(s.config().StateDir)
+	path := status.SocketPath(s.config().StateDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

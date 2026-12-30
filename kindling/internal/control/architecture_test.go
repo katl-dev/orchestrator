@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
@@ -1328,7 +1329,7 @@ func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
 			72: {Reviews: []issue.DisplayRecord[issue.Review]{finding}},
 		},
 	}
-	want := ArchitectureStats{ScoutRuns: 3, EmptyScoutRuns: 1, ScoutedPRs: 2, More: 1}
+	want := status.ArchitectureStats{ScoutRuns: 3, EmptyScoutRuns: 1, ScoutedPRs: 2, More: 1}
 	if got := architectureStats(doc); got != want {
 		t.Errorf("architecture stats = %+v, want %+v", got, want)
 	}
