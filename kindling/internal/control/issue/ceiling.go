@@ -67,3 +67,63 @@ func (d *CeilingDiagnosis) IncludeReview(l Ledger) {
 		return
 	}
 }
+
+type Ceiling struct {
+	Dollars float64 `json:"dollars"`
+	Risky   bool    `json:"risky"`
+}
+
+func (l Ledger) CeilingTriage() *Attempt {
+	for _, a := range l.SinceRelease() {
+		if a.Role == config.RoleTriager && a.Purpose == PurposeCeilingTriage {
+			return &a
+		}
+	}
+	return nil
+}
+
+func (l Ledger) CeilingRemainder() *Attempt {
+	for _, a := range slices.Backward(l.SinceRelease()) {
+		if a.Replan != nil && a.Purpose == PurposeCeilingTriage {
+			return &a
+		}
+	}
+	return nil
+}
+
+// An external hold may interrupt applying a split. Its release cannot
+// abandon the already recorded decision or give its writes a new key.
+// Grouping a full epic is part of applying the split, not a later decision.
+func (l Ledger) PendingCeilingSplit() *Attempt {
+	for i := l.LastIndex(); i >= 0; i = l.LastIndex() {
+		a := l.Attempts[i]
+		switch a.Outcome {
+		case OutcomeReleased, OutcomeRaised, OutcomeEscalated:
+			l.Attempts = l.Attempts[:i]
+			continue
+		}
+		if a.Role == config.RoleTriager && a.Purpose == PurposeCeilingTriage &&
+			a.Outcome == OutcomeDone && a.Triage != nil && a.Triage.Action == TriageSplit {
+			return &a
+		}
+		break
+	}
+	return nil
+}
+
+func (l Ledger) RemainderRuns(role string) int {
+	completion := l.CeilingRemainder()
+	if completion == nil {
+		return 0
+	}
+	count := 0
+	for _, a := range slices.Backward(l.SinceRelease()) {
+		if a.Started.Equal(completion.Started) {
+			break
+		}
+		if Authored(a, role) {
+			count++
+		}
+	}
+	return count
+}

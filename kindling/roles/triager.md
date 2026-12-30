@@ -49,7 +49,7 @@ In final triage, choose an action the brief offers. The brief may offer `existin
   then choose `split` if they can land separately or `retry` with `guidance`
   telling the planner to plan the issue whole.
 
-  <!-- Deliberate duplication: kindling/internal/control/issue/record.go (Need) and kindling/roles/planner.md
+  <!-- Deliberate duplication: kindling/internal/control/issue/need.go (Need) and kindling/roles/planner.md
   also describe the first part and remainder of a split request. Generate the
   shared field descriptions from one definition if changes to the split fields
   leave the Go comments and role instructions out of sync. -->

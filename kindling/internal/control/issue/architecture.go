@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -118,4 +120,54 @@ func (d *Document) AddArchitectures(pr int, attempts ...Attempt) {
 			AddRecord(&p.Architectures, a.Started, pr, KeyMarker(KindArchitecture, TimeKey(a.Started)), RenderArchitecture(a))
 		}
 	})
+}
+
+// SpreadMerge pins checked author sites and correction cohorts to the squash
+// so a window can join them to its first-parent observations.
+type SpreadMerge struct {
+	Revision  string                           `json:"revision"`
+	Decisions []spread.CheckedDecision         `json:"decisions,omitempty"`
+	Cohorts   map[string][]spread.HeadIdentity `json:"cohorts,omitempty"`
+}
+
+func (a Attempt) archRefused() bool {
+	return a.Refused && (a.Role == config.RoleScout || a.Role == config.RoleArchitecture)
+}
+
+// mixedArchReview reports whether the attempt carries both repeated edits and
+// scout duplicate candidates. Unlike a spread-only failure, a mixed failure
+// leaves the duplicate candidates under their normal review and harness-failure policy.
+func (a Attempt) mixedArchReview() bool {
+	return len(a.SpreadCandidates) > 0 && a.Candidates > 0
+}
+
+// archRefusals counts refused architectural judge attempts for the kept change
+// since the last successful architectural judge step in this plan.
+func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt) {
+	for i := range l.Attempts {
+		a := &l.Attempts[i]
+		if !a.PlanStarted.Equal(scope) {
+			continue
+		}
+		switch {
+		case a.Role == config.RoleScout && a.Outcome == OutcomeDone && a.Class().Is(KindJudge),
+			a.Role == config.RoleArchitecture && (a.Outcome == OutcomeMore || a.ArchJudgment()) && a.Class().Is(KindJudge):
+			n, last = 0, nil
+		case a.archRefused() && a.Class().Active(KindJudge) && l.KeptChange(head, a.Head):
+			n++
+			last = a
+		}
+	}
+	return n, last
+}
+
+func (l Ledger) IncompleteArchitecture(head string, scope time.Time) *Attempt {
+	if n, last := archRefusals(l, head, scope); n >= MaxHarnessFailures {
+		return last
+	}
+	return nil
+}
+
+func (a Attempt) ArchJudgment() bool {
+	return a.Role == config.RoleArchitecture && (a.Outcome == OutcomeStructured || a.Outcome == OutcomeRestructure)
 }

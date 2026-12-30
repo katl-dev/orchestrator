@@ -40,3 +40,36 @@ func ReplacementBody(ghIssue github.Issue, text string) string {
 	}
 	return body
 }
+
+// These markers identify Kindling displays, a maintainer's closing input,
+// and the draft for which Kindling filed an issue.
+const (
+	KindClosure         = "closure"
+	KindClosingPending  = "closingpending" // schedules recovery after the PR closes
+	KindSplit           = "split"          // temporary scheduling marker in the source issue body
+	KindPRClose         = "prclose"
+	KindLedger          = "ledger"
+	KindReview          = "review"
+	KindPlan            = "plan"
+	KindBlocked         = "blocked" // one comment saying which issue was linked as a blocker, or that kindling retries
+	KindIngest          = "ingest"
+	KindOrigin          = "origin"      // in the body of an issue kindling filed from a draft
+	KindDraft           = "draft"       // in the comment on an issue that a draft repeats
+	KindRequirement     = "requirement" // decision notice keyed by the author stop
+	KindRequirementLink = "requirement-link"
+	KindStatement       = "statement" // each comment saying what the maintainer must do
+	KindPointer         = "pointer"   // points from a pull request to the hold statement
+	KindReady           = "ready"     // a pull request comment asking the maintainer to approve
+	// KindClosing marks the comment with which kindling closes an issue it
+	// accounts for. On a sub-issue closed as not planned it says the work was
+	// done elsewhere, which keeps the closure from reading as a dropped
+	// requirement; on a parent it lists the sub-issues.
+	KindClosing = "closing"
+	// KindDrafts identifies the display of an author attempt's draft set.
+	KindDrafts = "drafts"
+)
+
+// MaxCommentBody is GitHub's limit on the length of a comment body.
+const MaxCommentBody = 65536
+
+func MarkerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }

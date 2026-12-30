@@ -1,6 +1,8 @@
 package issue
 
-import "time"
+import (
+	"time"
+)
 
 type ClosureResult struct {
 	Verdict      string                   `json:"verdict"`
@@ -31,4 +33,11 @@ const SourceChanged = "The source issue scope changed after triage."
 // RefusedDecision records a decision that kindling could not carry out.
 func RefusedDecision(problem string) Attempt {
 	return Attempt{Role: RoleKindling, Outcome: OutcomeRefused, Detail: problem, Started: time.Now()}
+}
+
+// Closing records moved work and decodes legacy closing markers.
+type Closing struct {
+	// Moved lists the issues that carry the closed issue's requirements. The
+	// parent closes only once each is closed.
+	Moved []int `json:"moved,omitempty"`
 }

@@ -1,6 +1,8 @@
 package issue
 
 import (
+	"time"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
@@ -73,4 +75,26 @@ func (t Delivery) PullRequest() (PullRequest, bool) {
 		pr.Kept = KeptPR{Number: t.KeptPR, Head: t.Batch[t.Final].Head}
 	}
 	return pr, true
+}
+
+// Ready marks the request to approve one change. Author is the Started of the
+// attempt that wrote the head, which a rebase keeps, and Change identifies the
+// diff against the default branch, so a rebase that keeps the diff is not asked
+// about again and a head whose diff differs is. Records written before Change
+// existed have none, so their pull requests are asked about once more.
+type Ready struct {
+	PlanStarted time.Time `json:"plan_started,omitzero"`
+	Author      time.Time `json:"author"`
+	Change      string    `json:"change,omitempty"`
+}
+
+func (r Ready) Key() string {
+	key := TimeKey(r.Author)
+	if !r.PlanStarted.IsZero() {
+		key += ":" + TimeKey(r.PlanStarted)
+	}
+	if r.Change != "" {
+		key += ":" + r.Change
+	}
+	return key
 }
