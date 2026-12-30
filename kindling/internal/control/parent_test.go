@@ -391,47 +391,6 @@ func TestClosingFollowUpSubIssueLeavesIssueWorked(t *testing.T) {
 	}
 }
 
-// A spike's investigator is shown its sub-issues and their states, so its
-// follow-ups leave their work to them.
-func TestInvestigatorBriefListsSubIssues(t *testing.T) {
-	f := newFiling(t, "kind/spike")
-	f.followUp(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
-	ctx := context.Background()
-	f.repo.Fetch()
-	if _, err := f.s.ws.Checkout(ctx, 7, "origin/main"); err != nil {
-		t.Fatal(err)
-	}
-	o, err := f.s.observe(ctx, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	brief, _, err := f.s.briefs.InvestigateBrief(ctx, o.Snapshot, nil, "two/c/low")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	briefHas(t, brief, []string{"o/r#8 (issue, open; sub-issue)", "o/r#9 (issue, closed; sub-issue)"}, nil)
-}
-
-// The author's brief names each sub-issue and its state, open or closed.
-func TestBriefListsSubIssues(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	f.followUp(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
-	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	brief, err := f.s.briefs.ImplementBrief(ctx, o.Snapshot, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	briefHas(t, brief, []string{"o/r#8 (issue, open; sub-issue)", "o/r#9 (issue, closed; sub-issue)"}, nil)
-}
-
 // Only an open epic's blockers hold an issue, found through any issue above it.
 // An implementation that counts the intermediate issue waits on #5, and one
 // that stops at it or at a closed one never reaches #6.

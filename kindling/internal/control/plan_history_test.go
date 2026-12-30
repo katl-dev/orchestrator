@@ -101,31 +101,6 @@ func planHistoryLine(hash, subject, path string) string {
 	return fmt.Sprintf("- `%s` %s `%s`", issue.ShortSHA(hash), subject, path)
 }
 
-func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
-	f, _ := replanFixture(t, nil)
-	r := f.repo
-	base := r.Run(r.Origin, "rev-parse", "main")
-	oldest := r.Commit("main", map[string]string{"a.txt": "old"}, "Oldest planned edit")
-	for i := range 19 {
-		r.Commit("main", map[string]string{"a.txt": fmt.Sprint(i)}, fmt.Sprintf("Planned edit %d", i))
-	}
-	head := r.Commit("main", map[string]string{"a.txt": "new"}, "Ask @somebody Closes #1 <!--")
-	r.Fetch()
-	o := observed{Snapshot: issue.Snapshot{Issue: f.state().Issue, Plan: &issue.Plan{Base: base, Text: "Edit a.txt."}}}
-	o.PlanHistory = f.s.facts.PlanHistory(t.Context(), 7, o.Plan, head)
-	brief, err := f.s.briefs.ImplementBrief(t.Context(), o.Snapshot, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	briefHas(t, brief, []string{
-		planHistoryLine(head, "Ask @\u200bsomebody Closes \u200b#1 &lt;!--", "a.txt"),
-		"Omitted 1 of 21 matching commits.",
-	}, []string{issue.ShortSHA(oldest), "Oldest planned edit", "@somebody", "Closes #1", "<!--"})
-	if _, section, ok := strings.Cut(brief, planHistoryHeading); !ok || strings.Count(section, "\n- `") != 20 {
-		t.Fatalf("want 20 entries in the brief:\n%s", brief)
-	}
-}
-
 func TestPlanHistoryEmptyLeavesBriefsUnchanged(t *testing.T) {
 	f, _ := replanFixture(t, nil)
 	r := f.repo

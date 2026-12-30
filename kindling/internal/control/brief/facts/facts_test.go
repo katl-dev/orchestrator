@@ -1,10 +1,13 @@
 package facts_test
 
 import (
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief/facts"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
@@ -88,5 +91,40 @@ func TestPlanHistoryUsesFirstParent(t *testing.T) {
 	got := f.PlanHistory(t.Context(), 7, &issue.Plan{Base: base, Text: "Edit a.txt."}, head)
 	if got.Total != 1 || len(got.Commits) != 1 || got.Commits[0].Hash != head || !slices.Equal(got.Commits[0].Paths, []string{"a.txt"}) {
 		t.Fatalf("want the merge with the file changed against its first parent, got %+v", got)
+	}
+}
+
+// Reject a history longer than the brief's bound, one that hides what it left
+// out, and subjects that mention, close or open a comment.
+func TestPlanHistoryBoundsAndNeutralisesBrief(t *testing.T) {
+	r := gitwstest.NewRepo(t)
+	f := history(t, r)
+	base := r.Run(r.Origin, "rev-parse", "main")
+	oldest := r.Commit("main", map[string]string{"a.txt": "old"}, "Oldest planned edit")
+	for i := range 19 {
+		r.Commit("main", map[string]string{"a.txt": fmt.Sprint(i)}, fmt.Sprintf("Planned edit %d", i))
+	}
+	head := r.Commit("main", map[string]string{"a.txt": "new"}, "Ask @somebody Closes #1 <!--")
+	r.Fetch()
+
+	b := brief.New("")
+	b.PlanHistory(f.PlanHistory(t.Context(), 7, &issue.Plan{Base: base, Text: "Edit a.txt."}, head), true)
+	text, _ := b.Turn()
+
+	for _, want := range []string{
+		fmt.Sprintf("- `%s` Ask @\u200bsomebody Closes \u200b#1 &lt;!-- `a.txt`", issue.ShortSHA(head)),
+		"Omitted 1 of 21 matching commits.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("brief lacks %q:\n%s", want, text)
+		}
+	}
+	for _, bad := range []string{issue.ShortSHA(oldest), "Oldest planned edit", "@somebody", "Closes #1", "<!--"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("brief holds %q:\n%s", bad, text)
+		}
+	}
+	if _, section, ok := strings.Cut(text, "## Merges since the plan"); !ok || strings.Count(section, "\n- `") != 20 {
+		t.Fatalf("want 20 entries in the brief:\n%s", text)
 	}
 }

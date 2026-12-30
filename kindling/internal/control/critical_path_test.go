@@ -101,16 +101,6 @@ func TestCriticalPathKeepsLastCompleteGraph(t *testing.T) {
 	requireCriticalPath(t, f.s, 7, 11, 7)
 }
 
-// Reject following the listing order or sorting by database ID on a tie.
-func TestCriticalPathTiesUseIssueNumber(t *testing.T) {
-	f := priorityFixture(t, issue.LabelTask)
-	f.add(github.Issue{Number: 11, ID: 15000})
-	f.add(github.Issue{Number: 13, ID: 10000})
-	f.edit(func(st *githubtest.State) { st.Edges = map[int][]int{7: {13, 11}} })
-	f.s.resync(context.Background())
-	requireCriticalPath(t, f.s, 7, 11, 7)
-}
-
 // Reject dropping rows missing from status, overlooking a PR hold, or treating
 // an unheld PR as a reason to hide why an issue was unselected.
 func TestCriticalPathReportsIssueStatus(t *testing.T) {

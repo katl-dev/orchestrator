@@ -79,3 +79,50 @@ func TestIngestRecentClosedMatch(t *testing.T) {
 		t.Fatalf("closed issue stood for new work: %+v", f.state().View(21))
 	}
 }
+
+// Reject closing a well-formed issue in favour of an earlier issue that is
+// still awaiting its acceptance criteria.
+func TestIngestDoesNotMatchWaitingIssue(t *testing.T) {
+	f := newFixture(t)
+	f.record()
+	first := handIssue(20)
+	first.Body = "Read leases from disk and reject malformed entries.\n\nThe lease parser rejects a truncated entry."
+	f.add(first)
+	f.intake.Ingest(t.Context())
+	if !f.recorded(20, "## Done when") || f.selected(20) {
+		t.Fatal("first issue should be waiting for acceptance criteria")
+	}
+	f.add(handIssue(21))
+	f.intake.Ingest(t.Context())
+	if !f.selected(21) || f.state().View(21).HasLabel(issue.LabelDuplicate) {
+		t.Fatalf("waiting issue stood for well-formed work: %+v", f.state().View(21))
+	}
+	if f.selected(20) {
+		t.Fatal("earlier issue was selected without acceptance criteria")
+	}
+}
+
+// Reject dropping trusted issues from the duplicate corpus merely because
+// the maintainer has excluded them from selection.
+func TestIngestMatchesExcludedIssue(t *testing.T) {
+	f := newFixture(t)
+	f.record()
+	first := handIssue(20)
+	first.Labels = []github.Label{{Name: "kindling/skip"}}
+	f.add(first)
+	f.add(handIssue(21))
+	f.intake.Ingest(t.Context())
+	got := f.state().View(21)
+	if got.State != "closed" || !got.HasLabel(issue.LabelDuplicate) || f.selected(21) {
+		t.Fatalf("hand-worked issue did not stand for its duplicate: %+v", got)
+	}
+	if f.writes("POST issues/20/labels") != 0 || f.writes("PATCH issues/20") != 0 ||
+		!f.recorded(21, "#21 repeats this issue") || !f.recorded(21, `"destination":20`) {
+		t.Fatalf("unexpected writes to excluded issue: %q", f.state().Writes)
+	}
+	before := len(f.state().Writes)
+	f.intake.Ingest(t.Context())
+	if len(f.state().Writes) != before {
+		t.Fatalf("repeat wrote %q", f.state().Writes[before:])
+	}
+}

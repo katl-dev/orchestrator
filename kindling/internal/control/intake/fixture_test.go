@@ -1,6 +1,8 @@
 package intake
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
@@ -122,4 +125,31 @@ func (f *fixture) keepEpics(withPR map[int]bool) []Report {
 		f.t.Fatal(err)
 	}
 	return reports
+}
+
+// record stands in for the caller's publication: it keeps what intake records
+// and publishes none of it.
+func (f *fixture) record() {
+	f.intake.d.Record = func(_ context.Context, n int, edit func(*issue.Document)) error { return f.store.Edit(n, edit) }
+	f.intake.d.Publish = func(context.Context, int) error { return nil }
+}
+
+// recorded reports whether issue n has a record holding text.
+func (f *fixture) recorded(n int, text string) bool {
+	f.t.Helper()
+	doc, err := f.store.Load(n)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return strings.Contains(string(b), text)
+}
+
+// selected reports whether intake has admitted the open issue n to selection.
+func (f *fixture) selected(n int) bool {
+	i := f.issue(n)
+	return i.State == "open" && i.HasLabel("kindling") && !i.HasLabel("kindling/skip")
 }

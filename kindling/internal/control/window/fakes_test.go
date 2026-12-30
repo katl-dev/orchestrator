@@ -42,6 +42,8 @@ type fixture struct {
 	gh      *github.Client
 	records *store.Store
 	filing  *fakeFiler
+	agent   *scripted
+	mirror  originMirror
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -67,7 +69,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = records.Close() })
-	return &fixture{t: t, repo: repo, cfg: cfg, store: &memory{}, state: state, gh: gh, records: records, filing: &fakeFiler{}}
+	return &fixture{t: t, repo: repo, cfg: cfg, store: &memory{}, state: state, gh: gh, records: records, filing: &fakeFiler{}, mirror: originMirror{repo.Origin}}
 }
 
 func (f *fixture) configure(edit func(*config.Config)) { edit(f.cfg) }
@@ -76,10 +78,14 @@ func (f *fixture) controller() *Controller {
 	return New(Deps{
 		Config: func() *config.Config { return f.cfg }, Base: func() string { return "main" },
 		Branch: func() string { return "main" }, Repo: "o/r",
-		Log: slog.New(slog.DiscardHandler), Mirror: originMirror{f.repo.Origin}, Store: f.store, Records: f.records,
+		Log: slog.New(slog.DiscardHandler), Mirror: f.mirror, Store: f.store, Records: f.records,
 		Tracker: f.gh, Trusts: func(string) bool { return true }, Filing: f.filing,
 		Borrow: func() (jobs.Context, func(string) func(), func()) {
-			return nil, func(string) func() { return func() {} }, func() {}
+			var c jobs.Context
+			if f.agent != nil {
+				c = f.agent
+			}
+			return c, func(string) func() { return func() {} }, func() {}
 		},
 	})
 }
@@ -104,8 +110,7 @@ func (f *fixture) reserve() {
 	}
 }
 
-// pass reconciles. The fixture lends no jobs.Context, so it only serves passes
-// that launch no agent.
+// pass reconciles. Only a judged fixture can serve a pass that launches an agent.
 func (f *fixture) pass() {
 	f.t.Helper()
 	if err := f.controller().Reconcile(context.Background()); err != nil {

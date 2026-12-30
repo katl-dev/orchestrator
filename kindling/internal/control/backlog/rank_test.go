@@ -1,6 +1,7 @@
 package backlog
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -72,5 +73,21 @@ func TestSubIssuesRankByWhatWaitsOnTheirParent(t *testing.T) {
 	// nothing ranks the sub-issue by what waits on it.
 	if edges := WithSubIssueEdges(blockedBy, selected, func(int) bool { return false }); len(edges[parent]) != 0 {
 		t.Errorf("a non-parent gained edges %v", edges[parent])
+	}
+}
+
+// Reject following the listing order or sorting by database ID on a tie.
+func TestCriticalPathTiesUseIssueNumber(t *testing.T) {
+	list := []github.Issue{{Number: 7, ID: 7000}, {Number: 11, ID: 15000}, {Number: 13, ID: 10000}}
+	g := NewGraph(list, nil, map[int][]github.Issue{7: {list[2], list[1]}})
+
+	chain, cycles := g.Chain(7000)
+
+	var got []int
+	for _, n := range chain {
+		got = append(got, n.Issue.Number)
+	}
+	if !slices.Equal(got, []int{11, 7}) || len(cycles) != 0 {
+		t.Fatalf("chain = %v, cycles %v, want [11 7]", got, cycles)
 	}
 }

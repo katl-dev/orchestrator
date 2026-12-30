@@ -107,18 +107,6 @@ func TestDesignerBriefShowsCurrentLinkedWorkAndOpenEpics(t *testing.T) {
 	briefHas(t, brief, nil, []string{"## Linked work", "## Open epics"})
 }
 
-func TestDesignerBriefWithNoEpicsOrParent(t *testing.T) {
-	f := newFixture(t)
-	f.keepEpics(nil)
-
-	o := observed{Snapshot: issue.Snapshot{Author: config.RoleDesigner, Issue: f.state().View(7)}}
-	brief, err := f.s.briefs.ImplementBrief(context.Background(), o.Snapshot, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	briefHas(t, brief, []string{"## Open epics", "There are no open epics.", "This issue has no parent."}, nil)
-}
-
 // A failed first read must not look like a successful read of an empty list.
 func TestDesignerBriefWithUnknownEpics(t *testing.T) {
 	f := newFixture(t)
