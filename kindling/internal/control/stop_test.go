@@ -56,7 +56,7 @@ func TestStoppedPublicationKeepsFinishedResult(t *testing.T) {
 					cfg.Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 				case actRecheck:
 					cfg.Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
-					current := f.repo.Commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
+					current := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 					f.edit(func(st *ghState) { st.PR.Head.SHA = current })
 					f.record(f.ledger()[0], fixed(issue.OutcomeDone, head, current))
 				}
@@ -206,7 +206,7 @@ func TestRecheckDistinguishesCancelledDiffFromMissingHead(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), nil)
 	s := f.s
 	reviewed := f.approvedPR(write(t, "a.go"))
-	current := f.repo.Commit(branchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
+	current := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": "rewritten\n"}, "resolve rebase")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = current })
 	f.repo.Fetch()
 	o, err := s.observe(t.Context(), 7)

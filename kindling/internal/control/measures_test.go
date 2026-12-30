@@ -85,7 +85,7 @@ func TestSpreadHistoryWindow(t *testing.T) {
 	}
 	f.edit(func(st *ghState) {
 		p := github.PR{Number: 70, State: "closed", MergedAt: new("2026-12-01T00:00:00Z"), MergeCommitSHA: squash}
-		p.Head.Ref, p.Base.Ref = branchName(7), "main"
+		p.Head.Ref, p.Base.Ref = issue.BranchName(7), "main"
 		st.OtherPRs = []github.PR{p}
 	})
 	git := func(args ...string) ([]byte, error) {
@@ -228,7 +228,7 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	}
 	pr := func(number, closes, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
-		p.Head.Ref, p.Base.Ref = branchName(closes), "main"
+		p.Head.Ref, p.Base.Ref = issue.BranchName(closes), "main"
 		p.Head.Repo = new(struct {
 			FullName string `json:"full_name"`
 		}{FullName: "o/r"})
@@ -301,7 +301,7 @@ func TestSpreadEqualTimeMergesChargeOnce(t *testing.T) {
 	}
 	pr := func(number, closes, date int, sha string) github.PR {
 		p := github.PR{Number: number, MergedAt: new(day(date).Format(time.RFC3339)), MergeCommitSHA: sha}
-		p.Head.Ref, p.Base.Ref = branchName(closes), "main"
+		p.Head.Ref, p.Base.Ref = issue.BranchName(closes), "main"
 		defaultPRHeadRepo(&p)
 		return p
 	}

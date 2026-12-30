@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -80,7 +81,7 @@ func (s *Kindling) criticalPathLocked(g *waitGraph, target int64) CriticalPath {
 				continue
 			}
 			row.Title = i.Title
-			onHold = held(i, s.listedPRs[i.Number])
+			onHold = issue.Held(i, s.listedPRs[i.Number])
 		}
 		if why, out := s.classify(i, listed, listed && s.selected[i.Number], false, onHold); out {
 			row.Reason = "not worked: " + why.reason()

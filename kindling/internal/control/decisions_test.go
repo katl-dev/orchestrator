@@ -76,7 +76,7 @@ func TestImplementerDecisionAccountSurvivesDeliveryAndRebase(t *testing.T) {
 		if err := runRebase(f.s, t.Context(), jobOf(o), o, action{}); err != nil {
 			t.Fatal(err)
 		}
-		head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+		head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 		if head == o.PR.Head.SHA {
 			t.Fatal("rebase did not rewrite the head")
 		}

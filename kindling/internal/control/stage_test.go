@@ -52,9 +52,9 @@ func TestPRStageReconciles(t *testing.T) {
 		t.Fatalf("repeated writes: %v", f.state().Writes[writes:])
 	}
 
-	f.edit(func(st *ghState) { st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded}) })
+	f.edit(func(st *ghState) { st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded}) })
 	f.must()
-	if !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, "keep", labelActionNeeded}) {
+	if !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, "keep", issue.LabelActionNeeded}) {
 		t.Fatalf("held: %v", f.prLabels())
 	}
 }

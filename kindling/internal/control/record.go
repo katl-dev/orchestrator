@@ -13,10 +13,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// labelActionNeeded is the one terminal state: kindling adds it and only the
-// maintainer removes it.
-const labelActionNeeded = "kindling/action-needed"
-
 // labelNoPlan sends an implementer issue to the implementer without a plan,
 // unless it also carries the risk label. Labels are the only input to that
 // decision.

@@ -44,7 +44,9 @@ func ciFailing(o *observed)          { o.CI = issue.CIFailure }
 func conflicting(o *observed)        { o.conflict = true }
 func maintainers(o *observed)        { o.own = []string{"kindling/main.go"} }
 func maintainerApproves(o *observed) { o.maintainerApproved = true }
-func holdIssue(o *observed)          { o.Issue.Labels = []github.Label{{Name: labelActionNeeded}} }
+
+func holdIssue(o *observed) { o.Issue.Labels = []github.Label{{Name: issue.LabelActionNeeded}} }
+
 func rejectedReview(o *observed) {
 	o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: issue.OutcomeChanges}
 }
@@ -259,7 +261,7 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"left to the maintainer": maintainers,
 		"held by issue label":    holdIssue,
 		"held by pull request label": func(o *observed) {
-			o.PR.Labels = []github.Label{{Name: labelActionNeeded}}
+			o.PR.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 		},
 		"waiting on a prerequisite": prerequisiteOutcome(5, kindlingRow(issue.OutcomeLinked)),
 		"conflicting":               conflicting,
@@ -500,9 +502,9 @@ func implementationCapFixture(t *testing.T, cap int, h *scriptedReviewer) (*fixt
 func (f *fixture) listCapPR(n int) {
 	f.t.Helper()
 	f.add(labelled(n, labelTask))
-	head := f.repo.Commit(branchName(n), map[string]string{"change.txt": "change\n"}, "change")
+	head := f.repo.Commit(issue.BranchName(n), map[string]string{"change.txt": "change\n"}, "change")
 	pr := openPR(head, true)
-	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", branchName(n)
+	pr.Number, pr.Base.Ref, pr.Head.Ref = 70+n, "main", issue.BranchName(n)
 	f.edit(func(st *ghState) { st.OtherPRs = append(st.OtherPRs, *pr) })
 }
 
@@ -649,7 +651,9 @@ func TestPlannedAheadRequeuesWhenBacklogFalls(t *testing.T) {
 			f.requirePlanWait(8, 1)
 			switch change {
 			case "hold":
-				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded}) })
+				f.edit(func(st *ghState) {
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
+				})
 				f.must()
 			case "closure":
 				f.edit(func(st *ghState) { st.setIssueState(7, "closed", "not_planned") })
@@ -681,7 +685,7 @@ func TestPlannedAheadWaitsForFirstSync(t *testing.T) {
 	cfg.Limits.PlannedAhead = 1
 	cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelTask) })
-	f.add(labelled(8, labelTask, labelActionNeeded))
+	f.add(labelled(8, labelTask, issue.LabelActionNeeded))
 	f.s.resync(ctx)
 
 	if n := f.stepCapQueue(ctx); n != 7 {
@@ -984,7 +988,7 @@ func TestImplementationCapRestoresDeliveryPlace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
 			f.add(labelled(8, labelTask, labelNoPlan))
-			head := f.repo.Commit(branchName(7), map[string]string{"change.txt": "change\n"}, "change")
+			head := f.repo.Commit(issue.BranchName(7), map[string]string{"change.txt": "change\n"}, "change")
 			f.seed(func(d *issue.Document) {
 				d.Ledger.Attempts = []issue.Attempt{doneRow(config.RoleImplementer, withHead(head))}
 				if pending {
@@ -1034,7 +1038,9 @@ func TestImplementationCapSkipsHeldOrBlockedSuspension(t *testing.T) {
 			f.seed(func(d *issue.Document) { d.Suspended = &issue.SuspendedJob{Kind: actImplement.String()} })
 			f.add(labelled(8, labelTask, labelNoPlan))
 			if name == "held" {
-				f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded}) })
+				f.edit(func(st *ghState) {
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
+				})
 			} else {
 				f.add(labelled(11))
 				f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {11}} })
@@ -1062,9 +1068,9 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		f.s.config().Limits.OpenPRs = 1
 		f.s.setSlots(0)
 		f.add(labelled(12, labelTask, labelNoPlan))
-		head := f.repo.Commit(branchName(12), map[string]string{path: "change\n"}, "change")
+		head := f.repo.Commit(issue.BranchName(12), map[string]string{path: "change\n"}, "change")
 		pr := openPR(head, true)
-		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", branchName(12)
+		pr.Number, pr.Base.Ref, pr.Head.Ref = 82, "main", issue.BranchName(12)
 		f.edit(func(st *ghState) {
 			st.OtherPRs = []github.PR{*pr}
 			st.CIStatus = "in_progress"
@@ -1072,7 +1078,7 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		return f
 	}
 	holdPR := func(st *ghState) {
-		st.OtherPRs[0].Labels = []github.Label{{Name: labelActionNeeded}}
+		st.OtherPRs[0].Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 	}
 	skipPRIssue := func(f *fixture, skip bool) {
 		f.edit(func(st *ghState) {

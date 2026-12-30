@@ -126,7 +126,7 @@ func (s *Kindling) splitSnapshot(ctx context.Context, home, epic, pending int, m
 			}
 			m.Parent = issues.IssueRef{Repository: s.gh.Repo, Number: s.gh.ParentOf(i)}
 			m.Closed = i.State == "closed"
-			m.Movable = i.Number != home && i.PullRequest == nil && m.Parent.Number == epic && s.selects(i) && !held(i, prs[i.Number])
+			m.Movable = i.Number != home && i.PullRequest == nil && m.Parent.Number == epic && s.Selects(i) && !issue.Held(i, prs[i.Number])
 			if m.Movable {
 				m.SubtreeDepth, err = s.splitDepth(ctx, i, nil)
 				if err != nil {
@@ -459,7 +459,7 @@ func (s *Kindling) placeSplitChild(ctx context.Context, n, old, parent int, pr *
 	if got != old || (got == 0 && i.ParentURL != "") {
 		return refusal(fmt.Sprintf("Split child #%d has an unexpected parent; expected #%d, found #%d.", n, old, got))
 	}
-	if old != 0 && (!s.selects(i) || held(i, pr) || i.PullRequest != nil) {
+	if old != 0 && (!s.Selects(i) || issue.Held(i, pr) || i.PullRequest != nil) {
 		return refusal(fmt.Sprintf("Split child #%d is no longer eligible to move.", n))
 	}
 	if old == 0 {

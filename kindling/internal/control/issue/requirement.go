@@ -3,9 +3,11 @@ package issue
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/tracker"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -157,4 +159,21 @@ func (l Ledger) RequirementDecisions() []*RequirementJudgment {
 	}
 	slices.Reverse(decisions)
 	return decisions
+}
+
+// RequirementInputsOf identifies the issue, comments and open pull request that
+// a requirement judgment reads, including edits even when text is restored.
+func RequirementInputsOf(ghIssue github.Issue, pr *github.PR, comments []github.Comment) RequirementInputs {
+	revisions := make([]string, 0, len(comments))
+	for _, c := range comments {
+		revisions = append(revisions, fmt.Sprintf("%d %s %s %s %s", c.ID, c.User.Login, c.CreatedAt, c.UpdatedAt, tracker.BodyRevision(c.Body)))
+	}
+	input := RequirementInputs{
+		Issue:    tracker.BodyRevision(ghIssue.User.Login + "\n" + ghIssue.Title + "\n" + ghIssue.Body),
+		Comments: tracker.BodyRevision(strings.Join(revisions, "\n")),
+	}
+	if pr != nil && pr.State == "open" && !pr.Merged {
+		input.PR, input.Head = pr.Number, pr.Head.SHA
+	}
+	return input
 }

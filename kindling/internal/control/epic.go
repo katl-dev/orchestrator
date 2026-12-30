@@ -52,7 +52,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 	}
 	open := map[int]github.Issue{}
 	for _, i := range all {
-		if s.selects(i) {
+		if s.Selects(i) {
 			open[i.Number] = i
 		}
 	}
@@ -93,7 +93,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			}
 			closedParents[p] = parent
 		}
-		if parent.State == "closed" && isEpic(parent) && s.selects(parent) {
+		if parent.State == "closed" && isEpic(parent) && s.Selects(parent) {
 			report(p, problemClosedEpic)
 		}
 	}

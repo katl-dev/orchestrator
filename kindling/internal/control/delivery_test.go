@@ -151,7 +151,7 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 			n := o.Issue.Number
 			if !tc.createPR {
 				o.PR = openPR("original", true)
-				o.PR.Head.Ref = branchName(n)
+				o.PR.Head.Ref = issue.BranchName(n)
 				f.edit(func(st *ghState) { st.PR = o.PR })
 				o.Review = &issue.Review{Head: o.PR.Head.SHA, Verdict: issue.OutcomeApprove}
 			}
@@ -278,7 +278,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 		scripts: []string{
 			"printf unfinished > delivery.txt",
 			fmt.Sprintf("test -f delivery.txt && test ! -e checked && test \"$(git rev-parse HEAD)\" = %s && "+
-				"test \"$(git ls-remote origin refs/heads/%s | cut -f1)\" = %s", base, branchName(7), base),
+				"test \"$(git ls-remote origin refs/heads/%s | cut -f1)\" = %s", base, issue.BranchName(7), base),
 		},
 	}
 	f.fakeDelivery(h)
@@ -305,7 +305,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	if got == nil || got.Outcome != issue.OutcomeDone || !got.Resumed || got.Rounds != 1 {
 		t.Fatalf("attempt = %+v, want a resumed delivery with one round", got)
 	}
-	if content := f.repo.Run(f.repo.Origin, "show", branchName(7)+":delivery.txt"); content != "unfinished" {
+	if content := f.repo.Run(f.repo.Origin, "show", issue.BranchName(7)+":delivery.txt"); content != "unfinished" {
 		t.Errorf("pushed file = %q", content)
 	}
 }
@@ -353,7 +353,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			if got := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); got != base {
+			if got := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); got != base {
 				t.Fatalf("stopped attempt pushed %s, want the original %s", got, base)
 			}
 			if content := f.repo.Run(f.repo.WS.Mirror(), "show", ref+":partial.txt"); content != "unfinished" {
@@ -365,7 +365,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		!strings.Contains(h.specs[1].Brief, "work is applied to /work, uncommitted") {
 		t.Fatalf("harness turns = %+v", h.specs)
 	}
-	if content := f.repo.Run(f.repo.Origin, "show", branchName(7)+":partial.txt"); content != "unfinished" {
+	if content := f.repo.Run(f.repo.Origin, "show", issue.BranchName(7)+":partial.txt"); content != "unfinished" {
 		t.Errorf("pushed file = %q", content)
 	}
 	if got := f.repo.Run(f.repo.WS.Mirror(), "for-each-ref", "--format=%(refname)", ref); got != "" {

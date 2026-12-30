@@ -293,7 +293,7 @@ touch %q
 	if a.Session != "completed" || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 12 {
 		t.Errorf("session %q, usage %v, want completed session and all 12 reported tokens", a.Session, a.Usage)
 	}
-	if got := f.repo.Run(f.repo.Origin, "show", branchName(7)+":result.txt"); got != "unique interrupted edit" {
+	if got := f.repo.Run(f.repo.Origin, "show", issue.BranchName(7)+":result.txt"); got != "unique interrupted edit" {
 		t.Errorf("pushed result %q does not contain the retained edit", got)
 	}
 }
@@ -316,7 +316,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		12: {"p3", []string{design}},
 		13: {"", []string{design}},
 		14: {"p0", []string{design, "kindling/skip"}},
-		15: {"p0", []string{design, labelActionNeeded}},
+		15: {"p0", []string{design, issue.LabelActionNeeded}},
 		17: {"p0", []string{design}},
 		18: {"", []string{design}},
 		19: {"", []string{labelTask}},

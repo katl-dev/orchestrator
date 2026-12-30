@@ -558,7 +558,7 @@ func TestLaterRoundCarriesCappedFollowUpAfterRebase(t *testing.T) {
 	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
-	branch := branchName(7)
+	branch := issue.BranchName(7)
 	rebased := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branch)
 	reviews = f.postedReviews()
 	carried := reviews[len(reviews)-1]
@@ -613,7 +613,7 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
 	// The earlier head must already be in the mirror when the branch moves.
 	r.Fetch()
 	r.Commit("main", map[string]string{"b.go": "package example\n"}, "main moves")
-	branch := branchName(7)
+	branch := issue.BranchName(7)
 	r.Run(r.Origin, "checkout", "-q", branch)
 	r.Run(r.Origin, "rebase", "-q", "main")
 	r.Run(r.Origin, "checkout", "-q", "main")

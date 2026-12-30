@@ -32,6 +32,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
@@ -50,7 +51,7 @@ type Kindling struct {
 	plan        *plan.Job
 	met         *author.MetChecker
 	triage      *triage.Job
-	requirement *requirementJob
+	requirement *requirement.Job
 	grouping    *epicSplitJob
 	closure     *closureJob
 	scout       *scout.Job
@@ -235,7 +236,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.recheck = recheck.New(s.defaultRef, s.judges, s.ws, s)
 	s.archReview = architecture.New(s.config, s.defaultRef, s.judges, s.ws, s, s)
 	s.triage = triage.New(s.config, s.defaultRef, s, s.store)
-	s.requirement = &requirementJob{cfg: s.config, base: s.defaultRef, judges: s.judges, git: s.ws, live: s.gh, facts: s}
+	s.requirement = requirement.New(s.config, s.defaultRef, s.judges, s.ws, s.gh, s)
 	s.grouping = &epicSplitJob{cfg: s.config, base: s.defaultRef}
 	s.closure = &closureJob{cfg: s.config, base: s.defaultRef, text: s}
 	s.plan = plan.New(s.config, s.defaultRef, s.met, s.ws, s, s.store)

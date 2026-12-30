@@ -500,7 +500,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 }
 
 func TestStoredStatementCompletesHold(t *testing.T) {
-	f := newFixture(t, labelActionNeeded)
+	f := newFixture(t, issue.LabelActionNeeded)
 	f.initStore()
 	st := issue.Statement{Cause: issue.CauseStopped, Raised: planStarted, Summary: "An answer."}
 	var posted github.Comment

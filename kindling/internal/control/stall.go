@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -171,7 +172,7 @@ func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, b
 		nodes[i.ID] = i
 		blockers := blockersOf[n]
 		pr := openPR[n]
-		onHold := held(i, pr)
+		onHold := issue.Held(i, pr)
 		// A running job or an unheld open PR can progress despite its blockers.
 		inProgress := running[n] || (pr != nil && !onHold)
 		if !isParent(i) && !onHold && (pr != nil || len(blockers) == 0) {
@@ -181,7 +182,7 @@ func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, b
 			bLocal, found := local[b.Number]
 			isLocal := found && bLocal.ID == b.ID
 			pr := openPR[b.Number]
-			onHold := held(b, pr)
+			onHold := issue.Held(b, pr)
 			inFlight := isLocal && (running[b.Number] || (pr != nil && !onHold))
 			why, out := s.classify(b, isLocal, selected[b.Number], inFlight, onHold)
 			if out {

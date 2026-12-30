@@ -18,7 +18,7 @@ import (
 
 // observe reads everything derive needs from GitHub and one local issue snapshot.
 func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
-	v, err := s.gh.Observe(ctx, n, branchName(n))
+	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
 		return observed{}, err
 	}
@@ -552,7 +552,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 		return nil, err
 	}
 	for _, blocker := range blockers {
-		v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
+		v, err := s.gh.Observe(ctx, blocker, issue.BranchName(blocker))
 		if github.IsNotFound(err) {
 			if strict {
 				return nil, fmt.Errorf("%w: missing blocker #%d", errUnverifiedFix, blocker)
@@ -665,7 +665,7 @@ func (s *Kindling) closingPRs(ctx context.Context, blocker int) ([]github.PR, er
 // mergedBlockerCommit identifies a closed prerequisite's merge through its
 // kindling branch.
 func (s *Kindling) mergedBlockerCommit(ctx context.Context, n int) (string, error) {
-	v, err := s.gh.Observe(ctx, n, branchName(n))
+	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
 	if github.IsNotFound(err) {
 		return "", nil
 	}

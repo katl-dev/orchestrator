@@ -48,9 +48,9 @@ func prepareMergePair(f *fixture) (firstHead, peerHead string) {
 			f.t.Fatal(err)
 		}
 	})
-	peerHead = f.repo.Commit(branchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
+	peerHead = f.repo.Commit(issue.BranchName(6), map[string]string{"other/second.go": "package other\n"}, "second change")
 	peer := openPR(peerHead, false)
-	peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", branchName(6)
+	peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", issue.BranchName(6)
 	ghIssue := openIssue()
 	ghIssue.Number, ghIssue.User.Login = 6, "a"
 	f.edit(func(st *ghState) {

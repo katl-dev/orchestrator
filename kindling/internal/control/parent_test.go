@@ -196,7 +196,7 @@ func TestParentClosureRespectsHoldAndAdmission(t *testing.T) {
 		closes              bool
 	}{
 		{"blocked", "", "me", true},
-		{"held", labelActionNeeded, "me", false},
+		{"held", issue.LabelActionNeeded, "me", false},
 		{"skipped", "kindling/skip", "me", false},
 		{"untrusted", "", "stranger", false},
 	} {

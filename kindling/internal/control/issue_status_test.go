@@ -51,7 +51,7 @@ func TestBoardStatusCoversPRStages(t *testing.T) {
 		check(prStage(observed{}, action{kind: actWait, waitStage: stage}))
 	}
 	check(prStage(observed{conflict: true}, action{kind: actRebase}))
-	check(prStage(observed{Snapshot: issue.Snapshot{Issue: openIssue(labelActionNeeded)}}, action{kind: actRecordHold}))
+	check(prStage(observed{Snapshot: issue.Snapshot{Issue: openIssue(issue.LabelActionNeeded)}}, action{kind: actRecordHold}))
 	check("Diagnosis")
 }
 
@@ -191,11 +191,11 @@ func TestIssueStatusBlocked(t *testing.T) {
 func TestIssueStatusHeldAndDisabled(t *testing.T) {
 	t.Parallel()
 	for _, configured := range []bool{false, true} {
-		f := newSerialFixture(t, labelActionNeeded)
+		f := newSerialFixture(t, issue.LabelActionNeeded)
 		if configured {
 			f.issueStatus()
 		} else {
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 			if err := f.s.CheckIssueStatus(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -303,7 +303,7 @@ func TestIssueStatusRunningReview(t *testing.T) {
 	f.board("In Review")
 	f.edit(func(st *ghState) {
 		st.IssueStatusID = "option-Todo"
-		st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.must()
 	f.board("Todo")

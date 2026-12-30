@@ -29,7 +29,7 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 	})
 	f.replanStep(actRebase)
 
-	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 	fixer := f.lastAttempt(config.RoleFixer)
 	if head == old || fixer.Outcome != issue.OutcomeChecksFailed || len(h.specs) != 1 {
 		t.Fatalf("head %s, fixer %+v, calls %d", head, fixer, len(h.specs))
@@ -91,7 +91,7 @@ func TestUndeliveredRebaseFixerDoesNotDescribeEarlierHead(t *testing.T) {
 		ledger.Last().From == delivery.Head || ledger.FailedRebaseRepair(delivery.Head) != nil {
 		t.Fatalf("calls %d, ledger %q, want standalone failed fixer with no delivery", len(h.specs), f.outcomes())
 	}
-	if head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); head != delivery.Head {
+	if head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); head != delivery.Head {
 		t.Fatalf("branch moved to %s, want %s", head, delivery.Head)
 	}
 	f.restartReplan()
@@ -180,7 +180,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 				t.Fatalf("rebase failed instead of handing the shell to the fixer: %v", err)
 			}
 
-			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+			head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 			l := f.document().Ledger
 			last := l.Attempts[len(l.Attempts)-1]
 			if tc.repaired {
@@ -220,7 +220,7 @@ func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 		t.Fatalf("delivery failed instead of starting in the base's shell: %v", err)
 	}
 
-	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", "refs/heads/"+issue.BranchName(7))
 	if head == old {
 		t.Fatal("the branch was not updated")
 	}

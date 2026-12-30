@@ -35,7 +35,7 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 			{name: "destination test", dir: "dest", wait: true},
 			{name: "unrelated", dir: "other"},
 			{name: "newer", dir: "src", initialEdit: true, edit: func(p *github.PR, _ *github.Issue) { p.Number = 80 }},
-			{name: "held", dir: "src", edit: func(_ *github.PR, i *github.Issue) { i.Labels = []github.Label{{Name: labelActionNeeded}} }},
+			{name: "held", dir: "src", edit: func(_ *github.PR, i *github.Issue) { i.Labels = []github.Label{{Name: issue.LabelActionNeeded}} }},
 			{name: "conflict", dir: "src", edit: func(p *github.PR, _ *github.Issue) { p.Mergeable, p.MergeableState = new(false), "dirty" }},
 			{name: "unreviewed", dir: "src", unreviewed: true},
 			{name: "unapproved", dir: "src", unapproved: true},
@@ -70,12 +70,12 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 						t.Fatal(err)
 					}
 				})
-				head := f.repo.Commit(branchName(6), map[string]string{tc.dir + "/code_test.go": "package src\n"}, "test")
+				head := f.repo.Commit(issue.BranchName(6), map[string]string{tc.dir + "/code_test.go": "package src\n"}, "test")
 				if tc.unapproved {
-					head = f.repo.Commit(branchName(6), map[string]string{"kindling/own.go": "package main\n"}, "own change")
+					head = f.repo.Commit(issue.BranchName(6), map[string]string{"kindling/own.go": "package main\n"}, "own change")
 				}
 				if tc.twoMoves {
-					f.repo.Run(f.repo.Origin, "checkout", "-q", branchName(6))
+					f.repo.Run(f.repo.Origin, "checkout", "-q", issue.BranchName(6))
 					if err := os.MkdirAll(filepath.Join(f.repo.Origin, "old_dest"), 0o755); err != nil {
 						t.Fatal(err)
 					}
@@ -86,9 +86,9 @@ func TestReconcileMovePrefersReadyOverlap(t *testing.T) {
 				}
 				f.repo.Run(f.repo.Origin, "branch", "other", "main")
 				peer := openPR(head, true)
-				peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", branchName(6)
+				peer.Number, peer.Base.Ref, peer.Head.Ref = 60, "main", issue.BranchName(6)
 				if tc.advanceHead {
-					head = f.repo.Commit(branchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
+					head = f.repo.Commit(issue.BranchName(6), map[string]string{tc.dir + "/updated_test.go": "package src\n"}, "updated test")
 				}
 				ghIssue := openIssue(labelTask)
 				ghIssue.Number, ghIssue.User.Login = 6, "a"

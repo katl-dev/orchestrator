@@ -3,7 +3,6 @@ package control
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -110,8 +109,8 @@ func TestRequirementReplay(t *testing.T) {
 	f.replanStep(actNone)
 	f.edit(func(st *ghState) { st.PR.Labels = nil })
 	f.replanStep(actNone)
-	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(labelActionNeeded) })
-	f.removeLabel(labelActionNeeded)
+	f.edit(func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) })
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actNone)
 	if len(h.specs) != 0 {
 		t.Fatal("a model ran while a hold label remained")
@@ -249,7 +248,7 @@ func TestRequirementStaleApplication(t *testing.T) {
 		{"body", "issue revision changed", func(st *ghState) { st.Issue.Body = "New criterion." }},
 		{"comment", "comments changed", func(st *ghState) { st.comment(7, "a", "The reviewer saw a different version.") }},
 		{"head", "head changed", func(st *ghState) { st.PR = nil }},
-		{"manual hold", "", func(st *ghState) { st.PR.Labels = labelsNamed(labelActionNeeded) }},
+		{"manual hold", "", func(st *ghState) { st.PR.Labels = labelsNamed(issue.LabelActionNeeded) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := requirementFixture(t, []string{requirementResult(t, issue.RequirementDecide)})
@@ -282,7 +281,7 @@ func TestReleasedRequirementRetries(t *testing.T) {
 	requireNext(t, f, actMerge)
 	recordRequirementStop(f, "")
 	f.replanStep(actEscalate)
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.edit(func(st *ghState) { st.PR.Labels = nil })
 	f.replanStep(actRelease)
 	released := f.ledger()
@@ -525,7 +524,7 @@ func TestRequirementReversalForcesDelivery(t *testing.T) {
 			_, revision := f.document().Ledger.RequirementDirection()
 			f.seedReview(issue.Review{Head: head, Verdict: issue.OutcomeApprove, RequirementRevision: revision})
 			f.edit(func(st *ghState) {
-				st.PR.Labels = labelsNamed(labelActionNeeded)
+				st.PR.Labels = labelsNamed(issue.LabelActionNeeded)
 				if who != "none" {
 					st.comment(7, who, "Direction before the hold.")
 				}
@@ -593,49 +592,29 @@ func TestRequirementReversalReadsClosedPullRequestHold(t *testing.T) {
 			f.replanStep(actJudgeRequirement)
 			f.replanStep(actApplyRequirement)
 			f.edit(func(st *ghState) {
-				st.Issue.Labels = st.addLabel(7, st.Issue.Labels, labelActionNeeded, "a")
-				st.addPRLabel(labelActionNeeded, "a")
+				st.Issue.Labels = st.addLabel(7, st.Issue.Labels, issue.LabelActionNeeded, "a")
+				st.addPRLabel(issue.LabelActionNeeded, "a")
 			})
 			f.replanStep(actRecordHold)
 			if tc.replacement {
 				f.replacePR(71)
-				f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+				f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 				f.replanStep(actRecordHold)
 			}
 			f.closePR()
-			f.removeLabel(labelActionNeeded)
+			f.removeLabel(issue.LabelActionNeeded)
 			if tc.replacement {
 				f.edit(func(st *ghState) {
 					old := &st.OtherPRs[0]
-					old.Labels = st.dropLabel(old.Number, old.Labels, labelActionNeeded, "a")
+					old.Labels = st.dropLabel(old.Number, old.Labels, issue.LabelActionNeeded, "a")
 				})
 			}
 			f.replanStep(actNone)
 			f.edit(func(st *ghState) { st.comment(7, "a", "Use the maintainer's replacement.") })
-			f.removePRLabel(labelActionNeeded)
+			f.removePRLabel(issue.LabelActionNeeded)
 			f.replanStep(actRelease)
 			if r := f.document().Ledger.Last().Reversal; r == nil || r.Comment.Body != "Use the maintainer's replacement." {
 				t.Fatalf("reversal = %+v, want the direction given while the closed pull request held", r)
-			}
-		})
-	}
-}
-
-func TestRequirementJudgeResultValidation(t *testing.T) {
-	template, err := roles.Load(config.RoleRequirementJudge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision := requirementResult(t, issue.RequirementDecide)
-	for _, tc := range []struct{ name, raw string }{
-		{"unavailable action", strings.Replace(decision, "\"decide\"", "\"approve\"", 1)},
-		{"missing replacement", strings.Replace(decision, "\""+replacementClause+"\"", "null", 1)},
-		{"blank evidence", strings.Replace(decision, "The source rewrite and admission rules and review finding 4.", " ", 1)},
-		{"inactive field", strings.Replace(decision, "\"question\":null", "\"question\":\"ask again\"", 1)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if answer, problems := decodeRequirementAnswer(template, json.RawMessage(tc.raw)); answer != nil || len(problems) == 0 {
-				t.Fatalf("accepted an invalid judgment: %+v", answer)
 			}
 		})
 	}

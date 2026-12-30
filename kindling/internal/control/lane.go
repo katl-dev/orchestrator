@@ -343,7 +343,7 @@ func (s *Kindling) preferReadyOverlap(ctx context.Context, o observed, act actio
 			continue
 		}
 		fresh := peer.overlap
-		if peer.BranchHead != fresh.Head || !s.selects(peer.Issue) || !peer.owned() || peer.Ledger.Raised() {
+		if peer.BranchHead != fresh.Head || !s.Selects(peer.Issue) || !peer.owned() || peer.Ledger.Raised() {
 			continue
 		}
 		fresh.Ready = mergeReady(s.cascade().derive(peer, s.config().Limits))

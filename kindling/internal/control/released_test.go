@@ -129,12 +129,12 @@ func TestReleasedLinkedPullRequestWaits(t *testing.T) {
 	f.add(github.Issue{Number: 30})
 	f.replanStep(actUnblock)
 	f.edit(func(st *ghState) {
-		st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
 	f.edit(func(st *ghState) {
 		st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool {
-			return l.Name == labelActionNeeded
+			return l.Name == issue.LabelActionNeeded
 		})
 	})
 	f.replanStep(actRelease)

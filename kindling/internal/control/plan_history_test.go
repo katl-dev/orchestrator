@@ -70,9 +70,9 @@ GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2
 	fix()
 	briefHas(t, h.specs[2].Brief, []string{duringLine}, []string{issue.ShortSHA(later), issue.ShortSHA(other)})
 
-	r.Run(r.Origin, "rebase", "main", branchName(7))
+	r.Run(r.Origin, "rebase", "main", issue.BranchName(7))
 	r.Run(r.Origin, "checkout", "-q", "main")
-	rebased := r.Run(r.Origin, "rev-parse", branchName(7))
+	rebased := r.Run(r.Origin, "rev-parse", issue.BranchName(7))
 	f.edit(func(st *ghState) { st.PR.Head.SHA = rebased })
 	fix()
 	briefHas(t, h.specs[3].Brief, []string{laterLine + "\n" + duringLine}, []string{issue.ShortSHA(other)})

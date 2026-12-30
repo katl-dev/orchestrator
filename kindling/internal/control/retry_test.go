@@ -92,7 +92,7 @@ func TestClosureAssessmentStopsAtTheFailureBoundAndResumes(t *testing.T) {
 	assertHeld(t, f)
 
 	// The release grants the bound afresh, and a failure after it counts.
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	f.replanStep(actAssessClosure)
 	f.replanStep(actAssessClosure)
@@ -117,7 +117,7 @@ func TestClosureAnswerReplacesAStoredFailedAccount(t *testing.T) {
 		issue.AddRecord(&d.ClosureAssessments, issue.ClosureResult{}, 7, key, "**Closure assessment.**\n\nsigned out")
 	})
 
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	f.replanStep(actAssessClosure)
 	f.replanStep(actApplyClosure)

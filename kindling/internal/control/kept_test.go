@@ -263,7 +263,7 @@ func TestStalledKeptDropRetriesSettlement(t *testing.T) {
 	if !branchPushed(f) || f.document().Push == nil {
 		t.Fatal("landed push should still be pending after the failed drop")
 	}
-	head := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+	head := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 	if got := f.keptCommit(); got != head {
 		t.Fatalf("kept work = %q, want the delivered head %s", got, head)
 	}
@@ -413,7 +413,7 @@ func TestLandedRebaseRetainsUnfinishedWork(t *testing.T) {
 	if err := runRebase(f.s, ctx, jobOf(o), o, action{}); err != nil {
 		t.Fatal(err)
 	}
-	if after := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7)); after == before || f.document().Push != nil {
+	if after := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7)); after == before || f.document().Push != nil {
 		t.Fatalf("the rebase did not land: branch at %s", after)
 	}
 	if got := f.keptCommit(); got != kept {

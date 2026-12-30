@@ -6,6 +6,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/recheck"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/requirement"
 	reviewjob "github.com/katl-dev/orchestrator/kindling/internal/control/jobs/review"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/risk"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
@@ -31,7 +32,7 @@ type jobSet struct {
 	recheck     *recheck.Job
 	triage      *triage.Job
 	diagnose    *diagnose.Job
-	requirement *requirementJob
+	requirement *requirement.Job
 	grouping    *epicSplitJob
 	closure     *closureJob
 }

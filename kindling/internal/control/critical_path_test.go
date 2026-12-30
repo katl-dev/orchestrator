@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -116,11 +117,11 @@ func TestCriticalPathReportsIssueStatus(t *testing.T) {
 	f.add(labelled(13, labelTask))
 	f.edit(func(st *ghState) {
 		unselected := openPR("unselected", false)
-		unselected.Head.Ref = branchName(11)
+		unselected.Head.Ref = issue.BranchName(11)
 		onHold := openPR("held", false)
 		onHold.Number = 71
-		onHold.Head.Ref = branchName(13)
-		onHold.Labels = []github.Label{{Name: labelActionNeeded}}
+		onHold.Head.Ref = issue.BranchName(13)
+		onHold.Labels = []github.Label{{Name: issue.LabelActionNeeded}}
 		st.PR, st.OtherPRs = unselected, []github.PR{*onHold}
 		st.Edges = map[int][]int{7: {13}, 13: {11}}
 	})

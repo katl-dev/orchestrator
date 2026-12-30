@@ -115,7 +115,7 @@ func TestWindowUnmatchedCorrection(t *testing.T) {
 	binding := windowCorrectionID(end, id)
 	f.add(github.Issue{Number: 90, State: "closed"})
 	f.edit(func(st *ghState) {
-		pr := correctionPR(91, "off-default", branchName(90))
+		pr := correctionPR(91, "off-default", issue.BranchName(90))
 		pr.Base.Ref = "release"
 		st.OtherPRs = append(st.OtherPRs, pr)
 	})
@@ -160,7 +160,7 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.edit(func(st *ghState) {
-		st.OtherPRs = []github.PR{correctionPR(101, "design", branchName(90)), correctionPR(102, "first", branchName(91))}
+		st.OtherPRs = []github.PR{correctionPR(101, "design", issue.BranchName(90)), correctionPR(102, "first", issue.BranchName(91))}
 	})
 	positions := map[string]int{"first": 2, "finding": 3, "design": 4}
 	check := func(state string, first, last int) correctionRange {
@@ -179,7 +179,7 @@ func TestWindowDesignCorrectionUsesAllTaskMerges(t *testing.T) {
 		t.Fatalf("partial range %+v", r)
 	}
 	f.edit(func(st *ghState) {
-		st.OtherPRs = append(st.OtherPRs, correctionPR(103, "last", branchName(92)))
+		st.OtherPRs = append(st.OtherPRs, correctionPR(103, "last", issue.BranchName(92)))
 	})
 	check(correctionAwaitingHistory, 2, 2)
 	positions["last"] = 0
@@ -219,8 +219,8 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 			docs := f.windowStep("design.md", 1)
 			f.edit(func(st *ghState) {
 				st.OtherPRs = []github.PR{
-					correctionPR(100, revision, branchName(matchedTask)),
-					correctionPR(101, docs, branchName(design)),
+					correctionPR(100, revision, issue.BranchName(matchedTask)),
+					correctionPR(101, docs, issue.BranchName(design)),
 				}
 			})
 			f.reserveSpread()
@@ -237,8 +237,8 @@ func TestWindowDesignCorrectionStatusAfterRestart(t *testing.T) {
 					st.update(n, func(i *github.Issue) { i.State = "closed" })
 				}
 				st.OtherPRs = append(st.OtherPRs,
-					correctionPR(102, first, branchName(firstTask)),
-					correctionPR(103, last, branchName(firstTask)))
+					correctionPR(102, first, issue.BranchName(firstTask)),
+					correctionPR(103, last, issue.BranchName(firstTask)))
 				// A closing link to the documentation PR supplies no work for the task.
 				st.ClosingPRs = map[int][]int{matchedTask: {101}}
 				if complete {
@@ -297,7 +297,7 @@ func TestWindowTracksHeadCorrection(t *testing.T) {
 	f.add(github.Issue{Number: 92, State: "closed"})
 	merge := f.windowStep("source.go", 2)
 	f.edit(func(st *ghState) {
-		st.OtherPRs = []github.PR{correctionPR(93, merge, branchName(92))}
+		st.OtherPRs = []github.PR{correctionPR(93, merge, issue.BranchName(92))}
 	})
 	f.reserveSpread()
 	for i := range 4 {
@@ -339,7 +339,7 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 	first := f.windowStep("a.go", 10)
 	f.edit(func(st *ghState) {
 		st.update(number, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, branchName(number)))
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, first, issue.BranchName(number)))
 	})
 	f.reserveSpread()
 	if c := f.windowDoc().Corrections[id]; c.State != correctionFilling || c.First != first {
@@ -354,7 +354,7 @@ func TestWindowStandingCorrectionUsesAllMerges(t *testing.T) {
 	last := f.windowStep("a.go", 11)
 	f.edit(func(st *ghState) {
 		st.update(number, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(92, last, branchName(number)))
+		st.OtherPRs = append(st.OtherPRs, correctionPR(92, last, issue.BranchName(number)))
 	})
 	f.reserveSpread()
 	for i := range 3 {
@@ -392,8 +392,8 @@ func TestWindowStandingCorrectionSeparatesFindingRevisions(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs,
-			correctionPR(91, first, branchName(number)),
-			correctionPR(92, last, branchName(number)))
+			correctionPR(91, first, issue.BranchName(number)),
+			correctionPR(92, last, issue.BranchName(number)))
 	})
 	f.reserveSpread()
 	doc := f.windowDoc()
@@ -425,8 +425,8 @@ func TestWindowCorrectionWaitsForMirror(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.update(number, func(i *github.Issue) { i.State = "closed" })
 		st.OtherPRs = append(st.OtherPRs,
-			correctionPR(91, first, branchName(number)),
-			correctionPR(92, merge, branchName(number)))
+			correctionPR(91, first, issue.BranchName(number)),
+			correctionPR(92, merge, issue.BranchName(number)))
 	})
 	if err := f.s.observeCorrections(t.Context(), &doc, history, doc.Cursor, doc.Settings, doc.Paths); err != nil {
 		t.Fatal(err)
@@ -457,7 +457,7 @@ func TestWindowCorrectionMissingEvidenceReleasesCoverage(t *testing.T) {
 	merge := f.windowStep("a.go", 4)
 	f.edit(func(st *ghState) {
 		st.update(number, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, branchName(number)))
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, merge, issue.BranchName(number)))
 	})
 	f.configure(func(c *config.Config) { c.Spread.Window = 6 })
 	f.windowStep("a.go", 5)
@@ -486,7 +486,7 @@ func TestWindowCorrectionMergeMissingFromHistory(t *testing.T) {
 	f, id, number := filedHotWindow(t)
 	f.edit(func(st *ghState) {
 		st.update(number, func(i *github.Issue) { i.State = "closed" })
-		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "missing-default-commit", branchName(number)))
+		st.OtherPRs = append(st.OtherPRs, correctionPR(91, "missing-default-commit", issue.BranchName(number)))
 	})
 	f.windowStep("a.go", 4)
 	f.reserveSpread()

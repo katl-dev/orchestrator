@@ -135,13 +135,13 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 func TestMirrorLabelsAfterDeselectionRespectsRecordedHold(t *testing.T) {
 	f := priorityFixture(t, labelTask, "area/x")
 	f.addOpenPR()
-	f.edit(func(st *ghState) { st.addPRLabel(labelActionNeeded, "a") })
+	f.edit(func(st *ghState) { st.addPRLabel(issue.LabelActionNeeded, "a") })
 	f.must()
 	f.closePR()
 	f.edit(func(st *ghState) {
 		st.OtherPRs = []github.PR{*st.PR}
 		st.PR = openPR(st.PR.Head.SHA, true)
-		st.PR.Number, st.PR.Head.Ref = 71, branchName(7)
+		st.PR.Number, st.PR.Head.Ref = 71, issue.BranchName(7)
 	})
 	f.removeLabel(labelTask)
 	f.drain()
@@ -377,10 +377,10 @@ func TestMirrorLabelsHeld(t *testing.T) {
 		f.edit(func(st *ghState) {
 			st.PR.Labels = labelsNamed("area/old", "priority/p0")
 			if onIssue {
-				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 				st.PR.Labels = append(st.PR.Labels, github.Label{Name: stagePrefix + "Action needed"})
 			} else {
-				st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
+				st.PR.Labels = append(st.PR.Labels, github.Label{Name: issue.LabelActionNeeded})
 			}
 		})
 		f.seed(func(d *issue.Document) {
@@ -402,7 +402,7 @@ func TestPRLabelProjectionsSkipIneligiblePR(t *testing.T) {
 		makeIneligible func(*ghState)
 	}{
 		{"held issue", func(st *ghState) {
-			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+			st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 			st.PR.Labels = labelsNamed(stagePrefix + "Action needed")
 		}},
 		{"closed PR", func(st *ghState) { st.PR.State = "closed" }},

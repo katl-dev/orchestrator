@@ -619,7 +619,7 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 				t.Fatalf("expected the suspended fix to reuse the previous session, got %+v", entry.Attempt)
 			}
 			if moved {
-				head := f.repo.Commit(branchName(7), map[string]string{"new.txt": "moved"}, "move PR head")
+				head := f.repo.Commit(issue.BranchName(7), map[string]string{"new.txt": "moved"}, "move PR head")
 				f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 			} else if err := os.RemoveAll(work); err != nil {
 				t.Fatal(err)
@@ -741,7 +741,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			}
 			doc := f.document()
 			got := doc.Ledger.Last()
-			pushed := f.repo.Run(f.repo.Origin, "rev-parse", branchName(7))
+			pushed := f.repo.Run(f.repo.Origin, "rev-parse", issue.BranchName(7))
 			if pushed == head || got == nil || got.Role != config.RoleFixer || got.Head != pushed ||
 				got.Outcome != issue.OutcomeDone || doc.Suspended != nil || len(doc.Running) != 0 {
 				t.Fatalf("rebase did not deliver with its original fixer: head %s, ledger %s", pushed, f.outcomes())
@@ -804,13 +804,13 @@ func TestSwitchResumesAfterManualHold(t *testing.T) {
 
 	f.restartReplan()
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: issue.LabelActionNeeded})
 	})
 	f.replanStep(actRecordHold)
 	if d := f.document(); d.Suspended == nil || !d.Ledger.Escalated() || d.RecordedSpend() != total {
 		t.Fatalf("manual hold changed the suspended round: %+v", d)
 	}
-	f.removeLabel(labelActionNeeded)
+	f.removeLabel(issue.LabelActionNeeded)
 	f.replanStep(actRelease)
 	if d := f.document(); d.Suspended == nil || d.RecordedSpend() != total {
 		t.Fatalf("release changed the suspended round: %+v", d)

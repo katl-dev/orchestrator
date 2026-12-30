@@ -222,7 +222,7 @@ func TestDerive(t *testing.T) {
 			name: "kindling/action-needed holds the issue whatever else is true",
 			o: observed{
 				Snapshot: issue.Snapshot{
-					Issue:  openIssue(labelActionNeeded),
+					Issue:  openIssue(issue.LabelActionNeeded),
 					PR:     openPR("h1", true),
 					CI:     issue.CIFailure,
 					Ledger: issue.Ledger{Attempts: []issue.Attempt{kindlingRow(issue.OutcomeEscalated)}},
@@ -1090,7 +1090,7 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	f.s.config().Self.Sources = []string{"kindling/"}
 	f.s.setBuildCommit(f.repo.Run(f.repo.Origin, "rev-parse", "main"))
 	merged := f.repo.Commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the cap")
-	f.repo.Run(f.repo.Origin, "checkout", branchName(7))
+	f.repo.Run(f.repo.Origin, "checkout", issue.BranchName(7))
 	f.repo.Run(f.repo.Origin, "rebase", "main")
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "HEAD")
 	f.repo.Run(f.repo.Origin, "checkout", "main")
@@ -1098,7 +1098,7 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	f.edit(func(st *ghState) {
 		st.PR.Head.SHA = head
 		fix := openPR(merged, false)
-		fix.Head.Ref, fix.State = branchName(41), "closed"
+		fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
 		fix.Merged, fix.MergeCommitSHA = true, merged
 		st.OtherPRs = []github.PR{*fix}
 	})
@@ -1237,7 +1237,7 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 		!reviews[2].Findings[0].Capped || reviews[2].Findings[0].Draft == nil {
 		t.Fatalf("after recovery = %+v, want the history and corrected approval", reviews)
 	}
-	if f.state().Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
+	if f.state().Issue.HasLabel(issue.LabelActionNeeded) || len(f.statements()) != 0 {
 		t.Error("recovery required a maintainer release")
 	}
 	o, err = f.s.observe(context.Background(), 7)
@@ -1257,7 +1257,7 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, earlier := reviewFixture(t, h, false, "")
 	lines := f.repo.Run(f.repo.Origin, "show", earlier+":a.go") + "\n"
-	head := f.repo.Commit(branchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
+	head := f.repo.Commit(issue.BranchName(7), map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "resolved rebase")
 	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
 	prior := followUpAt("a.go", 9, tableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
@@ -1388,7 +1388,7 @@ func TestActionNeededIsTerminal(t *testing.T) {
 		"old stuck entry": {Ledger: issue.Ledger{Attempts: []issue.Attempt{stuck}}},
 		"finished push":   {BranchHead: "h1", Ledger: issue.Ledger{Attempts: []issue.Attempt{implemented("h1", 1)}}},
 	} {
-		o.Issue = openIssue(labelActionNeeded)
+		o.Issue = openIssue(issue.LabelActionNeeded)
 		if got := derive(o, testLimits); got.kind != actRecordHold {
 			t.Errorf("%s, unrecorded: %v", name, got.kind)
 		}
@@ -1414,7 +1414,7 @@ func TestMergedPullRequestFilesItsDrafts(t *testing.T) {
 		t.Errorf("merged design with drafts: %v (%s), want file-drafts", got.kind, got.reason)
 	}
 
-	held := design(labelActionNeeded)
+	held := design(issue.LabelActionNeeded)
 	if got := derive(held, testLimits); got.kind != actRecordHold {
 		t.Errorf("merged design with the label, unrecorded: %v, want record-hold", got.kind)
 	}
@@ -1436,7 +1436,7 @@ func TestMergedPullRequestFilesItsDrafts(t *testing.T) {
 	if got := derive(ordinary, testLimits); got.kind != actFileDrafts {
 		t.Errorf("merged implementer PR: %v, want file-drafts", got.kind)
 	}
-	ordinary.Issue = openIssue(labelActionNeeded)
+	ordinary.Issue = openIssue(issue.LabelActionNeeded)
 	if got := derive(ordinary, testLimits); got.kind != actRecordHold {
 		t.Errorf("merged implementer PR with the label, unrecorded: %v, want record-hold", got.kind)
 	}
@@ -1539,7 +1539,7 @@ func TestMergedSpikeObservation(t *testing.T) {
 			f := newFiling(t, "kind/spike")
 			pr := openPR("rebased-head", true)
 			pr.State, pr.Merged = "closed", true
-			pr.Head.Ref = branchName(7)
+			pr.Head.Ref = issue.BranchName(7)
 			f.edit(func(st *ghState) { st.PR = pr })
 			attempts := []issue.Attempt{
 				doneRow(config.RoleInvestigator, withHead("author-head"), func(a *issue.Attempt) { a.Answer = tc.answer }),

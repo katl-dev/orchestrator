@@ -179,8 +179,8 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	t.Cleanup(func() {
 		for _, w := range f.state().Writes {
 			request, _ := url.PathUnescape(w)
-			if strings.HasPrefix(request, "DELETE ") && strings.HasSuffix(request, "/labels/"+labelActionNeeded) {
-				t.Errorf("kindling removed %s: %s", labelActionNeeded, w)
+			if strings.HasPrefix(request, "DELETE ") && strings.HasSuffix(request, "/labels/"+issue.LabelActionNeeded) {
+				t.Errorf("kindling removed %s: %s", issue.LabelActionNeeded, w)
 			}
 		}
 	})
@@ -359,7 +359,7 @@ func (f *fixture) addOpenPR() {
 	head := f.repo.Run(f.repo.Origin, "rev-parse", "main")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
-		st.PR.Head.Ref = branchName(7)
+		st.PR.Head.Ref = issue.BranchName(7)
 	})
 }
 
@@ -461,15 +461,15 @@ func assertNoStatements(t *testing.T, f *fixture) {
 
 func assertHeld(t *testing.T, f *fixture) {
 	t.Helper()
-	if got := f.labels(); !slices.Contains(got, labelActionNeeded) {
-		t.Fatalf("labels = %v, want %s", got, labelActionNeeded)
+	if got := f.labels(); !slices.Contains(got, issue.LabelActionNeeded) {
+		t.Fatalf("labels = %v, want %s", got, issue.LabelActionNeeded)
 	}
 }
 
 func assertNotHeld(t *testing.T, f *fixture) {
 	t.Helper()
-	if got := f.labels(); slices.Contains(got, labelActionNeeded) {
-		t.Fatalf("labels = %v, want no %s", got, labelActionNeeded)
+	if got := f.labels(); slices.Contains(got, issue.LabelActionNeeded) {
+		t.Fatalf("labels = %v, want no %s", got, issue.LabelActionNeeded)
 	}
 }
 

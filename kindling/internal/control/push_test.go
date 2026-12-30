@@ -120,7 +120,7 @@ func TestPendingPushDeadlineLeavesNoError(t *testing.T) {
 func TestRepeatedPushRejectionSettlesOnNextPass(t *testing.T) {
 	f := newFixture(t)
 	lease := f.repo.Run(f.repo.Origin, "rev-parse", "main")
-	f.repo.Run(f.repo.Origin, "branch", branchName(7), lease)
+	f.repo.Run(f.repo.Origin, "branch", issue.BranchName(7), lease)
 	head := f.seedPendingPush(lease)
 	const diagnostic = "fixture rejects the resumed push"
 	hook := filepath.Join(f.repo.Origin, ".git", "hooks", "pre-receive")
@@ -144,7 +144,7 @@ func TestRepeatedPushRejectionSettlesOnNextPass(t *testing.T) {
 		t.Fatalf("rejected push changed the branch to %s, want %s", got, lease)
 	}
 	if got, err := os.ReadFile(filepath.Join(f.repo.Origin, ".git", "offered-refs")); err != nil ||
-		string(got) != lease+" "+head+" refs/heads/"+branchName(7)+"\n" {
+		string(got) != lease+" "+head+" refs/heads/"+issue.BranchName(7)+"\n" {
 		t.Fatalf("offered updates = %q (%v), want one offer of %s", got, err, head)
 	}
 }
@@ -160,20 +160,20 @@ func TestPendingPushEligibility(t *testing.T) {
 		wantPush   bool
 	}{
 		{name: "moved branch", branch: true, change: func(f *fixture) {
-			f.repo.Commit(branchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
+			f.repo.Commit(issue.BranchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
 		}},
 		{name: "closed issue", branch: true, change: func(f *fixture) {
 			f.edit(func(st *ghState) { st.Issue.State = "closed" })
 		}},
 		{name: "held issue", branch: true, change: func(f *fixture) {
-			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(labelActionNeeded) })
+			f.edit(func(st *ghState) { st.Issue.Labels = labelsNamed(issue.LabelActionNeeded) })
 		}},
 		{name: "held pull request", branch: true, change: func(f *fixture) {
 			branch := f.issueBranchHead()
 			f.edit(func(st *ghState) {
 				st.PR = openPR(branch, true)
-				st.PR.Head.Ref = branchName(7)
-				st.PR.Labels = labelsNamed(labelActionNeeded)
+				st.PR.Head.Ref = issue.BranchName(7)
+				st.PR.Labels = labelsNamed(issue.LabelActionNeeded)
 			})
 		}},
 		{name: "empty lease with existing branch", branch: true, emptyLease: true},
@@ -183,7 +183,7 @@ func TestPendingPushEligibility(t *testing.T) {
 			f := newSerialFixture(t)
 			var lease string
 			if tc.branch {
-				f.repo.Run(f.repo.Origin, "branch", branchName(7), "main")
+				f.repo.Run(f.repo.Origin, "branch", issue.BranchName(7), "main")
 			}
 			if !tc.emptyLease {
 				lease = f.issueBranchHead()
@@ -232,7 +232,7 @@ func (f *fixture) seedPendingPush(lease string) string {
 
 func (f *fixture) issueBranchHead() string {
 	f.t.Helper()
-	return f.repo.Run(f.repo.Origin, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branchName(7))
+	return f.repo.Run(f.repo.Origin, "for-each-ref", "--format=%(objectname)", "refs/heads/"+issue.BranchName(7))
 }
 
 func requirePushes(t *testing.T, log, head string, count int) {
@@ -241,7 +241,7 @@ func requirePushes(t *testing.T, log, head string, count int) {
 	if count == 0 && errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	want := strings.Repeat(head+":refs/heads/"+branchName(7)+"\n", count)
+	want := strings.Repeat(head+":refs/heads/"+issue.BranchName(7)+"\n", count)
 	if err != nil || string(got) != want {
 		t.Fatalf("push log = %q (%v), want %q", got, err, want)
 	}
@@ -293,7 +293,7 @@ func TestRejectedRebasePush(t *testing.T) {
 	if settled.Outcome != issue.OutcomePushFailed || settled.Role != issue.RoleKindling {
 		t.Fatalf("settled rebase = %+v, want push_failed", settled)
 	}
-	for _, want := range []string{branchName(7), head, lease, "remote rejected", diagnostic} {
+	for _, want := range []string{issue.BranchName(7), head, lease, "remote rejected", diagnostic} {
 		if !strings.Contains(settled.Detail, want) {
 			t.Errorf("settled detail = %q, missing %q", settled.Detail, want)
 		}
@@ -320,7 +320,7 @@ func TestRejectedRebasePush(t *testing.T) {
 	if len(statements) != 1 {
 		t.Fatalf("statements = %q, want one delivery statement", statements)
 	}
-	for _, want := range []string{branchName(7), retryHead, "remote rejected", diagnostic} {
+	for _, want := range []string{issue.BranchName(7), retryHead, "remote rejected", diagnostic} {
 		if !strings.Contains(statements[0], want) {
 			t.Errorf("statement = %q, missing %q", statements[0], want)
 		}

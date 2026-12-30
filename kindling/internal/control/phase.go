@@ -220,12 +220,7 @@ func (o observed) unfinishedFiling() bool {
 
 // reasonActionNeeded is the status of a held issue, which waits on the
 // maintainer although kindling does nothing with it.
-const reasonActionNeeded = "action needed: remove the " + labelActionNeeded + " label to continue"
-
-func held(ghIssue github.Issue, pr *github.PR) bool {
-	return ghIssue.HasLabel(labelActionNeeded) ||
-		pr != nil && pr.State == "open" && !pr.Merged && pr.HasLabel(labelActionNeeded)
-}
+const reasonActionNeeded = "action needed: remove the " + issue.LabelActionNeeded + " label to continue"
 
 func (o observed) prerequisiteToLink(limits config.Limits) *issue.Attempt {
 	last := o.Ledger.Last()
@@ -250,10 +245,10 @@ func (o observed) prerequisiteToLink(limits config.Limits) *issue.Attempt {
 
 // held reports whether a label holds the issue. A covered pull request can
 // keep a hold in force after it closes.
-func (o observed) held() bool { return o.recordedPRHeld || held(o.Issue, o.PR) }
+func (o observed) held() bool { return o.recordedPRHeld || issue.Held(o.Issue, o.PR) }
 
 // openPRHeld reports whether the open pull request itself carries the label.
-func (o observed) openPRHeld() bool { return held(github.Issue{}, o.PR) }
+func (o observed) openPRHeld() bool { return issue.Held(github.Issue{}, o.PR) }
 
 // needsHoldPR reports whether the labelled open PR needs to join the recorded hold.
 func (o observed) needsHoldPR() bool {
@@ -325,11 +320,11 @@ func (c cascade) deriveNext(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: "issue closed"}
 	// While any hold label is set, kindling only completes the hold record.
 	case o.held() && (!o.Ledger.Escalated() || o.needsHoldPR()):
-		return action{kind: actRecordHold, reason: "labelled " + labelActionNeeded}
+		return action{kind: actRecordHold, reason: "labelled " + issue.LabelActionNeeded}
 	case o.held():
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.Ledger.Escalated():
-		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+		return action{kind: actRelease, reason: issue.LabelActionNeeded + " removed"}
 	case o.PR != nil && o.PR.Merged && o.filingRefused():
 		return action{kind: actNone, reason: "filing refused after release: " + o.Ledger.Last().Detail}
 	case o.closureRefused():
