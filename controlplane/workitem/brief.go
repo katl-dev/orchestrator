@@ -264,6 +264,9 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 	} else {
 		fmt.Fprintf(brief, "\n## Typed need from attempt %d\n", stop.attempt.Generation)
 		appendNeed(brief, stop.need)
+		if stop.prerequisiteRefusal != "" {
+			fmt.Fprintf(brief, "\n### Named prerequisites\n\n%s\n", field.Neutralise(stop.prerequisiteRefusal))
+		}
 	}
 	appendHandovers(brief, f)
 	plan := latestPlan(f.Plans)

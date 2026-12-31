@@ -11,6 +11,21 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+// Rejects counting each proposed link against the original list independently.
+func TestCheckCapacityForSet(t *testing.T) {
+	item := github.Issue{Number: 1}
+	for n := range 99 {
+		item.BlockedBy = append(item.BlockedBy, issues.IssueRef{Number: 100 + n, Repository: "o/r"})
+	}
+	graph := Graph{Repository: "o/r"}
+	if why := graph.CheckCapacity(item, []int{100, 2, 2}); why != "" {
+		t.Fatalf("existing and repeated links consumed extra places: %s", why)
+	}
+	if why := graph.CheckCapacity(item, []int{100, 2, 3}); !strings.Contains(why, "#1 cannot be recorded as blocked by #3. It has 100 blockers") {
+		t.Fatalf("capacity refusal = %q", why)
+	}
+}
+
 // Rejects discarding a preceding verified addition when the next read lags.
 func TestEnsureCountsPreviouslyVerifiedBlockers(t *testing.T) {
 	ref := func(n int) issues.IssueRef { return issues.IssueRef{Number: n, Repository: "o/r"} }

@@ -138,6 +138,7 @@ type itemRecord struct {
 	JourneyRequest  *journeyRequest   `json:"journey_request,omitempty"`
 	JourneyRuns     []journeyRun      `json:"journey_runs,omitempty"`
 
+	Prerequisites  *prerequisiteRound  `json:"prerequisites,omitempty"`
 	FilingOrigin   *filing.IssueOrigin `json:"filing_origin,omitempty"`
 	WorkflowSeeded bool                `json:"workflow_seeded,omitempty"`
 	Workflows      []workflowRevision  `json:"workflows,omitempty"`

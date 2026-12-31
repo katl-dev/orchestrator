@@ -1,9 +1,31 @@
 package issues
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
+
+var (
+	blockedBySummary = regexp.MustCompile(`^Blocked by #\d+(, #\d+)*:`)
+	issueNumber      = regexp.MustCompile(`#(\d+)`)
+)
+
+// NamedPrerequisites returns the explicit issue followed by the issues named in
+// a leading "Blocked by #N, #M:" clause, omitting duplicates, zero and self.
+func NamedPrerequisites(line string, issue, self int) []int {
+	var names []int
+	if issue != 0 && issue != self {
+		names = append(names, issue)
+	}
+	for _, match := range issueNumber.FindAllStringSubmatch(blockedBySummary.FindString(line), -1) {
+		if number, err := strconv.Atoi(match[1]); err == nil && number != 0 && number != self && !slices.Contains(names, number) {
+			names = append(names, number)
+		}
+	}
+	return names
+}
 
 // RelationLimit is GitHub's maximum number of blocked-by or sub-issue links.
 // Closed issues count toward both limits.

@@ -11,6 +11,8 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+const errNoOpenTriageBlockers = triageRefusal("None of the named blockers is open.")
+
 type triageRelease struct {
 	Waiting  int  `json:"waiting"`
 	Blocker  int  `json:"blocker"`
@@ -43,7 +45,7 @@ func (r reconciler) planTriageWaits(ctx context.Context, source int, choice tria
 		}
 	}
 	if len(transfers) == 0 {
-		return nil, nil, triageRefusal("None of the named blockers is open.")
+		return nil, nil, errNoOpenTriageBlockers
 	}
 	clear(seen)
 	for _, number := range choice.ReleaseDependants {
@@ -161,9 +163,13 @@ func (r reconciler) readTransferEndpoints(ctx context.Context, t triageTransfer)
 			return github.Issue{}, triageRefusal(fmt.Sprintf("Successor #%d closed without satisfying its delivery wait.", number))
 		}
 	}
-	waiting, err := r.readTriageEndpoint(ctx, t.Waiting)
+	return r.readTriageWaitingIssue(ctx, t.Waiting)
+}
+
+func (r reconciler) readTriageWaitingIssue(ctx context.Context, number int) (github.Issue, error) {
+	waiting, err := r.readTriageEndpoint(ctx, number)
 	if err == nil && waiting.State != "OPEN" {
-		return github.Issue{}, triageRefusal(fmt.Sprintf("Waiting issue #%d is no longer open.", t.Waiting))
+		return github.Issue{}, triageRefusal(fmt.Sprintf("Waiting issue #%d is no longer open.", number))
 	}
 	return waiting, err
 }

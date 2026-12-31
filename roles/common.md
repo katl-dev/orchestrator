@@ -13,7 +13,7 @@ doc = "What kind of thing this attempt needs before the work can go on."
 [[group.need]]
 name = "missing"
 type = "Line"
-doc = "What is missing, in one line. It becomes the heading of any statement made from this need."
+doc = "What is missing, in one line. It becomes the heading of any statement made from this need. For several prerequisites, list all open issue numbers here, beginning exactly `Blocked by #N, #M:`."
 
 [[group.need]]
 name = "blocks"
@@ -31,7 +31,7 @@ doc = "Why this attempt cannot provide it itself."
 name = "issue"
 type = "Issue reference"
 optional = true
-doc = "The issue that provides what is missing, when you know one; otherwise null."
+doc = "The issue that provides what is missing, when you know one; otherwise null. For a prerequisite, put the open issue number here. For several prerequisites, put the first here and list all in missing."
 
 [[group.need]]
 name = "commands"

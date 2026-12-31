@@ -73,6 +73,21 @@ func (g Graph) capacity(item github.Issue, link Link, prior []issues.IssueRef) (
 	return present, ""
 }
 
+// CheckCapacity checks that the whole set fits on the waiting issue.
+func (g Graph) CheckCapacity(item github.Issue, blockers []int) string {
+	var prior []issues.IssueRef
+	for _, blocker := range blockers {
+		present, why := g.capacity(item, Link{Waiting: item.Number, Blocker: blocker}, prior)
+		if why != "" {
+			return why
+		}
+		if !present {
+			prior = append(prior, issues.IssueRef{Number: blocker, Repository: g.Repository})
+		}
+	}
+	return ""
+}
+
 // Ensure observes existing links, checks capacity and cycles, and confirms the
 // write by a fresh read. Prior contains verified additions from this batch.
 // If saveRejection is supplied, it checkpoints a rejected write before the

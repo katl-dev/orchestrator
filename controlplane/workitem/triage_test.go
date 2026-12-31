@@ -63,6 +63,8 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 	case "handover":
 		need["tried"], need["state"], need["concluded"], need["suggest"] =
 			"Tried both paths.", "The fixture fails.", "The contract needs work.", suggest
+	case "prerequisite":
+		need["blocks"], need["why"] = "The fixture cannot run.", "It requires a separate change."
 	default:
 		need["blocks"], need["why"], need["issue"] = "The fixture cannot run.", "It requires a separate change.", 123
 	}
@@ -157,7 +159,10 @@ func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 					"### State\n\nThe fixture fails.", "### Concluded\n\nThe contract needs work.", "### Suggest\n\n"+tc.suggest)
 			} else {
 				wants = append(wants, "### Blocks\n\nThe fixture cannot run.",
-					"### Why\n\nIt requires a separate change.", "### Issue\n\n#123")
+					"### Why\n\nIt requires a separate change.")
+				if tc.kind == "design" {
+					wants = append(wants, "### Issue\n\n#123")
+				}
 			}
 			for _, want := range wants {
 				if !strings.Contains(g.Brief, want) {
@@ -555,7 +560,7 @@ func TestWorkItemUnusableTriageRequiresAction(t *testing.T) {
 			_, item := f.phase(WaitMaintainer)
 			if len(item.TriageDecisions) != 0 || len(gh.labels) != 1 || len(gh.comments) != 1 ||
 				!strings.Contains(gh.comments[0].Body, "## Action needed: "+stopMissing) ||
-				!strings.Contains(gh.comments[0].Body, "#123") ||
+				!strings.Contains(gh.comments[0].Body, "The fixture cannot run.") ||
 				!strings.Contains(gh.comments[0].Body, "triage attempt ended without a usable decision") {
 				t.Fatalf("hold = %v, comments = %v, decisions = %v", gh.labels, gh.comments, item.TriageDecisions)
 			}

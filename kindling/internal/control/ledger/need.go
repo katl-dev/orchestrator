@@ -1,9 +1,9 @@
 package ledger
 
 import (
-	"regexp"
 	"slices"
-	"strconv"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const (
@@ -36,24 +36,11 @@ type Need struct {
 	Built    bool     `json:"built"`           // handover: kindling composed it, because the agent gave none
 }
 
-var (
-	blockedBySummary = regexp.MustCompile(`^Blocked by #\d+(, #\d+)*:`)
-	issueNumber      = regexp.MustCompile(`#(\d+)`)
-)
-
 // NamedIssues are the issues the need says provide what it lacks: its Issue and
 // the numbers in a summary of the form "Blocked by #N, #M:", without the issue
 // that stopped.
 func (n Need) NamedIssues(self int) []int {
-	var list []int
-	if prefix := blockedBySummary.FindString(n.Summary); prefix != "" {
-		for _, m := range issueNumber.FindAllStringSubmatch(prefix, -1) {
-			if v, err := strconv.Atoi(m[1]); err == nil {
-				list = append(list, v)
-			}
-		}
-	}
-	return slices.DeleteFunc(mergeBlockers(list, n.Issue), func(v int) bool { return v == 0 || v == self })
+	return issues.NamedPrerequisites(n.Summary, n.Issue, self)
 }
 
 // mergeBlockers combines the list with any legacy singular fields, preserving

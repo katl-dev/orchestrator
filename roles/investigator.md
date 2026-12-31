@@ -152,10 +152,6 @@ For another stop, use a `prerequisite` need for work that must land or a
 `design` need for a decision. State the missing prerequisite or decision and
 why it blocks the investigation.
 
-For a `prerequisite` need, put the open issue number in `issue`. For several,
-put the first in `issue` and list all the open issue numbers in `missing`,
-beginning exactly `Blocked by #N, #M:`.
-
 ## Result
 
 Use `answered` or `inconclusive` for a delivered report. Set `need` to null.
