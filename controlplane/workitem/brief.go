@@ -9,19 +9,33 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
+// workflowProposalLimit bounds the matched proposals in one brief. Matches
+// accumulate across filings, and a lease must fit in one sync reply.
+const workflowProposalLimit = 64 << 10
+
 type materialSource interface {
 	IssueMaterial(context.Context, int, string) (admission.Material, error)
+	IssueMaterialFromSnapshot(context.Context, github.Issue, string) (admission.Material, error)
 	PRMaterial(context.Context, int, string, string) (admission.Material, error)
 	HeadAdmitted(context.Context, controlplane.Key, string, string) (bool, error)
 }
 
-func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *controlplane.Grant, generation int64, readyLabel, requiredSection string) (string, bool, error) {
-	issue, err := r.material.IssueMaterial(ctx, item.Issue, readyLabel)
+func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *controlplane.Grant, result *controlplane.ResultContext, generation int64, readyLabel, requiredSection string) (string, bool, error) {
+	var issue admission.Material
+	var err error
+	if f.confirmedIssue != nil {
+		issue, err = r.material.IssueMaterialFromSnapshot(ctx, *f.confirmedIssue, readyLabel)
+	} else {
+		issue, err = r.material.IssueMaterial(ctx, item.Issue, readyLabel)
+	}
 	if err != nil || !issue.Admitted {
 		return "", false, err
 	}
@@ -34,7 +48,13 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
-	appendMaterial(&brief, issue)
+	body := issue.Body.String()
+	if filed := item.filedWorkflow(); result != nil && filed != nil {
+		// The section for the route in force shows the current revision. The
+		// route displayed at filing would contradict it after a correction.
+		body = filing.WithoutWorkflow(body, *filed)
+	}
+	appendMaterial(&brief, issue, body)
 	if role == triager {
 		limits := f.triageLimits()
 		grant.Triage = &controlplane.TriageInput{
@@ -54,8 +74,13 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 		}
 		return brief.String(), true, nil
 	}
-	if role == planner || role == implementer || role == debugger {
-		if err := appendJourneyContext(&brief, item); err != nil {
+	if result != nil {
+		planning := result.RequestKind == "plan"
+		appendWorkflowContext(&brief, item)
+		if planning {
+			appendPlanWorkflowRequirements(&brief, *result)
+		}
+		if err := appendJourneyContext(&brief, item, result); err != nil {
 			return "", false, err
 		}
 	}
@@ -105,15 +130,94 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 			return "", false, err
 		}
 		fmt.Fprintf(&brief, "\n## Pull request #%d\n\n", pr.Number)
-		appendMaterial(&brief, material)
+		appendMaterial(&brief, material, material.Body.String())
 	}
 	return brief.String(), true, nil
 }
 
-func appendJourneyContext(brief *strings.Builder, item itemRecord) error {
-	if item.JourneyRequired {
-		brief.WriteString("\nThis change is user-facing. A journey is required.\n")
+func appendWorkflowContext(brief *strings.Builder, item itemRecord) {
+	brief.WriteString("\n## Workflow in force\n\n")
+	if current := item.currentWorkflow(); current != nil {
+		fmt.Fprintf(brief, "Revision %s\n\n%s", current.ID, current.Route.Markdown())
 	} else {
+		brief.WriteString("No operator workflow is in force.\n")
+	}
+}
+
+func (r reconciler) appendWorkflowProposals(ctx context.Context, job *controlplane.Job, item itemRecord) error {
+	if r.filer == nil {
+		return nil
+	}
+	workflows, err := r.filer.Workflows(ctx, item.Issue)
+	if err != nil {
+		return err
+	}
+	proposals := workflows.Proposals
+	if current := item.currentWorkflow(); current != nil {
+		proposals = slices.DeleteFunc(proposals, func(proposal filing.WorkflowDraft) bool {
+			return current.Route == *proposal.Workflow
+		})
+	}
+	if len(proposals) == 0 {
+		return nil
+	}
+
+	// Proposals are optional. Size them against the assembled lease, after
+	// admitted PR material and any fix context have been added.
+	lease := r.leases.Assemble(*job)
+	lease.Resume, lease.ResumeBrief = job.Resume, job.ResumeBrief
+	fits := func(section string) bool {
+		if len(section) > workflowProposalLimit {
+			return false
+		}
+		lease.Brief = job.Brief + section
+		return apiserver.LeaseFits(lease)
+	}
+	const heading = "\n## Matched workflow proposals\n\nCheck these suggestions against the admitted issue and code. Each takes effect only if adopted.\n"
+	leftOut := len(proposals)
+	omitted := func(count int) string {
+		if count == 0 {
+			return ""
+		}
+		return fmt.Sprintf("\nMatched proposals left out to bound this brief: %d.\n", count)
+	}
+	section := heading
+	if !fits(section + omitted(leftOut)) {
+		return nil
+	}
+	// Prefer proposals from the most recently filed sources.
+	for _, proposal := range slices.Backward(proposals) {
+		text := fmt.Sprintf("\nProposal from filing on #%d\n\n%s", proposal.Source, proposal.Workflow.Markdown())
+		if fits(section + text + omitted(leftOut-1)) {
+			section += text
+			leftOut--
+		}
+	}
+	job.Brief += section + omitted(leftOut)
+	return nil
+}
+
+func appendPlanWorkflowRequirements(brief *strings.Builder, result controlplane.ResultContext) {
+	brief.WriteString("\n## Plan workflow requirements\n\n")
+	switch {
+	case result.HasWorkflow:
+		brief.WriteString("Return null `workflow` to keep the route in force. To correct it, supply a complete replacement.\n")
+	case result.Marked:
+		brief.WriteString("Supply a non-null `workflow`. A null `workflow` is refused for marked work without a route.\n")
+	case result.MarkConfigured:
+		brief.WriteString("Return null `workflow` if no operator route changes. If you supply a `workflow`, include a non-null `journey` in the same result.\n")
+	default:
+		brief.WriteString("You may supply a `workflow` without a `journey`.\n")
+	}
+}
+
+func appendJourneyContext(brief *strings.Builder, item itemRecord, result *controlplane.ResultContext) error {
+	switch {
+	case result.Marked:
+		brief.WriteString("\nThis change is user-facing. A journey is required.\n")
+	case result.RequestKind == "plan" && result.MarkConfigured && !result.HasWorkflow:
+		brief.WriteString("\nThis change has no recorded user-facing mark. A journey is required if this plan supplies a workflow.\n")
+	default:
 		brief.WriteString("\nThis change has no recorded user-facing mark. No journey is required.\n")
 	}
 	if item.Journey == nil {
@@ -132,9 +236,9 @@ func appendJourneySpec(brief *strings.Builder, journey roles.JourneySpec) error 
 	return nil
 }
 
-func appendMaterial(brief *strings.Builder, material admission.Material) {
+func appendMaterial(brief *strings.Builder, material admission.Material, body string) {
 	if material.Admitted {
-		fmt.Fprintf(brief, "%s\n\n%s\n", material.Title.String(), material.Body.String())
+		fmt.Fprintf(brief, "%s\n\n%s\n", material.Title.String(), body)
 	}
 	for _, comment := range material.Comments {
 		fmt.Fprintf(brief, "\n%s\n", comment.Body.String())

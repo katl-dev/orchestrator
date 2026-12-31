@@ -400,18 +400,6 @@ func roleLease(l *Leases, lease *LeaseGrant, job Job, cfg target.Config, resume 
 	if inputs, ok := job.Inputs.KindInputs.(RoleInputs); ok && inputs.Architecture != nil {
 		lease.ResultContext = &ResultContext{Architecture: inputs.Architecture, RequiredSection: inputs.RequiredSection}
 	}
-	if job.Role == "planner" && (lease.ResultContext == nil || lease.ResultContext.RequestKind == "") {
-		facts := ResultContext{}
-		if lease.ResultContext != nil {
-			facts = *lease.ResultContext
-		}
-		facts.RequestKind = "plan"
-		if job.JourneyRequestGeneration != 0 {
-			facts.RequestKind = "journey"
-		}
-		facts.MarkConfigured = len(cfg.Labels.UserFacing) != 0
-		lease.ResultContext = &facts
-	}
 	lease.TrimFileTails = job.TrimFileTails
 	lease.WholeFiles = job.WholeFiles
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {

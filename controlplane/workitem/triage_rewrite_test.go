@@ -136,7 +136,7 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 			client := materialClientWithIssues(t, map[int]string{issueNumber: node})
 			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 			nextTriage := controlplane.Grant{Role: triager}
-			_, admitted, err := f.brief(ctx, item, Facts{}, &nextTriage, 4, rewriteReady, "Done when")
+			_, admitted, err := f.brief(ctx, item, Facts{}, &nextTriage, nil, 4, rewriteReady, "Done when")
 			if err != nil || !admitted || nextTriage.Triage.RewriteRevision != item.issueRewrite(d.Generation).OutputRevision().Key() {
 				t.Fatalf("triage did not bind the verified revision: %+v, %t, %v", nextTriage.Triage, admitted, err)
 			}

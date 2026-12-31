@@ -178,3 +178,25 @@ func (f *fixture) recordSpendHold() (release func()) {
 	write("held", 0)
 	return func() { write("released", 1) }
 }
+
+// A newly held issue must block priority writes even when the cache still
+// shows it as unheld. After release the display labels must catch up.
+func TestWorkItemChecksLiveIssueBeforeWritingPriorityLabels(t *testing.T) {
+	f := setup(t)
+	configurePriorityDisplay(f, fixtureTarget)
+	f.openCIHead()
+	f.repo.cachedLabels = map[string]github.Attribution{}
+	f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+	f.rejectStaleIssuePass("admitted")
+	f.pass()
+	f.phase(WaitMaintainer)
+	f.noGrant()
+	if len(f.repo.writes) != 0 {
+		t.Fatalf("label writes while held = %v", f.repo.writes)
+	}
+	delete(f.repo.liveLabels, issues.ActionNeededLabel)
+	f.pass()
+	if !slices.Equal(f.repo.writes, []string{"label:priority/p1"}) {
+		t.Fatalf("label writes after release = %v", f.repo.writes)
+	}
+}

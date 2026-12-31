@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 )
@@ -26,6 +27,8 @@ import (
 // unrecorded PR text. Each source's withholding gets its own checkpoint.
 func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 	f := setup(t)
+	f.repo.issueAuthor = github.Actor{ID: 7}
+	f.repo.issueTitle, f.repo.issueBody = "Issue title", "Issue body"
 	f.repo.prs = []github.PR{{
 		Number:  42,
 		HeadOID: "head",
@@ -81,6 +84,26 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 	}
 }
 
+// Reject a second issue read for the brief after the controller confirms
+// direct delivery. That read could return a task that now requires planning.
+func TestWorkItemDirectBriefUsesConfirmedIssue(t *testing.T) {
+	f := setup(t, riskLabelConfig)
+	f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+	f.repo.issueAuthor = github.Actor{ID: 7}
+	f.repo.issueTitle, f.repo.issueBody = "Direct task", "The confirmed issue body."
+	client := materialClientWithIssues(t, map[int]string{
+		issueNumber: `{"number":7,"state":"OPEN","title":"Risky task","body":"The issue changed after confirmation.","labels":{"nodes":[{"name":"kindling/no-plan"},{"name":"risk/change"}]},"issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`,
+	})
+	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+
+	f.pass()
+	grant := f.grant(implementer, 1)
+	if f.repo.freshReads != 1 || !strings.Contains(grant.Brief, "Direct task\n\nThe confirmed issue body.") ||
+		strings.Contains(grant.Brief, "The issue changed after confirmation.") {
+		t.Fatalf("dispatch made %d live reads from the issue source and granted brief %q", f.repo.freshReads, grant.Brief)
+	}
+}
+
 func TestWorkItemBriefUsesRecordedPullRequestText(t *testing.T) {
 	const title = "raw title"
 	const liveBody = "raw body"
@@ -101,7 +124,7 @@ func TestWorkItemBriefUsesRecordedPullRequestText(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, item := f.phase("admitted")
-			brief, ok, err := f.brief(t.Context(), item, Facts{PR: &PRFact{Number: 42}}, &controlplane.Grant{Role: implementer}, 1, "", "Done when")
+			brief, ok, err := f.brief(t.Context(), item, Facts{PR: &PRFact{Number: 42}}, &controlplane.Grant{Role: implementer}, &controlplane.ResultContext{}, 1, "", "Done when")
 			if err != nil || !ok {
 				t.Fatalf("brief admitted = %t, error = %v", ok, err)
 			}
@@ -122,17 +145,30 @@ func materialClient(t *testing.T, additionalIssueComments ...string) *github.Cli
 // issueNodes, and issue 7 otherwise.
 func materialClientWithIssues(t *testing.T, issueNodes map[int]string, additionalIssueComments ...string) *github.Client {
 	t.Helper()
+	return materialClientWithConversation(t, issueNodes, additionalIssueComments, nil)
+}
+
+func materialClientWithConversation(t *testing.T, issueNodes map[int]string, additionalIssueComments, additionalPRComments []string) *github.Client {
+	t.Helper()
 	issueComments := []string{
 		`{"fullDatabaseId":"1","author":{"__typename":"User","databaseId":7},"body":"trusted issue note"}`,
 		`{"fullDatabaseId":"2","author":{"__typename":"User","databaseId":8},"body":"outsider note"}`,
 	}
-	for i, comment := range additionalIssueComments {
-		body, err := json.Marshal(comment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		issueComments = append(issueComments, fmt.Sprintf(`{"fullDatabaseId":"%d","author":{"__typename":"User","databaseId":7},"body":%s}`, i+4, body))
+	prComments := []string{
+		`{"fullDatabaseId":"3","author":{"__typename":"User","databaseId":7},"body":"trusted PR note"}`,
 	}
+	withTrustedComments := func(nodes, bodies []string) []string {
+		for i, comment := range bodies {
+			body, err := json.Marshal(comment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nodes = append(nodes, fmt.Sprintf(`{"fullDatabaseId":"%d","author":{"__typename":"User","databaseId":7},"body":%s}`, i+4, body))
+		}
+		return nodes
+	}
+	issueComments = withTrustedComments(issueComments, additionalIssueComments)
+	prComments = withTrustedComments(prComments, additionalPRComments)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body string
 		switch r.URL.Path {
@@ -170,9 +206,7 @@ func materialClientWithIssues(t *testing.T, issueNodes map[int]string, additiona
 			case strings.HasPrefix(req.Query, "query PR("):
 				data = `"pullRequest":{"number":42,"state":"OPEN","title":"raw title","body":"raw body","author":{"__typename":"Bot","databaseId":99}}`
 			case strings.HasPrefix(req.Query, "query PRComments("):
-				data = `"pullRequest":{"comments":{"nodes":[
-					{"fullDatabaseId":"3","author":{"__typename":"User","databaseId":7},"body":"trusted PR note"}
-				]}}`
+				data = `"pullRequest":{"comments":{"nodes":[` + strings.Join(prComments, ",") + `]}}`
 			case strings.HasPrefix(req.Query, "query Reviews("):
 				data = `"pullRequest":{"reviews":{"nodes":[]}}`
 			default:

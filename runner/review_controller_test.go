@@ -83,6 +83,10 @@ func (reviewMaterial) IssueMaterial(context.Context, int, string) (admission.Mat
 	return admission.Material{Admitted: true}, nil
 }
 
+func (m reviewMaterial) IssueMaterialFromSnapshot(ctx context.Context, issue github.Issue, readyLabel string) (admission.Material, error) {
+	return m.IssueMaterial(ctx, issue.Number, readyLabel)
+}
+
 func (reviewMaterial) PRMaterial(context.Context, int, string, string) (admission.Material, error) {
 	return admission.Material{Admitted: true}, nil
 }

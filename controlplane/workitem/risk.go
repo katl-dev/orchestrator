@@ -26,6 +26,13 @@ func hasRiskLabel(snapshot github.Issue, prLabels []string, riskLabel string) bo
 			return true
 		}
 	}
+	return hasPRRiskLabel(prLabels, riskLabel)
+}
+
+func hasPRRiskLabel(prLabels []string, riskLabel string) bool {
+	if riskLabel == "" {
+		return false
+	}
 	return slices.ContainsFunc(prLabels, func(label string) bool {
 		return issues.SameLabel(riskLabel, label)
 	})

@@ -262,7 +262,7 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		ReviewAttempt: reviewAttempt,
 		ReviewedHead:  recheck.source.Head,
 	}
-	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
+	brief, admitted, err := r.brief(ctx, item, f, &grant, nil, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		return false, err
 	}

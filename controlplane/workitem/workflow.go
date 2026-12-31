@@ -33,6 +33,15 @@ func (item *itemRecord) currentWorkflow() *workflowRevision {
 	return &item.Workflows[len(item.Workflows)-1]
 }
 
+// filedWorkflow returns the route seeded from the issue's original draft,
+// whether or not a correction has replaced it. Only a seed has no generation.
+func (item *itemRecord) filedWorkflow() *roles.OperatorWorkflow {
+	if len(item.Workflows) == 0 || item.Workflows[0].Generation != 0 {
+		return nil
+	}
+	return &item.Workflows[0].Route
+}
+
 func (item *itemRecord) seedWorkflow(draft *filing.WorkflowDraft) {
 	item.WorkflowSeeded = true
 	if draft == nil || draft.Workflow == nil || item.currentWorkflow() != nil {

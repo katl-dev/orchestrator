@@ -72,11 +72,19 @@ type Removal struct {
 	Unsettled, Judged, Real, Handover bool
 }
 
+// issueFacts is the issue's contribution to routing, before PR and store facts.
+type issueFacts struct {
+	kind                                           string
+	closed, actionNeeded, noPlan, userFacing, risk bool
+}
+
 // Facts is one WorkItem's snapshot. Head-specific facts apply to PR.Head.
 type Facts struct {
 	IssueClosed, ReopenedAfterMerge bool
 	P0                              bool
 	IssueUserFacing                 bool
+	issue                           issueFacts
+	confirmedIssue                  *github.Issue
 	priorityLabels                  priorityLabelChanges
 	// Spike reports that the issue's configured kind labels make it a spike.
 	Spike                    bool

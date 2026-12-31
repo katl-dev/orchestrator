@@ -8,14 +8,21 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/metadata"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -157,6 +164,389 @@ func TestWorkItemWorkflowSeedsOriginalOnce(t *testing.T) {
 			f.pass()
 			f.wantWorkflows(workflowUse{}, want...)
 		})
+	}
+}
+
+const (
+	workflowInForceHeading  = "## Workflow in force\n\n"
+	workflowProposalHeading = "## Matched workflow proposals\n\n"
+)
+
+// Reject eliding the route on direct work or a debugger escalation, treating
+// a match as current, or offering a match again after planning is complete.
+func TestWorkItemWorkflowBriefsScopingRoles(t *testing.T) {
+	for _, role := range []string{planner, implementer, debugger} {
+		t.Run(role, func(t *testing.T) {
+			f := setup(t, journeyLabels)
+			f.attachWorkflowFiler()
+			original, proposal := workflowRoute("start"), workflowRoute("restart")
+			f.storeWorkflowDraft(21, "original", false, original)
+			f.storeWorkflowDraft(22, "matching", true, proposal)
+			f.repo.liveLabels = map[string]github.Attribution{"interface": {}}
+			if role != planner {
+				f.repo.liveLabels[issues.NoPlanLabel] = github.Attribution{}
+			}
+			f.pass()
+			generation := int64(1)
+			if role == debugger {
+				for range 2 {
+					author := f.grant(implementer, generation)
+					f.sync(controlplane.AttemptReport{
+						ID:         author.ID,
+						Generation: author.Generation,
+						Result: &controlplane.AttemptResult{
+							Outcome: measures.OutcomeFailed,
+						},
+					})
+					f.pass()
+					f.pass()
+					generation++
+				}
+			}
+			grant := f.grant(role, generation)
+			current, suggestions, found := strings.Cut(grant.Brief, workflowProposalHeading)
+			if !found || !strings.Contains(current, workflowInForceHeading+"Revision filing/21/original\n\n"+original.Markdown()) ||
+				strings.Contains(current, proposal.Commands) || strings.Contains(suggestions, original.Commands) ||
+				!strings.Contains(suggestions, "Proposal from filing on #22\n\n"+proposal.Markdown()) {
+				t.Fatalf("brief does not separate the filed route and the matched proposal: %s", grant.Brief)
+			}
+			if c := grant.ResultContext; c == nil || !c.MarkConfigured || !c.Marked || !c.HasWorkflow {
+				t.Fatalf("workflow facts in grant = %+v", c)
+			}
+			if role == planner {
+				reportPlan(f, grant, planText)
+				f.pass()
+				f.pass()
+				author := f.grant(implementer, generation+1)
+				if !strings.Contains(author.Brief, workflowInForceHeading+"Revision filing/21/original\n\n"+original.Markdown()) ||
+					strings.Contains(author.Brief, workflowProposalHeading) || strings.Contains(author.Brief, proposal.Commands) {
+					t.Fatalf("planned author's brief = %s", author.Brief)
+				}
+			}
+		})
+	}
+}
+
+// A match alone must leave the route missing. Once adopted by a direct
+// author, the same route appears exactly once, as the new revision.
+func TestWorkItemWorkflowBriefOmitsAdoptedProposal(t *testing.T) {
+	f := setup(t)
+	f.attachWorkflowFiler()
+	proposal := workflowRoute("restart")
+	f.storeWorkflowDraft(22, "matching", true, proposal)
+	f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+	f.pass()
+	author := f.grant(implementer, 1)
+	current, suggestions, found := strings.Cut(author.Brief, workflowProposalHeading)
+	if c := author.ResultContext; c == nil || c.HasWorkflow || !found ||
+		!strings.Contains(current, workflowInForceHeading+"No operator workflow is in force.") ||
+		strings.Contains(current, proposal.Commands) || !strings.Contains(suggestions, proposal.Commands) {
+		t.Fatalf("proposal-only grant = %+v", author)
+	}
+	f.finishWorkflowAnswer(author, proposal)
+	f.pass()
+	f.pass()
+	next := f.grant(implementer, 2)
+	if c := next.ResultContext; c == nil || !c.HasWorkflow ||
+		!strings.Contains(next.Brief, workflowInForceHeading+"Revision attempt/"+author.ID+"\n\n"+proposal.Markdown()) ||
+		strings.Contains(next.Brief, workflowProposalHeading) || strings.Count(next.Brief, proposal.Commands) != 1 {
+		t.Fatalf("grant after adopting a proposal = %+v", next)
+	}
+}
+
+// filedIssueMaterial reads issue text through the real admission boundary and
+// admits every head.
+type filedIssueMaterial struct {
+	fakeMaterial
+	admitter *admission.Admitter
+}
+
+func newFiledIssueMaterial(f *fixture, body string) filedIssueMaterial {
+	f.t.Helper()
+	f.repo.issueAuthor = github.Actor{ID: 7}
+	f.repo.issueBody = body
+	text, err := json.Marshal(body)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	client := materialClientWithIssues(f.t, map[int]string{issueNumber: fmt.Sprintf(
+		`{"number":%d,"state":"OPEN","title":"Issue title","body":%s,"issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`,
+		issueNumber, text,
+	)})
+	return filedIssueMaterial{
+		fakeMaterial: true,
+		admitter:     admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7}),
+	}
+}
+
+func (m filedIssueMaterial) IssueMaterial(ctx context.Context, issue int, readyLabel string) (admission.Material, error) {
+	return m.admitter.IssueMaterial(ctx, issue, readyLabel)
+}
+
+func (m filedIssueMaterial) IssueMaterialFromSnapshot(ctx context.Context, issue github.Issue, readyLabel string) (admission.Material, error) {
+	return m.admitter.IssueMaterialFromSnapshot(ctx, issue, readyLabel)
+}
+
+// Reject letting accumulated matches grow a lease past the sync reply, which
+// would leave the job advertised and never granted, or omitting them silently.
+func TestWorkItemWorkflowBriefBoundsProposals(t *testing.T) {
+	const matches = 70
+	for _, role := range []string{planner, implementer} {
+		t.Run(role, func(t *testing.T) {
+			f := setup(t)
+			f.attachWorkflowFiler()
+			if role == implementer {
+				f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+			}
+			for i := range matches {
+				route := workflowRoute(fmt.Sprintf("restart-%d", i))
+				for _, text := range []*string{&route.Start, &route.Progress, &route.Errors, &route.End} {
+					*text = strings.Repeat("x", 3700)
+				}
+				if err := route.Validate("task"); err != nil {
+					t.Fatal(err)
+				}
+				f.storeWorkflowDraft(100+i, "matching", true, route)
+			}
+			f.pass()
+			grant := f.grant(role, 1)
+			shown := strings.Count(grant.Brief, "Proposal from filing on #")
+			if !apiserver.LeaseFits(grant) || len(grant.Brief) > workflowProposalLimit+4096 ||
+				shown == 0 || !strings.Contains(grant.Brief, "Proposal from filing on #169\n") ||
+				!strings.Contains(grant.Brief, fmt.Sprintf("Matched proposals left out to bound this brief: %d.", matches-shown)) {
+				t.Fatalf("brief of %d bytes shows %d of %d proposals", len(grant.Brief), shown, matches)
+			}
+		})
+	}
+}
+
+// Reject budgeting proposals before adding the admitted PR conversation.
+// A first plan after design rejection has to fit through the real sync reply.
+func TestWorkItemWorkflowProposalsFitWithAdmittedPRConversation(t *testing.T) {
+	for _, tc := range []struct {
+		commentSize, shown int
+	}{{60000, 1}, {62000, 0}} {
+		t.Run(strconv.Itoa(tc.commentSize), func(t *testing.T) {
+			f := setup(t)
+			f.attachWorkflowFiler()
+			f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+			f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: deliveryHead, Author: github.Actor{ID: botAccount}}}
+			if err := RecordReview(t.Context(), f.store, issueNumber, Review{Generation: 1, Head: deliveryHead, Verdict: review.Design}); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 4 {
+				route := workflowRoute(fmt.Sprintf("restart-%d", i))
+				for _, field := range []*string{&route.Start, &route.Progress, &route.Errors, &route.End} {
+					*field = strings.Repeat("x", 3700)
+				}
+				if err := route.Validate("task"); err != nil {
+					t.Fatal(err)
+				}
+				f.storeWorkflowDraft(100+i, "matching", true, route)
+			}
+			comment := strings.Repeat("P", tc.commentSize)
+			client := materialClientWithConversation(t, nil, nil, slices.Repeat([]string{comment}, 16))
+			f.repo.issueAuthor = github.Actor{ID: 7}
+			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+			f.pass()
+			f.phase(ToPlan)
+			server, err := apiserver.NewServer("maintainer-token", map[string]string{"worker": "runner-token"},
+				func() (*controlplane.Store, error) { return f.store, nil }, func() *controlplane.Leases { return f.leases })
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := apiv1.NewAPIClient(apitest.Connect(t, server))
+			ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer runner-token")
+			reply, err := api.Sync(ctx, &apiv1.SyncRequest{Labels: []string{"fixture"}, FreeSlots: map[string]int32{"agent": 1}})
+			if err != nil || len(reply.GetGranted()) != 1 || reply.GetGranted()[0].GetRole() != planner {
+				t.Fatalf("sync granted %d leases, want one Planner lease, error = %v", len(reply.GetGranted()), err)
+			}
+			brief := reply.GetGranted()[0].GetBrief()
+			if comments, proposals := strings.Count(brief, comment), strings.Count(brief, "Proposal from filing on #"); comments != 16 || proposals != tc.shown {
+				t.Fatalf("brief has %d PR comments and %d proposals, want 16 comments and %d proposals", comments, proposals, tc.shown)
+			}
+		})
+	}
+}
+
+// Reject applying a correction to the fresh brief only or offering a match
+// to an author fixing an open pull request on a direct task.
+func TestWorkItemWorkflowBriefRefreshesResumedFix(t *testing.T) {
+	f := setup(t, ciConfig)
+	f.attachWorkflowFiler()
+	original, corrected, proposal := workflowRoute("start"), workflowRoute("enable"), workflowRoute("restart")
+	f.storeWorkflowDraft(21, "original", false, original)
+	f.storeWorkflowDraft(22, "matching", true, proposal)
+	f.material = newFiledIssueMaterial(f, original.Markdown()+"Keep the worker enabled.")
+	f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: deliveryHead, Author: github.Actor{ID: botAccount}}}
+	f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "failure"}}
+	f.pass()
+	f.phase(ToFix)
+	author := f.grant(implementer, 1)
+	if !strings.Contains(author.Brief, workflowInForceHeading+"Revision filing/21/original\n\n"+original.Markdown()) ||
+		strings.Count(author.Brief, original.Commands) != 1 || !strings.Contains(author.Brief, "Keep the worker enabled.") ||
+		strings.Contains(author.Brief, workflowProposalHeading) || strings.Contains(author.Brief, proposal.Commands) {
+		t.Fatalf("first fix brief = %s", author.Brief)
+	}
+	const session = "holder-session"
+	result := rolestest.Implementer(map[string]any{
+		"status":     "workflow",
+		"workflow":   corrected,
+		"summary":    nil,
+		"commit":     nil,
+		"risks":      nil,
+		"decisions":  nil,
+		"follow_ups": nil,
+	})
+	f.sync(controlplane.AttemptReport{ID: author.ID, Generation: author.Generation, Result: harnessResult(t, result, session)})
+	f.pass()
+	f.pass()
+	fix := f.grant(implementer, 2)
+	if fix.Resume != session {
+		t.Fatalf("fix session = %q, want %q", fix.Resume, session)
+	}
+	if !strings.Contains(fix.Brief, "Keep the worker enabled.") {
+		t.Fatalf("fix brief lost the issue text after the filed route: %s", fix.Brief)
+	}
+	for _, brief := range []string{fix.Brief, fix.ResumeBrief} {
+		if !strings.Contains(brief, workflowInForceHeading+"Revision attempt/"+author.ID+"\n\n"+corrected.Markdown()) ||
+			strings.Contains(brief, "filing/21/original") || strings.Contains(brief, original.Commands) ||
+			strings.Contains(brief, workflowProposalHeading) || strings.Contains(brief, proposal.Commands) {
+			t.Fatalf("fix brief after correction = %s", brief)
+		}
+	}
+}
+
+// Reject giving identical guidance for an absent and a configured mark
+// mapping, or giving the runner different facts from the ones in the brief.
+func TestWorkItemWorkflowBriefMatchesPlannerValidation(t *testing.T) {
+	template, err := roles.Load(planner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, statement, suppliedProblem, nullProblem string
+		configured, marked, hasWorkflow               bool
+	}{
+		{
+			name:        "route in force",
+			configured:  true,
+			marked:      true,
+			hasWorkflow: true,
+			statement:   "Return null `workflow` to keep the route in force. To correct it, supply a complete replacement.",
+		},
+		{
+			name:        "marked without route",
+			configured:  true,
+			marked:      true,
+			nullProblem: "workflow",
+			statement:   "Supply a non-null `workflow`. A null `workflow` is refused for marked work without a route.",
+		},
+		{
+			name:            "unmarked with mapping",
+			configured:      true,
+			suppliedProblem: "journey",
+			statement:       "Return null `workflow` if no operator route changes. If you supply a `workflow`, include a non-null `journey` in the same result.",
+		},
+		{
+			name:      "unmarked without mapping",
+			statement: "You may supply a `workflow` without a `journey`.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config string
+			if tc.configured {
+				config = journeyLabels
+			}
+			f := setup(t, config)
+			if tc.marked {
+				f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
+			}
+			if tc.hasWorkflow {
+				f.attachWorkflowFiler()
+				f.storeWorkflowDraft(21, "original", false, workflowRoute("start"))
+			}
+			f.pass()
+			grant := f.grant(planner, 1)
+			c := grant.ResultContext
+			if c == nil || c.RequestKind != "plan" || c.MarkConfigured != tc.configured || c.Marked != tc.marked || c.HasWorkflow != tc.hasWorkflow {
+				t.Fatalf("planner facts = %+v", c)
+			}
+			if !strings.Contains(grant.Brief, tc.statement) ||
+				tc.suppliedProblem == "journey" && strings.Contains(grant.Brief, "No journey is required.") {
+				t.Fatalf("planner brief = %s, want %q", grant.Brief, tc.statement)
+			}
+			ctx := roles.Context{RequestKind: c.RequestKind, MarkConfigured: c.MarkConfigured, Marked: c.Marked, HasWorkflow: c.HasWorkflow}
+			for _, result := range []struct {
+				workflow *roles.OperatorWorkflow
+				problem  string
+			}{
+				{workflowRoute("restart"), tc.suppliedProblem},
+				{nil, tc.nullProblem},
+			} {
+				body := harnessResult(t, rolestest.Planner(map[string]any{"workflow": result.workflow})).Body
+				err := template.Validate(body, ctx)
+				if result.problem == "" {
+					if err != nil {
+						t.Errorf("expected plan to pass validation: %v", err)
+					}
+					continue
+				}
+				var invalid *roles.Invalid
+				if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0].Path != result.problem {
+					t.Errorf("plan validation = %v, want a refusal on %s", err, result.problem)
+				}
+			}
+		})
+	}
+}
+
+// A spec-only request needs the current route without reopening its scope.
+func TestWorkItemWorkflowBriefForJourneyRequest(t *testing.T) {
+	f := setup(t, journeyLabels)
+	f.attachWorkflowFiler()
+	original, proposal := workflowRoute("start"), workflowRoute("restart")
+	f.storeWorkflowDraft(21, "original", false, original)
+	f.storeWorkflowDraft(22, "matching", true, proposal)
+	f.markedHead(false)
+	f.pass()
+	grant := f.grant(planner, 1)
+	if c := grant.ResultContext; c == nil || c.RequestKind != "journey" || !c.MarkConfigured || !c.Marked || !c.HasWorkflow {
+		t.Fatalf("journey request facts = %+v", c)
+	}
+	if !strings.Contains(grant.Brief, workflowInForceHeading+"Revision filing/21/original\n\n"+original.Markdown()) ||
+		!strings.Contains(grant.Brief, "Return status journey") || strings.Contains(grant.Brief, "## Plan workflow requirements") ||
+		strings.Contains(grant.Brief, workflowProposalHeading) || strings.Contains(grant.Brief, proposal.Commands) {
+		t.Fatalf("journey request brief = %s", grant.Brief)
+	}
+}
+
+// Proposal lookup failures must withdraw stale demand, and a withheld issue
+// must never enter the proposal lookup after its original route was seeded.
+func TestWorkItemWorkflowBriefRetriesProposalRead(t *testing.T) {
+	f := setup(t)
+	f.attachWorkflowFiler()
+	f.storeWorkflowDraft(21, "original", false, workflowRoute("start"))
+	proposal := workflowRoute("restart")
+	f.storeWorkflowDraft(22, "matching", true, proposal)
+	f.pass()
+	filer := f.filer
+	unavailable := errors.New("workflow proposals unavailable")
+	f.filer = failedWorkflowRead{draftFiler: filer, err: unavailable}
+	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, unavailable) {
+		t.Fatalf("proposal read error = %v, want %v", err, unavailable)
+	}
+	f.noGrant()
+	f.material = fakeMaterial(false)
+	f.pass()
+	f.noGrant()
+	f.material = fakeMaterial(true)
+	f.filer = filer
+	f.pass()
+	grant := f.grant(planner, 1)
+	if !strings.Contains(grant.Brief, proposal.Markdown()) {
+		t.Fatalf("brief after proposal read recovered = %s", grant.Brief)
 	}
 }
 

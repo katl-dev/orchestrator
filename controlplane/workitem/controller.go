@@ -235,6 +235,13 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 		after, err := r.advance(ctx, key, row, item, facts, cfg, configCommit, nil)
 		return controlplane.Sooner(after, manualWait), displayClear, err
 	}
+	priorityWriteDue := displayClear && (facts.priorityLabels.add != "" || len(facts.priorityLabels.remove) != 0)
+	if priorityWriteDue || copyJourneyMarkDue(item, facts, cfg.Labels) {
+		confirmed, err := r.confirmIssue(ctx, key, item.Issue, cfg, &facts)
+		if err != nil || !confirmed {
+			return 0, false, err
+		}
+	}
 	seededWorkflow := false
 	lookUpOrigin := item.FilingOrigin == nil && (!facts.IssueClosed || item.mergedJourneyMayNeedOrigin(facts))
 	lookUpWorkflow := !item.WorkflowSeeded && !facts.IssueClosed
@@ -338,6 +345,45 @@ func readyHead(f Facts) (int, string) {
 	return 0, ""
 }
 
+func projectIssue(snapshot github.Issue, cfg target.Config) issueFacts {
+	labels := slices.Collect(maps.Keys(snapshot.Labels))
+	labelFacts := cfg.Labels.Read(labels, snapshot.Type)
+	return issueFacts{
+		kind:         labelFacts.Kind,
+		closed:       snapshot.State == "CLOSED",
+		actionNeeded: slices.ContainsFunc(labels, isActionNeeded),
+		noPlan:       labelFacts.NoPlan,
+		userFacing:   labelFacts.UserFacing,
+		risk:         hasRiskLabel(snapshot, nil, cfg.Risk.Label),
+	}
+}
+
+// confirmIssue checks the issue facts used to select work or write labels.
+// A mismatch starts a new pass so derived facts are all read together.
+func (r reconciler) confirmIssue(ctx context.Context, key controlplane.Key, issue int, cfg target.Config, f *Facts) (bool, error) {
+	if f.confirmedIssue != nil {
+		return true, nil
+	}
+	snapshot, err := r.issues.RefreshIssue(ctx, issue)
+	if err != nil && !errors.Is(err, github.ErrNotFound) {
+		return false, fmt.Errorf("confirm WorkItem issue %s: %w", key.ID, err)
+	}
+	live := issueFacts{closed: true}
+	if err == nil {
+		live = projectIssue(snapshot, cfg)
+	}
+	if live == f.issue {
+		f.confirmedIssue = &snapshot
+		return true, nil
+	}
+	// A resumable fix keeps its session deadline until the fresh pass
+	// either replaces its demand or rules it out.
+	r.leases.PauseDemand(key.ID)
+	r.issues.InvalidateIssue(issue)
+	r.store.Requeue(key)
+	return false, nil
+}
+
 func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (Facts, error) {
 	observed, err := r.observeItem(ctx, key, item, cfg, liveIssue)
 	return observed.Facts, err
@@ -377,13 +423,13 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		issue, err := item.cachedIssue(ctx, r.issues)
 		if errors.Is(err, github.ErrNotFound) || err == nil && issue.State == "CLOSED" {
 			f.IssueClosed = true
-			labels := slices.Collect(maps.Keys(issue.Labels))
-			// Deliberate duplication: the full issue and open PR observations
-			// also check label lists. Share if hold label matching needs more
-			// than the common isActionNeeded predicate.
-			observed.issueLabelled = slices.ContainsFunc(labels, isActionNeeded)
-			f.Hold = observed.issueLabelled
-			f.IssueUserFacing = cfg.Labels.Read(labels, issue.Type).UserFacing
+			f.issue = issueFacts{closed: true}
+			if err == nil {
+				f.issue = projectIssue(issue, cfg)
+				observed.issueLabelled = f.issue.actionNeeded
+				f.Hold = f.issue.actionNeeded
+				f.IssueUserFacing = f.issue.userFacing
+			}
 			lateMark, markErr := r.observeLateJourneyMark(ctx, item, cfg.Labels)
 			if markErr != nil || !lateMark {
 				observed.holdUnknown = errors.Is(err, github.ErrNotFound)
@@ -452,20 +498,22 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		f.JourneyFix = item.journeyToFix(f.PR) != nil
 	}
 
+	// A cached OPEN from before our close would look like a reopen once
+	// the checkpoint exists. Read now both to distinguish those cases
+	// and before writing the close.
+	refresh := liveIssue || f.PR != nil && f.PR.Merged
 	read := r.issues.Issue
-	if liveIssue || f.pendingTriage() != nil {
-		read = r.issues.RefreshIssue
-	}
-	if f.PR != nil && f.PR.Merged {
-		// A cached OPEN from before our close would look like a reopen once
-		// the checkpoint exists. Read now both to distinguish those cases
-		// and before writing the close.
+	if refresh || f.pendingTriage() != nil {
 		read = r.issues.RefreshIssue
 	}
 	snapshot, err := read(ctx, item.Issue)
+	if refresh {
+		f.confirmedIssue = &snapshot
+	}
 	if errors.Is(err, github.ErrNotFound) {
 		f.IssueClosed = true
 		observed.holdUnknown = true
+		f.issue = issueFacts{closed: true}
 		f.PR = nil
 		if f.pendingTriage() != nil {
 			err = r.readSteering(ctx, item.Issue, f)
@@ -479,7 +527,8 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	if !liveIssue && f.PR != nil && !f.PR.Merged && isOpenPullRequest(pr) {
 		f.priorityLabels = r.priorityLabels(item, pr, cfg.Priority, snapshot.FieldValues[cfg.Priority.Field])
 	}
-	f.IssueClosed = snapshot.State == "CLOSED"
+	f.issue = projectIssue(snapshot, cfg)
+	f.IssueClosed = f.issue.closed
 	if f.PR != nil && f.PR.Merged && !f.IssueClosed {
 		f.ReopenedAfterMerge, err = r.store.StepRecorded(ctx, key, closeStep(f.PR.Number))
 		if err != nil {
@@ -487,16 +536,12 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		}
 	}
 	f.otherHold = f.Hold
-	labels := slices.Collect(maps.Keys(snapshot.Labels))
-	// Deliberate duplication: the closed shortcut and open PR observation
-	// also check label lists. Share if the common predicate needs more context.
-	observed.issueLabelled = slices.ContainsFunc(labels, isActionNeeded)
-	f.Hold = f.Hold || observed.issueLabelled
-	labelFacts := cfg.Labels.Read(labels, snapshot.Type)
-	f.IssueUserFacing = labelFacts.UserFacing
-	f.NoPlan = labelFacts.NoPlan
-	f.Spike = labelFacts.Kind == "spike"
-	f.designReport = labelFacts.Kind == "design"
+	observed.issueLabelled = f.issue.actionNeeded
+	f.Hold = f.Hold || f.issue.actionNeeded
+	f.IssueUserFacing = f.issue.userFacing
+	f.Spike = f.issue.kind == "spike"
+	f.designReport = f.issue.kind == "design"
+	f.NoPlan = f.issue.noPlan
 	if f.pendingTriage() != nil {
 		err = r.readSteering(ctx, item.Issue, f)
 		return observed, err
@@ -522,7 +567,7 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	}
 	f.risk = riskMarks{
 		Paths: f.PR != nil && f.headRisk != nil && f.headRisk.Head == f.PR.Head && f.headRisk.Paths,
-		Label: hasRiskLabel(snapshot, pr.Labels, cfg.Risk.Label),
+		Label: f.issue.risk || hasPRRiskLabel(pr.Labels, cfg.Risk.Label),
 	}
 	open := r.issues.OpenIssues()
 	if !slices.ContainsFunc(open, func(issue github.Issue) bool { return issue.Number == item.Issue }) {
@@ -626,14 +671,7 @@ func (r reconciler) reconcileJourneyMark(ctx context.Context, key controlplane.K
 			return err
 		}
 	}
-	if !item.JourneyRequired || len(labels.UserFacing) == 0 || f.PR == nil || f.PR.UserFacing || f.Hold || f.PR.Closed || f.IssueClosed && !f.PR.Merged {
-		return nil
-	}
-	// Finish delivery (including its initial CI labels) before copying the
-	// mark, even if a previous create or gate-label response was lost.
-	if slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
-		return a.State == measures.StateEnded && (a.Role == implementer || a.Role == debugger || a.Role == investigator)
-	}) {
+	if !copyJourneyMarkDue(*item, f, labels) {
 		return nil
 	}
 	// BranchPullRequests refreshes membership on each pass, including aliases;
@@ -642,6 +680,18 @@ func (r reconciler) reconcileJourneyMark(ctx context.Context, key controlplane.K
 		return fmt.Errorf("copy user-facing label to pull request #%d: %w", f.PR.Number, err)
 	}
 	return nil
+}
+
+func copyJourneyMarkDue(item itemRecord, f Facts, labels issues.Labels) bool {
+	if !item.JourneyRequired && !f.IssueUserFacing || len(labels.UserFacing) == 0 ||
+		f.PR == nil || f.PR.UserFacing || f.Hold || f.PR.Closed || f.IssueClosed && !f.PR.Merged {
+		return false
+	}
+	// Finish delivery (including its initial CI labels) before copying the
+	// mark, even if a previous create or gate-label response was lost.
+	return !slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
+		return a.State == measures.StateEnded && (a.Role == implementer || a.Role == debugger || a.Role == investigator)
+	})
 }
 
 func isActionNeeded(label string) bool {
@@ -743,9 +793,11 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 
 // advance settles attempts, dispatches work and maintains stopped-attempt holds.
 func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, cfg target.Config, configCommit string, checks *checkObservation) (after time.Duration, err error) {
-	var oversized bool
+	// A pass that a fresh issue read rules out (see confirmIssue) writes nothing
+	// from its stale facts, so the stop holds wait for the next pass.
+	var oversized, stale bool
 	defer func() {
-		if err == nil {
+		if err == nil && !stale {
 			after, err = r.stepStopHolds(ctx, key, item.Issue, f, oversized, after)
 		}
 	}()
@@ -794,9 +846,22 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if !attemptBusy && !judgeDue {
 		role = nextRole(phase, f)
 	}
+	requestJourney := !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
+		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged)
+	journeyPlannerDue := role == "" && requestJourney && !judgeDue && !f.Hold && !f.Unanswered
+	if receivesWorkflow(role) || role == investigator || journeyPlannerDue {
+		confirmed, err := r.confirmIssue(ctx, key, item.Issue, cfg, &f)
+		if err != nil || !confirmed {
+			stale = true
+			return 0, err
+		}
+	}
 	if phase == WaitBlockers && f.dependencyPendingOnly && !f.SplitBlocked {
 		r.leases.PauseDemand(key.ID)
-	} else if role == "" {
+	} else if role == "" || item.NextRole != "" && item.NextRole != role {
+		// A runner can sync before dispatch replaces the demand. Withdraw a job
+		// for another role before recording the phase that rules it out. Demand
+		// paused with no next role keeps its session deadline.
 		r.leases.Withdraw(key.ID)
 	}
 	if rule != fixRule || role == "" {
@@ -880,8 +945,6 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	runGates := !attemptBusy && checkPhase && checks != nil && len(checks.runnerGates) != 0
 	runJourney := !attemptBusy && role == "" &&
 		(phase == Queued || checkPhase && f.verdict() == review.Approve || merged && f.IssueClosed && !f.Hold && !f.Unanswered)
-	requestJourney := !attemptBusy && phase != ToTriage && phase != ApplyReplan && phase != WaitBlockers &&
-		item.needsJourneySpec(f.PR) && (!f.IssueClosed || f.PR.Merged)
 	if (role != "" || runGates || requestJourney) && f.PR != nil && !f.PR.Closed && !f.PR.Merged {
 		owned, err := r.openedByApp(ctx, f.PR)
 		if err != nil || !owned {
@@ -904,7 +967,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		}
 		// The gates have evidence already. The missing spec can now use
 		// the agent slot, even while the PR is waiting to merge.
-		if item.needsJourneySpec(f.PR) {
+		if requestJourney {
 			specWait, err := r.requestJourneySpec(ctx, key, item, f, cfg.Work.ReadyLabel)
 			if specWait > 0 {
 				wait = min(wait, specWait)
@@ -1247,18 +1310,27 @@ func nextRole(phase Phase, f Facts) string {
 		if !failed(a) {
 			break
 		}
+		// A change between planning and delivery starts a new run of
+		// failures. A debugger between Planner attempts is transparent.
+		if phase == ToPlan && a.Role == implementer || phase != ToPlan && a.Role == planner {
+			break
+		}
+		if phase == ToPlan && a.Role == debugger {
+			continue
+		}
 		failures++
 		if failures == failuresBeforeDebugger {
 			return debugger
 		}
-		// Failed investigations count after a kind change, but only the
-		// task's authoring roles can be retried.
-		switch a.Role {
-		case planner, implementer, debugger:
-			role = a.Role
+		if a.Role == debugger {
+			role = debugger
 		}
 	}
 	return role
+}
+
+func receivesWorkflow(role string) bool {
+	return role == planner || role == implementer || role == debugger
 }
 
 func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun, request *journeyRequest) (bool, error) {
@@ -1309,21 +1381,36 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		}
 	}
 	if role == investigator {
-		if err := r.spikeSnapshot(ctx, item.Issue, readyLabel, &grant); err != nil {
+		if err := r.spikeSnapshot(ctx, *f.confirmedIssue, readyLabel, &grant); err != nil {
 			return false, err
 		}
 	}
-	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, readyLabel, cfg.Intake.RequiredSection)
+	var resultFacts *controlplane.ResultContext
+	if receivesWorkflow(role) {
+		resultFacts = &controlplane.ResultContext{
+			MarkConfigured: len(cfg.Labels.UserFacing) != 0,
+			Marked:         item.JourneyRequired,
+			HasWorkflow:    item.currentWorkflow() != nil,
+		}
+		if role == planner {
+			resultFacts.RequestKind = "plan"
+			if grant.JourneyRequestGeneration != 0 {
+				resultFacts.RequestKind = "journey"
+			}
+		}
+	}
+	brief, admitted, err := r.brief(ctx, item, f, &grant, resultFacts, generation, readyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		r.leases.Withdraw(key.ID)
 		return false, err
 	}
 	job := controlplane.Job{
-		Grant:      grant,
-		Slots:      map[string]int{"agent": 1},
-		Brief:      brief,
-		Generation: generation,
-		P0:         f.P0,
+		Grant:         grant,
+		Slots:         map[string]int{"agent": 1},
+		Brief:         brief,
+		Generation:    generation,
+		P0:            f.P0,
+		ResultContext: resultFacts,
 	}
 	var journeyBrief string
 	if author && f.JourneyFix {
@@ -1415,7 +1502,8 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 				if attempt.Session != "" && attempt.Profile == job.Profile {
 					job.Resume, job.Holder = attempt.Session, attempt.Runner
 					var resume strings.Builder
-					if err := appendJourneyContext(&resume, item); err != nil {
+					appendWorkflowContext(&resume, item)
+					if err := appendJourneyContext(&resume, item, resultFacts); err != nil {
 						return false, err
 					}
 					resume.WriteString(guidance)
@@ -1428,6 +1516,13 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	}
 	if len(job.WholeFiles) != 0 && !apitransport.FitLeaseFiles(job.Files, nil, job.WholeFiles...) {
 		return false, fmt.Errorf("journey record and logs cannot fit the %d byte lease files limit", apitransport.MaxLeaseFilesSize)
+	}
+	openPR := f.PR != nil && !f.PR.Closed && !f.PR.Merged
+	if resultFacts != nil && (resultFacts.RequestKind == "plan" ||
+		(role == implementer || role == debugger) && len(item.Plans) == 0 && !openPR) {
+		if err := r.appendWorkflowProposals(ctx, &job, item); err != nil {
+			return false, err
+		}
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that
 	// the grant still has the generation this brief was made for.
@@ -1455,16 +1550,12 @@ func (r reconciler) recordIssueClosed(ctx context.Context, key controlplane.Key,
 // lists and whether the control loop filed the spike. The dependants come from
 // the open issue cache, so a resync behind GitHub can omit a recent edge; the
 // Investigator result is validated against what the brief showed.
-func (r reconciler) spikeSnapshot(ctx context.Context, spike int, readyLabel string, grant *controlplane.Grant) error {
-	dependants, err := r.spikeDependants(ctx, spike, readyLabel)
+func (r reconciler) spikeSnapshot(ctx context.Context, snapshot github.Issue, readyLabel string, grant *controlplane.Grant) error {
+	dependants, err := r.spikeDependants(ctx, snapshot.Number, readyLabel)
 	if err != nil {
 		return err
 	}
 	grant.SpikeDependants = dependants
-	snapshot, err := r.issues.RefreshIssue(ctx, spike)
-	if err != nil {
-		return err
-	}
 	app, err := r.repo.AppAccountID(ctx)
 	if err != nil {
 		return err

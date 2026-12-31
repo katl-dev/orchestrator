@@ -50,12 +50,12 @@ var planResult = rolestest.Planner(map[string]any{
 
 type fakeRepository struct {
 	state, cachedState              string
-	liveLabels                      map[string]github.Attribution
+	liveLabels, cachedLabels        map[string]github.Attribution // A non-nil cachedLabels overrides liveLabels until invalidated.
 	fieldValues                     map[string]string
 	issueFields                     []issues.SingleSelectField
 	openIssues                      []github.Issue
 	milestone                       github.Milestone
-	cacheMissing                    bool
+	cacheMissing, issueMissing      bool
 	prs                             []github.PR
 	issueReads, prReads, freshReads int
 	invalidations                   int
@@ -116,7 +116,7 @@ type fakeRepository struct {
 	afterCreatePullRequest          func()
 	afterEditPullRequest            func()
 	issueAuthor                     github.Actor
-	issueBody                       string
+	issueTitle, issueBody           string
 }
 
 func (g *fakeRepository) OpenIssues() []github.Issue {
@@ -136,10 +136,18 @@ func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 	if n != issueNumber && g.causeState != "" {
 		return github.Issue{Number: n, State: g.causeState}, nil
 	}
-	if g.cachedState != "" {
-		return github.Issue{Number: n, State: g.cachedState, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
+	state := g.state
+	labels := g.liveLabels
+	if g.issueMissing && g.cachedState == "" && g.cachedLabels == nil {
+		return github.Issue{}, github.ErrNotFound
 	}
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Body: g.issueBody}, nil
+	if g.cachedState != "" {
+		state = g.cachedState
+	}
+	if g.cachedLabels != nil {
+		labels = g.cachedLabels
+	}
+	return github.Issue{Number: n, State: state, Labels: labels, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Body: g.issueBody}, nil
 }
 
 func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, error) {
@@ -154,12 +162,15 @@ func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, e
 	if issue, ok := g.blockerIssues[n]; ok {
 		return issue, nil
 	}
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Body: g.issueBody}, nil
+	if n == issueNumber && g.issueMissing {
+		return github.Issue{}, github.ErrNotFound
+	}
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Title: g.issueTitle, Body: g.issueBody}, nil
 }
 
 func (g *fakeRepository) InvalidateIssue(int) {
 	g.invalidations++
-	g.cachedState = ""
+	g.cachedState, g.cachedLabels = "", nil
 }
 
 func (g *fakeRepository) BranchActivity(context.Context, string) ([]github.Activity, error) {
@@ -523,6 +534,10 @@ type fakeMaterial bool
 
 func (m fakeMaterial) IssueMaterial(context.Context, int, string) (admission.Material, error) {
 	return admission.Material{Admitted: bool(m)}, nil
+}
+
+func (m fakeMaterial) IssueMaterialFromSnapshot(ctx context.Context, issue github.Issue, readyLabel string) (admission.Material, error) {
+	return m.IssueMaterial(ctx, issue.Number, readyLabel)
 }
 
 func (fakeMaterial) PRMaterial(context.Context, int, string, string) (admission.Material, error) {
@@ -1071,6 +1086,278 @@ func TestWorkItemDoesNotRecordFailedPlanner(t *testing.T) {
 	f.grant(planner, 2)
 }
 
+// Reject ignoring no-plan, letting it override risk, or leaving stale direct
+// demand queued after the controller observes risk.
+func TestWorkItemNoPlanDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		riskBefore bool
+		riskQueued bool
+		role       string
+	}{
+		{name: "direct", role: implementer},
+		{name: "risk at admission", riskBefore: true, role: planner},
+		{name: "risk while demand queued", riskQueued: true, role: planner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, riskLabelConfig)
+			f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+			if tc.riskBefore {
+				f.repo.liveLabels["risk/change"] = github.Attribution{}
+			}
+			f.pass()
+			if !tc.riskBefore {
+				f.phase(Ready)
+			}
+			if tc.riskQueued {
+				f.repo.cachedLabels = maps.Clone(f.repo.liveLabels)
+				f.repo.liveLabels["risk/change"] = github.Attribution{}
+				f.rejectStaleIssuePass(Ready)
+				f.pass()
+				f.phase(ToPlan)
+			}
+			f.grant(tc.role, 1)
+		})
+	}
+}
+
+// Reject dispatching direct work from cached labels when the live issue
+// already requires a plan, at first dispatch or after a failed attempt.
+func TestWorkItemNoPlanDispatchReadsLiveLabels(t *testing.T) {
+	noPlan := map[string]github.Attribution{issues.NoPlanLabel: {}}
+	for _, tc := range []struct {
+		name   string
+		live   map[string]github.Attribution
+		failed bool
+	}{
+		{name: "risk added", live: map[string]github.Attribution{issues.NoPlanLabel: {}, "risk/change": {}}},
+		{name: "risk added after a failure", live: map[string]github.Attribution{issues.NoPlanLabel: {}, "risk/change": {}}, failed: true},
+		{name: "no-plan removed", live: map[string]github.Attribution{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, riskLabelConfig)
+			f.repo.liveLabels = noPlan
+			f.pass()
+			generation := int64(1)
+			phase := Ready
+			if tc.failed {
+				grant := f.grant(implementer, generation)
+				f.sync(controlplane.AttemptReport{
+					ID:         grant.ID,
+					Generation: grant.Generation,
+					Result: &controlplane.AttemptResult{
+						Outcome: measures.OutcomeFailed,
+					},
+				})
+				f.pass()
+				phase = AtWork
+				generation++
+			}
+			f.repo.cachedLabels, f.repo.liveLabels = noPlan, tc.live
+			f.rejectStaleIssuePass(phase)
+			f.pass()
+			f.phase(ToPlan)
+			f.grant(planner, generation)
+		})
+	}
+}
+
+// rejectStaleIssuePass checks that the pass stopped at the mismatch, even
+// when the stale facts would have chosen the same phase as the live ones.
+func (f *fixture) rejectStaleIssuePass(phase Phase) {
+	f.t.Helper()
+	before, _ := f.phase(phase)
+	reads, invalidations := f.repo.freshReads, f.repo.invalidations
+	writes := len(f.repo.writes)
+	f.pass()
+	after, _ := f.phase(phase)
+	f.noGrant()
+	if after.Revision != before.Revision || len(f.repo.writes) != writes {
+		f.t.Fatalf("stale pass changed revision %d to %d or wrote labels %v", before.Revision, after.Revision, f.repo.writes[writes:])
+	}
+	if f.repo.freshReads != reads+1 || f.repo.invalidations != invalidations+1 {
+		f.t.Fatalf("stale pass made %d live issue reads and %d invalidations, want one of each",
+			f.repo.freshReads-reads, f.repo.invalidations-invalidations)
+	}
+}
+
+// Reject confirming only the labels that affect the numeric phase rule, or
+// checking new work while skipping work on a PR or a spike.
+func TestWorkItemDiscardsStaleIssueFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, state           string
+		cached, live          map[string]github.Attribution
+		openFix, issueMissing bool
+		wantPhase             Phase
+		wantRole              string
+	}{
+		{name: "closed", state: "CLOSED", wantPhase: Done},
+		{name: "issue no longer exists", issueMissing: true, wantPhase: Done},
+		{name: "held with no pull request", live: map[string]github.Attribution{issues.ActionNeededLabel: {}}, wantPhase: WaitMaintainer},
+		{name: "held with open fix", live: map[string]github.Attribution{issues.ActionNeededLabel: {}}, openFix: true, wantPhase: WaitMaintainer},
+		{
+			name:      "spike becomes risky task",
+			cached:    map[string]github.Attribution{"spike": {}},
+			live:      map[string]github.Attribution{issues.NoPlanLabel: {}, "risk/change": {}},
+			wantPhase: ToPlan,
+			wantRole:  planner,
+		},
+		{name: "task becomes spike", live: map[string]github.Attribution{"spike": {}}, wantPhase: ToPlan, wantRole: investigator},
+		{name: "task becomes design", live: map[string]github.Attribution{"design": {}}, wantPhase: ToPlan, wantRole: planner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agents := fixtureAgents(false)
+			agents.Roles[investigator] = agents.Roles[implementer]
+			f := setupWithAgents(t, agents, riskLabelConfig)
+			f.repo.cachedState = "OPEN"
+			f.repo.cachedLabels = tc.cached
+			if f.repo.cachedLabels == nil {
+				f.repo.cachedLabels = map[string]github.Attribution{}
+			}
+			f.repo.liveLabels = tc.live
+			f.repo.issueMissing = tc.issueMissing
+			if tc.state != "" {
+				f.repo.state = tc.state
+			}
+			if tc.openFix {
+				f.openCIHead()
+				pr := f.repo.prs[0]
+				if err := RecordReview(t.Context(), f.store, issueNumber, Review{
+					Generation: 1,
+					PR:         pr.Number,
+					Head:       pr.HeadOID,
+					Verdict:    review.Changes,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.rejectStaleIssuePass("admitted")
+			f.pass()
+			f.phase(tc.wantPhase)
+			if tc.wantRole == "" {
+				f.noGrant()
+			} else {
+				f.grant(tc.wantRole, 1)
+				if f.repo.freshReads != 2 {
+					t.Fatalf("two passes made %d live issue reads, want one per pass", f.repo.freshReads)
+				}
+			}
+		})
+	}
+}
+
+// syncingMaterial lets a runner sync while dispatch assembles a brief.
+type syncingMaterial struct {
+	fakeMaterial
+	sync func()
+}
+
+func (m syncingMaterial) IssueMaterialFromSnapshot(ctx context.Context, issue github.Issue, readyLabel string) (admission.Material, error) {
+	m.sync()
+	return m.fakeMaterial.IssueMaterialFromSnapshot(ctx, issue, readyLabel)
+}
+
+// Reject leaving direct demand grantable during the next brief's assembly,
+// even if the controller had to refresh stale issue labels to find the risk.
+func TestWorkItemRiskWithdrawsDirectDemandBeforeBrief(t *testing.T) {
+	for _, name := range []string{"current cache", "stale cache"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, riskLabelConfig)
+			f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+			f.pass()
+			f.phase(Ready)
+			if name == "stale cache" {
+				f.repo.cachedLabels = maps.Clone(f.repo.liveLabels)
+			}
+			f.repo.liveLabels["risk/change"] = github.Attribution{}
+			synced := false
+			f.material = syncingMaterial{
+				fakeMaterial: true,
+				sync: func() {
+					synced = true
+					f.noGrant()
+					f.phase(ToPlan)
+				},
+			}
+			if name == "stale cache" {
+				f.rejectStaleIssuePass(Ready)
+				if synced {
+					t.Fatal("stale pass assembled a brief")
+				}
+			}
+			f.pass()
+			if !synced {
+				t.Fatal("no runner synced during dispatch")
+			}
+			f.grant(planner, 1)
+		})
+	}
+}
+
+// Reject suppressing the debugger that planning itself selects after failed
+// Planners on a risky task that also has a no-plan label.
+func TestWorkItemRiskKeepsPlannerDebuggerEscalation(t *testing.T) {
+	f := setup(t, riskLabelConfig)
+	f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}, "risk/change": {}}
+	f.pass()
+	for i, role := range []string{planner, planner, debugger, debugger} {
+		grant := f.grant(role, int64(i+1))
+		if i == 3 {
+			break
+		}
+		f.sync(controlplane.AttemptReport{
+			ID:         grant.ID,
+			Generation: grant.Generation,
+			Result: &controlplane.AttemptResult{
+				Outcome: measures.OutcomeFailed,
+			},
+		})
+		f.pass()
+		f.pass()
+		f.phase(ToPlan)
+	}
+}
+
+// Reject letting one or more failures in direct delivery select an author
+// when newly observed risk requires planning.
+func TestWorkItemPlansAfterFailedDirectDelivery(t *testing.T) {
+	for count, name := range []string{"one implementer", "two implementers", "two implementers and debugger"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, riskLabelConfig)
+			f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+			f.pass()
+			directRoles := []string{implementer, implementer, debugger}
+			for i, role := range directRoles[:count+1] {
+				grant := f.grant(role, int64(i+1))
+				f.sync(controlplane.AttemptReport{
+					ID:         grant.ID,
+					Generation: grant.Generation,
+					Result: &controlplane.AttemptResult{
+						Outcome: measures.OutcomeFailed,
+					},
+				})
+				f.pass()
+				f.pass()
+			}
+			f.repo.liveLabels["risk/change"] = github.Attribution{}
+			f.pass()
+			f.phase(ToPlan)
+			plan := f.grant(planner, int64(count+2))
+			a, err := f.store.Attempt(t.Context(), plan.ID)
+			if err != nil || a.WritesBranch || a.Branch != "" {
+				t.Fatalf("planner got a write grant: lease = %+v, attempt = %+v, error = %v", plan, a, err)
+			}
+			reportPlan(f, plan, planText)
+			f.pass()
+			f.pass()
+			author := f.grant(implementer, plan.Generation+1)
+			if !strings.Contains(author.Brief, "## Plan\n\n"+planText) {
+				t.Fatalf("implementer brief lacks the plan: %q", author.Brief)
+			}
+		})
+	}
+}
+
 // Retrying the implementer a second time would skip the debugger. Dispatching
 // it without the plan would lose the constraints on the fix.
 func TestWorkItemDebuggerReceivesPlan(t *testing.T) {
@@ -1608,6 +1895,39 @@ func TestManualRemovalWithPartialActor(t *testing.T) {
 			}
 			if f.repo.appIDReads != test.reads || !strings.Contains(removal.Hold, test.want) || removal.Settled != "" {
 				t.Fatalf("App account reads = %d, removal = %+v", f.repo.appIDReads, removal)
+			}
+		})
+	}
+}
+
+// Reject carrying a failure streak across a change in planning mode, and
+// losing the Planner streak when the debugger also failed.
+func TestNextRoleFollowsPlanningMode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		phase    Phase
+		failures []string
+		role     string
+	}{
+		{"removed no-plan", ToPlan, []string{implementer, implementer, debugger}, planner},
+		{"added no-plan", Ready, []string{planner}, implementer},
+		{"planned work to implement", ToImplement, []string{planner}, implementer},
+		{"open pull request to fix", ToFix, []string{planner}, implementer},
+		{"failed planners", ToPlan, []string{planner, planner}, debugger},
+		{"failed planners and debugger", ToPlan, []string{planner, planner, debugger}, debugger},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f Facts
+			for _, role := range tc.failures {
+				f.Attempts = append(f.Attempts, controlplane.AttemptRecord{
+					Grant:      controlplane.Grant{Role: role},
+					State:      measures.StateSettled,
+					Settlement: measures.SettlementApplied,
+					Outcome:    measures.OutcomeFailed,
+				})
+			}
+			if role := nextRole(tc.phase, f); role != tc.role {
+				t.Errorf("next role = %q, want %q", role, tc.role)
 			}
 		})
 	}
