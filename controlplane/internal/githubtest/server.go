@@ -35,7 +35,7 @@ type TestIssue struct {
 	PostedIssue
 	AuthorID                      int
 	State, StateReason, IssueType string
-	Updated, ClosedAt             time.Time
+	Created, Updated, ClosedAt    time.Time
 }
 
 type TestMilestone struct {
@@ -81,6 +81,8 @@ type Server struct {
 	Created             []PostedIssue
 	IssueOutcomes       []string
 	IssueEvents         map[int][]github.IssueEvent
+	IssueReads          []int
+	TimelineReads       []int
 	LosePatchResponse   int
 	Dispatches          []PostedDispatch
 	DispatchOutcomes    []string
@@ -285,6 +287,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		}
 		response["pullRequests"] = map[string]any{"nodes": nodes}
 	case strings.HasPrefix(request.Query, "query Issue("):
+		g.IssueReads = append(g.IssueReads, n)
 		for _, issue := range g.Issues {
 			if issue.Number == n {
 				response["issue"] = g.issueNode(issue)
@@ -366,6 +369,7 @@ func (g *Server) issueNode(issue TestIssue) map[string]any {
 		"stateReason":      strings.ToUpper(issue.StateReason),
 		"milestone":        milestone,
 		"timelineItems":    g.timeline(n),
+		"createdAt":        issue.Created,
 		"updatedAt":        issue.Updated,
 		"closedAt":         issue.ClosedAt,
 		"issueType":        map[string]string{"name": issue.IssueType},
@@ -657,6 +661,7 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	case "GET timeline":
+		g.TimelineReads = append(g.TimelineReads, n)
 		g.reply(w, g.IssueEvents[n])
 	case "GET labels", "POST labels":
 		if r.Method == http.MethodPost {

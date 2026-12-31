@@ -119,7 +119,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if _, err := cfg.Priority.CheckFields(r.cache.IssueFields()); err != nil {
 		return after, errors.Join(runErr, err)
 	}
-	return after, errors.Join(runErr, r.plan(ctx, cfg, &rec))
+	return after, errors.Join(runErr, r.plan(ctx, cfg, &rec, issue.CreatedAt))
 }
 
 func (r reconciler) allowsWork(ctx context.Context) (bool, error) {
