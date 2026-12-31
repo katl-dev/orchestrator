@@ -27,7 +27,8 @@ type triageDisposal struct {
 type checkTriageTarget func(context.Context) (github.PR, string, error)
 
 // checkTriagePR uses the recorded number even when the branch lookup no longer
-// lists it. Only the same owned PR and head can authorize disposal.
+// lists it. Before effects, a merge of the owned PR on its recorded base
+// supersedes triage regardless of head. Disposal requires the recorded head.
 func (r reconciler) checkTriagePR(ctx context.Context, item itemRecord, d triageDecision) (github.PR, string, error) {
 	branch := Branch(item.Issue)
 	prs, err := r.branchPullRequests(ctx, item)
@@ -66,14 +67,15 @@ func (r reconciler) checkTriagePR(ctx context.Context, item itemRecord, d triage
 	if err != nil {
 		return github.PR{}, "", err
 	}
+	merged := pr.Merged || pr.State == "MERGED"
 	if !owned || pr.Number != d.PR || pr.IsCrossRepository || pr.HeadRef != branch ||
-		d.Head == "" || pr.HeadOID != d.Head || pr.BaseRef != d.Input.PRBase {
+		!merged && (d.Head == "" || pr.HeadOID != d.Head) || pr.BaseRef != d.Input.PRBase {
 		return github.PR{}, "", triageRefusal("The pull request's ownership, branch, base or head changed after triage.")
 	}
 	if slices.ContainsFunc(pr.Labels, isActionNeeded) {
 		return github.PR{}, "", errTriagePaused
 	}
-	if pr.Merged || pr.State == "MERGED" {
+	if merged {
 		return github.PR{}, "", d.triageMerge(item)
 	}
 
