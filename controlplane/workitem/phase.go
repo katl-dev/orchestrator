@@ -19,7 +19,7 @@ type Phase string
 const (
 	Grooming       Phase = "grooming"
 	Done           Phase = controlplane.WorkItemDone
-	WaitMaintainer Phase = "wait-maintainer"
+	WaitMaintainer Phase = controlplane.WorkItemWaitMaintainer
 	AtWork         Phase = "at-work"
 	WaitAnswer     Phase = "wait-answer"
 	ApplyReplan    Phase = "apply-replan"

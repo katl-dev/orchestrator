@@ -31,6 +31,7 @@ func TestWorkOrder(t *testing.T) {
 		rejects string
 		in      OrderInput
 		want    []int
+		keys    []DecidingKey
 		topSet  []int
 	}{
 		{
@@ -40,6 +41,7 @@ func TestWorkOrder(t *testing.T) {
 				Open: []OrderIssue{oi(1, p0), oi(2, p2, onPath)},
 			},
 			want:   []int{2, 1},
+			keys:   []DecidingKey{"release path", ""},
 			topSet: []int{1, 2},
 		},
 		{
@@ -51,6 +53,7 @@ func TestWorkOrder(t *testing.T) {
 				BlockedBy: map[int][]int{2: {3}},
 			},
 			want:   []int{3, 1},
+			keys:   []DecidingKey{"release path", ""},
 			topSet: []int{1, 3},
 		},
 		{
@@ -61,6 +64,7 @@ func TestWorkOrder(t *testing.T) {
 				BlockedBy: map[int][]int{1: {2}, 2: {3}},
 			},
 			want:   []int{3, 2, 1, 4},
+			keys:   []DecidingKey{"waiting work", "waiting work", "top priority", ""},
 			topSet: []int{1, 2, 3},
 		},
 		{
@@ -68,6 +72,7 @@ func TestWorkOrder(t *testing.T) {
 			rejects: "planning last across all priority bands",
 			in:      OrderInput{Open: []OrderIssue{oi(1, p1, planned), oi(2, p0)}},
 			want:    []int{2, 1},
+			keys:    []DecidingKey{"top priority", ""},
 			topSet:  []int{2},
 		},
 		{
@@ -78,12 +83,14 @@ func TestWorkOrder(t *testing.T) {
 				BlockedBy: map[int][]int{9: {3}},
 			},
 			want: []int{2, 3},
+			keys: []DecidingKey{"number", ""},
 		},
 		{
 			name:    "planned p2 before unplanned p1",
 			rejects: "effective priority ahead of whether a planner run is needed within the same band",
 			in:      OrderInput{Open: []OrderIssue{oi(1, p1), oi(2, p2, planned)}},
 			want:    []int{2, 1},
+			keys:    []DecidingKey{"needs a planner run", ""},
 		},
 		{
 			name:    "p1 before a milestone p2, and milestone and plan before waiting work",
@@ -110,6 +117,7 @@ func TestWorkOrder(t *testing.T) {
 			},
 			// 12 is in the milestone but not the plan, so it follows 9 and 3.
 			want: []int{20, 9, 3, 12, 4},
+			keys: []DecidingKey{"priority", "release in work", "release in work", "release in work", ""},
 		},
 		{
 			name:    "a diamond counts its waiter once",
@@ -130,12 +138,14 @@ func TestWorkOrder(t *testing.T) {
 				BlockedBy: map[int][]int{51: {50}, 52: {50}, 53: {51, 52}, 60: {40}, 61: {40}, 62: {40}},
 			},
 			want: []int{40, 50, 51, 52, 53, 60, 61, 62},
+			keys: []DecidingKey{"number", "waiting work", "number", "waiting work", "number", "number", "number", ""},
 		},
 		{
 			name:    "an issue with no priority after any with one",
 			rejects: "treating no priority as equal to the lowest",
 			in:      OrderInput{Open: []OrderIssue{oi(1, none), oi(2, p2)}},
 			want:    []int{2, 1},
+			keys:    []DecidingKey{"priority", ""},
 		},
 		{
 			name:    "no release: the issues.md rank",
@@ -161,6 +171,7 @@ func TestWorkOrder(t *testing.T) {
 			// Top group (7), planned (12), priority (14, 13), then waiters
 			// (9: two, 4 and 5: one) and then issue number.
 			want:   []int{7, 12, 14, 13, 9, 4, 5, 2, 3, 6, 10},
+			keys:   []DecidingKey{"top priority", "needs a planner run", "priority", "priority", "waiting work", "number", "waiting work", "number", "number", "number", ""},
 			topSet: []int{7},
 		},
 		{
@@ -171,6 +182,7 @@ func TestWorkOrder(t *testing.T) {
 				BlockedBy: map[int][]int{1: {2}},
 			},
 			want:   []int{2, 3},
+			keys:   []DecidingKey{"top priority", ""},
 			topSet: []int{2},
 		},
 	}
@@ -190,6 +202,13 @@ func TestWorkOrder(t *testing.T) {
 			}
 			if !slices.Equal(numbers, tt.want) {
 				t.Fatalf("order %v, want %v (rejects: %s)", numbers, tt.want, tt.rejects)
+			}
+			// Compare against the next entry and report the first difference,
+			// even when a later key such as issue number also differs.
+			for i, r := range got {
+				if r.DecidedBy != tt.keys[i] {
+					t.Errorf("issue %d decided by %q, want %q", r.Number, r.DecidedBy, tt.keys[i])
+				}
 			}
 			slices.Sort(gotTop)
 			if !slices.Equal(gotTop, tt.topSet) {

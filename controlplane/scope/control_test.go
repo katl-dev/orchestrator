@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -120,6 +121,7 @@ func freshScope(t *testing.T, now *time.Time) (reconciler, *fakeControlGitHub) {
 		github:   api,
 		source:   source,
 		admitter: &fakeAdmitter{},
+		branch:   workitem.Branch,
 		now:      func() time.Time { return *now },
 	}, api
 }

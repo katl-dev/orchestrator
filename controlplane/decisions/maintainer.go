@@ -113,6 +113,17 @@ func (v HoldView) Active() bool {
 	return v.Phase == "requested" || v.Phase == "open" || v.Phase == string(Held)
 }
 
+// ActiveHoldIssues returns the issue numbers with a hold of any category.
+func ActiveHoldIssues(holds []HoldView) map[int]bool {
+	held := make(map[int]bool)
+	for _, hold := range holds {
+		if hold.Active() {
+			held[hold.Number] = true
+		}
+	}
+	return held
+}
+
 // Raised reports whether publication of the hold has finished, even if it was released.
 func (v HoldView) Raised() bool {
 	return v.Phase == "open" || v.Phase == string(Held) || v.Phase == string(Released)

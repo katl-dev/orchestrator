@@ -36,6 +36,7 @@ const (
 	API_ListEvents_FullMethodName       = "/orchestrator.v1.API/ListEvents"
 	API_ListWorkItems_FullMethodName    = "/orchestrator.v1.API/ListWorkItems"
 	API_GetReleaseInWork_FullMethodName = "/orchestrator.v1.API/GetReleaseInWork"
+	API_GetWorkOrder_FullMethodName     = "/orchestrator.v1.API/GetWorkOrder"
 	API_GetBudgetPacing_FullMethodName  = "/orchestrator.v1.API/GetBudgetPacing"
 	API_GetBudgetFigures_FullMethodName = "/orchestrator.v1.API/GetBudgetFigures"
 	API_SetScope_FullMethodName         = "/orchestrator.v1.API/SetScope"
@@ -70,6 +71,7 @@ type APIClient interface {
 	ListEvents(ctx context.Context, in *ListEventsRequest, opts ...grpc.CallOption) (*ListEventsResponse, error)
 	ListWorkItems(ctx context.Context, in *ListWorkItemsRequest, opts ...grpc.CallOption) (*ListWorkItemsResponse, error)
 	GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRequest, opts ...grpc.CallOption) (*GetReleaseInWorkResponse, error)
+	GetWorkOrder(ctx context.Context, in *GetWorkOrderRequest, opts ...grpc.CallOption) (*GetWorkOrderResponse, error)
 	GetBudgetPacing(ctx context.Context, in *GetBudgetPacingRequest, opts ...grpc.CallOption) (*GetBudgetPacingResponse, error)
 	GetBudgetFigures(ctx context.Context, in *GetBudgetFiguresRequest, opts ...grpc.CallOption) (*GetBudgetFiguresResponse, error)
 	SetScope(ctx context.Context, in *SetScopeRequest, opts ...grpc.CallOption) (*SetScopeResponse, error)
@@ -254,6 +256,16 @@ func (c *aPIClient) GetReleaseInWork(ctx context.Context, in *GetReleaseInWorkRe
 	return out, nil
 }
 
+func (c *aPIClient) GetWorkOrder(ctx context.Context, in *GetWorkOrderRequest, opts ...grpc.CallOption) (*GetWorkOrderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWorkOrderResponse)
+	err := c.cc.Invoke(ctx, API_GetWorkOrder_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *aPIClient) GetBudgetPacing(ctx context.Context, in *GetBudgetPacingRequest, opts ...grpc.CallOption) (*GetBudgetPacingResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetBudgetPacingResponse)
@@ -322,6 +334,7 @@ type APIServer interface {
 	ListEvents(context.Context, *ListEventsRequest) (*ListEventsResponse, error)
 	ListWorkItems(context.Context, *ListWorkItemsRequest) (*ListWorkItemsResponse, error)
 	GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error)
+	GetWorkOrder(context.Context, *GetWorkOrderRequest) (*GetWorkOrderResponse, error)
 	GetBudgetPacing(context.Context, *GetBudgetPacingRequest) (*GetBudgetPacingResponse, error)
 	GetBudgetFigures(context.Context, *GetBudgetFiguresRequest) (*GetBudgetFiguresResponse, error)
 	SetScope(context.Context, *SetScopeRequest) (*SetScopeResponse, error)
@@ -386,6 +399,9 @@ func (UnimplementedAPIServer) ListWorkItems(context.Context, *ListWorkItemsReque
 }
 func (UnimplementedAPIServer) GetReleaseInWork(context.Context, *GetReleaseInWorkRequest) (*GetReleaseInWorkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetReleaseInWork not implemented")
+}
+func (UnimplementedAPIServer) GetWorkOrder(context.Context, *GetWorkOrderRequest) (*GetWorkOrderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetWorkOrder not implemented")
 }
 func (UnimplementedAPIServer) GetBudgetPacing(context.Context, *GetBudgetPacingRequest) (*GetBudgetPacingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBudgetPacing not implemented")
@@ -726,6 +742,24 @@ func _API_GetReleaseInWork_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _API_GetWorkOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWorkOrderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).GetWorkOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_GetWorkOrder_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).GetWorkOrder(ctx, req.(*GetWorkOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _API_GetBudgetPacing_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetBudgetPacingRequest)
 	if err := dec(in); err != nil {
@@ -872,6 +906,10 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetReleaseInWork",
 			Handler:    _API_GetReleaseInWork_Handler,
+		},
+		{
+			MethodName: "GetWorkOrder",
+			Handler:    _API_GetWorkOrder_Handler,
 		},
 		{
 			MethodName: "GetBudgetPacing",

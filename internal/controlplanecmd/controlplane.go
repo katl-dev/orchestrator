@@ -425,7 +425,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			reader := tracker.New(cfg.githubClient, cache, issueAdmitter, store, workitem.NewTrackerRecords(store))
 			trackerReader.Store(reader)
 			resyncs.Go(func() { reader.Run(checkCtx, log) })
-			scopeController, err := scope.NewController(store, cache, issueAdmitter, cfg.githubClient)
+			scopeController, err := scope.NewController(store, cache, issueAdmitter, cfg.githubClient, workitem.Branch)
 			if err != nil {
 				log.Error("start Scope controller", "error", err)
 			} else {

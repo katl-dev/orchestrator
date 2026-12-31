@@ -37,6 +37,7 @@ service API {
   rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
   rpc ListWorkItems(ListWorkItemsRequest) returns (ListWorkItemsResponse);
   rpc GetReleaseInWork(GetReleaseInWorkRequest) returns (GetReleaseInWorkResponse);
+  rpc GetWorkOrder(GetWorkOrderRequest) returns (GetWorkOrderResponse);
   rpc GetBudgetPacing(GetBudgetPacingRequest) returns (GetBudgetPacingResponse);
   rpc GetBudgetFigures(GetBudgetFiguresRequest) returns (GetBudgetFiguresResponse);
   rpc SetScope(SetScopeRequest) returns (SetScopeResponse);
@@ -704,6 +705,29 @@ message Release {
 
 message ReleasePlan {
   repeated int64 issues = 1;
+}
+
+message GetWorkOrderRequest {}
+
+message GetWorkOrderResponse {
+  // Unset until Scope has published an order. A present order can be empty.
+  WorkOrder order = 1;
+  // The configured work.concurrent, unset until the target is recorded.
+  // int64 preserves the range accepted by the target configuration.
+  optional int64 concurrent = 2;
+}
+
+message WorkOrder {
+  repeated WorkOrderEntry entries = 1;
+}
+
+message WorkOrderEntry {
+  int64 issue = 1;
+  string url = 2;
+  // One-based place in the order.
+  int64 place = 3;
+  // The first key that differs from the next entry. Empty on the last entry.
+  string decided_by = 4;
 }
 
 message GetBudgetPacingRequest {}

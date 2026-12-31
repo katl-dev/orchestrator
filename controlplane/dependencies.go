@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"reflect"
+	"slices"
 
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -108,4 +109,23 @@ func (s *Store) ReplaceDependencies(generation uint64, facts map[int]DependencyF
 	}
 	s.Requeue(keys...)
 	return true
+}
+
+// PublishWorkOrder replaces the last complete order while its graph is current.
+func (s *Store) PublishWorkOrder(generation uint64, order []Ranked) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation != s.dependencyGeneration {
+		return false
+	}
+	s.workOrder = make([]Ranked, len(order))
+	copy(s.workOrder, order)
+	return true
+}
+
+// WorkOrder returns a snapshot and whether Scope has ever published one.
+func (s *Store) WorkOrder() ([]Ranked, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.workOrder), s.workOrder != nil
 }

@@ -70,6 +70,9 @@ func IssueKey(n int) Key { return Key{Kind: WorkItem, ID: strconv.Itoa(n)} }
 // WorkItemDone is the phase of a closed WorkItem.
 const WorkItemDone = "done"
 
+// WorkItemWaitMaintainer is the phase of a WorkItem waiting on a maintainer hold.
+const WorkItemWaitMaintainer = "wait-maintainer"
+
 func (k Key) valid() bool { return k.Kind.valid() && k.ID != "" }
 
 // Resource is the local snapshot of a resource. Revision zero denotes absence.
@@ -135,6 +138,7 @@ type Store struct {
 	dependencies         map[int]DependencyFact
 	dependencyPending    bool
 	dependencyGeneration uint64
+	workOrder            []Ranked
 }
 
 type subscriber struct {

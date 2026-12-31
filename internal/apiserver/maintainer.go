@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -285,6 +286,27 @@ func (service) GetReleaseInWork(ctx context.Context, _ *apiv1.GetReleaseInWorkRe
 		}
 	}
 	return &apiv1.GetReleaseInWorkResponse{Release: message}, nil
+}
+
+func (service) GetWorkOrder(ctx context.Context, _ *apiv1.GetWorkOrderRequest) (*apiv1.GetWorkOrderResponse, error) {
+	store := storeFromContext(ctx)
+	response := &apiv1.GetWorkOrderResponse{}
+	if cfg, _, ok := store.Target(); ok {
+		response.Concurrent = proto.Int64(int64(cfg.Work.Concurrent))
+	}
+	if order, ok := store.WorkOrder(); ok {
+		repository := store.Identity().Repository
+		response.Order = &apiv1.WorkOrder{Entries: make([]*apiv1.WorkOrderEntry, 0, len(order))}
+		for _, entry := range order {
+			response.Order.Entries = append(response.Order.Entries, &apiv1.WorkOrderEntry{
+				Issue:     int64(entry.Number),
+				Url:       issues.URL(repository, entry.Number),
+				Place:     entry.Place,
+				DecidedBy: string(entry.DecidedBy),
+			})
+		}
+	}
+	return response, nil
 }
 
 func pageLimit(limit, fallback int32) (int, error) {
