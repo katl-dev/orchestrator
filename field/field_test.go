@@ -174,10 +174,13 @@ func TestMarkdownLines(t *testing.T) {
 func TestFieldTypesAreOpaque(t *testing.T) {
 	// A named string or a struct with a public field would let callers bypass validation.
 	for _, typ := range []reflect.Type{
-		reflect.TypeFor[field.Choice](), reflect.TypeFor[field.IssueRef](),
-		reflect.TypeFor[field.Location](), reflect.TypeFor[field.Line](),
+		reflect.TypeFor[field.Choice](),
+		reflect.TypeFor[field.IssueRef](),
+		reflect.TypeFor[field.Location](),
+		reflect.TypeFor[field.Line](),
 		reflect.TypeFor[field.EditLine](),
-		reflect.TypeFor[field.Prose](), reflect.TypeFor[field.File](),
+		reflect.TypeFor[field.Prose](),
+		reflect.TypeFor[field.File](),
 		reflect.TypeFor[field.CommitMessage](),
 	} {
 		if typ.Kind() != reflect.Struct {

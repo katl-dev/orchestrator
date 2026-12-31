@@ -101,11 +101,19 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 		work := f.checkout()
 
 		want := map[string]string{
-			"PATH": f.shellPath, "FIXTURE_EXPORT": "from the shell",
-			"HOME": "/home/agent", "USER": "agent", "LOGNAME": "agent",
-			"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": "/tmp", "TERM": "dumb",
-			"SSL_CERT_FILE": fixtureCABundle, "NIX_SSL_CERT_FILE": fixtureCABundle,
-			"NIX_BUILD_TOP": "/tmp", "FIXTURE_CACHE": "/cache",
+			"PATH":              f.shellPath,
+			"FIXTURE_EXPORT":    "from the shell",
+			"HOME":              "/home/agent",
+			"USER":              "agent",
+			"LOGNAME":           "agent",
+			"LANG":              "C.UTF-8",
+			"TZ":                "UTC",
+			"TMPDIR":            "/tmp",
+			"TERM":              "dumb",
+			"SSL_CERT_FILE":     fixtureCABundle,
+			"NIX_SSL_CERT_FILE": fixtureCABundle,
+			"NIX_BUILD_TOP":     "/tmp",
+			"FIXTURE_CACHE":     "/cache",
 		}
 		for _, goValue := range []string{"", "local"} {
 			prospective := goValue != ""
@@ -137,7 +145,9 @@ func TestKindlingEnvironmentHasNoneOfTheFiveDifferences(t *testing.T) {
 	t.Run("source", func(t *testing.T) {
 		f := newEnvironmentFixture(t)
 		f.repo.Commit("main", map[string]string{
-			".gitignore": "out/\n", "keep": "keep\n", "gone": "remove me\n",
+			".gitignore": "out/\n",
+			"keep":       "keep\n",
+			"gone":       "remove me\n",
 		}, "fixture source")
 		work := f.checkout()
 		first := f.load(work, false)
@@ -275,10 +285,16 @@ func newEnvironmentFixture(t *testing.T) *environmentFixture {
 		paths[name], roots[name] = path, root
 	}
 	f := &environmentFixture{
-		fixture: newSerialFixture(t), bash: paths["bash"], git: paths["git"],
-		bashRoot: roots["bash"], envRoot: roots["env"], harnessRoot: roots["git"],
-		shellPath: strings.Join([]string{filepath.Dir(paths["bash"]), filepath.Dir(paths["env"])}, string(os.PathListSeparator)),
-		bin:       t.TempDir(), nixLog: t.TempDir(), bwrapLog: filepath.Join(t.TempDir(), "args"),
+		fixture:     newSerialFixture(t),
+		bash:        paths["bash"],
+		git:         paths["git"],
+		bashRoot:    roots["bash"],
+		envRoot:     roots["env"],
+		harnessRoot: roots["git"],
+		shellPath:   strings.Join([]string{filepath.Dir(paths["bash"]), filepath.Dir(paths["env"])}, string(os.PathListSeparator)),
+		bin:         t.TempDir(),
+		nixLog:      t.TempDir(),
+		bwrapLog:    filepath.Join(t.TempDir(), "args"),
 	}
 	f.fakeDelivery(environmentHarness{deliveryHarness: deliveryHarness{"c": ":"}, root: f.harnessRoot})
 	f.s.config().Models, f.s.config().Roles = independenceConfig()

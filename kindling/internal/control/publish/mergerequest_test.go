@@ -33,8 +33,11 @@ func TestMergeRequestIsRecordedAndPostedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &publish.Publisher{
-		Store: docs, GitHub: gh, Log: log, Trusts: func(string) bool { return true },
-		Repo: func() string { return "o/r" },
+		Store:  docs,
+		GitHub: gh,
+		Log:    log,
+		Trusts: func(string) bool { return true },
+		Repo:   func() string { return "o/r" },
 	}
 
 	request := issue.Ready{Change: "c1"}

@@ -14,13 +14,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
-	"golang.org/x/sys/unix"
 )
 
 // readTurnEnded runs with mu held, including when an adopted unit exits.
@@ -264,13 +265,18 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		context := &roles.ArchitectureContext{Window: architecture.GetWindow(), Duplicates: architecture.GetDuplicates()}
 		for i, candidate := range architecture.GetCandidates() {
 			evidence := roles.SpreadEvidence{
-				ID: candidate.GetId(), Measure: roles.SpreadMeasure(candidate.GetMeasure()), Sites: candidate.GetSites(),
+				ID:      candidate.GetId(),
+				Measure: roles.SpreadMeasure(candidate.GetMeasure()),
+				Sites:   candidate.GetSites(),
 			}
 			if sites := candidate.GetWindowSites(); len(sites) != 0 {
 				evidence.WindowSites = make(map[string]roles.SpreadEvidenceSite, len(sites))
 				for id, site := range sites {
 					evidence.WindowSites[id] = roles.SpreadEvidenceSite{
-						Commit: site.GetCommit(), Path: site.GetPath(), File: site.GetFile(), Side: site.GetSide(),
+						Commit: site.GetCommit(),
+						Path:   site.GetPath(),
+						File:   site.GetFile(),
+						Side:   site.GetSide(),
 					}
 				}
 			}

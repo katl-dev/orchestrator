@@ -325,7 +325,7 @@ func RecoveryResult(grants []ledger.Attempt) (started, finished, failed bool) {
 			}
 		}
 	}
-	return
+	return started, finished, failed
 }
 
 // AreaLabels are the area/ labels of an issue, which the issues filed from it

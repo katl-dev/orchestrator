@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/status"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc/status"
 )
 
 func (c *Client) logs(ctx context.Context, args []string) int {

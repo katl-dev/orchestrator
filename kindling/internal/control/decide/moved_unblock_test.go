@@ -21,8 +21,13 @@ func unblockFacts(rows ...ledger.Attempt) Facts {
 
 func unblockRequirementStop(scope string) ledger.Attempt {
 	need := ledger.Need{
-		Kind: ledger.NeedMaintainer, Category: ledger.CategoryRequirement, Scope: scope,
-		Summary: "Two requirements conflict", What: "A split rewrites its source.", Why: "A label cannot vouch for a rewrite.", Do: "Allow one or the other.",
+		Kind:     ledger.NeedMaintainer,
+		Category: ledger.CategoryRequirement,
+		Scope:    scope,
+		Summary:  "Two requirements conflict",
+		What:     "A split rewrites its source.",
+		Why:      "A label cannot vouch for a rewrite.",
+		Do:       "Allow one or the other.",
 	}
 	return decidetest.StoppedRow(config.RoleImplementer, need, decidetest.WithStarted(decidetest.PlanStarted))
 }
@@ -30,8 +35,9 @@ func unblockRequirementStop(scope string) ledger.Attempt {
 func unblockJudgment(disposition string, mutate ...func(*ledger.Attempt)) ledger.Attempt {
 	row := decidetest.DoneRow(config.RoleRequirementJudge, func(a *ledger.Attempt) {
 		a.Requirement = &ledger.RequirementJudgment{
-			Stop: decidetest.PlanStarted, Disposition: disposition,
-			Answer: &ledger.RequirementAnswer{Question: "How can admission be bound?", Missing: "Reserved authority.", Steps: "Decide which constraint to keep."},
+			Stop:        decidetest.PlanStarted,
+			Disposition: disposition,
+			Answer:      &ledger.RequirementAnswer{Question: "How can admission be bound?", Missing: "Reserved authority.", Steps: "Decide which constraint to keep."},
 		}
 	})
 	for _, m := range mutate {
@@ -135,9 +141,17 @@ func TestReleasedRequirementRetries(t *testing.T) {
 		{"timeout with need", []ledger.Attempt{timeout}, ActImplement},
 		{"checks failed", []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, next)}, ActImplement},
 		{"operator stop then failure", []ledger.Attempt{decidetest.OperatorStoppedRow(config.RoleImplementer, next), decidetest.FailedRow(config.RoleImplementer, "harness failed", next)}, ActImplement},
-		{"a later harness release", []ledger.Attempt{decidetest.FailedRow(config.RoleImplementer, "harness failed", next), decidetest.KindlingRow(ledger.OutcomeEscalated, func(a *ledger.Attempt) {
-			a.Statement = &ledger.Statement{Cause: ledger.CauseHarness, Raised: time.Now()}
-		}), decidetest.KindlingRow(ledger.OutcomeReleased)}, ActImplement},
+		{
+			"a later harness release",
+			[]ledger.Attempt{
+				decidetest.FailedRow(config.RoleImplementer, "harness failed", next),
+				decidetest.KindlingRow(ledger.OutcomeEscalated, func(a *ledger.Attempt) {
+					a.Statement = &ledger.Statement{Cause: ledger.CauseHarness, Raised: time.Now()}
+				}),
+				decidetest.KindlingRow(ledger.OutcomeReleased),
+			},
+			ActImplement,
+		},
 		{"done without changes", []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next)}, ActMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,8 +180,11 @@ func unblockTriaged(decision ledger.Triage, mutate ...func(*ledger.Attempt)) led
 // it was asked about, and replacing a maintainer's statement with advice.
 func TestFinalTriageRoutes(t *testing.T) {
 	statement := ledger.Triage{
-		Action: ledger.TriageMaintainer, Reason: "The lease format needs a decision.",
-		Summary: "Choose the lease format", Why: "It changes a public contract.", Do: "Record the format.",
+		Action:  ledger.TriageMaintainer,
+		Reason:  "The lease format needs a decision.",
+		Summary: "Choose the lease format",
+		Why:     "It changes a public contract.",
+		Do:      "Record the format.",
 	}
 	categorised := func(category string) ledger.Triage { s := statement; s.Category = category; return s }
 	stopped := decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoProgress)

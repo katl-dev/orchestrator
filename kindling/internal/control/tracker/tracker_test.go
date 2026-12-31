@@ -396,7 +396,8 @@ func TestReadDiffContentAndPathChecks(t *testing.T) {
 	}
 	for _, paths := range [][]string{{}, {"a.go", "../x"}, {"/etc/passwd"}, {"a\\b"}, {"a\x00b"}, {""}, many} {
 		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{
-			Name: "read_diff", Arguments: map[string]any{"number": 5, "content": true, "paths": paths},
+			Name:      "read_diff",
+			Arguments: map[string]any{"number": 5, "content": true, "paths": paths},
 		})
 		if err != nil || res == nil || !res.IsError {
 			t.Errorf("paths %q: want a tool error, got %v, %v", paths, res, err)

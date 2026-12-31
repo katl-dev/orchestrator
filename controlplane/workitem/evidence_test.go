@@ -193,7 +193,9 @@ func TestEvidenceDefersPublicationWhenPassRaisesHold(t *testing.T) {
 	f.pass()
 	grant := f.grant(triager, generation+1)
 	f.sync(controlplane.AttemptReport{
-		ID: grant.ID, Generation: grant.Generation, Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+		ID:         grant.ID,
+		Generation: grant.Generation,
+		Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 	})
 	f.pass()
 	f.phase(AtWork)
@@ -220,10 +222,15 @@ func TestEvidenceDefersPublicationWhenPassRecordsRemovalHold(t *testing.T) {
 	f.openCIHead()
 	pr := f.repo.prs[0]
 	f.refuseEvidenceCreate()
-	merge := MergeRecord{PR: pr.Number, Head: pr.HeadOID, Removals: []MergeRemoval{{
-		PR: pr.Number, Head: pr.HeadOID,
-		RemovalEvent: queue.RemovalEvent{ID: "manual-removal", Reason: "manual", ActorLogin: "maintainer"},
-	}}}
+	merge := MergeRecord{
+		PR:   pr.Number,
+		Head: pr.HeadOID,
+		Removals: []MergeRemoval{{
+			PR:           pr.Number,
+			Head:         pr.HeadOID,
+			RemovalEvent: queue.RemovalEvent{ID: "manual-removal", Reason: "manual", ActorLogin: "maintainer"},
+		}},
+	}
 	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, merge, MergeRemoved, "", "queue removal"); err != nil {
 		t.Fatal(err)
 	}
@@ -300,8 +307,9 @@ func TestEvidenceRecoversLostCreate(t *testing.T) {
 	f.openCIHead()
 	pr := f.repo.prs[0]
 	forged := github.Comment{
-		ID: 1, Author: github.Actor{ID: botAccount + 1},
-		Body: issues.Marker(issues.ToolPrefix, evidenceKind, fmt.Sprintf("%d/%s", pr.Number, pr.HeadOID)),
+		ID:     1,
+		Author: github.Actor{ID: botAccount + 1},
+		Body:   issues.Marker(issues.ToolPrefix, evidenceKind, fmt.Sprintf("%d/%s", pr.Number, pr.HeadOID)),
 	}
 	f.repo.prComments = map[int][]github.Comment{pr.Number: {forged}}
 	f.repo.createCommentErr = context.DeadlineExceeded
@@ -461,11 +469,15 @@ func TestEvidenceRecreatesDeletedComment(t *testing.T) {
 
 // Rejects publishing runner-gate placeholders and losing another CI gate row.
 func TestRenderEvidenceIncludesOnlyCIResults(t *testing.T) {
-	checks := headChecks{PR: 24, Head: initialGateHead, Gates: []ciGateResult{
-		{Gate: "runner", Result: ciWait},
-		{Gate: "ci", Check: "CI", Result: ciPass, Conclusion: "success"},
-		{Gate: "integration", Check: "VM", Result: ciFail, Conclusion: "failure", URL: "https://example.test/check/42"},
-	}}
+	checks := headChecks{
+		PR:   24,
+		Head: initialGateHead,
+		Gates: []ciGateResult{
+			{Gate: "runner", Result: ciWait},
+			{Gate: "ci", Check: "CI", Result: ciPass, Conclusion: "success"},
+			{Gate: "integration", Check: "VM", Result: ciFail, Conclusion: "failure", URL: "https://example.test/check/42"},
+		},
+	}
 	body := renderEvidence(checks)
 	for _, want := range []string{"`ci` (`CI`): pass (`success`)", "`integration` (`VM`): fail (`failure`)", "[check run](https://example.test/check/42)"} {
 		if !strings.Contains(body, want) {

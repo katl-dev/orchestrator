@@ -88,7 +88,9 @@ func (g *Server) compare(w http.ResponseWriter, key string) {
 		}
 	}
 	g.reply(w, map[string]any{
-		"behind_by": 0, "merge_base_commit": map[string]string{"sha": comparison.MergeBase}, "files": files,
+		"behind_by":         0,
+		"merge_base_commit": map[string]string{"sha": comparison.MergeBase},
+		"files":             files,
 	})
 }
 
@@ -96,7 +98,10 @@ func (g *Server) checkRuns(w http.ResponseWriter, r *http.Request, commit string
 	var rows []map[string]any
 	for _, run := range g.CheckRuns[commit] {
 		rows = append(rows, map[string]any{
-			"id": run.ID, "name": run.Name, "conclusion": run.Conclusion, "app": map[string]string{"slug": run.AppSlug},
+			"id":         run.ID,
+			"name":       run.Name,
+			"conclusion": run.Conclusion,
+			"app":        map[string]string{"slug": run.AppSlug},
 		})
 	}
 	actionsPage(g, w, r, "check_runs", rows)

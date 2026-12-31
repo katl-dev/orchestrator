@@ -55,10 +55,15 @@ func TestReleasedRequirementSettles(t *testing.T) {
 		{"planner finds work met", config.RoleImplementer, []ledger.Attempt{decidetest.EndedRow(config.RolePlanner, ledger.OutcomeMet, next)}, false},
 		{"implementer reports unchecked met", config.RoleImplementer, []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeMetUnchecked, next)}, false},
 		{"implementer finishes without changes", config.RoleImplementer, []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, next)}, false},
-		{"implementer fails then finishes without changes", config.RoleImplementer, []ledger.Attempt{
-			decidetest.FailedRow(config.RoleImplementer, "harness failed", next),
-			decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, decidetest.WithStarted(applied)),
-		}, false},
+		{
+			"implementer fails then finishes without changes",
+			config.RoleImplementer,
+			[]ledger.Attempt{
+				decidetest.FailedRow(config.RoleImplementer, "harness failed", next),
+				decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeNoChanges, decidetest.WithStarted(applied)),
+			},
+			false,
+		},
 		{"planner finishes its own job", config.RolePlanner, []ledger.Attempt{decidetest.DoneRow(config.RolePlanner, next)}, false},
 		{"planner finishes a replacement plan", config.RoleImplementer, []ledger.Attempt{decidetest.DoneRow(config.RolePlanner, next)}, true},
 		{"accepted judgment then harness release", config.RoleImplementer, append(judged, movedHarnessReleaseRows(applied)...), false},

@@ -124,7 +124,11 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return nil, err
 	}
 	r.rec = ledger.Attempt{
-		Role: role, Profile: profile, Head: head, EnvID: r.work.EnvID(), Started: started,
+		Role:        role,
+		Profile:     profile,
+		Head:        head,
+		EnvID:       r.work.EnvID(),
+		Started:     started,
 		PlanStarted: o.PlanScope(),
 	}
 	result, err := r.find(ctx, brief, files)
@@ -235,7 +239,11 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 	o := r.o
 	// The finder's checkpoint keeps its spend while the checker runs.
 	r.checker = ledger.Attempt{
-		Role: config.RoleChecker, Profile: r.checkerProfile, Head: o.PR.Head.SHA, EnvID: r.work.EnvID(), Started: time.Now(),
+		Role:        config.RoleChecker,
+		Profile:     r.checkerProfile,
+		Head:        o.PR.Head.SHA,
+		EnvID:       r.work.EnvID(),
+		Started:     time.Now(),
 		PlanStarted: o.PlanScope(),
 	}
 	var review issue.Review

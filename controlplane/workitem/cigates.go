@@ -76,9 +76,7 @@ func (item *itemRecord) observeCheckHead(pr *PRFact, now time.Time) bool {
 		previous = checks.FirstObservedAt
 	}
 	if item.Checks == nil || item.Checks.Head != pr.Head || item.Checks.FirstObservedAt.IsZero() {
-		item.Checks = &headChecks{
-			Head: pr.Head, FirstObservedAt: now.UTC(), PreviousHeadObservedAt: previous,
-		}
+		item.Checks = &headChecks{Head: pr.Head, FirstObservedAt: now.UTC(), PreviousHeadObservedAt: previous}
 	}
 	// The publication key includes the PR, but the head's clock does not.
 	item.Checks.PR = pr.Number
@@ -204,8 +202,12 @@ func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg
 		}
 		latest := github.LatestCheckRun(observed.runs, gate.App, check)
 		result := ciGateResult{
-			Gate: name, Check: check, RunID: latest.ID, URL: latest.URL,
-			Conclusion: latest.Conclusion, Result: checkResult(latest.Conclusion),
+			Gate:       name,
+			Check:      check,
+			RunID:      latest.ID,
+			URL:        latest.URL,
+			Conclusion: latest.Conclusion,
+			Result:     checkResult(latest.Conclusion),
 		}
 		switch result.Result {
 		case ciError:

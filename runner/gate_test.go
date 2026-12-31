@@ -85,8 +85,9 @@ func wantGate(t *testing.T, sys *leaseTestSystem, head string) {
 	t.Helper()
 	if err := sys.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: "1", StartHead: head,
-			Inputs: controlplane.LeaseInputs{KindInputs: controlplane.GateWant{Name: gateTestName}},
+			WorkItem:  "1",
+			StartHead: head,
+			Inputs:    controlplane.LeaseInputs{KindInputs: controlplane.GateWant{Name: gateTestName}},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -122,8 +123,14 @@ func TestHeadGateThroughAPI(t *testing.T) {
 		host, device            bool
 	}{
 		{"pass", "3.0005s", `printf '{"status":"pass","summary":"%s"}' "$(cat content)"`, false, true},
-		{"fail", "3s", `printf '{"status":"fail","summary":"%s","failures":[{"name":"boot","path":"content","line":1,"message":"*failed*"}]}' "$(cat content)"
-exit 1`, true, false},
+		{
+			"fail",
+			"3s",
+			`printf '{"status":"fail","summary":"%s","failures":[{"name":"boot","path":"content","line":1,"message":"*failed*"}]}' "$(cat content)"
+exit 1`,
+			true,
+			false,
+		},
 		{"error", "1s", `exec sleep 60`, false, false},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
@@ -144,9 +151,12 @@ exit 1`, true, false},
 			config, _, _ := sys.store.Target()
 			if err := sys.leases.Want(controlplane.Job{
 				Grant: controlplane.Grant{
-					WorkItem: "1", StartHead: head,
+					WorkItem:  "1",
+					StartHead: head,
 					Inputs: controlplane.LeaseInputs{KindInputs: controlplane.GateWant{
-						Name: gateTestName, Base: release, ConfigCommit: base,
+						Name:         gateTestName,
+						Base:         release,
+						ConfigCommit: base,
 					}},
 				},
 			}); err != nil {
@@ -261,8 +271,9 @@ exit 1`, true, false},
 			// by upload if sync has no room, leaves the attempt unchanged.
 			replay := syncRequest.GetAttempts()[0]
 			if _, err := sys.client.Upload(call, &apiv1.UploadRequest{
-				AttemptId: id, Generation: replay.GetGeneration(),
-				Body: &apiv1.UploadRequest_Result{Result: replay.GetResult()},
+				AttemptId:  id,
+				Generation: replay.GetGeneration(),
+				Body:       &apiv1.UploadRequest_Result{Result: replay.GetResult()},
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -333,7 +344,8 @@ func TestHeadGateComparesScratchErrors(t *testing.T) {
 			}
 
 			gate := &apiv1.Gate{
-				Name: gateTestName, Command: &apiv1.Command{Args: []string{"/bin/true"}},
+				Name:          gateTestName,
+				Command:       &apiv1.Command{Args: []string{"/bin/true"}},
 				TimeoutMillis: 5000,
 			}
 			var diagnostics [2]string
@@ -345,8 +357,12 @@ func TestHeadGateComparesScratchErrors(t *testing.T) {
 					}
 				}
 				lease := &apiv1.Lease{
-					AttemptId: id, WorkItem: item, StartHead: testRepo(t).main,
-					CommandTimeoutMillis: 10000, Prepare: prepare, RunGate: gate,
+					AttemptId:            id,
+					WorkItem:             item,
+					StartHead:            testRepo(t).main,
+					CommandTimeoutMillis: 10000,
+					Prepare:              prepare,
+					RunGate:              gate,
 				}
 				outcome := r.runHeadGate(t.Context(), lease, sandbox.Env{}, nil)
 				result, ok := outcome.step.(*apiv1.GateResult)

@@ -12,18 +12,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // independenceConfig declares families that do not follow harness boundaries.
 func independenceConfig() (map[string]config.Model, map[string]config.RoleSpec) {
 	models := map[string]config.Model{
-		"one/a": {Family: "x"}, "one/b": {Family: "y"},
-		"two/c": {Family: "x"}, "two/d": {Family: "y"},
+		"one/a": {Family: "x"},
+		"one/b": {Family: "y"},
+		"two/c": {Family: "x"},
+		"two/d": {Family: "y"},
 	}
 	judges := config.RoleSpec{Profiles: []string{"one/a/low", "one/b/low"}}
 	return models, map[string]config.RoleSpec{

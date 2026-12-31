@@ -7,12 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )

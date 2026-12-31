@@ -22,15 +22,20 @@ func TestCompute(t *testing.T) {
 	design := []Review{{Head: "a", Generation: 3, Verdict: review.Design}}
 	plan := []Plan{{Generation: 1}}
 	designRetry := triageDecision{
-		Generation: 4, Result: []byte(retryDecision),
-		Input:    &controlplane.TriageInput{Stop: "review-3"},
-		Progress: triageProgress{Completed: true},
+		Generation: 4,
+		Result:     []byte(retryDecision),
+		Input:      &controlplane.TriageInput{Stop: "review-3"},
+		Progress:   triageProgress{Completed: true},
 	}
 	stop := []controlplane.AttemptRecord{{
-		Grant: controlplane.Grant{Role: implementer}, ID: "stop", Generation: 2,
-		State: measures.StateSettled, Settlement: measures.SettlementApplied,
-		Outcome: measures.OutcomeStopped, Need: "design",
-		Result: reportStop(t, controlplane.LeaseGrant{Role: implementer}, "design", "").Result.Body,
+		Grant:      controlplane.Grant{Role: implementer},
+		ID:         "stop",
+		Generation: 2,
+		State:      measures.StateSettled,
+		Settlement: measures.SettlementApplied,
+		Outcome:    measures.OutcomeStopped,
+		Need:       "design",
+		Result:     reportStop(t, controlplane.LeaseGrant{Role: implementer}, "design", "").Result.Body,
 	}}
 	designExisting := designRetry
 	designExisting.Result = []byte(`{"action":"existing"}`)
@@ -39,8 +44,12 @@ func TestCompute(t *testing.T) {
 	refusedExisting := authorExisting
 	refusedExisting.Progress = triageProgress{Superseded: true, Refusal: "The scope changed."}
 	newerAuthor := append([]controlplane.AttemptRecord{stop[0]}, controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: implementer}, ID: "later", Generation: 5,
-		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
+		Grant:      controlplane.Grant{Role: implementer},
+		ID:         "later",
+		Generation: 5,
+		State:      measures.StateSettled,
+		Settlement: measures.SettlementApplied,
+		Outcome:    measures.OutcomeDone,
 	})
 	for _, tt := range []struct {
 		name  string
@@ -98,21 +107,42 @@ func TestCompute(t *testing.T) {
 		{"review limit", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
 		{"unplanned task at review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToPlan, 14},
 		{"spike with a code rejection at the review limit", Facts{Spike: true, PR: pr, Reviews: changes, ReviewRounds: 1}, WaitChecks, 17},
-		{"spike at review limit", Facts{
-			Spike: true, PR: pr, ReviewRounds: 1,
-			Reviews: []Review{{Head: pr.Head, Generation: 3, Verdict: review.Changes, Spike: true}},
-		}, ToTriage, 14},
-		{"spike with design verdict", Facts{
-			Spike: true, PR: pr,
-			Reviews: []Review{{Head: pr.Head, Generation: 3, Verdict: review.Design, Spike: true}},
-		}, ToTriage, 14},
-		{"spike approved after review limit", Facts{
-			Spike: true, PR: pr, ReviewRounds: 1, ChecksPassed: true,
-			Reviews: []Review{
-				{Head: pr.Head, Generation: 3, Verdict: review.Changes, Spike: true},
-				{Head: pr.Head, Generation: 4, Verdict: review.Approve, Spike: true},
+		{
+			"spike at review limit",
+			Facts{
+				Spike:        true,
+				PR:           pr,
+				ReviewRounds: 1,
+				Reviews:      []Review{{Head: pr.Head, Generation: 3, Verdict: review.Changes, Spike: true}},
 			},
-		}, ToTriage, 14},
+			ToTriage,
+			14,
+		},
+		{
+			"spike with design verdict",
+			Facts{
+				Spike:   true,
+				PR:      pr,
+				Reviews: []Review{{Head: pr.Head, Generation: 3, Verdict: review.Design, Spike: true}},
+			},
+			ToTriage,
+			14,
+		},
+		{
+			"spike approved after review limit",
+			Facts{
+				Spike:        true,
+				PR:           pr,
+				ReviewRounds: 1,
+				ChecksPassed: true,
+				Reviews: []Review{
+					{Head: pr.Head, Generation: 3, Verdict: review.Changes, Spike: true},
+					{Head: pr.Head, Generation: 4, Verdict: review.Approve, Spike: true},
+				},
+			},
+			ToTriage,
+			14,
+		},
 		{"released review stop", Facts{PR: pr, Plans: plan, Reviews: changes, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToFix, 15},
 		{"later review after release", Facts{PR: pr, Plans: plan, Reviews: []Review{{Head: "a", Generation: 4, Verdict: review.Changes}}, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToTriage, 14},
 		{"changes", Facts{PR: pr, Reviews: changes}, ToFix, 15},
@@ -151,8 +181,9 @@ func TestCompute(t *testing.T) {
 // when an answer leaves the head unchanged. A new plan restarts the count.
 func TestComputeCountsReviewRoundsByAuthorGeneration(t *testing.T) {
 	facts := Facts{
-		PR: &PRFact{Number: 42, Head: "head"}, ReviewRounds: 2,
-		Plans: []Plan{{Generation: 2}},
+		PR:           &PRFact{Number: 42, Head: "head"},
+		ReviewRounds: 2,
+		Plans:        []Plan{{Generation: 2}},
 		Reviews: []Review{
 			{Generation: 7, Head: "head", Verdict: review.Changes},
 			{Generation: 1, Head: "old", Verdict: review.Changes},
@@ -178,8 +209,9 @@ func TestComputeCountsReviewRoundsByAuthorGeneration(t *testing.T) {
 // that reached the limit. Only another counted rejection changes its cause.
 func TestReviewStopUsesLastCountedRejection(t *testing.T) {
 	facts := Facts{
-		PR: &PRFact{Number: 42, Head: "head"}, ReviewRounds: 2,
-		Plans: []Plan{{Generation: 2}},
+		PR:           &PRFact{Number: 42, Head: "head"},
+		ReviewRounds: 2,
+		Plans:        []Plan{{Generation: 2}},
 		Reviews: []Review{
 			{Generation: 3, Head: "head", Verdict: review.Changes},
 			{Generation: 6, Head: "head", Verdict: review.Changes},

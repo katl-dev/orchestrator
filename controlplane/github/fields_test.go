@@ -45,7 +45,8 @@ func TestResyncIssueFieldValues(t *testing.T) {
 				t.Error("issues query omits the field values page")
 			}
 			repositoryReply(t, w, "issues", map[string]any{"nodes": []any{
-				node, map[string]any{"number": 2, "state": "OPEN", "issueFieldValues": json.RawMessage(`{"nodes":[]}`)},
+				node,
+				map[string]any{"number": 2, "state": "OPEN", "issueFieldValues": json.RawMessage(`{"nodes":[]}`)},
 			}})
 		case strings.HasPrefix(req.Query, "query PRs("):
 			repositoryReply(t, w, "pullRequests", map[string]any{})
@@ -99,7 +100,9 @@ func TestIssueFieldWebhooksRefreshIssue(t *testing.T) {
 	values := map[string]any{"nodes": []any{}}
 	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 		repositoryReply(t, w, "issue", map[string]any{
-			"number": req.Variables.Number, "state": "OPEN", "issueFieldValues": values,
+			"number":           req.Variables.Number,
+			"state":            "OPEN",
+			"issueFieldValues": values,
 		})
 	})
 	var queued []int
@@ -157,11 +160,15 @@ func TestResyncRecordsRepositoryIssueFields(t *testing.T) {
 		want                   []issues.SingleSelectField
 	}{
 		{commit: "a", fields: `null`},
-		{commit: "b", fields: `{"nodes":[
+		{
+			commit: "b",
+			fields: `{"nodes":[
 			{"__typename":"IssueFieldSingleSelect","id":"P","fullDatabaseId":"9007199254740993","name":"Priority","options":[{"name":"High"},{"name":"Low"}]},
 			{"__typename":"IssueFieldText","name":"Notes"},
 			{"__typename":"IssueFieldSingleSelect","id":"S","fullDatabaseId":24,"name":"Size","options":[{"name":"Small"}]}
-		]}`, want: want},
+		]}`,
+			want: want,
+		},
 		{commit: "c", fields: `null`, want: want},
 		{commit: "d", fields: `{"nodes":[null]}`, errors: `,"errors":[{"message":"field read failed","path":["repository","issueFields","nodes",0]}]`, want: want},
 		{commit: "e", fields: `{"nodes":[{"__typename":"IssueFieldSingleSelect","fullDatabaseId":"invalid"}]}`, want: want},

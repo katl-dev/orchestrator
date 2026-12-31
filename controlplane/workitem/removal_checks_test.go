@@ -26,7 +26,10 @@ func newRemoval(t *testing.T, reason string, checks ...FailedCheck) *fixture {
 	f := setup(t)
 	f.repo.prs = []github.PR{{Number: 42, HeadOID: removalHead, State: "OPEN", Author: github.Actor{ID: botAccount}}}
 	f.addRemoval(MergeRemoval{
-		PR: 42, Head: removalHead, Base: "base", Checks: checks,
+		PR:           42,
+		Head:         removalHead,
+		Base:         "base",
+		Checks:       checks,
 		RemovalEvent: queue.RemovalEvent{ID: "opaque/Removal-1", Reason: reason, Group: "group"},
 	})
 	return f
@@ -120,9 +123,13 @@ func TestRemovalJudgesFailedAndTimedOutGroups(t *testing.T) {
 			f.pass()
 			judge := f.grant(journeyjudge.Role, 3)
 			for _, want := range []string{
-				reason, "compile error", "timed out", "ahead Queued change",
+				reason,
+				"compile error",
+				"timed out",
+				"ahead Queued change",
 				"Failed in another recorded group: true. On base: failed.",
-				"Failed in another recorded group: false. On base: did not run.", "https://example.test/12",
+				"Failed in another recorded group: false. On base: did not run.",
+				"https://example.test/12",
 			} {
 				if !strings.Contains(judge.Brief, want) {
 					t.Fatalf("judge brief lacks %q: %s", want, judge.Brief)
@@ -251,7 +258,9 @@ func TestRemovalRetriesOnceThenWaitsForCause(t *testing.T) {
 	}
 
 	f.addRemoval(MergeRemoval{
-		PR: 42, Head: removalHead, Checks: []FailedCheck{{Name: "integration"}},
+		PR:           42,
+		Head:         removalHead,
+		Checks:       []FailedCheck{{Name: "integration"}},
 		RemovalEvent: queue.RemovalEvent{ID: "opaque/Removal-2", Reason: "checks_timed_out"},
 	})
 	judge(1, "environment")
@@ -284,8 +293,10 @@ func TestRemovalRetriesOnceThenWaitsForCause(t *testing.T) {
 
 func TestRemovalLogFailuresDoNotChooseDebugger(t *testing.T) {
 	failed := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: logread.Role}, State: measures.StateSettled,
-		Settlement: measures.SettlementApplied, Outcome: measures.OutcomeFailed,
+		Grant:      controlplane.Grant{Role: logread.Role},
+		State:      measures.StateSettled,
+		Settlement: measures.SettlementApplied,
+		Outcome:    measures.OutcomeFailed,
 	}
 	if got := nextRole(ToFix, Facts{Attempts: []controlplane.AttemptRecord{failed, failed}}); got != implementer {
 		t.Fatalf("fix role = %q, want %q", got, implementer)
@@ -352,8 +363,12 @@ func TestRemovalFilesJudgedCauseAfterHeadMoves(t *testing.T) {
 	f.pass()
 	f.pass()
 	judge := f.grant(journeyjudge.Role, 1)
-	f.sync(controlplane.AttemptReport{ID: judge.ID, Generation: judge.Generation, Result: harnessResult(t,
-		`{"judgements":[{"surprise":"1","answer":"environment","reason":"CI unavailable","calls":[]}],"cause":{"title":"Restore CI","body":"**Done when:** CI runs again."}}`)})
+	f.sync(controlplane.AttemptReport{
+		ID:         judge.ID,
+		Generation: judge.Generation,
+		Result: harnessResult(t,
+			`{"judgements":[{"surprise":"1","answer":"environment","reason":"CI unavailable","calls":[]}],"cause":{"title":"Restore CI","body":"**Done when:** CI runs again."}}`),
+	})
 	f.pass()
 	if attempt, err := f.store.Attempt(t.Context(), judge.ID); err != nil || attempt.State != measures.StateEnded {
 		t.Fatalf("judge before cause filing = %+v, %v", attempt, err)

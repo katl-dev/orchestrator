@@ -37,8 +37,10 @@ func TestCeilingRemainderPlan(t *testing.T) {
 			cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RolePlanner: {Profiles: []string{"two/c/low"}}}}
 			j := New(func() *config.Config { return cfg }, func() string { return "main" }, nil, fakeHead{}, fakeText{}, nil)
 			completion := ledger.Attempt{
-				Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Purpose: ledger.PurposeCeilingTriage,
-				Replan: &ledger.ReplanCompletion{SplitPart: 8},
+				Role:    ledger.RoleKindling,
+				Outcome: ledger.OutcomeReplanned,
+				Purpose: ledger.PurposeCeilingTriage,
+				Replan:  &ledger.ReplanCompletion{SplitPart: 8},
 			}
 			o := issue.Snapshot{
 				Issue:  github.Issue{Number: 7, State: "open"},

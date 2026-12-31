@@ -40,10 +40,7 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{
-		t: t, path: filepath.Join(t.TempDir(), "seter.db"),
-		now: time.Now(), github: holdtest.NewGitHub(),
-	}
+	f := &fixture{t: t, path: filepath.Join(t.TempDir(), "seter.db"), now: time.Now(), github: holdtest.NewGitHub()}
 	if _, err := controlplane.Init(t.Context(), f.path, "o/r", false); err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +99,16 @@ area_prefix = "area/"
 
 func question(target int, cause string) decisions.Question {
 	return decisions.Question{
-		Target: target, Rule: "classify", Cause: cause, Kind: "classification", Context: "Shared evidence",
-		Text: "What should happen to " + cause + "?", Options: []string{"stop", "continue"}, Default: "stop",
-		Deadline: time.Hour, Links: []int{12},
+		Target:   target,
+		Rule:     "classify",
+		Cause:    cause,
+		Kind:     "classification",
+		Context:  "Shared evidence",
+		Text:     "What should happen to " + cause + "?",
+		Options:  []string{"stop", "continue"},
+		Default:  "stop",
+		Deadline: time.Hour,
+		Links:    []int{12},
 	}
 }
 
@@ -238,9 +242,17 @@ func TestBatchAskSurvivesRestart(t *testing.T) {
 				t.Fatalf("unexpected Decision lease: %+v", grant)
 			}
 			for _, part := range []string{
-				"## Question 1", "## Question 2", "## Question 3", "What should happen to b?",
-				"Target: #8", "Rule: `classify`", "- `continue`", "Default: `stop`",
-				"Maintainer allowed: true", "Maintainer allowed: false", "Links: #12",
+				"## Question 1",
+				"## Question 2",
+				"## Question 3",
+				"What should happen to b?",
+				"Target: #8",
+				"Rule: `classify`",
+				"- `continue`",
+				"Default: `stop`",
+				"Maintainer allowed: true",
+				"Maintainer allowed: false",
+				"Links: #12",
 			} {
 				if !strings.Contains(grant.Brief, part) {
 					t.Errorf("brief missing %q:\n%s", part, grant.Brief)
@@ -249,8 +261,12 @@ func TestBatchAskSurvivesRestart(t *testing.T) {
 			if strings.Count(grant.Brief, "Shared evidence") != 1 {
 				t.Errorf("shared context repeated or missing:\n%s", grant.Brief)
 			}
-			f.report(grant, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: []byte(
-				`{"answers":[{"item":"3","answer":"stop","reason":"Third."},{"item":"1","answer":"continue","reason":"First."},{"item":"2","answer":"continue","reason":"Second."}]}`)})
+			f.report(grant, controlplane.AttemptResult{
+				Outcome: measures.OutcomeDone,
+				Body: []byte(
+					`{"answers":[{"item":"3","answer":"stop","reason":"Third."},{"item":"1","answer":"continue","reason":"First."},{"item":"2","answer":"continue","reason":"Second."}]}`,
+				),
+			})
 			f.advance(qs...)
 			views, err := decisions.ListDecisions(t.Context(), f.store)
 			if err != nil || len(views) != len(qs) {
@@ -292,14 +308,19 @@ func TestUnusableAskDefaults(t *testing.T) {
 			case "failure":
 				f.report(grant, controlplane.AttemptResult{Outcome: measures.OutcomeFailed})
 			case "unoffered option":
-				f.report(grant, controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: []byte(
-					`{"answers":[{"item":"1","answer":"something else","reason":"Outside the options."}]}`)})
+				f.report(grant, controlplane.AttemptResult{
+					Outcome: measures.OutcomeDone,
+					Body: []byte(
+						`{"answers":[{"item":"1","answer":"something else","reason":"Outside the options."}]}`,
+					),
+				})
 			case "expired":
 				// Simulate Want arriving after the grant raced the Asker's
 				// attempt lookup. The stale generation must never run.
 				if err := f.leases.Want(controlplane.Job{
-					Owner: controlplane.Decision, Generation: grant.Generation,
-					Grant: controlplane.Grant{WorkItem: grant.WorkItem, Role: grant.Role, Profile: grant.Profile},
+					Owner:      controlplane.Decision,
+					Generation: grant.Generation,
+					Grant:      controlplane.Grant{WorkItem: grant.WorkItem, Role: grant.Role, Profile: grant.Profile},
 				}); err != nil {
 					t.Fatal(err)
 				}

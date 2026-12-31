@@ -48,7 +48,9 @@ func TestParseSchemaExample(t *testing.T) {
 		t.Errorf("labels = %+v, want %+v", cfg.Labels, wantLabels)
 	}
 	wantPriority := issues.Priority{
-		Field: "Priority", Options: []string{"p0", "p1", "p2", "p3"}, FoundWork: "p2",
+		Field:             "Priority",
+		Options:           []string{"p0", "p1", "p2", "p3"},
+		FoundWork:         "p2",
 		PullRequestLabels: []string{"priority/p0", "priority/p1", "priority/p2", "priority/p3"},
 	}
 	if !reflect.DeepEqual(cfg.Priority, wantPriority) {
@@ -64,11 +66,13 @@ func TestParseSchemaExample(t *testing.T) {
 	}
 	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
 	want := Work{
-		Concurrent: 4, ReviewRounds: 2, ReadyLabel: "approved",
-		RescopeAt:   issues.DollarsByRisk{Ordinary: 5, Risky: 10},
-		SpendCap:    SpendCap{Ordinary: 12.5, Risky: 30},
-		Grace:       ByPriority{Top: minutes(3), Other: minutes(50)},
-		SessionWait: ByPriority{Top: minutes(1), Other: minutes(20)},
+		Concurrent:   4,
+		ReviewRounds: 2,
+		ReadyLabel:   "approved",
+		RescopeAt:    issues.DollarsByRisk{Ordinary: 5, Risky: 10},
+		SpendCap:     SpendCap{Ordinary: 12.5, Risky: 30},
+		Grace:        ByPriority{Top: minutes(3), Other: minutes(50)},
+		SessionWait:  ByPriority{Top: minutes(1), Other: minutes(20)},
 	}
 	if cfg.Work != want {
 		t.Errorf("work = %+v, want %+v", cfg.Work, want)
@@ -130,11 +134,13 @@ func TestParseWorkDefaults(t *testing.T) {
 	base := labelsTable(validLabels...)
 	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
 	defaults := Work{
-		Concurrent: 5, ReviewRounds: 3, ReadyLabel: "ready",
-		RescopeAt:   issues.DollarsByRisk{Ordinary: 5, Risky: 10},
-		SpendCap:    SpendCap{Ordinary: 20, Risky: 40},
-		Grace:       ByPriority{Top: minutes(5), Other: minutes(45)},
-		SessionWait: ByPriority{Top: minutes(0), Other: minutes(15)},
+		Concurrent:   5,
+		ReviewRounds: 3,
+		ReadyLabel:   "ready",
+		RescopeAt:    issues.DollarsByRisk{Ordinary: 5, Risky: 10},
+		SpendCap:     SpendCap{Ordinary: 20, Risky: 40},
+		Grace:        ByPriority{Top: minutes(5), Other: minutes(45)},
+		SessionWait:  ByPriority{Top: minutes(0), Other: minutes(15)},
 	}
 	cfg, err := Parse([]byte(base))
 	if err != nil {
@@ -169,12 +175,14 @@ func TestParseIssueLimits(t *testing.T) {
 	}{
 		{"defaults", "", issues.DollarsByRisk{Ordinary: 5, Risky: 10}, SpendCap{Ordinary: 20, Risky: 40}},
 		{
-			"ordinary ceiling, risky cap", "rescope_at = { ordinary = 6.5 }\nspend_cap = { risky = 8 }\n",
+			"ordinary ceiling, risky cap",
+			"rescope_at = { ordinary = 6.5 }\nspend_cap = { risky = 8 }\n",
 			issues.DollarsByRisk{Ordinary: 6.5, Risky: 10},
 			SpendCap{Ordinary: 20, Risky: 8},
 		},
 		{
-			"risky ceiling, zero ordinary cap", "rescope_at = { risky = 12 }\nspend_cap = { ordinary = 0 }\n",
+			"risky ceiling, zero ordinary cap",
+			"rescope_at = { risky = 12 }\nspend_cap = { ordinary = 0 }\n",
 			issues.DollarsByRisk{Ordinary: 5, Risky: 12},
 			SpendCap{Ordinary: 0, Risky: 40},
 		},
@@ -369,12 +377,24 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"conflicting build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nbuild_host = false\nBUILD_HOST = true\n", "Journeys"},
 		{"capitalized gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "HOST = true\n", "Gates"},
 		{"capitalized build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[JOURNEYS]\nBuild_Host = true\n", "JOURNEYS"},
-		{"conflicting build host across tables", "[commands]\n" + validCheck + validTimeout +
-			"[journeys]\nbuild_host = false\n[Journeys]\nbuild_host = true\n", "Journeys"},
-		{"conflicting gate host across tables", "[commands]\n" + validCheck + validTimeout +
-			"[gates.unit]\n" + validGate + "host = false\n[Gates.unit]\n" + validGate + "host = true\n", "Gates"},
-		{"gate table without host can overwrite marked gate", "[commands]\n" + validCheck + validTimeout +
-			"[gates.unit]\n" + validGate + "[Gates.unit]\n" + validGate + "host = true\n", "Gates"},
+		{
+			"conflicting build host across tables",
+			"[commands]\n" + validCheck + validTimeout +
+				"[journeys]\nbuild_host = false\n[Journeys]\nbuild_host = true\n",
+			"Journeys",
+		},
+		{
+			"conflicting gate host across tables",
+			"[commands]\n" + validCheck + validTimeout +
+				"[gates.unit]\n" + validGate + "host = false\n[Gates.unit]\n" + validGate + "host = true\n",
+			"Gates",
+		},
+		{
+			"gate table without host can overwrite marked gate",
+			"[commands]\n" + validCheck + validTimeout +
+				"[gates.unit]\n" + validGate + "[Gates.unit]\n" + validGate + "host = true\n",
+			"Gates",
+		},
 		{"invalid timeout", "[commands]\n" + validCheck + "timeout = \"30 minutes\"\n", "commands.timeout"},
 		{"integer timeout", "[commands]\n" + validCheck + "timeout = 30\n", "commands.timeout"},
 		{"nonpositive timeout", "[commands]\n" + validCheck + "timeout = \"0s\"\n", "commands.timeout"},
@@ -792,15 +812,25 @@ func TestParseReleaseExample(t *testing.T) {
 	}
 	tpl := func(s string) *Template { v := Template(s); return &v }
 	want := Release{
-		Scheme: "calendar", Branch: "release/{version}", Environment: "release",
-		NotesAsset: "RELEASE_NOTES.md", ChecksumsAsset: "SHA256SUMS",
-		Cadence: duration{168 * time.Hour}, Size: 20, Soak: duration{24 * time.Hour},
+		Scheme:         "calendar",
+		Branch:         "release/{version}",
+		Environment:    "release",
+		NotesAsset:     "RELEASE_NOTES.md",
+		ChecksumsAsset: "SHA256SUMS",
+		Cadence:        duration{168 * time.Hour},
+		Size:           20,
+		Soak:           duration{24 * time.Hour},
 		ApprovalWindow: duration{24 * time.Hour},
 		// Absent: the starting values of releases.md.
-		Replans: 3, AdmitPriority: 2, FoundAdmitted: 10, FoundFiled: 30, PostCutAdmitted: 3,
+		Replans:         3,
+		AdmitPriority:   2,
+		FoundAdmitted:   10,
+		FoundFiled:      30,
+		PostCutAdmitted: 3,
 		Cut: ReleaseCut{
-			Workflow: ".github/workflows/cut-release.yml", Ref: "main",
-			Inputs: map[string]Template{"version": "{version}", "revision": "{revision}"},
+			Workflow: ".github/workflows/cut-release.yml",
+			Ref:      "main",
+			Inputs:   map[string]Template{"version": "{version}", "revision": "{revision}"},
 		},
 		Publish:    ReleasePublish{Workflow: ".github/workflows/release.yml", RetryInput: "retry", DecideJob: "Decide"},
 		Credential: []ReleaseWorkflow{{Workflow: ".github/workflows/release-credential.yml"}},
@@ -1088,8 +1118,12 @@ func TestParseRejectsInvalidPriority(t *testing.T) {
 		{"overlapping labels", validPriority + "pull_request_labels = [\"BUG\", \"p1\"]\n", "priority.pull_request_labels"},
 		{"overlapping user-facing label", "user_facing = [\"P0\"]\n" + validPriority + "pull_request_labels = [\"p0\", \"p1\"]\n", "labels.user_facing"},
 		{"hold label", validPriority + "pull_request_labels = [\"" + strings.ToUpper(issues.ActionNeededLabel) + "\", \"p1\"]\n", "priority.pull_request_labels"},
-		{"gate label", validPriority + "pull_request_labels = [\"VMTEST\", \"p1\"]\n" +
-			"[gates.ci]\nchecks = [{base = \"*\", name = \"CI\"}]\ntimeout = \"1h\"\nlabel = {name = \"vmtest\", paths = []}\n", "gates.ci.label.name"},
+		{
+			"gate label",
+			validPriority + "pull_request_labels = [\"VMTEST\", \"p1\"]\n" +
+				"[gates.ci]\nchecks = [{base = \"*\", name = \"CI\"}]\ntimeout = \"1h\"\nlabel = {name = \"vmtest\", paths = []}\n",
+			"gates.ci.label.name",
+		},
 		{"area label", validPriority + "pull_request_labels = [\"AREA/p0\", \"p1\"]\n", "priority.pull_request_labels"},
 		{"repeated display label", validPriority + "pull_request_labels = [\"p0\", \"P0\"]\n", "priority.pull_request_labels"},
 		{"empty display label", validPriority + "pull_request_labels = [\"\", \"p1\"]\n", "priority.pull_request_labels"},
@@ -1126,10 +1160,21 @@ func TestSpreadConfig(t *testing.T) {
 		t.Fatalf("omitted spread config = %+v, paths = %+v", cfg.Spread, cfg.SpreadPaths())
 	}
 	for _, fields := range []string{
-		"stride = 0", "stride = 301", "together_percent = 101", "repeat_fiels = 4",
-		"decision_files = 2", "decision_files = 11", "gain_count = 1", "gain_count = 301",
-		"unit_percent = 0", "unit_percent = 101", "unit_growth = 0",
-		"group_count = 1", "group_count = 301", "group_overlap_percent = 0", "group_overlap_percent = 101",
+		"stride = 0",
+		"stride = 301",
+		"together_percent = 101",
+		"repeat_fiels = 4",
+		"decision_files = 2",
+		"decision_files = 11",
+		"gain_count = 1",
+		"gain_count = 301",
+		"unit_percent = 0",
+		"unit_percent = 101",
+		"unit_growth = 0",
+		"group_count = 1",
+		"group_count = 301",
+		"group_overlap_percent = 0",
+		"group_overlap_percent = 101",
 	} {
 		if _, err := Parse([]byte(base + "[spread]\n" + fields)); err == nil {
 			t.Errorf("accepted invalid spread setting %q", fields)
@@ -1163,8 +1208,10 @@ documentation = ["docs/**"]
 	paths := cfg.SpreadPaths()
 	cfg.Paths["code"][0] = "changed"
 	for name, want := range map[string]spread.Class{
-		"docs/main_test.go": spread.Tests, "docs/main.go": spread.Docs,
-		"main.go": spread.Code, "scripts/check": spread.Other,
+		"docs/main_test.go": spread.Tests,
+		"docs/main.go":      spread.Docs,
+		"main.go":           spread.Code,
+		"scripts/check":     spread.Other,
 	} {
 		if got := paths.Classify(name); got != want {
 			t.Errorf("%s classified as %s, want %s", name, got, want)

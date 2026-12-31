@@ -13,7 +13,10 @@ var reviewClock = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 // review is a review by login, submitted minutes after the clock's start.
 func review(login, state, commit string, minutes int) github.Review {
 	return github.Review{
-		ID: int64(minutes), User: github.User{Login: login}, State: state, CommitID: commit,
+		ID:          int64(minutes),
+		User:        github.User{Login: login},
+		State:       state,
+		CommitID:    commit,
 		SubmittedAt: reviewClock.Add(time.Duration(minutes) * time.Minute),
 	}
 }

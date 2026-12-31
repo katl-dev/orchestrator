@@ -6,15 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author/authortest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
@@ -71,9 +70,17 @@ func listed(drafts []issue.Draft) []issue.Draft {
 // declares it; the nulls are the template's.
 func followUpJSON(key, kind string, extra map[string]any) map[string]any {
 	f := map[string]any{
-		"key": key, "title": "Do " + key + " in the scheduler", "body": filingtest.FormBody("Work on "+key+" for the scheduler.", key+" is done."),
-		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil,
-		"after": []string{}, "blocked_by": []int{}, "blocks": []int{}, "workflow": nil,
+		"key":          key,
+		"title":        "Do " + key + " in the scheduler",
+		"body":         filingtest.FormBody("Work on "+key+" for the scheduler.", key+" is done."),
+		"kind":         kind,
+		"areas":        []string{},
+		"parent":       nil,
+		"parent_draft": nil,
+		"after":        []string{},
+		"blocked_by":   []int{},
+		"blocks":       []int{},
+		"workflow":     nil,
 	}
 	maps.Copy(f, extra)
 	return f

@@ -264,8 +264,10 @@ func (r *Runner) handleRequest(ctx context.Context, a *attempt, args []string, l
 
 func journeyBuild(lease *apiv1.Lease) operation {
 	return operation{
-		name: buildOperation, command: lease.GetJourneyBuild(),
-		timeout: time.Duration(lease.GetJourneyTimeoutMillis()) * time.Millisecond, requires: lease.GetJourneyRequires(),
+		name:     buildOperation,
+		command:  lease.GetJourneyBuild(),
+		timeout:  time.Duration(lease.GetJourneyTimeoutMillis()) * time.Millisecond,
+		requires: lease.GetJourneyRequires(),
 	}
 }
 
@@ -501,7 +503,8 @@ func (r *Runner) executeRequest(ctx context.Context, lease *apiv1.Lease, run *re
 	}
 	input, _ := json.Marshal(target.GateInput{Changed: changed, Select: event.Selectors, Evidence: evidence})
 	state, _, err := r.runOperation(ctx, lease, op, r.layout.worktree(lease.GetWorkItem()), env, input, commandOptions{
-		output: evidence, requestDir: run.folder,
+		output:     evidence,
+		requestDir: run.folder,
 	})
 	if err != nil {
 		return "", err
@@ -544,7 +547,8 @@ func (r *Runner) buildWorktree(ctx context.Context, lease *apiv1.Lease, folder, 
 	}
 	input, _ := json.Marshal(target.BuildInput{ID: id, Output: artifacts})
 	state, _, err := r.runOperation(ctx, lease, journeyBuild(lease), r.layout.worktree(lease.GetWorkItem()), env, input, commandOptions{
-		output: artifacts, requestDir: folder,
+		output:     artifacts,
+		requestDir: folder,
 	})
 	if err != nil {
 		return nil, err

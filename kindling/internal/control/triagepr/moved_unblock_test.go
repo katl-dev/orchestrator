@@ -44,7 +44,8 @@ func newGuarded(t *testing.T) *guarded {
 	g := githubtest.GitHub{File: filepath.Join(t.TempDir(), "state.json"), Origin: repo.Origin}
 	(&githubtest.State{
 		Issue:    github.Issue{Number: 7, ID: 7000, State: "open", User: github.User{Login: "me"}},
-		Comments: map[int][]github.Comment{}, TrackPR: true,
+		Comments: map[int][]github.Comment{},
+		TrackPR:  true,
 	}).Save(g.File)
 	controltest.GuardActionNeeded(t, g)
 	log := slog.New(slog.DiscardHandler)

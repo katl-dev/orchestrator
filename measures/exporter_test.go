@@ -33,7 +33,10 @@ func TestWindowed(t *testing.T) {
 
 	records := exampleRecords()
 	records.MergeHeads = []measures.MergeHead{{
-		Number: 510, Ready: now.Add(-2 * time.Hour), Merged: now.Add(-time.Hour), Enqueues: 1,
+		Number:   510,
+		Ready:    now.Add(-2 * time.Hour),
+		Merged:   now.Add(-time.Hour),
+		Enqueues: 1,
 		Removals: []measures.QueueRemoval{{At: now.Add(-2 * time.Hour), Reason: "failed_checks", Verdict: "flake"}},
 	}}
 	if err := exporter.Update(records, now); err != nil {
@@ -93,17 +96,25 @@ func TestMergeQueueMeasures(t *testing.T) {
 	older := now.Add(-8 * 24 * time.Hour)
 	err := exporter.Update(measures.Records{MergeHeads: []measures.MergeHead{
 		{
-			Number: 1, Ready: merged.Add(-time.Minute), Merged: merged, Enqueues: 2,
+			Number:   1,
+			Ready:    merged.Add(-time.Minute),
+			Merged:   merged,
+			Enqueues: 2,
 			Removals: []measures.QueueRemoval{
 				{At: recent, Reason: "failed_checks", Verdict: "flake"},
 				{At: older, Reason: "failed_checks", Verdict: "flake"},
 			},
 		},
 		{Number: 2, Ready: older.Add(-2 * time.Minute), Merged: older, Enqueues: 1},
-		{Number: 3, Ready: recent, Enqueues: 4, Removals: []measures.QueueRemoval{
-			{At: recent, Reason: "checks_timed_out"},
-			{At: recent, Reason: "failed_checks", Verdict: "real"},
-		}},
+		{
+			Number:   3,
+			Ready:    recent,
+			Enqueues: 4,
+			Removals: []measures.QueueRemoval{
+				{At: recent, Reason: "checks_timed_out"},
+				{At: recent, Reason: "failed_checks", Verdict: "real"},
+			},
+		},
 	}}, now)
 	if err != nil {
 		t.Fatal(err)

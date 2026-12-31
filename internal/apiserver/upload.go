@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.UploadResponse, error) {
@@ -88,8 +89,12 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			return nil, status.Error(codes.InvalidArgument, "unknown command result outcome")
 		}
 		response.CommandResultsEnd, err = leases.RecordCommandResult(ctx, runner, id, generation, controlplane.CommandResult{
-			Number: result.GetNumber(), Name: result.GetName(), Outcome: result.GetOutcome(),
-			ExitStatus: result.GetExitStatus(), MachineDigest: result.GetMachineDigest(), Host: result.GetHost(),
+			Number:        result.GetNumber(),
+			Name:          result.GetName(),
+			Outcome:       result.GetOutcome(),
+			ExitStatus:    result.GetExitStatus(),
+			MachineDigest: result.GetMachineDigest(),
+			Host:          result.GetHost(),
 		})
 	case *apiv1.UploadRequest_Result:
 		result := decodeResult(body.Result)
@@ -133,8 +138,11 @@ func decodeUsage(snapshot *apiv1.UsageSnapshot) (controlplane.UsageSnapshot, boo
 		loads[agent.LoadKind(kind)] = tokens
 	}
 	return controlplane.UsageSnapshot{
-		Sequence: snapshot.GetSequence(), Usage: usage,
-		Compactions: int(snapshot.GetCompactions()), CompactionsObserved: snapshot.GetCompactionsObserved(),
-		Loads: loads, LoadsObserved: snapshot.GetLoadsObserved(),
+		Sequence:            snapshot.GetSequence(),
+		Usage:               usage,
+		Compactions:         int(snapshot.GetCompactions()),
+		CompactionsObserved: snapshot.GetCompactionsObserved(),
+		Loads:               loads,
+		LoadsObserved:       snapshot.GetLoadsObserved(),
 	}, true
 }

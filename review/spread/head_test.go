@@ -94,9 +94,14 @@ func TestCheckedDecisionHead(t *testing.T) {
 		{"higher floor", roles.DecisionSite{Path: "c_test.go", Line: 2}, "assertRole(t)", 4, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			group := roles.DecisionGroup{Decision: "Register one role", Sites: []roles.DecisionSite{
-				{Path: "a.go", Line: 2}, {Path: "b.go", Line: 2}, tc.site,
-			}}
+			group := roles.DecisionGroup{
+				Decision: "Register one role",
+				Sites: []roles.DecisionSite{
+					{Path: "a.go", Line: 2},
+					{Path: "b.go", Line: 2},
+					tc.site,
+				},
+			}
 			account := CaptureAuthorAccount([]roles.DecisionGroup{group}, func(site roles.DecisionSite) string {
 				switch site {
 				case group.Sites[0]:
@@ -273,45 +278,117 @@ func TestRepeatedEdits(t *testing.T) {
 		want  Edit
 		count int
 	}{
-		{"replacement", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
-			return fmt.Sprintf("@@ -1 +1 @@\n-   call%d(old)  \n+\tcall%d(new)\n", i, i)
-		}, Edit{"old", "new"}, 4},
-		{"parameter insertion", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
-			return fmt.Sprintf("@@ -1 +1 @@\n- f%d(arg)\n+ f%d(arg, ctx)\n", i, i)
-		}, Edit{"", ", ctx"}, 4},
-		{"test only", []string{"a_test.go", "b_test.go", "c_test.go", "d_test.go"}, func(int) string {
-			return "@@ -1 +1 @@\n-old\n+new\n"
-		}, Edit{"old", "new"}, 4},
-		{"mixed", []string{"a.go", "b_test.go", "docs/c_test.go", "d.go", "docs/e.go", "f.txt"}, func(int) string {
-			return "@@ -1 +1 @@\n-old\n+new\n"
-		}, Edit{"old", "new"}, 4},
-		{"only three paths despite repeats", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
-			if i == 3 {
-				return "@@ -1 +1 @@\n-unrelated\n+different\n"
-			}
-			return "@@ -1,2 +1,2 @@\n-old\n-old\n+new\n+new\n"
-		}, Edit{}, 0},
-		{"unrelated", []string{"a.go", "b.go", "c.go", "d.go"}, func(i int) string {
-			return fmt.Sprintf("@@ -1 +1 @@\n-old%d\n+new%d!\n", i, i+10)
-		}, Edit{}, 0},
-		{"pure addition", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
-			return "@@ -1 +0,0 @@\n-old\n@@ -5,0 +5 @@\n+new\n"
-		}, Edit{}, 0},
-		{"blank and equal pairs", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
-			return "@@ -1,3 +1,3 @@\n- \n-old\n- same\n+new\n+ \n+same \n"
-		}, Edit{}, 0},
-		{"docs only", []string{"docs/a.go", "docs/b.go", "docs/c.go", "docs/d.go"}, func(int) string {
-			return "@@ -1 +1 @@\n-old\n+new\n"
-		}, Edit{}, 0},
-		{"context breaks runs", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
-			return "@@ -1,2 +1,2 @@\n-old\n context\n+new\n"
-		}, Edit{}, 0},
-		{"multibyte", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
-			return "@@ -7 +9 @@\n-前é後\n+前ê後\n"
-		}, Edit{"é", "ê"}, 4},
-		{"no newline marker", []string{"a.go", "b.go", "c.go", "d.go"}, func(int) string {
-			return "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n"
-		}, Edit{"old", "new"}, 4},
+		{
+			"replacement",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(i int) string {
+				return fmt.Sprintf("@@ -1 +1 @@\n-   call%d(old)  \n+\tcall%d(new)\n", i, i)
+			},
+			Edit{"old", "new"},
+			4,
+		},
+		{
+			"parameter insertion",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(i int) string {
+				return fmt.Sprintf("@@ -1 +1 @@\n- f%d(arg)\n+ f%d(arg, ctx)\n", i, i)
+			},
+			Edit{"", ", ctx"},
+			4,
+		},
+		{
+			"test only",
+			[]string{"a_test.go", "b_test.go", "c_test.go", "d_test.go"},
+			func(int) string {
+				return "@@ -1 +1 @@\n-old\n+new\n"
+			},
+			Edit{"old", "new"},
+			4,
+		},
+		{
+			"mixed",
+			[]string{"a.go", "b_test.go", "docs/c_test.go", "d.go", "docs/e.go", "f.txt"},
+			func(int) string {
+				return "@@ -1 +1 @@\n-old\n+new\n"
+			},
+			Edit{"old", "new"},
+			4,
+		},
+		{
+			"only three paths despite repeats",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(i int) string {
+				if i == 3 {
+					return "@@ -1 +1 @@\n-unrelated\n+different\n"
+				}
+				return "@@ -1,2 +1,2 @@\n-old\n-old\n+new\n+new\n"
+			},
+			Edit{},
+			0,
+		},
+		{
+			"unrelated",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(i int) string {
+				return fmt.Sprintf("@@ -1 +1 @@\n-old%d\n+new%d!\n", i, i+10)
+			},
+			Edit{},
+			0,
+		},
+		{
+			"pure addition",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(int) string {
+				return "@@ -1 +0,0 @@\n-old\n@@ -5,0 +5 @@\n+new\n"
+			},
+			Edit{},
+			0,
+		},
+		{
+			"blank and equal pairs",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(int) string {
+				return "@@ -1,3 +1,3 @@\n- \n-old\n- same\n+new\n+ \n+same \n"
+			},
+			Edit{},
+			0,
+		},
+		{
+			"docs only",
+			[]string{"docs/a.go", "docs/b.go", "docs/c.go", "docs/d.go"},
+			func(int) string {
+				return "@@ -1 +1 @@\n-old\n+new\n"
+			},
+			Edit{},
+			0,
+		},
+		{
+			"context breaks runs",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(int) string {
+				return "@@ -1,2 +1,2 @@\n-old\n context\n+new\n"
+			},
+			Edit{},
+			0,
+		},
+		{
+			"multibyte",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(int) string {
+				return "@@ -7 +9 @@\n-前é後\n+前ê後\n"
+			},
+			Edit{"é", "ê"},
+			4,
+		},
+		{
+			"no newline marker",
+			[]string{"a.go", "b.go", "c.go", "d.go"},
+			func(int) string {
+				return "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n"
+			},
+			Edit{"old", "new"},
+			4,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var patch strings.Builder
@@ -333,7 +410,12 @@ func TestRepeatedEdits(t *testing.T) {
 				t.Fatalf("candidate = %+v, want edit %+v in %d paths", candidate, tt.want, tt.count)
 			}
 			if tt.name == "mixed" && !reflect.DeepEqual(got.Paths, []ChangedPath{
-				{"a.go", Code}, {"b_test.go", Tests}, {"d.go", Code}, {"docs/c_test.go", Tests}, {"docs/e.go", Docs}, {"f.txt", Other},
+				{"a.go", Code},
+				{"b_test.go", Tests},
+				{"d.go", Code},
+				{"docs/c_test.go", Tests},
+				{"docs/e.go", Docs},
+				{"f.txt", Other},
 			}) {
 				t.Fatalf("changed paths = %+v", got.Paths)
 			}

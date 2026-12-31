@@ -61,7 +61,9 @@ func init() {
 					return false, nil
 				}
 				return true, r.endAttempt(a, &apiv1.AttemptResult{
-					Outcome: string(measures.OutcomeDone), UsageSequence: 1, Gate: gate,
+					Outcome:       string(measures.OutcomeDone),
+					UsageSequence: 1,
+					Gate:          gate,
 				})
 			},
 			prepareSlots: buildPrepareSlots,
@@ -74,7 +76,8 @@ func init() {
 					return false, nil
 				}
 				return true, r.endAttempt(a, &apiv1.AttemptResult{
-					Outcome: string(measures.OutcomeDone), Spread: report,
+					Outcome: string(measures.OutcomeDone),
+					Spread:  report,
 				})
 			},
 			prepareSlots: func(*attempt) map[string]int32 { return nil },

@@ -25,8 +25,12 @@ type attemptSection struct {
 func (s *attemptSection) collect(in inputs) {
 	for _, a := range in.attempts {
 		s.rows = append(s.rows, attemptRow{
-			evidence: a.evidence, role: a.record.Role, profile: a.record.Profile,
-			outcome: a.record.Outcome, need: a.record.Need, verdict: a.record.Verdict,
+			evidence: a.evidence,
+			role:     a.record.Role,
+			profile:  a.record.Profile,
+			outcome:  a.record.Outcome,
+			need:     a.record.Need,
+			verdict:  a.record.Verdict,
 		})
 	}
 	slices.SortStableFunc(s.rows, func(a, b attemptRow) int {
@@ -56,8 +60,11 @@ func (s *escalationSection) collect(in inputs) {
 	for _, h := range in.holds {
 		released := firstEvent(h.events, string(decisions.Released), "")
 		s.rows = append(s.rows, escalationRow{
-			evidence: h.evidence, category: string(h.view.Category), pr: h.view.PR,
-			wait: waitUntil(h.events[0].RecordedAt, released, in.end), hasWait: true,
+			evidence: h.evidence,
+			category: string(h.view.Category),
+			pr:       h.view.PR,
+			wait:     waitUntil(h.events[0].RecordedAt, released, in.end),
+			hasWait:  true,
 		})
 	}
 	for _, q := range in.decisions {
@@ -67,7 +74,8 @@ func (s *escalationSection) collect(in inputs) {
 		}
 		chosen := firstEvent(q.events, string(decisions.Escalated), decisions.MaintainerChoiceCause)
 		row := escalationRow{
-			evidence: q.evidence, category: string(q.view.Escalation),
+			evidence: q.evidence,
+			category: string(q.view.Escalation),
 			// Older choices have no event to date the end of the wait.
 			hasWait: q.view.Choice == "" || !chosen.IsZero(),
 		}
@@ -117,7 +125,11 @@ func (s *decisionSection) collect(in inputs) {
 	for _, q := range in.decisions {
 		v := q.view
 		row := decisionRow{
-			evidence: q.evidence, kind: v.Kind, rule: v.Rule, answer: v.Answer, choice: v.Choice,
+			evidence:            q.evidence,
+			kind:                v.Kind,
+			rule:                v.Rule,
+			answer:              v.Answer,
+			choice:              v.Choice,
 			defaultedAtDeadline: v.DefaultedAtDeadline(),
 		}
 		switch {
@@ -218,7 +230,9 @@ func (s *waitSection) collect(in inputs) {
 		}
 		answered := firstEvent(decision.events, "answering", "")
 		s.rows = append(s.rows, waitRow{
-			evidence: decision.evidence, state: "decision", duration: waitUntil(asked, answered, in.end),
+			evidence: decision.evidence,
+			state:    "decision",
+			duration: waitUntil(asked, answered, in.end),
 		})
 	}
 	for _, escalation := range s.escalations.rows {

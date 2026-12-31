@@ -11,10 +11,11 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"golang.org/x/sys/unix"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/machine"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
-	"golang.org/x/sys/unix"
 )
 
 func TestRunnerRuntimeLock(t *testing.T) {
@@ -81,8 +82,9 @@ func TestRunnerRuntimeLock(t *testing.T) {
 		first.pushing.Go(func() { <-pushing })
 
 		other := Config{
-			Root: t.TempDir(), RuntimeRoot: runtimeDir,
-			Sandbox: sandbox.Tools{Bwrap: "/tools/bwrap", Pasta: "/tools/pasta", CABundle: "/tools/ca-bundle"},
+			Root:        t.TempDir(),
+			RuntimeRoot: runtimeDir,
+			Sandbox:     sandbox.Tools{Bwrap: "/tools/bwrap", Pasta: "/tools/pasta", CABundle: "/tools/ca-bundle"},
 		}
 		requireContention := func(phase string) {
 			t.Helper()

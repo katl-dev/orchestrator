@@ -23,20 +23,28 @@ import (
 // and tracker.
 func movedAUseFiler(f *fixture) {
 	cfg := &config.Config{
-		Repo: "o/r", Limits: config.Limits{FiledDrafts: 20},
+		Repo:   "o/r",
+		Limits: config.Limits{FiledDrafts: 20},
 		Issues: config.Issues{SpikeLabel: "kind/spike", DesignLabel: "kind/design"},
 	}
 	trusts := func(login string) bool { return login == "me" }
 	publisher := f.publisher()
 	f.done.Filer = filing.New(filing.Deps{
-		Config: func() *config.Config { return cfg }, Log: slog.New(slog.DiscardHandler),
-		GitHub: f.gh, Repo: func() string { return f.gh.Repo }, Store: f.docs,
-		Self: func() string { return "me" }, Trusts: trusts,
-		Selects:  func(i github.Issue) bool { return trusts(i.User.Login) },
-		Render:   func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) },
-		Recorded: f.gh.Issue,
-		OpenPRs:  func(context.Context) (map[int]*github.PR, error) { return nil, nil },
-		Display:  publisher.Record, Wake: func(int) {}, ChildLimit: func() int { return 0 }, LinkWrites: new(atomic.Uint64),
+		Config:     func() *config.Config { return cfg },
+		Log:        slog.New(slog.DiscardHandler),
+		GitHub:     f.gh,
+		Repo:       func() string { return f.gh.Repo },
+		Store:      f.docs,
+		Self:       func() string { return "me" },
+		Trusts:     trusts,
+		Selects:    func(i github.Issue) bool { return trusts(i.User.Login) },
+		Render:     func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) },
+		Recorded:   f.gh.Issue,
+		OpenPRs:    func(context.Context) (map[int]*github.PR, error) { return nil, nil },
+		Display:    publisher.Record,
+		Wake:       func(int) {},
+		ChildLimit: func() int { return 0 },
+		LinkWrites: new(atomic.Uint64),
 	})
 }
 
@@ -56,8 +64,11 @@ func TestReportMatchesOnlyUnlinkedDependant(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			followup := ledger.Followup{
-				Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure registry cache eviction",
-				Body: "**Done when:** The cache reports an eviction count.", Blocks: tc.blocks,
+				Key:    "measure-cache",
+				Kind:   issue.DraftTask,
+				Title:  "Measure registry cache eviction",
+				Body:   "**Done when:** The cache reports an eviction count.",
+				Blocks: tc.blocks,
 			}
 			f := newFixture(t, &githubtest.State{Issue: github.Issue{User: github.User{Login: "me"}}})
 			movedAUseFiler(f)
@@ -113,9 +124,15 @@ func TestParentCloseNamesExternalChild(t *testing.T) {
 		SubIssues: map[int][]github.Issue{7: {external}},
 	})
 	parents := &finish.Parents{
-		GitHub: f.gh, Store: f.docs, Reader: movedASubIssues{external}, Publisher: f.publisher(), Log: slog.New(slog.DiscardHandler),
-		Selects: func(github.Issue) bool { return true }, Trusts: func(string) bool { return false },
-		Repo: func() string { return "o/r" }, Wake: func(int) {},
+		GitHub:    f.gh,
+		Store:     f.docs,
+		Reader:    movedASubIssues{external},
+		Publisher: f.publisher(),
+		Log:       slog.New(slog.DiscardHandler),
+		Selects:   func(github.Issue) bool { return true },
+		Trusts:    func(string) bool { return false },
+		Repo:      func() string { return "o/r" },
+		Wake:      func(int) {},
 	}
 
 	if err := parents.Close(t.Context(), observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 7}}}}); err != nil {

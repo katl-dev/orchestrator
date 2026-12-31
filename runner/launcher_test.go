@@ -58,14 +58,20 @@ func stallWithInheritedStdout(t *testing.T) *stalledHarness {
 	})
 	return &stalledHarness{
 		Harness: fake.New("", nil),
-		argv: []string{bash, "-c", `
+		argv: []string{
+			bash,
+			"-c",
+			`
 			(
 				exec 3<"$1"
 				printf '%s\n' '{"Kind":"usage","UsageDelta":{"ModelID":"model-a","Input":7}}'
 				IFS= read -r line <&3
 			) &
 			wait
-		`, "attempt-fixture", fifo},
+		`,
+			"attempt-fixture",
+			fifo,
+		},
 		started: make(chan struct{}),
 	}
 }

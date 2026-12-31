@@ -133,7 +133,8 @@ func TestReleaseChoosesNewestGreenFirstParent(t *testing.T) {
 	f.api.Comparisons["unscoped...red"] = githubtest.TestComparison{Paths: []string{"src/red.go"}}
 	f.api.Comparisons["root...unscoped"] = githubtest.TestComparison{Paths: []string{"README.md"}}
 	f.api.CheckRuns["pending"] = []githubtest.TestCheckRun{
-		ciRun(4, "github-actions", ""), ciRun(1, "github-actions", "success"),
+		ciRun(4, "github-actions", ""),
+		ciRun(1, "github-actions", "success"),
 	}
 	f.api.CheckRuns["wrong-app"] = []githubtest.TestCheckRun{ciRun(2, "another-app", "success")}
 	f.api.CheckRuns["red"] = []githubtest.TestCheckRun{ciRun(3, "github-actions", "failure")}
@@ -451,8 +452,11 @@ func TestReleaseCutWaitsForUnresolvedWorkflowAndRef(t *testing.T) {
 	f.changeRelease(key, func(rec *Record) {
 		rec.Version, rec.CutRevision = runVersion, "root"
 		rec.Dispatches = []Dispatch{{
-			Workflow: cutWorkflow, Ref: "main", Version: "2026.11.9", Step: CutStep,
-			Create: github.KeyedCreate{IntentAt: f.now()},
+			Workflow: cutWorkflow,
+			Ref:      "main",
+			Version:  "2026.11.9",
+			Step:     CutStep,
+			Create:   github.KeyedCreate{IntentAt: f.now()},
 		}}
 	})
 	f.pass(key)
@@ -474,9 +478,16 @@ func TestReleaseCutWaitsForUnresolvedWorkflowAndRef(t *testing.T) {
 
 func TestReleaseCredentialEvidenceBelongsToVerifiedVersion(t *testing.T) {
 	workflows := []target.ReleaseWorkflow{{Workflow: credentialWorkflow}}
-	rec := Record{Version: runVersion, CutVerified: true, Dispatches: []Dispatch{{
-		Version: "2026.11.9", Step: CredentialStep, Workflow: credentialWorkflow, Outcome: dispatchPassed,
-	}}}
+	rec := Record{
+		Version:     runVersion,
+		CutVerified: true,
+		Dispatches: []Dispatch{{
+			Version:  "2026.11.9",
+			Step:     CredentialStep,
+			Workflow: credentialWorkflow,
+			Outcome:  dispatchPassed,
+		}},
+	}
 	if rec.CredentialsPassed(workflows) {
 		t.Fatal("credential check from another version satisfied evidence")
 	}

@@ -42,8 +42,19 @@ func TestAttemptCommand(t *testing.T) {
 			replaytest.Write(t, brief, []byte("Review the change."), 0o600)
 			var stdout, stderr bytes.Buffer
 			args := []string{
-				"attempt", "-profile", tc.harness + "/review/medium", "-role", "reviewer",
-				"-brief", brief, "-dir", dir, "-config", config, "-runtime", "5s",
+				"attempt",
+				"-profile",
+				tc.harness + "/review/medium",
+				"-role",
+				"reviewer",
+				"-brief",
+				brief,
+				"-dir",
+				dir,
+				"-config",
+				config,
+				"-runtime",
+				"5s",
 			}
 			code := run(t.Context(), args, nil, &stdout, &stderr)
 			if code != 0 {
@@ -130,8 +141,17 @@ profiles = ["claude/review/medium", "codex/review/medium"]
 			replaytest.Write(t, brief, []byte("Review the change."), 0o600)
 
 			args := []string{
-				"attempt", "-role", "reviewer", "-brief", brief,
-				"-dir", dir, "-config", config, "-runtime", "5s",
+				"attempt",
+				"-role",
+				"reviewer",
+				"-brief",
+				brief,
+				"-dir",
+				dir,
+				"-config",
+				config,
+				"-runtime",
+				"5s",
 			}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(args, "-profile", tc.installed+"/review/medium"), nil, &stdout, &stderr)

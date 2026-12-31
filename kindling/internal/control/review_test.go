@@ -136,7 +136,9 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 			findings = []issue.Finding{jobstest.NitAt("a.go", 1), jobstest.BlockingAt("a.go", 2, issue.GroundRule, 0)}
 		}
 		f.seedReview(issue.Review{
-			Head: reviewed, Verdict: ledger.OutcomeChanges, Profile: earlierProfile,
+			Head:     reviewed,
+			Verdict:  ledger.OutcomeChanges,
+			Profile:  earlierProfile,
 			Findings: findings,
 		})
 	}
@@ -161,8 +163,11 @@ func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
 		results: []string{invalid, repaired, repaired, jobstest.ConfirmReview(repaired)},
-		scripts: []string{"", fmt.Sprintf(`touch %q
-while :; do sleep 0.05; done`, repairStarted)},
+		scripts: []string{
+			"",
+			fmt.Sprintf(`touch %q
+while :; do sleep 0.05; done`, repairStarted),
+		},
 	}
 	f, _ := reviewFixture(t, h, false, "")
 	s := f.s
@@ -247,8 +252,11 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	f.record(
 		decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithStarted(started)),
 		ledger.Attempt{
-			Role: config.RoleArchitecture, Outcome: ledger.OutcomeStructured, Head: head,
-			Started: started.Add(time.Second), Instances: []ledger.Instance{kept, removed},
+			Role:        config.RoleArchitecture,
+			Outcome:     ledger.OutcomeStructured,
+			Head:        head,
+			Started:     started.Add(time.Second),
+			Instances:   []ledger.Instance{kept, removed},
 			JudgedLines: []string{"line 3", "line that no longer exists"},
 		},
 	)

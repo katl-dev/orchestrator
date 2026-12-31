@@ -86,7 +86,10 @@ func RecordArchitectureScout(ctx context.Context, store *controlplane.Store, iss
 	}
 	// A scout report for this head is immutable once admitted.
 	written, err := store.Write(ctx, architectureScoutKey(item, pr, head), controlplane.Change{
-		Step: "record", Phase: "admitted", Data: data, Cause: "record scout evidence",
+		Step:  "record",
+		Phase: "admitted",
+		Data:  data,
+		Cause: "record scout evidence",
 	})
 	if written {
 		store.Requeue(item)
@@ -131,8 +134,12 @@ func (r reviewController) stepHeadArchitecture(ctx context.Context, key controlp
 		}
 		previous := record.latestMeasured()
 		read := spreadread.Request{
-			Mode: spreadread.Head, Base: pr.BaseOID, End: pr.Head,
-			ConfigCommit: configCommit, Settings: cfg.Spread, Paths: paths,
+			Mode:         spreadread.Head,
+			Base:         pr.BaseOID,
+			End:          pr.Head,
+			ConfigCommit: configCommit,
+			Settings:     cfg.Spread,
+			Paths:        paths,
 		}
 		if previous != nil {
 			read.Prior = previous.Head.Revision
@@ -323,8 +330,12 @@ func (r reviewController) architectureJob(ctx context.Context, key controlplane.
 		profile = &author.Profile
 	}
 	grant := controlplane.Grant{
-		WorkItem: key.ID, Role: roles.ArchitectureRole, Charged: []int{item.Issue},
-		StartHead: f.PR.Head, BriefPR: f.PR.Number, BriefPRHead: f.PR.Head,
+		WorkItem:    key.ID,
+		Role:        roles.ArchitectureRole,
+		Charged:     []int{item.Issue},
+		StartHead:   f.PR.Head,
+		BriefPR:     f.PR.Number,
+		BriefPRHead: f.PR.Head,
 	}
 	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
@@ -339,7 +350,13 @@ func (r reviewController) architectureJob(ctx context.Context, key controlplane.
 		brief += "\n## Admitted scout evidence\n\n" + scout
 	}
 	job, ok, err := architecturereview.Prepare(ctx, controlplane.Job{
-		Grant: grant, Owner: controlplane.Review, P0: f.P0, Generation: generation, Brief: brief, Files: files, TrimFileTails: true,
+		Grant:         grant,
+		Owner:         controlplane.Review,
+		P0:            f.P0,
+		Generation:    generation,
+		Brief:         brief,
+		Files:         files,
+		TrimFileTails: true,
 	}, spread.ReviewEvidence{Head: &head, End: head.Revision}, profile, item.Issue, r.issues.OpenIssues(), cfg, material, r.budget)
 	if err != nil || !ok {
 		return job, ok, err
@@ -480,7 +497,8 @@ func (round architectureRound) output() github.ReviewOutput {
 		}
 		note := fmt.Sprintf(
 			"%s (%s, %s risk)\n\n%s\n\n%s — %s\n\n%s\n\n%s\n\n%s", instance.What, instance.Relation, instance.Risk,
-			strings.Join(locations, ", "), instance.Decision, instance.Reason, instance.Divergence, instance.Cost, instance.Revisit)
+			strings.Join(locations, ", "), instance.Decision, instance.Reason, instance.Divergence, instance.Cost, instance.Revisit,
+		)
 		output.Notes = append(output.Notes, reviewProse(reviewDraftExcerpt(note, field.ProseCap)))
 	}
 	for _, answer := range round.Judgment.Answers {

@@ -131,7 +131,9 @@ func (d *Decisions) startCycleHold(ctx context.Context, key controlplane.Key, re
 		return Held, after, err
 	}
 	written, err := d.store.WriteIfDependencyRaise(ctx, key, controlplane.Change{
-		Phase: phase, Cause: cause, Data: data,
+		Phase: phase,
+		Cause: cause,
+		Data:  data,
 	}, record.Request.Number, record.Request.Cause)
 	if err == nil && !written {
 		return "", 0, nil
@@ -156,8 +158,13 @@ func (d *Decisions) PollHold(ctx context.Context, number int, category HoldCateg
 
 func (d *Decisions) stepHold(ctx context.Context, key controlplane.Key, row controlplane.Resource, record *holdRecord) (HoldState, time.Duration, error) {
 	finished, after, err := d.stepLabelGate(ctx, key, row, record, &record.Posts, labelGate{
-		number: record.Request.Number, pr: record.PR, kind: holdPost, pointerKind: holdPointer,
-		terminal: string(Released), body: d.renderHold(record.Request, record.PR), released: &record.Released,
+		number:            record.Request.Number,
+		pr:                record.PR,
+		kind:              holdPost,
+		pointerKind:       holdPointer,
+		terminal:          string(Released),
+		body:              d.renderHold(record.Request, record.PR),
+		released:          &record.Released,
 		additionalHoldPRs: &record.AdditionalHoldPRs,
 	})
 	if finished {
@@ -183,7 +190,9 @@ func (d *Decisions) WatchReleasedHold(ctx context.Context, number int, category 
 		return 0, err
 	}
 	_, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
-		number: record.Request.Number, pr: record.PR, terminal: string(Released),
+		number:   record.Request.Number,
+		pr:       record.PR,
+		terminal: string(Released),
 	})
 	return after, err
 }

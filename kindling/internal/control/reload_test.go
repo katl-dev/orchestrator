@@ -61,8 +61,11 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	r := gitwstest.NewRepo(t)
 	logHandler := newSwapHandler(slog.NewTextHandler(io.Discard, nil))
 	s := &Kindling{
-		cfg: holding(cfg), harnesses: harnesses, ws: r.WS, log: slog.New(logHandler),
-		sched: sched.New(sched.Options{Slots: cfg.Slots, Order: &backlog.Ranking{}}),
+		cfg:       holding(cfg),
+		harnesses: harnesses,
+		ws:        r.WS,
+		log:       slog.New(logHandler),
+		sched:     sched.New(sched.Options{Slots: cfg.Slots, Order: &backlog.Ranking{}}),
 	}
 	s.updates = selfupdate.New(s.config, s.log, s.ws, s.id.defaultRef)
 

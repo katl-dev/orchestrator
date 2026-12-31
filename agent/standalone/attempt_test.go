@@ -14,13 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	"github.com/katl-dev/orchestrator/agent/fake/replaytest"
 	"github.com/katl-dev/orchestrator/agent/standalone"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
-	"golang.org/x/sys/unix"
 )
 
 const validReview = `{"summary":"Ready to merge.","findings":[],"open_decision":null}`
@@ -62,12 +63,17 @@ func TestRunFake(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid", result: validReview, end: agent.EndDone},
-		{name: "planner journey only", role: "planner", result: rolestest.Planner(map[string]any{
-			"status":  "journey",
-			"steps":   nil,
-			"risk":    nil,
-			"journey": json.RawMessage(`{"goal":"Install a node","nodes":"1","config":"One installer","before":null,"steps":[],"expect":["The node is ready"],"try":["Check again","Reboot"],"mode":"exploratory"}`),
-		}), end: agent.EndDone},
+		{
+			name: "planner journey only",
+			role: "planner",
+			result: rolestest.Planner(map[string]any{
+				"status":  "journey",
+				"steps":   nil,
+				"risk":    nil,
+				"journey": json.RawMessage(`{"goal":"Install a node","nodes":"1","config":"One installer","before":null,"steps":[],"expect":["The node is ready"],"try":["Check again","Reboot"],"mode":"exploratory"}`),
+			}),
+			end: agent.EndDone,
+		},
 		{name: "implementer with no journey", role: "implementer", result: rolestest.Implementer(nil), end: agent.EndDone},
 		{name: "invalid without resume", result: `{}`, end: agent.EndFailed},
 		// A replay-compatible adapter can emit a result slot for JSON null.
@@ -94,9 +100,14 @@ func TestRunFake(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			report, err := standalone.Run(ctx, standalone.Attempt{
-				Harness: h, ModelID: "model", Template: tmpl, Dir: dir, LaunchDir: dir,
-				Prices: map[string]agent.Price{"model": {Input: 1}},
-				Spend:  tc.spend, Runtime: tc.runtime,
+				Harness:   h,
+				ModelID:   "model",
+				Template:  tmpl,
+				Dir:       dir,
+				LaunchDir: dir,
+				Prices:    map[string]agent.Price{"model": {Input: 1}},
+				Spend:     tc.spend,
+				Runtime:   tc.runtime,
 			})
 			if tc.wantErr != "" {
 				if err == nil || err.Error() != tc.wantErr || report.Turns != 1 {
@@ -168,8 +179,12 @@ func testCosmeticEditRepair(t *testing.T, bin, role string) {
 			fresh := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":%q}\n", invalid, resume)
 			repaired := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\"}\n", valid)
 			report, err := standalone.Run(t.Context(), standalone.Attempt{
-				Harness: fake.New(bin, fresh).WithResume(resume, repaired), ModelID: "model",
-				Template: tmpl, Dir: head, LaunchDir: t.TempDir(), Runtime: 5 * time.Second,
+				Harness:   fake.New(bin, fresh).WithResume(resume, repaired),
+				ModelID:   "model",
+				Template:  tmpl,
+				Dir:       head,
+				LaunchDir: t.TempDir(),
+				Runtime:   5 * time.Second,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -194,7 +209,12 @@ func TestRunRepairsFIFOReview(t *testing.T) {
 	repaired := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\"}\n", validReview)
 	h := &repairRecordingHarness{Harness: fake.New(bin, fresh).WithResume(resume, repaired)}
 	report, err := standalone.Run(t.Context(), standalone.Attempt{
-		Harness: h, ModelID: "model", Template: reviewer(t), Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
+		Harness:   h,
+		ModelID:   "model",
+		Template:  reviewer(t),
+		Dir:       dir,
+		LaunchDir: dir,
+		Runtime:   5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -219,12 +239,16 @@ func TestRunRepairsTypedResult(t *testing.T) {
 		cap                  float64
 	}{
 		{
-			"claude", "11b70ecf-ae2c-4d2a-aba6-fc4c651a87e3", "claude-haiku-5-5",
+			"claude",
+			"11b70ecf-ae2c-4d2a-aba6-fc4c651a87e3",
+			"claude-haiku-5-5",
 			agent.Tokens{Input: 6, Output: 508, CacheRead: 65973, CacheWriteLong: 33379},
 			470,
 		},
 		{
-			"codex", "01a23cc5-a297-79f2-9993-e9211bc07e1d", "codex-model",
+			"codex",
+			"01a23cc5-a297-79f2-9993-e9211bc07e1d",
+			"codex-model",
 			agent.Tokens{Input: 31765, Output: 48, CacheRead: 25856},
 			40,
 		},
@@ -247,9 +271,14 @@ func TestRunRepairsTypedResult(t *testing.T) {
 				}
 				tmpl := reviewer(t)
 				a := standalone.Attempt{
-					Harness: harnesses[h.name], Profile: agent.Profile{Harness: h.name, Effort: "medium"},
-					ModelID: h.model, Template: tmpl, Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
-					Prices: map[string]agent.Price{h.model: {Output: 1e6}},
+					Harness:   harnesses[h.name],
+					Profile:   agent.Profile{Harness: h.name, Effort: "medium"},
+					ModelID:   h.model,
+					Template:  tmpl,
+					Dir:       dir,
+					LaunchDir: dir,
+					Runtime:   5 * time.Second,
+					Prices:    map[string]agent.Price{h.model: {Output: 1e6}},
 				}
 				if tc.end == agent.EndLimit {
 					a.Spend = h.cap
@@ -326,7 +355,12 @@ func TestRunPlannerRepairsPaths(t *testing.T) {
 	harness := &repairRecordingHarness{Harness: fake.New(bin, script(invalid)).WithResume(session, script(valid))}
 	dir := t.TempDir()
 	report, err := standalone.Run(t.Context(), standalone.Attempt{
-		Harness: harness, ModelID: "model", Template: template, Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
+		Harness:   harness,
+		ModelID:   "model",
+		Template:  template,
+		Dir:       dir,
+		LaunchDir: dir,
+		Runtime:   5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -370,8 +404,13 @@ func TestRunWashupRepairsInvalidDrafts(t *testing.T) {
 			dir := t.TempDir()
 			h := &repairRecordingHarness{Harness: fake.New(bin, script(tc.first, session)).WithResume(session, script(valid, session))}
 			report, err := standalone.Run(t.Context(), standalone.Attempt{
-				Harness: h, ModelID: "model", Template: tmpl, Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
-				Context: roles.Context{Record: []int{12, 13}, Priorities: []string{"priority/p0", "priority/p1"}, DraftCap: 1},
+				Harness:   h,
+				ModelID:   "model",
+				Template:  tmpl,
+				Dir:       dir,
+				LaunchDir: dir,
+				Runtime:   5 * time.Second,
+				Context:   roles.Context{Record: []int{12, 13}, Priorities: []string{"priority/p0", "priority/p1"}, DraftCap: 1},
 			})
 			if err != nil {
 				t.Fatal(err)

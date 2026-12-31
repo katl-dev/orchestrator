@@ -78,7 +78,10 @@ func (f *reviewFixture) approveJourneyHead(gen int64) {
 	f.t.Helper()
 	pr := latestPullRequest(f.repo.prs)
 	if err := RecordReview(f.t.Context(), f.store, issueNumber, Review{
-		Generation: gen, PR: pr.Number, Head: pr.HeadOID, Verdict: review.Approve,
+		Generation: gen,
+		PR:         pr.Number,
+		Head:       pr.HeadOID,
+		Verdict:    review.Approve,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -87,8 +90,10 @@ func (f *reviewFixture) approveJourneyHead(gen int64) {
 func (f *reviewFixture) syncJourney(reports ...controlplane.AttemptReport) []controlplane.LeaseGrant {
 	f.t.Helper()
 	return f.syncReport(controlplane.SyncReport{
-		Labels: []string{"fixture", "images"}, SupportsScreenedWorldCalls: true,
-		FreeSlots: map[string]int{"agent": 1, "vm": 2}, Attempts: reports,
+		Labels:                     []string{"fixture", "images"},
+		SupportsScreenedWorldCalls: true,
+		FreeSlots:                  map[string]int{"agent": 1, "vm": 2},
+		Attempts:                   reports,
 	}).Granted
 }
 
@@ -173,7 +178,9 @@ func TestJourneyCatchUpAfterMerge(t *testing.T) {
 			f.requireJourneyRuns(journeyPassed)
 			f.restartJourneyController()
 			if grants := f.syncJourney(controlplane.AttemptReport{
-				ID: g.ID, Generation: g.Generation, Result: harnessResult(t, body),
+				ID:         g.ID,
+				Generation: g.Generation,
+				Result:     harnessResult(t, body),
 			}); len(grants) != 0 {
 				t.Fatalf("repeated report got grants: %+v", grants)
 			}
@@ -526,8 +533,10 @@ func TestJourneyRunWaitsForRunnerGate(t *testing.T) {
 	f.approveJourneyHead(1)
 	f.pass()
 	grants := f.syncReport(controlplane.SyncReport{
-		Labels: []string{"fixture", "images"}, SupportsScreenedWorldCalls: true, SupportsGateBase: true,
-		FreeSlots: map[string]int{"agent": 1, "vm": 2, "build": 1},
+		Labels:                     []string{"fixture", "images"},
+		SupportsScreenedWorldCalls: true,
+		SupportsGateBase:           true,
+		FreeSlots:                  map[string]int{"agent": 1, "vm": 2, "build": 1},
 	}).Granted
 	if len(grants) != 1 || grants[0].Kind() != controlplane.KindGate {
 		t.Fatalf("grants = %+v, want the required runner gate", grants)
@@ -535,9 +544,14 @@ func TestJourneyRunWaitsForRunnerGate(t *testing.T) {
 	gate := grants[0]
 	f.pass()
 	f.noJourneyGrant()
-	result := controlplane.AttemptResult{Outcome: measures.OutcomeDone, Gate: &controlplane.GateResult{
-		Status: "pass", Environment: "shell", Report: []byte(`{"status":"pass","summary":"gate passed","failures":[]}`),
-	}}
+	result := controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone,
+		Gate: &controlplane.GateResult{
+			Status:      "pass",
+			Environment: "shell",
+			Report:      []byte(`{"status":"pass","summary":"gate passed","failures":[]}`),
+		},
+	}
 	if _, _, err := f.store.EndAttempt(t.Context(), gate.ID, result); err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +645,9 @@ func (f *reviewFixture) endJourney(g controlplane.LeaseGrant, body string) {
 	f.t.Helper()
 	f.recordJourneyCall(g, apitransport.WorldCall{Number: 1, Kind: "user"})
 	if grants := f.syncJourney(controlplane.AttemptReport{
-		ID: g.ID, Generation: g.Generation, Result: harnessResult(f.t, body),
+		ID:         g.ID,
+		Generation: g.Generation,
+		Result:     harnessResult(f.t, body),
 	}); len(grants) != 0 {
 		f.t.Fatalf("unexpected grants while ending journey: %+v", grants)
 	}
@@ -761,8 +777,16 @@ func TestJourneyRunResults(t *testing.T) {
 				f.pass()
 				judge := f.grant(journeyjudge.Role, 2)
 				for _, want := range []string{
-					"Use the parser", "## Surprise 1", "## Outcomes", "## failed_state", "Read the parser status at call 1.",
-					"/out/journey-record.json", "no standard input or output", "The world was not kept", "hold has expired", "Make no world calls",
+					"Use the parser",
+					"## Surprise 1",
+					"## Outcomes",
+					"## failed_state",
+					"Read the parser status at call 1.",
+					"/out/journey-record.json",
+					"no standard input or output",
+					"The world was not kept",
+					"hold has expired",
+					"Make no world calls",
 				} {
 					if !strings.Contains(judge.Brief, want) {
 						t.Errorf("judge brief is missing %q", want)
@@ -802,14 +826,19 @@ func TestClosedIssueJourneyDispatchWaitsForDecision(t *testing.T) {
 		key := controlplane.Key{Kind: controlplane.Decision, ID: "7/journey-direction/fixture"}
 		data := json.RawMessage(fmt.Sprintf(`{"question":{"Target":%d}}`, issueNumber))
 		if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
-			Phase: "waiting", Cause: "waiting for a decision", Data: data,
+			Phase: "waiting",
+			Cause: "waiting for a decision",
+			Data:  data,
 		}); err != nil {
 			f.t.Fatal(err)
 		}
 		return func() {
 			f.t.Helper()
 			if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
-				ExpectedRevision: 1, Phase: "answered", Cause: "decision answered", Data: data,
+				ExpectedRevision: 1,
+				Phase:            "answered",
+				Cause:            "decision answered",
+				Data:             data,
 			}); err != nil {
 				f.t.Fatal(err)
 			}
@@ -938,9 +967,15 @@ const blockingJourneyVerdict = `{"judgements":[
 func requireJourneyFixBrief(t *testing.T, brief, head string) {
 	t.Helper()
 	for _, want := range []string{
-		"## Failed journey on " + head, "### Surprise 1", "The parser stopped.",
-		"The failing input reproduced the parser regression.", "## Outcomes", "Input is accepted",
-		"## failed_state", "Read the parser status at call 1.", "/out/" + journeyRecordFile,
+		"## Failed journey on " + head,
+		"### Surprise 1",
+		"The parser stopped.",
+		"The failing input reproduced the parser regression.",
+		"## Outcomes",
+		"Input is accepted",
+		"## failed_state",
+		"Read the parser status at call 1.",
+		"/out/" + journeyRecordFile,
 	} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("fix brief lacks %q: %s", want, brief)
@@ -982,7 +1017,8 @@ func TestJourneyFixKeepsEvidenceAcrossCauses(t *testing.T) {
 			}
 			if cause == "merge_conflict" {
 				f.addRemoval(MergeRemoval{
-					PR: 42, Head: runner.StartHead,
+					PR:           42,
+					Head:         runner.StartHead,
 					RemovalEvent: queue.RemovalEvent{ID: "conflict", Reason: cause},
 				})
 			}
@@ -1000,7 +1036,8 @@ func TestJourneyFixKeepsEvidenceAcrossCauses(t *testing.T) {
 				f.phase(Queued)
 				f.noRebaseOrModelGrant()
 				f.addRemoval(MergeRemoval{
-					PR: 42, Head: runner.StartHead,
+					PR:           42,
+					Head:         runner.StartHead,
 					Checks:       []FailedCheck{{ID: 11, Name: "merge tests", Conclusion: "failure"}},
 					RemovalEvent: queue.RemovalEvent{ID: "checks", Reason: cause},
 				})
@@ -1037,7 +1074,10 @@ func TestJourneyFixKeepsEvidenceAcrossCauses(t *testing.T) {
 func TestJourneyFixResumesWithEvidenceAndLargeCILog(t *testing.T) {
 	f := setupJourney(t, plannedJourney, true, journeyConfig, ciConfig)
 	author, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-		WorkItem: f.key.ID, Runner: "worker", Role: implementer, Profile: "fixture/write/medium",
+		WorkItem: f.key.ID,
+		Runner:   "worker",
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1129,7 +1169,9 @@ func TestJourneyFixRequiresBlockingReal(t *testing.T) {
 func TestJourneyFixUsesLatestResultForOpenPullRequest(t *testing.T) {
 	pr := PRFact{Number: 42, Head: "head"}
 	failed := journeyRun{
-		PR: pr.Number, Head: pr.Head, State: journeyFailed,
+		PR:         pr.Number,
+		Head:       pr.Head,
+		State:      journeyFailed,
 		Judgements: []journeyJudgement{{Surprise: 1, Answer: "real", Blocking: true}},
 	}
 	item := itemRecord{JourneyRuns: []journeyRun{
@@ -1222,7 +1264,8 @@ func TestJourneyFixPrecedesRebaseWhenJudgeExpires(t *testing.T) {
 	f.pass()
 	judge := f.grant(journeyjudge.Role, 2)
 	f.addRemoval(MergeRemoval{
-		PR: 42, Head: runner.StartHead,
+		PR:           42,
+		Head:         runner.StartHead,
 		RemovalEvent: queue.RemovalEvent{ID: "conflict", Reason: "merge_conflict"},
 	})
 	if _, err := f.store.ExpireAttempt(t.Context(), judge.ID); err != nil {
@@ -1249,7 +1292,8 @@ func TestJourneyJudgePrecedesHeadReplacement(t *testing.T) {
 				f.repo.checkRuns[0].Conclusion = "failure"
 			} else {
 				f.addRemoval(MergeRemoval{
-					PR: 42, Head: runner.StartHead,
+					PR:           42,
+					Head:         runner.StartHead,
 					RemovalEvent: queue.RemovalEvent{ID: "conflict", Reason: reason},
 				})
 			}
@@ -1283,7 +1327,8 @@ func TestJourneyJudgeSharesRemovalGeneration(t *testing.T) {
 	f := setupJourney(t, plannedJourney, true, journeyConfig)
 	runner := f.startJourney()
 	f.addRemoval(MergeRemoval{
-		PR: 42, Head: runner.StartHead,
+		PR:           42,
+		Head:         runner.StartHead,
 		RemovalEvent: queue.RemovalEvent{ID: "checks", Reason: "failed_checks"},
 	})
 	f.pass()
@@ -1564,8 +1609,10 @@ func TestJourneyRunLeavesDeliveryReady(t *testing.T) {
 	judge := f.grant(journeyjudge.Role, 2)
 	checkReady(f.requireState(judge, measures.StateOpen))
 	failedAuthor := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: implementer}, State: measures.StateSettled,
-		Settlement: measures.SettlementApplied, Outcome: measures.OutcomeFailed,
+		Grant:      controlplane.Grant{Role: implementer},
+		State:      measures.StateSettled,
+		Settlement: measures.SettlementApplied,
+		Outcome:    measures.OutcomeFailed,
 	}
 	if got := nextRole(ToFix, Facts{Attempts: []controlplane.AttemptRecord{failedAuthor, a, failedAuthor}}); got != debugger {
 		t.Fatalf("journey report cleared the author failure streak, next role = %s", got)

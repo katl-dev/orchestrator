@@ -128,10 +128,7 @@ const (
 )
 
 func (w *Workspace) gitCommand(ctx context.Context, dir, index string, stdin []byte, args ...string) (*exec.Cmd, error) {
-	base := []string{
-		"-c", "credential.helper=",
-		"-c", "core.hooksPath=/dev/null",
-	}
+	base := []string{"-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, gitTokenEnv+"=")
 	})

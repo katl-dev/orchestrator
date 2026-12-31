@@ -60,8 +60,16 @@ func readPlanHistory(git func(...string) ([]byte, error), plan *issue.Plan, head
 	// A pathspec can also include descendants where a file became a directory.
 	// Read the first-parent diffs in the same log and count only exact matches.
 	args := []string{
-		"log", "--first-parent", "--no-show-signature", "--diff-merges=first-parent",
-		"--no-renames", "--name-only", "-z", "--format=%x00%H%x00%s", plan.Base + ".." + end, "--",
+		"log",
+		"--first-parent",
+		"--no-show-signature",
+		"--diff-merges=first-parent",
+		"--no-renames",
+		"--name-only",
+		"-z",
+		"--format=%x00%H%x00%s",
+		plan.Base + ".." + end,
+		"--",
 	}
 	args = append(args, slices.Sorted(maps.Keys(paths))...)
 	out, err := git(args...)

@@ -17,9 +17,11 @@ import (
 
 func operatorWorkflow(command string) *roles.OperatorWorkflow {
 	return &roles.OperatorWorkflow{
-		Start: "An installed CLI.", Commands: command,
-		Progress: "The request completes.", Errors: "Retry after correcting the input.",
-		End: "The requested state is visible.",
+		Start:    "An installed CLI.",
+		Commands: command,
+		Progress: "The request completes.",
+		Errors:   "Retry after correcting the input.",
+		End:      "The requested state is visible.",
 	}
 }
 
@@ -126,7 +128,9 @@ func TestFilingWorkflowIntakeMatches(t *testing.T) {
 		other  bool
 		closed bool
 	}{
-		{name: "identical"}, {name: "other open", other: true}, {name: "closed", closed: true},
+		{name: "identical"},
+		{name: "other open", other: true},
+		{name: "closed", closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, 0)
@@ -190,13 +194,19 @@ func TestFilingRejectsMalformedWorkflowBatch(t *testing.T) {
 		{"blank line", func(d *Draft) { d.Workflow.Commands = "seter logs\n\nseter logs" }},
 		{"comment opener", func(d *Draft) { d.Workflow.Commands = "printf '<!--'" }},
 		{"oversized field", func(d *Draft) { d.Workflow.Start = strings.Repeat("a", field.ProseCap+1) }},
-		{"oversized rendering", func(d *Draft) {
-			d.Workflow.Start, d.Workflow.End = strings.Repeat("🦀", 3000), strings.Repeat("🦀", 3000)
-		}},
-		{"missing acceptance", func(d *Draft) {
-			d.Workflow.Start = "**Done when:** The request completes."
-			d.Body, _ = field.NewProse("No acceptance section.", field.ProseCap)
-		}},
+		{
+			"oversized rendering",
+			func(d *Draft) {
+				d.Workflow.Start, d.Workflow.End = strings.Repeat("🦀", 3000), strings.Repeat("🦀", 3000)
+			},
+		},
+		{
+			"missing acceptance",
+			func(d *Draft) {
+				d.Workflow.Start = "**Done when:** The request completes."
+				d.Body, _ = field.NewProse("No acceptance section.", field.ProseCap)
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, 0)

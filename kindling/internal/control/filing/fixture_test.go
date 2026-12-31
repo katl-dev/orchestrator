@@ -66,9 +66,10 @@ func newFiling(t *testing.T, labels ...string) *fixture {
 	f.tracker = tracker
 
 	f.cfg = &config.Config{
-		Repo: "o/r", StateDir: f.dir,
-		Limits: config.Limits{FiledDrafts: 20},
-		Issues: config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
+		Repo:     "o/r",
+		StateDir: f.dir,
+		Limits:   config.Limits{FiledDrafts: 20},
+		Issues:   config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
 	}
 	log := slog.New(slog.NewTextHandler(&f.logs, &slog.HandlerOptions{Level: &f.logs.level}))
 	f.gh = gh
@@ -79,10 +80,15 @@ func newFiling(t *testing.T, labels ...string) *fixture {
 
 func (f *fixture) construct(log *slog.Logger) {
 	f.filer = filing.New(filing.Deps{
-		Config: func() *config.Config { return f.cfg }, Log: log, GitHub: f.gh, Repo: func() string { return f.gh.Repo },
-		Store: f.store, Repository: noRepository{},
-		Self: func() string { return f.self }, Trusts: f.trusts,
-		Selects: func(i github.Issue) bool { return f.trusts(i.User.Login) },
+		Config:     func() *config.Config { return f.cfg },
+		Log:        log,
+		GitHub:     f.gh,
+		Repo:       func() string { return f.gh.Repo },
+		Store:      f.store,
+		Repository: noRepository{},
+		Self:       func() string { return f.self },
+		Trusts:     f.trusts,
+		Selects:    func(i github.Issue) bool { return f.trusts(i.User.Login) },
 		Render: func(login, text string) (string, bool) {
 			if !f.trusts(login) {
 				return "", false

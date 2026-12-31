@@ -7,14 +7,15 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/issues"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func storeStatus(err error) error {
@@ -34,10 +35,23 @@ func storeStatus(err error) error {
 
 func decisionMessage(store *controlplane.Store, v decisions.DecisionView, now time.Time) *apiv1.Decision {
 	return &apiv1.Decision{
-		Id: v.ID, Phase: v.Phase, Target: int64(v.Target), Rule: v.Rule, Kind: v.Kind, Text: v.Text,
-		Options: v.Options, DefaultOption: v.Default, Deadline: timestamppb.New(v.Deadline), Escalation: string(v.Escalation),
-		Answer: v.Answer, AnsweredBy: v.AnsweredBy, Reason: v.Reason, Choice: v.Choice,
-		Answerable: v.Answerable(now), Escalated: v.Escalated(), Url: issues.URL(store.Identity().Repository, v.Target),
+		Id:            v.ID,
+		Phase:         v.Phase,
+		Target:        int64(v.Target),
+		Rule:          v.Rule,
+		Kind:          v.Kind,
+		Text:          v.Text,
+		Options:       v.Options,
+		DefaultOption: v.Default,
+		Deadline:      timestamppb.New(v.Deadline),
+		Escalation:    string(v.Escalation),
+		Answer:        v.Answer,
+		AnsweredBy:    v.AnsweredBy,
+		Reason:        v.Reason,
+		Choice:        v.Choice,
+		Answerable:    v.Answerable(now),
+		Escalated:     v.Escalated(),
+		Url:           issues.URL(store.Identity().Repository, v.Target),
 	}
 }
 
@@ -95,9 +109,16 @@ func (service) RecordChoice(ctx context.Context, req *apiv1.RecordChoiceRequest)
 
 func approvalMessage(store *controlplane.Store, v decisions.ApprovalView) *apiv1.Approval {
 	return &apiv1.Approval{
-		Id: v.ID, Phase: v.Phase, Action: string(v.Action), Number: int64(v.Number),
-		Head: v.Head, Requester: v.Requester, Quote: v.Quote,
-		Authorises: v.Authorises, Open: v.Open(), Url: issues.URL(store.Identity().Repository, v.Number),
+		Id:         v.ID,
+		Phase:      v.Phase,
+		Action:     string(v.Action),
+		Number:     int64(v.Number),
+		Head:       v.Head,
+		Requester:  v.Requester,
+		Quote:      v.Quote,
+		Authorises: v.Authorises,
+		Open:       v.Open(),
+		Url:        issues.URL(store.Identity().Repository, v.Number),
 	}
 }
 
@@ -128,10 +149,18 @@ func (service) GetApproval(ctx context.Context, req *apiv1.GetApprovalRequest) (
 
 func attemptMessage(r controlplane.AttemptRecord) *apiv1.Attempt {
 	a := &apiv1.Attempt{
-		Id: r.ID, WorkItem: r.WorkItem, Role: r.Role, Profile: r.Profile,
-		Generation: r.Generation, State: string(r.State), Settlement: string(r.Settlement),
-		Outcome: string(r.Outcome), Need: r.Need, Verdict: r.Verdict, Stop: r.Stop,
-		Granted: timestamppb.New(r.Granted),
+		Id:         r.ID,
+		WorkItem:   r.WorkItem,
+		Role:       r.Role,
+		Profile:    r.Profile,
+		Generation: r.Generation,
+		State:      string(r.State),
+		Settlement: string(r.Settlement),
+		Outcome:    string(r.Outcome),
+		Need:       r.Need,
+		Verdict:    r.Verdict,
+		Stop:       r.Stop,
+		Granted:    timestamppb.New(r.Granted),
 	}
 	if !r.Ended.IsZero() {
 		a.Ended = timestamppb.New(r.Ended)
@@ -190,8 +219,13 @@ func (service) ListEvents(ctx context.Context, req *apiv1.ListEventsRequest) (*a
 	response := &apiv1.ListEventsResponse{NextAfter: req.GetAfter()}
 	for _, event := range events {
 		response.Events = append(response.Events, &apiv1.Event{
-			Sequence: event.Sequence, Kind: string(event.Kind), ResourceId: event.ResourceID,
-			From: event.From, To: event.To, Cause: event.Cause, RecordedAt: timestamppb.New(event.RecordedAt),
+			Sequence:   event.Sequence,
+			Kind:       string(event.Kind),
+			ResourceId: event.ResourceID,
+			From:       event.From,
+			To:         event.To,
+			Cause:      event.Cause,
+			RecordedAt: timestamppb.New(event.RecordedAt),
 		})
 		response.NextAfter = event.Sequence
 	}
@@ -216,7 +250,9 @@ func (service) ListWorkItems(ctx context.Context, req *apiv1.ListWorkItemsReques
 	response := &apiv1.ListWorkItemsResponse{NextAfter: req.GetAfter()}
 	for _, item := range items {
 		response.WorkItems = append(response.WorkItems, &apiv1.WorkItem{
-			Issue: int64(item.Issue), Phase: item.Phase, Url: issues.URL(repository, item.Issue),
+			Issue: int64(item.Issue),
+			Phase: item.Phase,
+			Url:   issues.URL(repository, item.Issue),
 		})
 		response.NextAfter = int64(item.Issue)
 	}
@@ -234,7 +270,10 @@ func (service) GetReleaseInWork(ctx context.Context, _ *apiv1.GetReleaseInWorkRe
 	}
 
 	message := &apiv1.Release{
-		Key: record.Key, Milestone: int64(record.Milestone), Issue: record.Issue.ObjectID, Phase: string(phase),
+		Key:       record.Key,
+		Milestone: int64(record.Milestone),
+		Issue:     record.Issue.ObjectID,
+		Phase:     string(phase),
 	}
 	if message.Issue != 0 {
 		message.Url = issues.URL(store.Identity().Repository, int(message.Issue))

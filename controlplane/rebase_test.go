@@ -64,7 +64,8 @@ func TestRebaseLeaseAdmissionAndMeasures(t *testing.T) {
 		}
 	}
 	granted := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{
-		FreeSlots: map[string]int{"build": 1}, Labels: []string{"system/x86_64-linux"},
+		FreeSlots: map[string]int{"build": 1},
+		Labels:    []string{"system/x86_64-linux"},
 	}))
 	record, err := leases.store.Attempt(t.Context(), granted.ID)
 	rebase, _ := record.Rebase()
@@ -93,8 +94,10 @@ func TestRebaseTurnAdmission(t *testing.T) {
 		{Role: "fixer", Profile: "other/n/default"},
 	}
 	job := Job{Grant: Grant{
-		WorkItem: "1", Branch: "wi-1", StartHead: "head",
-		Inputs: LeaseInputs{RebaseInputs{Onto: "onto", Turns: turns}},
+		WorkItem:  "1",
+		Branch:    "wi-1",
+		StartHead: "head",
+		Inputs:    LeaseInputs{RebaseInputs{Onto: "onto", Turns: turns}},
 	}}
 	invalid := job
 	invalid.Rates = turns[0].Rates
@@ -137,14 +140,20 @@ func TestRebaseTurnUsageThroughSync(t *testing.T) {
 		return agent.Price{Input: 3}, grant.Profile == profile && model == "extra"
 	}
 	wantJob(t, leases, Job{Grant: Grant{
-		WorkItem: "1", Branch: "wi-1", StartHead: "head",
-		Inputs: LeaseInputs{RebaseInputs{Onto: "onto", Turns: []TurnGrant{
-			{Role: "resolver", Profile: profile, Rates: map[string]agent.Price{"m": {Input: 2}}},
-			{Role: "fixer", Profile: "test/n/default"},
-		}}},
+		WorkItem:  "1",
+		Branch:    "wi-1",
+		StartHead: "head",
+		Inputs: LeaseInputs{RebaseInputs{
+			Onto: "onto",
+			Turns: []TurnGrant{
+				{Role: "resolver", Profile: profile, Rates: map[string]agent.Price{"m": {Input: 2}}},
+				{Role: "fixer", Profile: "test/n/default"},
+			},
+		}},
 	}})
 	lease := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{
-		FreeSlots: map[string]int{"build": 1}, Labels: []string{"test"},
+		FreeSlots: map[string]int{"build": 1},
+		Labels:    []string{"test"},
 	}))
 	read := func() AttemptRecord {
 		t.Helper()
@@ -157,19 +166,28 @@ func TestRebaseTurnUsageThroughSync(t *testing.T) {
 	send := func(runner string, generation int64, result *AttemptResult, turns ...TurnUsage) SyncAnswer {
 		t.Helper()
 		return syncRunner(t, leases, runner, SyncReport{Attempts: []AttemptReport{{
-			ID: lease.ID, Generation: generation, Result: result, Turns: turns,
+			ID:         lease.ID,
+			Generation: generation,
+			Result:     result,
+			Turns:      turns,
 		}}})
 	}
-	first := TurnUsage{Role: "resolver", Usage: UsageSnapshot{
-		Sequence: 2, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}, "extra": {Input: 2_000_000}},
-		Compactions: 1, CompactionsObserved: true,
-		Loads:         map[agent.LoadKind]map[string]agent.Tokens{agent.LoadStart: {"m": {Input: 100}}},
-		LoadsObserved: true,
-	}}
+	first := TurnUsage{
+		Role: "resolver",
+		Usage: UsageSnapshot{
+			Sequence:            2,
+			Usage:               map[string]agent.Tokens{"m": {Input: 1_000_000}, "extra": {Input: 2_000_000}},
+			Compactions:         1,
+			CompactionsObserved: true,
+			Loads:               map[agent.LoadKind]map[string]agent.Tokens{agent.LoadStart: {"m": {Input: 100}}},
+			LoadsObserved:       true,
+		},
+	}
 	send("worker", lease.Generation, nil, first)
 	wantRates := map[string]agent.Price{"m": {Input: 2}, "extra": {Input: 3}}
 	want := []TurnRecord{{
-		TurnGrant: TurnGrant{Role: "resolver", Profile: profile, Rates: wantRates}, UsageSnapshot: first.Usage,
+		TurnGrant:     TurnGrant{Role: "resolver", Profile: profile, Rates: wantRates},
+		UsageSnapshot: first.Usage,
 	}}
 	check := func() {
 		t.Helper()
@@ -182,9 +200,11 @@ func TestRebaseTurnUsageThroughSync(t *testing.T) {
 	check()
 	send("worker", lease.Generation, nil, first)
 	check()
-	replay := TurnUsage{Role: "resolver", Final: true, Usage: UsageSnapshot{
-		Sequence: 2, Usage: map[string]agent.Tokens{"m": {Input: 4_000_000}},
-	}}
+	replay := TurnUsage{
+		Role:  "resolver",
+		Final: true,
+		Usage: UsageSnapshot{Sequence: 2, Usage: map[string]agent.Tokens{"m": {Input: 4_000_000}}},
+	}
 	send("worker", lease.Generation, nil, replay)
 	check()
 	replay.Usage.Sequence = 1
@@ -200,15 +220,20 @@ func TestRebaseTurnUsageThroughSync(t *testing.T) {
 	send("worker", lease.Generation, nil, TurnUsage{Role: "ungranted", Usage: second.Usage})
 	check()
 
-	fixer := TurnUsage{Role: "fixer", Final: true, Usage: UsageSnapshot{
-		Sequence: 1, Usage: map[string]agent.Tokens{"n": {Input: 20}},
-	}}
+	fixer := TurnUsage{
+		Role:  "fixer",
+		Final: true,
+		Usage: UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{"n": {Input: 20}}},
+	}
 	send("worker", lease.Generation, &AttemptResult{
-		Outcome: measures.OutcomeDone, Rebase: &RebaseResult{Status: "checks", Report: "failed"},
+		Outcome: measures.OutcomeDone,
+		Rebase:  &RebaseResult{Status: "checks", Report: "failed"},
 	}, second, fixer)
 	want[0].UsageSnapshot, want[0].Final = second.Usage, true
 	want = append(want, TurnRecord{
-		TurnGrant: TurnGrant{Role: "fixer", Profile: "test/n/default"}, UsageSnapshot: fixer.Usage, Final: true,
+		TurnGrant:     TurnGrant{Role: "fixer", Profile: "test/n/default"},
+		UsageSnapshot: fixer.Usage,
+		Final:         true,
 	})
 	check()
 	if settled, err := leases.store.SettleApplied(t.Context(), lease.ID); err != nil || !settled {
@@ -225,20 +250,30 @@ func TestRebaseTurnMeasures(t *testing.T) {
 	leases, _ := testLeases(t)
 	const profile = "test/m/default"
 	wantJob(t, leases, Job{Grant: Grant{
-		WorkItem: "1", Branch: "wi-1", StartHead: "head",
-		Inputs: LeaseInputs{RebaseInputs{Onto: "onto", Turns: []TurnGrant{
-			{Role: "resolver", Profile: profile, Rates: map[string]agent.Price{"m": {Input: 2}}},
-			{Role: "fixer", Profile: "test/n/default"},
-		}}},
+		WorkItem:  "1",
+		Branch:    "wi-1",
+		StartHead: "head",
+		Inputs: LeaseInputs{RebaseInputs{
+			Onto: "onto",
+			Turns: []TurnGrant{
+				{Role: "resolver", Profile: profile, Rates: map[string]agent.Price{"m": {Input: 2}}},
+				{Role: "fixer", Profile: "test/n/default"},
+			},
+		}},
 	}})
 	lease := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{
-		FreeSlots: map[string]int{"build": 1}, Labels: []string{"test"},
+		FreeSlots: map[string]int{"build": 1},
+		Labels:    []string{"test"},
 	}))
 	syncRunner(t, leases, "worker", SyncReport{Attempts: []AttemptReport{{
-		ID: lease.ID, Generation: lease.Generation, Result: &AttemptResult{Outcome: measures.OutcomeDone},
-		Turns: []TurnUsage{{Role: "resolver", Final: true, Usage: UsageSnapshot{
-			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 2_000_000}},
-		}}},
+		ID:         lease.ID,
+		Generation: lease.Generation,
+		Result:     &AttemptResult{Outcome: measures.OutcomeDone},
+		Turns: []TurnUsage{{
+			Role:  "resolver",
+			Final: true,
+			Usage: UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 2_000_000}}},
+		}},
 	}}})
 	if settled, err := leases.store.SettleApplied(t.Context(), lease.ID); err != nil || !settled {
 		t.Fatalf("settle rebase = %t (%v)", settled, err)

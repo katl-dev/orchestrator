@@ -38,7 +38,9 @@ func TestLegacyLeaseInputs(t *testing.T) {
 		inputs KindInputs
 	}{
 		{
-			"gate", `"gate_run":{"name":"vm","config_commit":"config","base":"base","definition":{"Command":["vm"]}}`, KindGate,
+			"gate",
+			`"gate_run":{"name":"vm","config_commit":"config","base":"base","definition":{"Command":["vm"]}}`,
+			KindGate,
 			&GateRun{Name: "vm", ConfigCommit: "config", Base: "base", Definition: target.Gate{Command: []string{"vm"}}},
 		},
 		{"rebase", `"role":"rebase","onto":"onto","writes_branch":true,"branch":"wi-rebase"`, KindRebase, RebaseInputs{Onto: "onto"}},

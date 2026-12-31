@@ -16,7 +16,8 @@ func TestClosureThatCannotStartRecordsNothing(t *testing.T) {
 	o := issue.Snapshot{
 		Issue: source,
 		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-			Role: "triager", Outcome: ledger.OutcomeDone,
+			Role:         "triager",
+			Outcome:      ledger.OutcomeDone,
 			Triage:       &ledger.Triage{Action: ledger.TriageClose, Reason: "Done elsewhere.", Evidence: "#9"},
 			TriageTarget: &ledger.TriageTarget{SourceScope: issue.ClosureScope(source)},
 		}}},

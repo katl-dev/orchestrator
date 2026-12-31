@@ -228,7 +228,9 @@ func MergedShares(r Records) (map[int][]MergedShare, error) {
 	for pr, shares := range attributeShares(attempts, r, nil) {
 		for _, s := range shares {
 			result[pr] = append(result[pr], MergedShare{
-				AttemptID: s.attempt.ID, Dollars: s.dollars, Inexact: s.attempt.inexact,
+				AttemptID: s.attempt.ID,
+				Dollars:   s.dollars,
+				Inexact:   s.attempt.inexact,
 			})
 		}
 	}

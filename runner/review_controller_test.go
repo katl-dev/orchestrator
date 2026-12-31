@@ -130,7 +130,9 @@ func TestRunnerAcceptsReviewControllerLeases(t *testing.T) {
 			agents := &agent.Config{
 				Models: map[string]string{"test/m": "model-a", "verify/m": "model-a", "risky/m": "model-a"},
 				Roles: map[string][]agent.Profile{
-					"reviewer": profile("test"), "checker": profile("verify"), "risky-change-reviewer": profile("risky"),
+					"reviewer":              profile("test"),
+					"checker":               profile("verify"),
+					"risky-change-reviewer": profile("risky"),
 				},
 			}
 			pacing, err := budget.New(sys.store, agents, nil, budget.Config{})
@@ -235,23 +237,39 @@ func TestRunnerAcceptsRecheckControllerLease(t *testing.T) {
 	branch := workitem.Branch(1)
 	gh := &reviewRepository{}
 	gh.pr.Store(&github.PR{
-		Number: 2, State: "OPEN", HeadRef: branch, BaseRef: "main", BaseOID: base, HeadOID: current, Author: github.Actor{ID: 100},
+		Number:  2,
+		State:   "OPEN",
+		HeadRef: branch,
+		BaseRef: "main",
+		BaseOID: base,
+		HeadOID: current,
+		Author:  github.Actor{ID: 100},
 	})
 
 	source, err := sys.store.GrantAttempt(ctx, controlplane.Grant{
-		Runner: "a", WorkItem: key.ID, Role: "reviewer", StartHead: reviewed, BriefPR: 2, BriefPRHead: reviewed,
+		Runner:      "a",
+		WorkItem:    key.ID,
+		Role:        "reviewer",
+		StartHead:   reviewed,
+		BriefPR:     2,
+		BriefPRHead: reviewed,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := sys.store.EndAttempt(ctx, source.ID, controlplane.AttemptResult{
-		Outcome: measures.OutcomeDone, Body: json.RawMessage(`{"summary":"Approved.","findings":[],"open_decision":null}`),
+		Outcome: measures.OutcomeDone,
+		Body:    json.RawMessage(`{"summary":"Approved.","findings":[],"open_decision":null}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := workitem.RecordReview(ctx, sys.store, 1, workitem.Review{
-		Generation: source.Generation, PR: 2, Head: reviewed, Reviewer: source.ID, Verdict: review.Approve,
-		Post: github.ReviewRecord{Head: reviewed, Submitted: true, Create: github.KeyedCreate{ObjectID: 1}},
+		Generation: source.Generation,
+		PR:         2,
+		Head:       reviewed,
+		Reviewer:   source.ID,
+		Verdict:    review.Approve,
+		Post:       github.ReviewRecord{Head: reviewed, Submitted: true, Create: github.KeyedCreate{ObjectID: 1}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +278,13 @@ func TestRunnerAcceptsRecheckControllerLease(t *testing.T) {
 	}
 
 	rebase, err := sys.store.GrantAttempt(ctx, controlplane.Grant{
-		Runner: "a", WorkItem: key.ID, Role: controlplane.RebaseRole, WritesBranch: true, Branch: branch, StartHead: reviewed,
-		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: base}},
+		Runner:       "a",
+		WorkItem:     key.ID,
+		Role:         controlplane.RebaseRole,
+		WritesBranch: true,
+		Branch:       branch,
+		StartHead:    reviewed,
+		Inputs:       controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: base}},
 	})
 	if err != nil {
 		t.Fatal(err)

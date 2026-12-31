@@ -12,11 +12,15 @@ import (
 // builds the same instance. Join them if a package of test fixtures appears.
 func duplicateInstance() ledger.Instance {
 	return ledger.Instance{
-		What: "resolve the repository name", Added: ledger.Location{Path: "b.go", Line: 3},
-		Existing: []ledger.Location{{Path: "a.go", Line: 3}},
-		Relation: "duplicate", Risk: "present",
+		What:       "resolve the repository name",
+		Added:      ledger.Location{Path: "b.go", Line: 3},
+		Existing:   []ledger.Location{{Path: "a.go", Line: 3}},
+		Relation:   "duplicate",
+		Risk:       "present",
 		Divergence: "A renamed repository would be displayed under its old name by one caller.",
-		Cost:       "Call the existing function.", Decision: ledger.DecisionConsolidate, Reason: "Both callers need the current name.",
+		Cost:       "Call the existing function.",
+		Decision:   ledger.DecisionConsolidate,
+		Reason:     "Both callers need the current name.",
 	}
 }
 
@@ -32,26 +36,42 @@ func TestValidateInstances(t *testing.T) {
 		{"outside site", func(_ *instanceCheck, in *ledger.Instance) { in.Existing[0].Line = 4 }, "instances[0].existing[0]"},
 		{"no risk", func(_ *instanceCheck, in *ledger.Instance) { in.Risk = "none" }, "requires latent or present risk"},
 		{"no revisit", func(_ *instanceCheck, in *ledger.Instance) { in.Decision = ledger.DecisionLeave }, "leave needs a revisit"},
-		{"reopening settled code", func(v *instanceCheck, in *ledger.Instance) {
-			v.since = map[string]map[int]bool{"b.go": {4: true}}
-			prior := *in
-			prior.Decision = ledger.DecisionLeave
-			v.earlier = []ledger.Instance{prior}
-		}, "since the earlier judgment"},
-		{"repeated consolidation", func(v *instanceCheck, in *ledger.Instance) {
-			v.since = map[string]map[int]bool{}
-			v.earlier = []ledger.Instance{*in}
-			v.sites = nil
-		}, ""},
-		{"unreported location in repeated consolidation", func(v *instanceCheck, in *ledger.Instance) {
-			v.earlier = []ledger.Instance{{Decision: ledger.DecisionConsolidate, Added: in.Added, Existing: []ledger.Location{{Path: "a.go", Line: 4}}}}
-			v.sites = nil
-		}, "instances[0].existing[0]"},
-		{"reopening a decision on the same head", func(v *instanceCheck, in *ledger.Instance) {
-			prior := *in
-			prior.Decision = ledger.DecisionLeave
-			v.judgedOnHead = []ledger.Instance{prior}
-		}, "already has an architectural decision"},
+		{
+			"reopening settled code",
+			func(v *instanceCheck, in *ledger.Instance) {
+				v.since = map[string]map[int]bool{"b.go": {4: true}}
+				prior := *in
+				prior.Decision = ledger.DecisionLeave
+				v.earlier = []ledger.Instance{prior}
+			},
+			"since the earlier judgment",
+		},
+		{
+			"repeated consolidation",
+			func(v *instanceCheck, in *ledger.Instance) {
+				v.since = map[string]map[int]bool{}
+				v.earlier = []ledger.Instance{*in}
+				v.sites = nil
+			},
+			"",
+		},
+		{
+			"unreported location in repeated consolidation",
+			func(v *instanceCheck, in *ledger.Instance) {
+				v.earlier = []ledger.Instance{{Decision: ledger.DecisionConsolidate, Added: in.Added, Existing: []ledger.Location{{Path: "a.go", Line: 4}}}}
+				v.sites = nil
+			},
+			"instances[0].existing[0]",
+		},
+		{
+			"reopening a decision on the same head",
+			func(v *instanceCheck, in *ledger.Instance) {
+				prior := *in
+				prior.Decision = ledger.DecisionLeave
+				v.judgedOnHead = []ledger.Instance{prior}
+			},
+			"already has an architectural decision",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v := instanceCheck{

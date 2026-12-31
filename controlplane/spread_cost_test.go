@@ -30,9 +30,13 @@ func TestHistoricalMergeCosts(t *testing.T) {
 	add := func(days int, issues []int, role string, inputs LeaseInputs, writing bool, reports int, outcome measures.Outcome, partial bool) {
 		t.Helper()
 		grant := Grant{
-			Runner: "worker", WorkItem: fmt.Sprintf("%d-%v-%s", days, issues, role),
-			Role: role, Inputs: inputs, Charged: issues, WritesBranch: writing,
-			Rates: map[string]agent.Price{"model": {Input: 2}},
+			Runner:       "worker",
+			WorkItem:     fmt.Sprintf("%d-%v-%s", days, issues, role),
+			Role:         role,
+			Inputs:       inputs,
+			Charged:      issues,
+			WritesBranch: writing,
+			Rates:        map[string]agent.Price{"model": {Input: 2}},
 		}
 		if writing {
 			grant.Branch = "work"
@@ -52,9 +56,11 @@ func TestHistoricalMergeCosts(t *testing.T) {
 			}
 		}
 		result := AttemptResult{
-			Outcome: outcome, Body: []byte(`{"status":"done"}`),
+			Outcome:       outcome,
+			Body:          []byte(`{"status":"done"}`),
 			Usage:         map[string]agent.Tokens{"model": {Input: 1_000_000}},
-			UsageSequence: 3, UsageFinal: true,
+			UsageSequence: 3,
+			UsageFinal:    true,
 		}
 		if partial {
 			result.Usage["unpriced"] = agent.Tokens{Input: 1_000_000}
@@ -129,17 +135,24 @@ func TestRebaseTurnMergeCost(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	ctx := t.Context()
 	record := grantAttempt(t, store, Grant{
-		WorkItem: "7", Runner: "worker", Role: RebaseRole, Charged: []int{7},
-		Branch: "work", WritesBranch: true,
-		Inputs: LeaseInputs{RebaseInputs{Onto: "base", Turns: []TurnGrant{
-			{Role: "fixer", Profile: "test/m/default", Rates: map[string]agent.Price{"m": {Input: 2}}},
-		}}},
+		WorkItem:     "7",
+		Runner:       "worker",
+		Role:         RebaseRole,
+		Charged:      []int{7},
+		Branch:       "work",
+		WritesBranch: true,
+		Inputs: LeaseInputs{RebaseInputs{
+			Onto: "base",
+			Turns: []TurnGrant{
+				{Role: "fixer", Profile: "test/m/default", Rates: map[string]agent.Price{"m": {Input: 2}}},
+			},
+		}},
 	})
 	leases := NewLeases(store, LeaseConfig{})
 	if err := leases.RecordTurnUsage(ctx, "worker", record.ID, record.Generation, TurnUsage{
-		Role: "fixer", Final: true, Usage: UsageSnapshot{
-			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}},
-		},
+		Role:  "fixer",
+		Final: true,
+		Usage: UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +175,16 @@ func TestMergeCostRetainsPricedInexactObservation(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	ctx := t.Context()
 	record := grantAttempt(t, store, Grant{
-		WorkItem: "7", Role: "reviewer", Charged: []int{7},
-		Rates: map[string]agent.Price{"model": {CacheWrite: 2, CacheWriteLong: 4}},
+		WorkItem: "7",
+		Role:     "reviewer",
+		Charged:  []int{7},
+		Rates:    map[string]agent.Price{"model": {CacheWrite: 2, CacheWriteLong: 4}},
 	})
 	if _, apply, err := store.EndAttempt(ctx, record.ID, AttemptResult{
-		Outcome: measures.OutcomeDone, UsageSequence: 1, UsageFinal: true,
-		Usage: map[string]agent.Tokens{"model": {CacheWriteUnstated: 1_000_000}},
+		Outcome:       measures.OutcomeDone,
+		UsageSequence: 1,
+		UsageFinal:    true,
+		Usage:         map[string]agent.Tokens{"model": {CacheWriteUnstated: 1_000_000}},
 	}); err != nil || !apply {
 		t.Fatalf("end: %t, %v", apply, err)
 	}
@@ -200,12 +217,18 @@ func TestMergeCostFirstRoundWithoutCheck(t *testing.T) {
 			leases := NewLeases(store, LeaseConfig{})
 			ctx := t.Context()
 			grant := Grant{
-				Runner: "worker", WorkItem: "7", Role: "implementer", Charged: []int{7},
-				WritesBranch: true, Branch: "work",
+				Runner:       "worker",
+				WorkItem:     "7",
+				Role:         "implementer",
+				Charged:      []int{7},
+				WritesBranch: true,
+				Branch:       "work",
 			}
 			first := grantAttempt(t, store, grant)
 			if _, apply, err := store.EndAttempt(ctx, first.ID, AttemptResult{
-				Outcome: test.outcome, Need: test.need, Body: []byte(fmt.Sprintf(`{"status":%q}`, test.status)),
+				Outcome: test.outcome,
+				Need:    test.need,
+				Body:    []byte(fmt.Sprintf(`{"status":%q}`, test.status)),
 			}); err != nil || !apply {
 				t.Fatalf("end first attempt: %t, %v", apply, err)
 			}
@@ -221,7 +244,8 @@ func TestMergeCostFirstRoundWithoutCheck(t *testing.T) {
 				}
 			}
 			if _, apply, err := store.EndAttempt(ctx, later.ID, AttemptResult{
-				Outcome: measures.OutcomeDone, Body: []byte(`{"status":"done"}`),
+				Outcome: measures.OutcomeDone,
+				Body:    []byte(`{"status":"done"}`),
 			}); err != nil || !apply {
 				t.Fatalf("end later attempt: %t, %v", apply, err)
 			}

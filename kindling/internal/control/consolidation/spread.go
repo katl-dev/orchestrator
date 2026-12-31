@@ -201,9 +201,14 @@ func (s *Heads) spreadDraftsForHead(ctx context.Context, o *issue.Snapshot, foun
 		}
 	}
 	evidence := spreadFilingEvidence{
-		atHead: spreadIdentitiesByID(prHead), surviving: spreadIdentitiesByID(head), sites: map[string][]spread.Site{},
-		decisions: spread.MatchDecisions(prHead, head), rewrites: measurement.translations,
-		carried: carried, from: prHead.Revision, to: head.Revision,
+		atHead:    spreadIdentitiesByID(prHead),
+		surviving: spreadIdentitiesByID(head),
+		sites:     map[string][]spread.Site{},
+		decisions: spread.MatchDecisions(prHead, head),
+		rewrites:  measurement.translations,
+		carried:   carried,
+		from:      prHead.Revision,
+		to:        head.Revision,
 	}
 	for _, c := range head.Candidates {
 		if c.Kind == spread.AuthorDecision {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/gitdiff"
@@ -21,7 +23,6 @@ import (
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 // Reject reads from the current ref instead of the lease's pins, counting
@@ -81,7 +82,10 @@ group_overlap_percent = 12
 	}
 	targetConfig, _, _ := sys.store.Target()
 	frozen := spreadread.Request{
-		End: end, ConfigCommit: repo.main, Paths: targetConfig.SpreadPaths(), Settings: targetConfig.Spread,
+		End:          end,
+		ConfigCommit: repo.main,
+		Paths:        targetConfig.SpreadPaths(),
+		Settings:     targetConfig.Spread,
 	}
 
 	submit := func(request *apiv1.SyncRequest) *apiv1.SyncResponse {
@@ -197,7 +201,8 @@ group_overlap_percent = 12
 	req.Keys, req.Evidence = []spread.Key{{Measure: spread.Hot, Path: "a.go"}}, true
 	const choice = "Use the same timeout"
 	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{{
-		Decision: choice, Sites: []roles.DecisionSite{{Path: "a.go", Line: 1}},
+		Decision: choice,
+		Sites:    []roles.DecisionSite{{Path: "a.go", Line: 1}},
 	}}, func(roles.DecisionSite) string { return "timeout=19" })
 	req.Decisions = map[string][]spread.CheckedDecision{end: account.Groups}
 	read(req, &w)
@@ -292,25 +297,36 @@ func buildStructuralSpreadHistory(t *testing.T, repo repoFixture) structuralSpre
 	stable := "stable one\nstable two\nstable three\nstable four\nstable five\nstable six\nstable seven\nstable eight\nstable nine\nstable ten\n"
 	extracted := "extract one\nextract two\nextract three\nextract four\n"
 	base := repo.commit(t, "main", map[string]string{
-		"old/a.go": stable + "timeout=10\n", "old/b.go": "old b\ntimeout=10\n",
+		"old/a.go":         stable + "timeout=10\n",
+		"old/b.go":         "old b\ntimeout=10\n",
 		"call/use_test.go": "import \"module/old\"\ntimeout=10\n",
 		"source/split.go":  "kept\n" + extracted,
-		"gain/a.go":        "a\n", "gain/b.go": "b\n", "gain/c.go": "c\n",
+		"gain/a.go":        "a\n",
+		"gain/b.go":        "b\n",
+		"gain/c.go":        "c\n",
 	})
 	repo.commit(t, "main", map[string]string{
-		"old/a.go": stable + "timeout=11\n", "old/b.go": "old b\ntimeout=11\n",
-		"gain/a.go": "a\nadd route\n", "gain/b.go": "b\nextend table\n", "gain/c.go": "c\nnew handler\n",
+		"old/a.go":  stable + "timeout=11\n",
+		"old/b.go":  "old b\ntimeout=11\n",
+		"gain/a.go": "a\nadd route\n",
+		"gain/b.go": "b\nextend table\n",
+		"gain/c.go": "c\nnew handler\n",
 	})
 	origin := repo.commit(t, "main", map[string]string{
-		"old/a.go": stable + "timeout=12\n", "old/b.go": "old b\ntimeout=12\n",
+		"old/a.go":         stable + "timeout=12\n",
+		"old/b.go":         "old b\ntimeout=12\n",
 		"call/use_test.go": "import \"module/old\"\ntimeout=12\n",
-		"gain/a.go":        "a\nadd route\nawait reply\n", "gain/b.go": "b\nextend table\nadd label\n", "gain/c.go": "c\nnew handler\nupdate registry\n",
+		"gain/a.go":        "a\nadd route\nawait reply\n",
+		"gain/b.go":        "b\nextend table\nadd label\n",
+		"gain/c.go":        "c\nnew handler\nupdate registry\n",
 	})
 	fixtureGit(t, repo.source, "rm", "old/a.go", "old/b.go")
 	moved := repo.commit(t, "main", map[string]string{
-		"new/a.go": stable + "timeout=13\nregister a\n", "new/b.go": "old b\ntimeout=12\n",
-		"call/use_test.go": "import \"module/new\"\ntimeout=13\n",
-		"source/split.go":  "kept\nregister source\n", "parts/extracted.go": extracted + "register extraction\n",
+		"new/a.go":           stable + "timeout=13\nregister a\n",
+		"new/b.go":           "old b\ntimeout=12\n",
+		"call/use_test.go":   "import \"module/new\"\ntimeout=13\n",
+		"source/split.go":    "kept\nregister source\n",
+		"parts/extracted.go": extracted + "register extraction\n",
 	})
 	repo.commit(t, "main", map[string]string{"new/a.go": stable + "timeout=14\nregister a\n"})
 	end := repo.commit(t, "main", map[string]string{"new/b.go": "old b\ntimeout=14\n"})
@@ -328,11 +344,15 @@ func checkStructuralSpread(t *testing.T, r *Runner, git func(...string) ([]byte,
 	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{{
 		Decision: "Register the extracted responsibilities",
 		Sites: []roles.DecisionSite{
-			{Path: "new/a.go", Line: 12}, {Path: "parts/extracted.go", Line: 5}, {Path: "source/split.go", Line: 2},
+			{Path: "new/a.go", Line: 12},
+			{Path: "parts/extracted.go", Line: 5},
+			{Path: "source/split.go", Line: 2},
 		},
 	}}, func(site roles.DecisionSite) string {
 		return map[string]string{
-			"new/a.go": "register a", "parts/extracted.go": "register extraction", "source/split.go": "register source",
+			"new/a.go":           "register a",
+			"parts/extracted.go": "register extraction",
+			"source/split.go":    "register source",
 		}[site.Path]
 	})
 	account.Revision = pins.moved
@@ -464,9 +484,11 @@ func checkStructuralSpread(t *testing.T, r *Runner, git func(...string) ([]byte,
 		!reflect.DeepEqual(window.Evidence, sharedEvidence) || len(window.Findings[0].Key.Names(req.End)) != 3 {
 		t.Fatalf("gain read differs from shared observation or evidence: %+v, %v", window, err)
 	}
-	_, context, err = (spread.ReviewEvidence{Window: []spread.WindowReviewCandidate{{
-		ID: "gain", Key: gain.Key, Evidence: sharedEvidence[0],
-	}}, End: req.End, Settings: req.Settings}).Render(nil, 0)
+	_, context, err = (spread.ReviewEvidence{
+		Window:   []spread.WindowReviewCandidate{{ID: "gain", Key: gain.Key, Evidence: sharedEvidence[0]}},
+		End:      req.End,
+		Settings: req.Settings,
+	}).Render(nil, 0)
 	if err != nil || !reflect.DeepEqual(window.Citations[0].WindowSites, context.Candidates[0].WindowSites) ||
 		!reflect.DeepEqual(window.Citations[0].Sites, context.Candidates[0].Sites) {
 		t.Fatalf("window citations differ from the evidence renderer: %+v, %v", window.Citations, err)
@@ -495,15 +517,20 @@ func TestSpreadWindowGainEvidenceUsesCheckedDecisions(t *testing.T) {
 	settings.Window, settings.Stride, settings.TogetherCount, settings.TestCount = 3, 1, 2, 2
 	settings.HotPercent = 100
 	read := spreadread.Request{
-		Mode: spreadread.Window, End: end, ConfigCommit: repo.main,
-		Settings: settings, Paths: target.SpreadPaths{Code: []string{"**/*.go"}}, Evidence: true,
+		Mode:         spreadread.Window,
+		End:          end,
+		ConfigCommit: repo.main,
+		Settings:     settings,
+		Paths:        target.SpreadPaths{Code: []string{"**/*.go"}},
+		Evidence:     true,
 	}
 	changes, err := spread.ReadWindow(git, end, settings.Window, read.Paths.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
 	account := spread.CaptureAuthorAccount([]roles.DecisionGroup{{
-		Decision: choice, Sites: []roles.DecisionSite{{Path: citedPath, Line: citedLine}},
+		Decision: choice,
+		Sites:    []roles.DecisionSite{{Path: citedPath, Line: citedLine}},
 	}}, func(roles.DecisionSite) string { return citedText })
 	changes[len(changes)-1].Decisions = account.Groups
 	window, err := spread.MeasureWindow(changes, settings)
@@ -569,8 +596,12 @@ func TestSpreadWindowGainEvidenceUsesCheckedDecisions(t *testing.T) {
 
 func TestSpreadLeaseRejectsMalformedOrMismatchedInput(t *testing.T) {
 	req := spreadread.Request{
-		Mode: spreadread.History, End: strings.Repeat("a", 40), ConfigCommit: strings.Repeat("b", 40),
-		Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**"}}, Limit: 1,
+		Mode:         spreadread.History,
+		End:          strings.Repeat("a", 40),
+		ConfigCommit: strings.Repeat("b", 40),
+		Settings:     spread.Defaults(),
+		Paths:        target.SpreadPaths{Code: []string{"**"}},
+		Limit:        1,
 	}
 	valid, err := req.Encode()
 	if err != nil {
@@ -587,8 +618,11 @@ func TestSpreadLeaseRejectsMalformedOrMismatchedInput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &Runner{}
 			got := r.prepareSpread(t.Context(), &apiv1.Lease{
-				AttemptId: pushTestAttempt, WorkItem: req.ID(), StartHead: tc.head,
-				ConfigCommit: req.ConfigCommit, SpreadRequest: tc.data,
+				AttemptId:     pushTestAttempt,
+				WorkItem:      req.ID(),
+				StartHead:     tc.head,
+				ConfigCommit:  req.ConfigCommit,
+				SpreadRequest: tc.data,
 			}, prepareInput{})
 			if got.err == nil || got.step != nil {
 				t.Fatalf("accepted invalid lease: %+v", got)
@@ -607,9 +641,7 @@ func TestSpreadHistoryRejectsShallowMirror(t *testing.T) {
 	git := func(args ...string) ([]byte, error) {
 		return runGitRawInput(t.Context(), nil, nil, append([]string{"--git-dir", mirror}, args...)...)
 	}
-	_, err := measureSpread(git, spreadread.Request{
-		Mode: spreadread.History, End: end, Limit: 2,
-	})
+	_, err := measureSpread(git, spreadread.Request{Mode: spreadread.History, End: end, Limit: 2})
 	if !errors.Is(err, gitdiff.ErrIncompleteHistory) {
 		t.Fatalf("spread history returned %v at a shallow boundary", err)
 	}

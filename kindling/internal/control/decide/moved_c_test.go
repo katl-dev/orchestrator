@@ -332,10 +332,15 @@ func TestCeilingQueuedPRWithFailedCI(t *testing.T) {
 
 // Reject a hold for a diagnosed fix that does not say what installing it takes.
 func TestCeilingRecoveryProblemHold(t *testing.T) {
-	o := Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41},
-		CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner},
-	}}}}}
+	o := Facts{Snapshot: issue.Snapshot{
+		Issue: decidetest.OpenIssue(),
+		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
+			Role:             ledger.RoleKindling,
+			Outcome:          ledger.OutcomeDeferred,
+			Blockers:         []int{41},
+			CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner},
+		}}},
+	}}
 	for _, tc := range []struct {
 		problem error
 		do      string

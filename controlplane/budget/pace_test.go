@@ -29,7 +29,10 @@ func agentConfig(t *testing.T) *agent.Config {
 			"codex":  {Harness: "codex", Limits: []agent.Limit{weekly, session}},
 		},
 		Models: map[string]string{
-			"claude/fable": fable, "claude/sonnet": sonnet, "claude/opus": opus, "codex/astra": astra,
+			"claude/fable":  fable,
+			"claude/sonnet": sonnet,
+			"claude/opus":   opus,
+			"codex/astra":   astra,
 		},
 		Families: map[string]string{fable: "anthropic", sonnet: "anthropic", opus: "anthropic", astra: "openai"},
 		Roles:    make(map[string][]agent.Profile),
@@ -71,7 +74,10 @@ func TestPaceAcrossAWeek(t *testing.T) {
 		if hour%4 == 1 && hour < 168 {
 			used := float64(hour / 6 * 5)
 			codexReadings["weekly|"] = limitRecord{Reading: &readingRecord{
-				ObservedAt: now, Used: used, Mark: used, ResetsAt: weekStart.Add(168 * time.Hour),
+				ObservedAt: now,
+				Used:       used,
+				Mark:       used,
+				ResetsAt:   weekStart.Add(168 * time.Hour),
 			}}
 		}
 		pa, pb := pacePool(now, 5, a, nil, claude), pacePool(now, 5, b, codexReadings, codex)
@@ -131,9 +137,11 @@ func TestFallbackUsesManualCalibrationInCurrentWindow(t *testing.T) {
 // Price and input are independent so fixtures can describe fractional usage.
 func pricedAttempt(ended time.Time, model string, price float64, input int64) measures.Attempt {
 	return measures.Attempt{
-		Ended: ended, UsageSequence: 1, UsageFinal: true,
-		Usage: map[string]agent.Tokens{model: {Input: input}},
-		Rates: map[string]agent.Price{model: {Input: price}},
+		Ended:         ended,
+		UsageSequence: 1,
+		UsageFinal:    true,
+		Usage:         map[string]agent.Tokens{model: {Input: input}},
+		Rates:         map[string]agent.Price{model: {Input: price}},
 	}
 }
 
@@ -159,10 +167,13 @@ func TestSessionAndScopedLimits(t *testing.T) {
 	records := poolRecord{
 		"weekly|Fable": {Reading: &readingRecord{ObservedAt: now, Used: 90, ResetsAt: weekStart.Add(168 * time.Hour)}},
 	}
-	b := &Budget{agents: cfg, last: snapshot{pools: map[string]poolPace{
-		"claude": pacePool(now, 5, pool, records, nil),
-		"codex":  pacePool(now, 5, cfg.Pools["codex"], nil, nil),
-	}}}
+	b := &Budget{
+		agents: cfg,
+		last: snapshot{pools: map[string]poolPace{
+			"claude": pacePool(now, 5, pool, records, nil),
+			"codex":  pacePool(now, 5, cfg.Pools["codex"], nil, nil),
+		}},
+	}
 	for role, want := range map[string]string{
 		"risky-change-reviewer": "codex/astra/high",
 		"designer":              "claude/opus/high",

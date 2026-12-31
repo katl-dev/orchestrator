@@ -173,9 +173,7 @@ func ParseCheckReport(stdout []byte, exit int, lineCounts ...func(string) (int, 
 		}
 	}
 	kept, _ := limitFailures(doc.Failures, func(f wireFailure) string { return f.Name })
-	report := CheckReport{
-		Passed: exit == 0, summary: summary, rawSummary: *doc.Summary, Omitted: doc.Omitted + excess,
-	}
+	report := CheckReport{Passed: exit == 0, summary: summary, rawSummary: *doc.Summary, Omitted: doc.Omitted + excess}
 	count := uncheckedLineCount
 	if len(lineCounts) != 0 {
 		count = lineCounts[0]
@@ -211,7 +209,10 @@ func (r CheckReport) MarshalJSON() ([]byte, error) {
 	}
 	for _, failure := range r.Failures {
 		doc.Failures = append(doc.Failures, wireFailure{
-			Name: failure.Name, Path: failure.location.Path(), Line: failure.location.Line(), Message: failure.rawMessage,
+			Name:    failure.Name,
+			Path:    failure.location.Path(),
+			Line:    failure.location.Line(),
+			Message: failure.rawMessage,
 		})
 	}
 	data, err := json.Marshal(doc)

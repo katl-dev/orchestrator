@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
-	"google.golang.org/protobuf/proto"
 )
 
 type rebaseTurnKey struct {

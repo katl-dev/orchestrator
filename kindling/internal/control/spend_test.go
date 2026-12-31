@@ -8,21 +8,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
-	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/agent"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // A landed part grants a triage credit, but it cannot refund the charges
@@ -242,10 +241,17 @@ func TestIssueSpendFinishesSplitBeforeHold(t *testing.T) {
 // Reject settling the author's running checkpoint with just the last
 // handover launch, losing the interrupted launch's reported usage.
 func TestIssueSpendInterruptedHandover(t *testing.T) {
-	stopped := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-		Kind: ledger.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
-		Why: "The failure persists", State: "The check reports the same problem", Suggest: "retry",
-	}})
+	stopped := mustTemplated(author.ImplementerResult{
+		Status: ledger.OutcomeStopped,
+		Need: ledger.Need{
+			Kind:    ledger.NeedHandover,
+			Summary: "The check keeps failing",
+			What:    "Tried the repair",
+			Why:     "The failure persists",
+			State:   "The check reports the same problem",
+			Suggest: "retry",
+		},
+	})
 	f, h := switchAuthorFixture(t, []string{replanDelivery, "", stopped}, "", holdChild)
 	h.unfinished = []int{1}
 	s := f.s

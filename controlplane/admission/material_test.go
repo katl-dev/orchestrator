@@ -16,10 +16,11 @@ import (
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
-	_ "modernc.org/sqlite"
 )
 
 // The App's bot account, as GitHub's user lookup returns it. GitHub records
@@ -68,12 +69,18 @@ func at(d time.Duration) time.Time { return base.Add(d) }
 // by the caller.
 func issueNode(author map[string]any) map[string]any {
 	return map[string]any{
-		"number": 7, "state": "OPEN", "title": "Admit text", "body": "Do it", "createdAt": base, "updatedAt": base,
-		"author": author, "issueFieldValues": map[string]any{"nodes": []any{}},
+		"number":           7,
+		"state":            "OPEN",
+		"title":            "Admit text",
+		"body":             "Do it",
+		"createdAt":        base,
+		"updatedAt":        base,
+		"author":           author,
+		"issueFieldValues": map[string]any{"nodes": []any{}},
 	}
 }
 
-func commentNode(id int64, body string, author map[string]any, editor map[string]any, edited time.Duration) map[string]any {
+func commentNode(id int64, body string, author, editor map[string]any, edited time.Duration) map[string]any {
 	// GitHub serialises the full-width ID as a string.
 	node := map[string]any{"fullDatabaseId": strconv.FormatInt(id, 10), "body": body, "createdAt": base, "author": author}
 	if editor != nil {
@@ -314,9 +321,14 @@ func TestIssueMaterialLabelVouchesOnlyUntilAnOutsiderEdits(t *testing.T) {
 	}
 	// The App's label never vouches, even when the list names the App.
 	app := actor("Bot", botID)
-	e.issue["timelineItems"] = map[string]any{"nodes": []any{map[string]any{
-		"label": map[string]string{"name": ready}, "actor": app, "createdAt": at(4 * time.Minute),
-	}}, "totalCount": 1}
+	e.issue["timelineItems"] = map[string]any{
+		"nodes": []any{map[string]any{
+			"label":     map[string]string{"name": ready},
+			"actor":     app,
+			"createdAt": at(4 * time.Minute),
+		}},
+		"totalCount": 1,
+	}
 	m, err := e.admitter(maintainer, botID).IssueMaterial(t.Context(), 7, ready)
 	if err != nil || m.Admitted {
 		t.Fatalf("a label applied by the App vouched: %+v, %v", m, err)
@@ -378,7 +390,7 @@ func TestPRMaterial(t *testing.T) {
 	nested := func(total int, nodes ...any) map[string]any {
 		return map[string]any{"totalCount": total, "nodes": nodes}
 	}
-	review := func(node map[string]any, comments map[string]any) map[string]any {
+	review := func(node, comments map[string]any) map[string]any {
 		node["comments"] = comments
 		return node
 	}
@@ -421,7 +433,11 @@ func TestPRMaterial(t *testing.T) {
 
 func activityEntry(id int64, typ, after string, actorID int64) map[string]any {
 	return map[string]any{
-		"id": id, "ref": "refs/heads/work/7", "after": after, "activity_type": typ, "actor": map[string]any{"id": actorID},
+		"id":            id,
+		"ref":           "refs/heads/work/7",
+		"after":         after,
+		"activity_type": typ,
+		"actor":         map[string]any{"id": actorID},
 	}
 }
 

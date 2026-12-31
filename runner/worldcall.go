@@ -128,8 +128,13 @@ func (r *Runner) prepareWorldDocs(ctx context.Context, lease *apiv1.Lease) (stri
 	}
 	defer releaseIndex()
 	args := []string{
-		"--literal-pathspecs", "--git-dir=" + r.layout.mirror(), "--work-tree=" + dir,
-		"checkout", "--no-overlay", head, "--",
+		"--literal-pathspecs",
+		"--git-dir=" + r.layout.mirror(),
+		"--work-tree=" + dir,
+		"checkout",
+		"--no-overlay",
+		head,
+		"--",
 	}
 	if _, err := runGitEnv(ctx, env, append(args, up.Docs...)...); err != nil {
 		return "", fmt.Errorf("check out journey docs: %w", err)

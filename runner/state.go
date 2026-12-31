@@ -10,12 +10,13 @@ import (
 	"os"
 	"path/filepath"
 
+	"google.golang.org/protobuf/proto"
+	_ "modernc.org/sqlite"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
-	"google.golang.org/protobuf/proto"
-	_ "modernc.org/sqlite"
 )
 
 type phase string

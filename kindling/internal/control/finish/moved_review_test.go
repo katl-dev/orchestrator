@@ -39,10 +39,14 @@ func TestMergedReviewDraftsAreRecorded(t *testing.T) {
 	o := delivered()
 	o.PR = &github.PR{Number: 70, State: "closed", Merged: true}
 	o.PR.Head.SHA = "merged-head"
-	o.Reviews = []issue.Review{{Head: "merged-head", Findings: []issue.Finding{{
-		Location: ledger.Location{Path: "a.go", Line: 1}, Severity: issue.SeverityFollowUp,
-		Draft: &issue.Draft{Key: "review-finding-1", Title: "Expire leases"},
-	}}}}
+	o.Reviews = []issue.Review{{
+		Head: "merged-head",
+		Findings: []issue.Finding{{
+			Location: ledger.Location{Path: "a.go", Line: 1},
+			Severity: issue.SeverityFollowUp,
+			Draft:    &issue.Draft{Key: "review-finding-1", Title: "Expire leases"},
+		}},
+	}}
 
 	if _, err := f.done.Merged(t.Context(), o); err != nil {
 		t.Fatal(err)

@@ -73,8 +73,9 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 	for _, resuming := range []bool{false, true} {
 		j, o := underTest()
 		c := &jobstest.Context{
-			Resuming: resuming, Tree: &jobstest.Tree{Unloadable: "broken"},
-			Answer: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, jobs.ErrSuspended },
+			Resuming: resuming,
+			Tree:     &jobstest.Tree{Unloadable: "broken"},
+			Answer:   func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, jobs.ErrSuspended },
 		}
 
 		update, err := j.Run(t.Context(), c, o)

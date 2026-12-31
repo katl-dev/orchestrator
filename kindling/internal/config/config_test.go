@@ -176,9 +176,11 @@ func TestSpreadConfiguration(t *testing.T) {
 				t.Fatalf("spread = %+v, warnings %q, want %+v", c.Spread, c.Warnings, want)
 			}
 			for path, class := range map[string]spread.Class{
-				"x.go": spread.Code, "docs/x.go": spread.Docs,
-				"docs/x_test.go": spread.Tests, "README.md": spread.Docs,
-				"x.toml": spread.Other,
+				"x.go":           spread.Code,
+				"docs/x.go":      spread.Docs,
+				"docs/x_test.go": spread.Tests,
+				"README.md":      spread.Docs,
+				"x.toml":         spread.Other,
 			} {
 				if got := c.Architecture.Classify(path); got != class {
 					t.Errorf("class of %q = %s, want %s", path, got, class)
@@ -589,7 +591,9 @@ func TestValidateSettings(t *testing.T) {
 		{"source path excludes files", `sources = ["kindling/",`, `sources = [":(exclude)x",`, "self.sources"},
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
 		{
-			"blank family", "id = \"gpt-6.2-astra\"\nfamily = \"openai\"", "id = \"gpt-6.2-astra\"\nfamily = \" \"",
+			"blank family",
+			"id = \"gpt-6.2-astra\"\nfamily = \"openai\"",
+			"id = \"gpt-6.2-astra\"\nfamily = \" \"",
 			`role design-reviewer: profile codex/astra/medium: model "gpt-6.2-astra" has no family`,
 		},
 		{

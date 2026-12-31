@@ -48,10 +48,11 @@ func run(t *testing.T, answer any) (*jobstest.Context, issue.Document) {
 
 func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
 	need := ledger.Need{
-		Kind: ledger.NeedSplit, Summary: "Extract the lease parser",
-		State: "Use the parser in the queue and expire leases.",
-		Why:   "The parser can be tested and merged before the queue calls it.",
-		Tools: []string{},
+		Kind:    ledger.NeedSplit,
+		Summary: "Extract the lease parser",
+		State:   "Use the parser in the queue and expire leases.",
+		Why:     "The parser can be tested and merged before the queue calls it.",
+		Tools:   []string{},
 	}
 
 	c, doc := run(t, result{Status: "stopped", Need: need})

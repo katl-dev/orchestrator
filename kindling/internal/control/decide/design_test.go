@@ -88,11 +88,14 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 	}{
 		{name: "before a fixer attempt"},
 		{name: "after a failed fixer attempt", attempts: []ledger.Attempt{decidetest.Fixed(ledger.OutcomeChecksFailed, "h1", "")}},
-		{name: "after a triage retry", attempts: []ledger.Attempt{
-			decidetest.Fixed(ledger.OutcomeChecksFailed, "h1", ""),
-			decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRetry}),
-			decidetest.KindlingRow(ledger.OutcomeDeferred),
-		}},
+		{
+			name: "after a triage retry",
+			attempts: []ledger.Attempt{
+				decidetest.Fixed(ledger.OutcomeChecksFailed, "h1", ""),
+				decidetest.TriageRow(ledger.Triage{Action: ledger.TriageRetry}),
+				decidetest.KindlingRow(ledger.OutcomeDeferred),
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := designPR(issue.CIFailure, append([]ledger.Attempt{decidetest.DesignDone("h1")}, tt.attempts...)...)

@@ -12,11 +12,15 @@ import (
 // the same instance. Join them if a package of test fixtures appears.
 func DuplicateInstance() ledger.Instance {
 	return ledger.Instance{
-		What: "resolve the repository name", Added: ledger.Location{Path: "b.go", Line: 3},
-		Existing: []ledger.Location{{Path: "a.go", Line: 3}},
-		Relation: "duplicate", Risk: "present",
+		What:       "resolve the repository name",
+		Added:      ledger.Location{Path: "b.go", Line: 3},
+		Existing:   []ledger.Location{{Path: "a.go", Line: 3}},
+		Relation:   "duplicate",
+		Risk:       "present",
 		Divergence: "A renamed repository would be displayed under its old name by one caller.",
-		Cost:       "Call the existing function.", Decision: ledger.DecisionConsolidate, Reason: "Both callers need the current name.",
+		Cost:       "Call the existing function.",
+		Decision:   ledger.DecisionConsolidate,
+		Reason:     "Both callers need the current name.",
 	}
 }
 
@@ -35,9 +39,11 @@ func HandoverStop(suggest string) ledger.Attempt {
 // Limits are what most state machine fixtures run under: artificial prices,
 // for tests of other limits.
 var Limits = config.Limits{
-	Rounds: 3, Attempts: 3, ReviewRounds: 3,
-	RescopeAt: issues.DollarsByRisk{Ordinary: 500, Risky: 500},
-	SpendCap:  issues.DollarsByRisk{Ordinary: 1000, Risky: 1000},
+	Rounds:       3,
+	Attempts:     3,
+	ReviewRounds: 3,
+	RescopeAt:    issues.DollarsByRisk{Ordinary: 500, Risky: 500},
+	SpendCap:     issues.DollarsByRisk{Ordinary: 1000, Risky: 1000},
 }
 
 // TriageLimits lets a stop go to the triager instead of the maintainer.
@@ -57,8 +63,10 @@ func OpenIssue(labels ...string) github.Issue {
 
 func PrerequisiteNeed(numbers ...int) ledger.Need {
 	n := ledger.Need{
-		Kind: ledger.NeedPrerequisite, Summary: "A prerequisite must land first",
-		What: "The code needs its result.", Why: "The change belongs in a separate issue.",
+		Kind:    ledger.NeedPrerequisite,
+		Summary: "A prerequisite must land first",
+		What:    "The code needs its result.",
+		Why:     "The change belongs in a separate issue.",
 	}
 	if len(numbers) > 0 {
 		n.Issue = numbers[0]
@@ -78,8 +86,10 @@ func RewrittenRejectionLedger() ledger.Ledger {
 }
 
 var BlockedNeed = &ledger.Need{
-	Kind: ledger.NeedPrerequisite, Summary: "Blocked by #30, #31: both change the queue",
-	What: "The queue needs the typed Need.", Why: "The planner cannot change two issues' code.",
+	Kind:    ledger.NeedPrerequisite,
+	Summary: "Blocked by #30, #31: both change the queue",
+	What:    "The queue needs the typed Need.",
+	Why:     "The planner cannot change two issues' code.",
 }
 
 // StoppedBy is the ledger of a hold that the maintainer released.

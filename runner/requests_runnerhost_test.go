@@ -25,7 +25,10 @@ func (sandboxRequestHarness) Prepare(agent.Spec) (agent.Launch, error) {
 		"summary": "Run the install gate.",
 		"commit":  map[string]string{"subject": "Update install", "body": "Exercise targeted install testing."},
 	})
-	return agent.Launch{Argv: []string{"/bin/sh", "-ec", `
+	return agent.Launch{Argv: []string{
+		"/bin/sh",
+		"-ec",
+		`
 printf 'install change\n' > install-edit
 answer=$(request gate vm-targeted TestInstall)
 printf '%s\n' "$answer" >&2
@@ -38,7 +41,8 @@ if (printf corrupted > /requests/1/evidence/test-summary.txt) 2>/dev/null; then
 fi
 printf '%s\n' 'REQUEST EVIDENCE READ ONLY' >&2
 printf '%s\n' '{"Kind":"result","Result":` + result + `}' '{"Kind":"end","End":"done"}'
-`}}, nil
+`,
+	}}, nil
 }
 
 const vmtestRunScript = `set -eu

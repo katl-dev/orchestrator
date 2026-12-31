@@ -16,6 +16,11 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -26,10 +31,6 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/target"
-	"golang.org/x/sys/unix"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -176,18 +177,22 @@ func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 		{label: "valid", file: new(plan)},
 		{label: "missing"},
 		{label: "oversized", file: new(strings.Repeat("🌿", field.FileCap+1))},
-		{label: "symlink", setup: func(out string) error {
-			if err := os.WriteFile(filepath.Join(out, "other.md"), []byte(plan), 0o600); err != nil {
-				return err
-			}
-			return os.Symlink("other.md", filepath.Join(out, name))
-		}},
+		{
+			label: "symlink",
+			setup: func(out string) error {
+				if err := os.WriteFile(filepath.Join(out, "other.md"), []byte(plan), 0o600); err != nil {
+					return err
+				}
+				return os.Symlink("other.md", filepath.Join(out, name))
+			},
+		},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			sys := startLeaseSystem(t)
 			client := &holdRoundFiles{APIClient: sys.client}
 			harness := &readFileHarness{
-				Harness: fake.New(bin, fileResultScript(t, body, name, tc.file)), makeFiles: tc.setup,
+				Harness:   fake.New(bin, fileResultScript(t, body, name, tc.file)),
+				makeFiles: tc.setup,
 			}
 			r := testRunner(t, runnerConfig(t, client, "a-token", harness))
 			harness.runner = r
@@ -265,9 +270,10 @@ func withFileRepairSession(script []byte) []byte {
 
 func fileEvent(t *testing.T, dir int, name, contents string) []byte {
 	t.Helper()
-	event, err := json.Marshal(map[string]any{"Kind": "file", "File": map[string]any{
-		"Dir": dir, "Path": name, "Contents": contents,
-	}})
+	event, err := json.Marshal(map[string]any{
+		"Kind": "file",
+		"File": map[string]any{"Dir": dir, "Path": name, "Contents": contents},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,17 +389,22 @@ func TestWashupRepairsResultFiles(t *testing.T) {
 			r := testRunner(t, cfg)
 			harness.runner = r
 			units := r.units.(*processUnits)
-			r.units = &attemptStartObserver{units: units, beforeStart: func(id string) {
-				if units.startCount(unitPrefix+id) == 1 {
-					data, err := os.ReadFile(filepath.Join(r.layout.outDir(washupWork.ID, id), input))
-					if err != nil || string(data) != "edited input" {
-						t.Errorf("input at repair launch = %q, %v", data, err)
+			r.units = &attemptStartObserver{
+				units: units,
+				beforeStart: func(id string) {
+					if units.startCount(unitPrefix+id) == 1 {
+						data, err := os.ReadFile(filepath.Join(r.layout.outDir(washupWork.ID, id), input))
+						if err != nil || string(data) != "edited input" {
+							t.Errorf("input at repair launch = %q, %v", data, err)
+						}
 					}
-				}
-			}}
+				},
+			}
 			if err := sys.leases.Want(controlplane.Job{
 				Grant: controlplane.Grant{WorkItem: washupWork.ID, Role: "washup", Profile: testProfile, StartHead: testRepo(t).main},
-				Slots: map[string]int{"agent": 1}, Brief: brief, Files: map[string][]byte{input: []byte("lease input")},
+				Slots: map[string]int{"agent": 1},
+				Brief: brief,
+				Files: map[string][]byte{input: []byte("lease input")},
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -498,7 +509,9 @@ func TestReleasePlannerRepairsInvalidResult(t *testing.T) {
 			r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
 			harness.runner = r
 			sys.wantRoleWithContext(t, washupWork, "release-planner", &controlplane.ResultContext{
-				ReleaseCandidates: []int{12, 13, 14}, ReleaseCapacity: 2, RequiredSection: "Done when",
+				ReleaseCandidates: []int{12, 13, 14},
+				ReleaseCapacity:   2,
+				RequiredSection:   "Done when",
 			})
 			syncOnce(t, r)
 			waitForAttempts(t, r)
@@ -789,7 +802,10 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		nonRoot     bool
 	}{
 		{
-			name: "character cap and undeclared file", body: washupDone, file: &atCap, outcome: measures.OutcomeDone,
+			name:    "character cap and undeclared file",
+			body:    washupDone,
+			file:    &atCap,
+			outcome: measures.OutcomeDone,
 			makeFiles: func(out string) error {
 				return os.WriteFile(filepath.Join(out, "undeclared.md"), []byte(signInFixtureValue), 0o600)
 			},
@@ -797,19 +813,28 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		{name: "above character cap", body: washupDone, file: new(atCap + "🌿"), outcome: measures.OutcomeFailed, repair: true},
 		{name: "missing required file", body: washupDone, outcome: measures.OutcomeFailed, repair: true},
 		{
-			name: "unreadable file", body: washupDone, outcome: measures.OutcomeFailed, nonRoot: true,
+			name:    "unreadable file",
+			body:    washupDone,
+			outcome: measures.OutcomeFailed,
+			nonRoot: true,
 			makeFiles: func(out string) error {
 				return os.WriteFile(filepath.Join(out, washupFile), []byte("report"), 0)
 			},
 		},
 		{
-			name: "invalid UTF-8", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
+			name:    "invalid UTF-8",
+			body:    washupDone,
+			outcome: measures.OutcomeFailed,
+			repair:  true,
 			makeFiles: func(out string) error {
 				return os.WriteFile(filepath.Join(out, washupFile), []byte{0xff}, 0o600)
 			},
 		},
 		{
-			name: "symlink inside output", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
+			name:    "symlink inside output",
+			body:    washupDone,
+			outcome: measures.OutcomeFailed,
+			repair:  true,
 			makeFiles: func(out string) error {
 				if err := os.WriteFile(filepath.Join(out, "sibling.md"), []byte("report"), 0o600); err != nil {
 					return err
@@ -818,7 +843,10 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 			},
 		},
 		{
-			name: "FIFO", body: washupDone, outcome: measures.OutcomeFailed, repair: true,
+			name:    "FIFO",
+			body:    washupDone,
+			outcome: measures.OutcomeFailed,
+			repair:  true,
 			makeFiles: func(out string) error {
 				return unix.Mkfifo(filepath.Join(out, washupFile), 0o600)
 			},
@@ -830,8 +858,11 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 		{name: "raw sign-in in file", body: washupDone, file: new(signInFixtureValue), outcome: measures.OutcomeFailed, matches: 1},
 		{name: "sign-in in oversized file", body: washupDone, file: new(signInFixtureValue + atCap), outcome: measures.OutcomeFailed, matches: 1},
 		{
-			name: "base64 sign-in in file", body: washupDone, file: new(base64.StdEncoding.EncodeToString([]byte(signInFixtureValue))),
-			outcome: measures.OutcomeFailed, matches: 1,
+			name:    "base64 sign-in in file",
+			body:    washupDone,
+			file:    new(base64.StdEncoding.EncodeToString([]byte(signInFixtureValue))),
+			outcome: measures.OutcomeFailed,
+			matches: 1,
 		},
 		{name: "file scan error", body: washupDone, file: new("report"), breakSignIn: true, outcome: measures.OutcomeFailed},
 		{name: "oversized file scan error", body: washupDone, file: new(atCap + "🌿"), breakSignIn: true, outcome: measures.OutcomeFailed},
@@ -1029,7 +1060,9 @@ func TestPlannerWorkflowLeaseRequests(t *testing.T) {
 			r := testRunner(t, runnerConfig(t, sys.client, "a-token", h))
 			h.runner = r
 			sys.wantRoleWithContext(t, washupWork, "planner", &controlplane.ResultContext{
-				RequestKind: tc.request, MarkConfigured: true, Marked: tc.marked,
+				RequestKind:    tc.request,
+				MarkConfigured: true,
+				Marked:         tc.marked,
 			})
 			syncOnce(t, r)
 			waitForAttempts(t, r)
@@ -1199,7 +1232,8 @@ func TestDiagnoserRepairSurvivesRestart(t *testing.T) {
 			units := r.units.(*processUnits)
 			if err := sys.leases.Want(controlplane.Job{
 				Grant: controlplane.Grant{WorkItem: washupWork.ID, Role: "diagnoser", Profile: testProfile, StartHead: testRepo(t).main},
-				Slots: map[string]int{"agent": 1}, Brief: brief,
+				Slots: map[string]int{"agent": 1},
+				Brief: brief,
 			}); err != nil {
 				t.Fatal(err)
 			}

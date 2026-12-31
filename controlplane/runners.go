@@ -67,9 +67,11 @@ func (s *Store) RunnerBuilds(ctx context.Context) ([]RunnerBuild, error) {
 			return nil, fmt.Errorf("decode runner %q: %w", key.ID, err)
 		}
 		builds = append(builds, RunnerBuild{
-			Name: key.ID, Build: buildidentity.Normalize(record.Build),
-			Labels: record.Labels, LastSync: record.LastSync,
-			Healthy: resource.Phase == runnerHealthy,
+			Name:     key.ID,
+			Build:    buildidentity.Normalize(record.Build),
+			Labels:   record.Labels,
+			LastSync: record.LastSync,
+			Healthy:  resource.Phase == runnerHealthy,
 		})
 	}
 	return builds, nil
@@ -142,8 +144,10 @@ func (l *Leases) ReconcileRunner(ctx context.Context, key Key) (time.Duration, e
 		if after <= 0 {
 			// A repeated reconcile sees the lost phase and skips the write.
 			if _, err := l.store.Write(ctx, key, Change{
-				ExpectedRevision: resource.Revision, Phase: runnerLost, Data: resource.Data,
-				Cause: fmt.Sprintf("no sync within %s", l.cfg.LostAfter),
+				ExpectedRevision: resource.Revision,
+				Phase:            runnerLost,
+				Data:             resource.Data,
+				Cause:            fmt.Sprintf("no sync within %s", l.cfg.LostAfter),
 			}); err != nil {
 				return 0, err
 			}

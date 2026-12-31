@@ -25,9 +25,12 @@ func TestUsageProbeCapability(t *testing.T) {
 		{"claude", claude.New("/tools/claude", "/state/claude")},
 		{"codex", codex.New("/tools/codex", "/state/codex")},
 		{"fake", fake.New("/tools/fake", nil)},
-		{"fake-with-probe", fake.New("/tools/fake", nil).WithPlanUsage(agent.PlanUsage{
-			Limits: []agent.LimitRow{{Window: agent.WindowWeekly, Used: 25}},
-		})},
+		{
+			"fake-with-probe",
+			fake.New("/tools/fake", nil).WithPlanUsage(agent.PlanUsage{
+				Limits: []agent.LimitRow{{Window: agent.WindowWeekly, Used: 25}},
+			}),
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			probe, implements := test.h.(agent.UsageProbe)
@@ -82,19 +85,37 @@ func TestCheckRejectsInvalidPlanUsage(t *testing.T) {
 		mutate  func([]agent.LimitRow) []agent.LimitRow
 		problem string
 	}{
-		{"missing session reported as zero", "usage", recorded, func(rows []agent.LimitRow) []agent.LimitRow {
-			return append(rows, agent.LimitRow{Window: agent.WindowSession})
-		}, "decoded usage rows"},
+		{
+			"missing session reported as zero",
+			"usage",
+			recorded,
+			func(rows []agent.LimitRow) []agent.LimitRow {
+				return append(rows, agent.LimitRow{Window: agent.WindowSession})
+			},
+			"decoded usage rows",
+		},
 		{"weekly primary reported as session", "usage", recorded, windowsBySlot, "decoded usage rows"},
 		{"weekly and session reported in swapped slots", "usage-swapped", swapped, windowsBySlot, "decoded usage rows"},
-		{"main limit reported again as a scoped row", "usage", recorded, func(rows []agent.LimitRow) []agent.LimitRow {
-			repeated := rows[0]
-			repeated.Scope = "codex"
-			return append(rows, repeated)
-		}, "decoded usage rows"},
-		{"duplicate window and scope", "usage", append(slices.Clone(recorded), recorded[0]), func(rows []agent.LimitRow) []agent.LimitRow {
-			return append(rows, rows[0])
-		}, "duplicate window"},
+		{
+			"main limit reported again as a scoped row",
+			"usage",
+			recorded,
+			func(rows []agent.LimitRow) []agent.LimitRow {
+				repeated := rows[0]
+				repeated.Scope = "codex"
+				return append(rows, repeated)
+			},
+			"decoded usage rows",
+		},
+		{
+			"duplicate window and scope",
+			"usage",
+			append(slices.Clone(recorded), recorded[0]),
+			func(rows []agent.LimitRow) []agent.LimitRow {
+				return append(rows, rows[0])
+			},
+			"duplicate window",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stdout, err := os.ReadFile("../codex/testdata/" + test.fixture + ".jsonl")

@@ -96,7 +96,9 @@ func decodeReviewer(t *roles.Template, raw json.RawMessage, c roles.Context) (re
 	}
 	for i, f := range in.Findings {
 		facts := reviewpolicy.Facts{
-			Question: f.Question, Origin: f.Origin, Trigger: f.Trigger,
+			Question:    f.Question,
+			Origin:      f.Origin,
+			Trigger:     f.Trigger,
 			Consequence: f.Consequence,
 		}
 		for j, site := range f.Elsewhere {
@@ -148,9 +150,11 @@ func decodeChecker(t *roles.Template, raw json.RawMessage, c roles.Context) ([]f
 	for _, entry := range in.Checks {
 		number, _ := strconv.Atoi(entry.Finding) // validated as a finding number
 		check := findingCheck{
-			Check: reviewpolicy.Check{Origin: entry.Origin, Trigger: entry.Trigger, Consequence: entry.Consequence},
-			Holds: entry.Holds == "yes", Reason: entry.Reason,
-			Duplicate: answers.Deref(entry.Duplicate), Group: answers.Deref(entry.Group),
+			Check:     reviewpolicy.Check{Origin: entry.Origin, Trigger: entry.Trigger, Consequence: entry.Consequence},
+			Holds:     entry.Holds == "yes",
+			Reason:    entry.Reason,
+			Duplicate: answers.Deref(entry.Duplicate),
+			Group:     answers.Deref(entry.Group),
 		}
 		for _, site := range c.Elsewhere[number-1] {
 			if slices.Contains(entry.Confirmed, ledger.Location{Path: site.Path(), Line: site.Line()}) {

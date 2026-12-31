@@ -10,7 +10,9 @@ import (
 // QueuedReviewCheck reports that the head has been classified.
 func QueuedReviewCheck(prefix, head string, risky bool) Check {
 	return reviewCheck(prefix, head, risky, CheckState{
-		Status: "queued", Title: "Review queued", Summary: "The head has been classified.",
+		Status:  "queued",
+		Title:   "Review queued",
+		Summary: "The head has been classified.",
 	})
 }
 
@@ -47,8 +49,10 @@ func reviewVerdictTitle(verdict review.Verdict) (string, error) {
 // NoReviewNeededCheck reports that the head's risk class requires no review.
 func NoReviewNeededCheck(prefix, head string, risky bool) Check {
 	return reviewCheck(prefix, head, risky, CheckState{
-		Status: "completed", Conclusion: "neutral", Title: "No review needed",
-		Summary: "This head does not require a review.",
+		Status:     "completed",
+		Conclusion: "neutral",
+		Title:      "No review needed",
+		Summary:    "This head does not require a review.",
 	})
 }
 

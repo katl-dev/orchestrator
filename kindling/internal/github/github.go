@@ -53,19 +53,27 @@ func New(repo string, app App, transport http.RoundTripper, log *slog.Logger) (*
 	}
 	next := newTransport(transport, log)
 	auth := &appTransport{
-		appID: strconv.FormatInt(app.ID, 10), key: key, now: time.Now,
-		repo: name, repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(name),
-		next: next,
+		appID:          strconv.FormatInt(app.ID, 10),
+		key:            key,
+		now:            time.Now,
+		repo:           name,
+		repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(name),
+		next:           next,
 		raw: &http.Client{
-			Transport: next, Timeout: requestTimeout,
+			Transport:     next,
+			Timeout:       requestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 	// Explicit options keep gh's host and credentials out of resolution.
 	// The auth transport replaces the placeholder before sending a request.
 	opts := api.ClientOptions{
-		Host: "github.com", APIHost: apiHost, AuthToken: "kindling-app",
-		Transport: auth, Timeout: requestTimeout, LogIgnoreEnv: true,
+		Host:         "github.com",
+		APIHost:      apiHost,
+		AuthToken:    "kindling-app",
+		Transport:    auth,
+		Timeout:      requestTimeout,
+		LogIgnoreEnv: true,
 	}
 	rest, err := api.NewRESTClient(opts)
 	if err != nil {
@@ -783,7 +791,10 @@ func (c *Client) Behind(ctx context.Context, base, head string) (bool, error) {
 // the same guarded squash write. Share it with a common REST transport.
 func (c *Client) Merge(ctx context.Context, n int, head, title, message string) error {
 	_, err := c.api(ctx, "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.Repo, n), map[string]any{
-		"sha": head, "merge_method": "squash", "commit_title": title, "commit_message": message,
+		"sha":            head,
+		"merge_method":   "squash",
+		"commit_title":   title,
+		"commit_message": message,
 	})
 	return err
 }
@@ -819,7 +830,11 @@ func (c *Client) CommitMessage(ctx context.Context, sha string) (string, error) 
 // request up by branch before creating one.
 func (c *Client) CreatePR(ctx context.Context, head, base, title, body string, draft bool) (int, error) {
 	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/pulls", map[string]any{
-		"head": head, "base": base, "title": title, "body": body, "draft": draft,
+		"head":  head,
+		"base":  base,
+		"title": title,
+		"body":  body,
+		"draft": draft,
 	})
 	if err != nil {
 		return 0, err

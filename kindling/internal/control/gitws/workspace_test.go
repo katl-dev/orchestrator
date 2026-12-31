@@ -644,7 +644,9 @@ func TestArchitectureAddedCode(t *testing.T) {
 	ctx := context.Background()
 	base := r.Run(r.Origin, "rev-parse", "main")
 	nonCode := r.Commit("feature", map[string]string{
-		"docs/x.md": "notes\n", "a_test.go": "package example\n", "packed.go": "\x00\x01",
+		"docs/x.md": "notes\n",
+		"a_test.go": "package example\n",
+		"packed.go": "\x00\x01",
 	}, "docs, tests and binary data")
 	const commentLines = "\n \t\n// x\n\t// Deliberate duplication: see b.go.\n"
 	commentHead := r.Commit("feature", map[string]string{"a.go": commentLines}, "comments and blanks")
@@ -714,7 +716,8 @@ func TestArchitectureChangedLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := r.Commit("topic", map[string]string{
-		"a.txt": "one\n", "a_test.go": "package example\n// test note\n",
+		"a.txt":     "one\n",
+		"a_test.go": "package example\n// test note\n",
 	}, "two added lines and three deleted lines")
 	base := r.Commit("main", map[string]string{"base-only.txt": "default advances\n"}, "advance default")
 	r.Fetch()

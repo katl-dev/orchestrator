@@ -62,7 +62,8 @@ func New(cfg func() *config.Config, base func() string, chooser judges.Chooser, 
 func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.Update, error) {
 	stop := o.Ledger.Last()
 	rec := ledger.Attempt{
-		Role: config.RoleRequirementJudge, Started: time.Now(),
+		Role:        config.RoleRequirementJudge,
+		Started:     time.Now(),
 		Requirement: &ledger.RequirementJudgment{Stop: stop.Started},
 	}
 	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
@@ -144,7 +145,9 @@ func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, r
 	}
 	// The judge is asked once, so that an interrupted judgment spends the grant.
 	turn := jobs.Turn{
-		Text: text, Files: files, Once: true,
+		Text:        text,
+		Files:       files,
+		Once:        true,
 		Timeout:     boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
 		Compactions: &jobs.CompactionLimit{Max: template.Limits.Compactions, Exceeded: errRequirementCompactions},
 	}

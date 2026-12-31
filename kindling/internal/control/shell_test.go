@@ -58,8 +58,10 @@ func TestFailedRebaseRepairHandsOffToAuthor(t *testing.T) {
 		t.Fatalf("calls %d, ledger %q, want one fixer and one successful author", len(h.specs), f.outcomes())
 	}
 	briefHas(t, h.specs[1].Brief, []string{
-		"Integration: failure", "integration mismatch",
-		"The fixer's repair ended " + fixer.Outcome + ": " + fixer.Detail, "Its edits were discarded",
+		"Integration: failure",
+		"integration mismatch",
+		"The fixer's repair ended " + fixer.Outcome + ": " + fixer.Detail,
+		"Its edits were discarded",
 	}, nil)
 }
 

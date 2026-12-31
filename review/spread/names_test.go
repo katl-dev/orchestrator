@@ -157,9 +157,13 @@ func TestWindowNamesAcrossMoves(t *testing.T) {
 			t.Fatalf("old standing issue covered a fresh name: %+v, %+v", selected, state)
 		}
 	}
-	partial := NewTranslation("missing", []Change{{Parent: cursor, Commit: later, Structure: Structure{
-		Moves: []Move{newMove("mid/a.go", "final/a.go", false)},
-	}}}).Follow(Name{Path: "mid/a.go", Revision: cursor})
+	partial := NewTranslation("missing", []Change{{
+		Parent: cursor,
+		Commit: later,
+		Structure: Structure{
+			Moves: []Move{newMove("mid/a.go", "final/a.go", false)},
+		},
+	}}).Follow(Name{Path: "mid/a.go", Revision: cursor})
 	if partial.Name != (Name{Path: "final/a.go", Revision: later, State: Lost}) {
 		t.Fatalf("lost chain discarded its last known name: %+v", partial)
 	}
@@ -265,9 +269,13 @@ func TestHeadNamesAcrossRebase(t *testing.T) {
 	// whose retained source features the same replacement on the new head.
 	retained := before
 	retained.Revision = newHead
-	broken := NewTranslation(newHead, []Change{{Parent: oldHead, Commit: newHead, Structure: Structure{
-		Splits: []Split{{Source: "file6.go", Retained: true, Destinations: []string{"extracted.go"}}},
-	}}})
+	broken := NewTranslation(newHead, []Change{{
+		Parent: oldHead,
+		Commit: newHead,
+		Structure: Structure{
+			Splits: []Split{{Source: "file6.go", Retained: true, Destinations: []string{"extracted.go"}}},
+		},
+	}})
 	if got := MatchHead(before, retained, broken); len(got) != 0 {
 		t.Fatalf("split matched head: %+v", got)
 	}

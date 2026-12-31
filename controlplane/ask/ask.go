@@ -77,11 +77,18 @@ func (a *Asker) findOrPost(ctx context.Context, batch decisions.Batch) (json.Raw
 	// the generation check rejects this demand even after that grant expires.
 	err = a.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: id, Role: roles.DecisionRole, Profile: profile.String(),
-			StartHead: head, Charged: charged, Rates: a.pacing.Rates(profile),
+			WorkItem:  id,
+			Role:      roles.DecisionRole,
+			Profile:   profile.String(),
+			StartHead: head,
+			Charged:   charged,
+			Rates:     a.pacing.Rates(profile),
 		},
-		Owner: controlplane.Decision, Generation: generation, Expires: batch.Deadline,
-		Slots: map[string]int{"agent": 1}, Brief: renderBrief(batch),
+		Owner:      controlplane.Decision,
+		Generation: generation,
+		Expires:    batch.Deadline,
+		Slots:      map[string]int{"agent": 1},
+		Brief:      renderBrief(batch),
 	})
 	return nil, false, err
 }

@@ -34,7 +34,8 @@ func TestObserveArchitectureSizeGate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &config.Config{Architecture: config.Architecture{RerunLines: tt.rerunLines}}
 			reader := &Reader{
-				Config: func() *config.Config { return cfg }, Git: repo.WS,
+				Config:     func() *config.Config { return cfg },
+				Git:        repo.WS,
 				DefaultRef: func() string { return "origin/main" },
 			}
 			judged := ledger.Attempt{Role: config.RoleArchitecture, PR: tt.judgedPR, Head: tt.judgedHead, Outcome: ledger.OutcomeStructured}

@@ -11,13 +11,14 @@ import (
 	"path/filepath"
 	"slices"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -251,7 +252,10 @@ func (r *Runner) uploadWorldCalls(ctx context.Context, request *apiv1.UploadRequ
 		for offset := int64(0); offset < size; {
 			end := min(offset+maxLogChunk, size)
 			request.Body = &apiv1.UploadRequest_WorldCall{WorldCall: &apiv1.WorldCallChunk{
-				Number: int64(record.call.Number), Size: size, Offset: offset, Data: record.data[offset:end],
+				Number: int64(record.call.Number),
+				Size:   size,
+				Offset: offset,
+				Data:   record.data[offset:end],
 			}}
 			response, err := r.sendUpload(ctx, request)
 			if err != nil {

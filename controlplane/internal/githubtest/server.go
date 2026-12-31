@@ -117,9 +117,14 @@ type Server struct {
 func New(t *testing.T) (*Server, *github.Client) {
 	t.Helper()
 	api := &Server{
-		T: t, AccountID: AppID, Parents: make(map[int]github.IssueRef),
-		Comments: make(map[int][]TestComment), Labels: make(map[int]string), LabelActors: make(map[int]int),
-		FieldValues: make(map[int]map[string]string), Blockers: make(map[int][]github.IssueRef),
+		T:                 t,
+		AccountID:         AppID,
+		Parents:           make(map[int]github.IssueRef),
+		Comments:          make(map[int][]TestComment),
+		Labels:            make(map[int]string),
+		LabelActors:       make(map[int]int),
+		FieldValues:       make(map[int]map[string]string),
+		Blockers:          make(map[int][]github.IssueRef),
 		ListStatus:        make(map[string]int),
 		IssueEvents:       make(map[int][]github.IssueEvent),
 		WorkflowJobs:      make(map[int64][]github.WorkflowJob),
@@ -141,7 +146,8 @@ func New(t *testing.T) (*Server, *github.Client) {
 		t.Fatal(err)
 	}
 	client, err := github.NewClient(server.URL, "o/r", "123", pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -246,12 +252,16 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(request.Query, "query TargetConfig("):
 		response["issueFields"] = map[string]any{"nodes": []any{
 			map[string]any{
-				"__typename": "IssueFieldSingleSelect", "name": "Priority", "id": "P", "fullDatabaseId": 8000,
-				"options": []map[string]string{{"name": "p0"}, {"name": "p1"}},
+				"__typename":     "IssueFieldSingleSelect",
+				"name":           "Priority",
+				"id":             "P",
+				"fullDatabaseId": 8000,
+				"options":        []map[string]string{{"name": "p0"}, {"name": "p1"}},
 			},
 		}}
 		response["defaultBranchRef"] = map[string]any{"target": map[string]any{
-			"oid": "config", "file": map[string]any{"object": map[string]string{"text": "config"}},
+			"oid":  "config",
+			"file": map[string]any{"object": map[string]string{"text": "config"}},
 		}}
 	case strings.HasPrefix(request.Query, "query PRs("), strings.HasPrefix(request.Query, "query BranchPRs("):
 		var nodes []map[string]any
@@ -263,9 +273,14 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			nodes = append(nodes, map[string]any{
-				"number": pr.Number, "state": pr.State, "merged": pr.Merged,
-				"mergedAt": pr.MergedAt, "headRefOid": pr.HeadOID, "headRefName": pr.HeadRef,
-				"isCrossRepository": pr.IsCrossRepository, "updatedAt": pr.UpdatedAt,
+				"number":            pr.Number,
+				"state":             pr.State,
+				"merged":            pr.Merged,
+				"mergedAt":          pr.MergedAt,
+				"headRefOid":        pr.HeadOID,
+				"headRefName":       pr.HeadRef,
+				"isCrossRepository": pr.IsCrossRepository,
+				"updatedAt":         pr.UpdatedAt,
 			})
 		}
 		response["pullRequests"] = map[string]any{"nodes": nodes}
@@ -313,7 +328,8 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 			if !c.Hidden {
 				nodes = append(nodes, map[string]any{
 					"fullDatabaseId": strconv.FormatInt(c.ID, 10),
-					"author":         actor(c.AuthorID), "body": c.Body,
+					"author":         actor(c.AuthorID),
+					"body":           c.Body,
 				})
 			}
 		}
@@ -330,7 +346,8 @@ func (g *Server) issueNode(issue TestIssue) map[string]any {
 	for name, value := range g.FieldValues[n] {
 		values = append(values, map[string]any{
 			"__typename": "IssueFieldSingleSelectValue",
-			"name":       value, "field": map[string]string{"name": name},
+			"name":       value,
+			"field":      map[string]string{"name": name},
 		})
 	}
 	var milestone any
@@ -338,11 +355,20 @@ func (g *Server) issueNode(issue TestIssue) map[string]any {
 		milestone = map[string]any{"number": m.Number, "title": m.Title}
 	}
 	return map[string]any{
-		"number": n, "issueFieldValues": map[string]any{"nodes": values},
-		"blockedBy": g.blockerPage(n, ""), "labels": map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
-		"title": issue.Title, "body": issue.Body, "state": issue.State, "author": actor(issue.AuthorID),
-		"stateReason": strings.ToUpper(issue.StateReason), "milestone": milestone, "timelineItems": g.timeline(n),
-		"updatedAt": issue.Updated, "closedAt": issue.ClosedAt, "issueType": map[string]string{"name": issue.IssueType},
+		"number":           n,
+		"issueFieldValues": map[string]any{"nodes": values},
+		"blockedBy":        g.blockerPage(n, ""),
+		"labels":           map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
+		"title":            issue.Title,
+		"body":             issue.Body,
+		"state":            issue.State,
+		"author":           actor(issue.AuthorID),
+		"stateReason":      strings.ToUpper(issue.StateReason),
+		"milestone":        milestone,
+		"timelineItems":    g.timeline(n),
+		"updatedAt":        issue.Updated,
+		"closedAt":         issue.ClosedAt,
+		"issueType":        map[string]string{"name": issue.IssueType},
 	}
 }
 
@@ -400,8 +426,9 @@ func (g *Server) timeline(n int) map[string]any {
 	var nodes []map[string]any
 	if label := g.Labels[n]; label != "" && g.LabelActors[n] > 0 {
 		nodes = append(nodes, map[string]any{
-			"label": map[string]string{"name": label},
-			"actor": actor(g.LabelActors[n]), "createdAt": time.Unix(1, 0).UTC(),
+			"label":     map[string]string{"name": label},
+			"actor":     actor(g.LabelActors[n]),
+			"createdAt": time.Unix(1, 0).UTC(),
 		})
 	}
 	return map[string]any{"nodes": nodes, "totalCount": len(nodes)}
@@ -513,8 +540,11 @@ func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rows = append(rows, map[string]any{
-			"number": issue.Number, "body": issue.Body, "state": issue.State,
-			"state_reason": issue.StateReason, "user": map[string]int{"id": issue.AuthorID},
+			"number":       issue.Number,
+			"body":         issue.Body,
+			"state":        issue.State,
+			"state_reason": issue.StateReason,
+			"user":         map[string]int{"id": issue.AuthorID},
 		})
 	}
 	g.reply(w, rows)

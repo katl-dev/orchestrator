@@ -179,7 +179,10 @@ func (r reconciler) groom(ctx context.Context, key controlplane.Key, row control
 			return 0, errors.New("spike grooming holds are unavailable")
 		}
 		_, after, err := r.decisions.Hold(ctx, decisions.HoldRequest{
-			Number: item.Issue, Category: decisions.HoldGrooming, Cause: cause, What: groom.What,
+			Number:   item.Issue,
+			Category: decisions.HoldGrooming,
+			Cause:    cause,
+			What:     groom.What,
 		})
 		return after, err
 	}

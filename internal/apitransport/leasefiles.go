@@ -8,9 +8,10 @@ import (
 	"sort"
 	"strconv"
 
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/pathname"
-	"google.golang.org/protobuf/proto"
 )
 
 // MaxLeaseFilesSize caps the files in a single lease.

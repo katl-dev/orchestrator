@@ -27,8 +27,10 @@ func TestDeriveMet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := ledger.Attempt{
-				Role: config.RoleImplementer, Outcome: ledger.OutcomeMet, Started: decidetest.PlanStarted.Add(time.Minute),
-				Met: &ledger.MetEvidence{Account: "Evidence for the criterion.", Refs: []string{"a.txt"}, Closed: tc.closed},
+				Role:    config.RoleImplementer,
+				Outcome: ledger.OutcomeMet,
+				Started: decidetest.PlanStarted.Add(time.Minute),
+				Met:     &ledger.MetEvidence{Account: "Evidence for the criterion.", Refs: []string{"a.txt"}, Closed: tc.closed},
 			}
 			o := Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: tc.pr, Plan: decidetest.InForce, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.Planned(), a}}}}
 			if act := derive(o, decidetest.TriageLimits); act.Kind != tc.want {

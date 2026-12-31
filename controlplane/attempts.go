@@ -222,8 +222,11 @@ func maxGeneration(ctx context.Context, tx *sql.Tx, workItem string, writersOnly
 
 func attemptFenceFacts(ctx context.Context, tx *sql.Tx, record AttemptRecord, push int64) (fenceFacts, error) {
 	facts := fenceFacts{
-		state: record.State, stopped: record.Stop != "", writesBranch: record.WritesBranch,
-		generation: record.Generation, push: push,
+		state:        record.State,
+		stopped:      record.Stop != "",
+		writesBranch: record.WritesBranch,
+		generation:   record.Generation,
+		push:         push,
 	}
 	if record.WritesBranch {
 		latest, err := maxGeneration(ctx, tx, record.WorkItem, true)
@@ -288,12 +291,25 @@ func (s *Store) Attempt(ctx context.Context, id string) (AttemptRecord, error) {
 // Measure returns the recorded inputs used for usage and spend calculations.
 func (r AttemptRecord) Measure() measures.Attempt {
 	return measures.Attempt{
-		ID: r.ID, Generation: r.Generation, Role: r.Role, Profile: r.Profile,
-		Issues: r.Charged, State: r.State, Settlement: r.Settlement,
-		Outcome: r.Outcome, Need: r.Need, Granted: r.Granted, Ended: r.Ended,
-		Usage: r.Usage, UsageSequence: r.UsageSequence, UsageFinal: r.UsageFinal, Rates: r.Rates,
-		Compactions: r.Compactions, CompactionsObserved: r.CompactionsObserved,
-		Loads: r.Loads, LoadsObserved: r.LoadsObserved,
+		ID:                  r.ID,
+		Generation:          r.Generation,
+		Role:                r.Role,
+		Profile:             r.Profile,
+		Issues:              r.Charged,
+		State:               r.State,
+		Settlement:          r.Settlement,
+		Outcome:             r.Outcome,
+		Need:                r.Need,
+		Granted:             r.Granted,
+		Ended:               r.Ended,
+		Usage:               r.Usage,
+		UsageSequence:       r.UsageSequence,
+		UsageFinal:          r.UsageFinal,
+		Rates:               r.Rates,
+		Compactions:         r.Compactions,
+		CompactionsObserved: r.CompactionsObserved,
+		Loads:               r.Loads,
+		LoadsObserved:       r.LoadsObserved,
 	}
 }
 
@@ -454,8 +470,11 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, pre
 		return AttemptRecord{}, fmt.Errorf("generate attempt ID: %w", err)
 	}
 	record := AttemptRecord{
-		Grant: grant, ID: id, Generation: generation + 1,
-		State: measures.StateOpen, Granted: at.UTC(),
+		Grant:      grant,
+		ID:         id,
+		Generation: generation + 1,
+		State:      measures.StateOpen,
+		Granted:    at.UTC(),
 	}
 	if prepare != nil && !prepare(record) {
 		return AttemptRecord{}, nil

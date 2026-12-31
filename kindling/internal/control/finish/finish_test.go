@@ -65,19 +65,26 @@ func newFixture(t *testing.T, st *githubtest.State) *fixture {
 		t.Fatal(err)
 	}
 	f.done = &finish.Completer{
-		GitHub: f.gh, Store: f.docs, Filer: &f.filer, Publisher: f.publisher(), Log: slog.New(slog.DiscardHandler),
+		GitHub:    f.gh,
+		Store:     f.docs,
+		Filer:     &f.filer,
+		Publisher: f.publisher(),
+		Log:       slog.New(slog.DiscardHandler),
 		Append: func(_ context.Context, _ int, a ledger.Attempt) error {
 			f.appended = append(f.appended, a)
 			return nil
 		},
-		Repo: func() string { return "o/r" }, DefaultBranch: func() string { return "main" },
+		Repo:          func() string { return "o/r" },
+		DefaultBranch: func() string { return "main" },
 	}
 	return f
 }
 
 func (f *fixture) publisher() *publish.Publisher {
 	return &publish.Publisher{
-		Store: f.docs, GitHub: f.gh, Log: slog.New(slog.DiscardHandler),
+		Store:  f.docs,
+		GitHub: f.gh,
+		Log:    slog.New(slog.DiscardHandler),
 		Trusts: func(login string) bool { return login == "me" },
 	}
 }
@@ -187,15 +194,27 @@ func TestHoldsLeaveIssueOpen(t *testing.T) {
 		run     func(*finish.Completer) (*ledger.Statement, error)
 		cause   string
 	}{
-		"refused drafts": {filing.Refusal("no"), func(c *finish.Completer) (*ledger.Statement, error) {
-			return c.Merged(t.Context(), delivered())
-		}, ledger.CauseDrafts},
-		"unassigned drafts": {nil, func(c *finish.Completer) (*ledger.Statement, error) {
-			return c.Merged(t.Context(), unassigned)
-		}, ledger.CauseUnassignedDrafts},
-		"refused follow-ups": {filing.Refusal("no"), func(c *finish.Completer) (*ledger.Statement, error) {
-			return c.Report(t.Context(), report)
-		}, ledger.CauseSpike},
+		"refused drafts": {
+			filing.Refusal("no"),
+			func(c *finish.Completer) (*ledger.Statement, error) {
+				return c.Merged(t.Context(), delivered())
+			},
+			ledger.CauseDrafts,
+		},
+		"unassigned drafts": {
+			nil,
+			func(c *finish.Completer) (*ledger.Statement, error) {
+				return c.Merged(t.Context(), unassigned)
+			},
+			ledger.CauseUnassignedDrafts,
+		},
+		"refused follow-ups": {
+			filing.Refusal("no"),
+			func(c *finish.Completer) (*ledger.Statement, error) {
+				return c.Report(t.Context(), report)
+			},
+			ledger.CauseSpike,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, &githubtest.State{})
@@ -218,12 +237,19 @@ func TestParentCloseReplays(t *testing.T) {
 	sub := github.Issue{Number: 8, ID: 8, State: "closed", Title: "Part"}
 	f := newFixture(t, &githubtest.State{
 		Issue:     github.Issue{Type: &github.IssueType{Name: "Epic"}},
-		SubIssues: map[int][]github.Issue{7: {sub}}, Parents: map[int]int{7: 3},
+		SubIssues: map[int][]github.Issue{7: {sub}},
+		Parents:   map[int]int{7: 3},
 	})
 	parents := &finish.Parents{
-		GitHub: f.gh, Store: f.docs, Reader: subIssues{sub}, Publisher: f.publisher(), Log: slog.New(slog.DiscardHandler),
-		Selects: func(github.Issue) bool { return true }, Trusts: func(string) bool { return false },
-		Repo: func() string { return "o/r" }, Wake: func(n int) { f.woken = append(f.woken, n) },
+		GitHub:    f.gh,
+		Store:     f.docs,
+		Reader:    subIssues{sub},
+		Publisher: f.publisher(),
+		Log:       slog.New(slog.DiscardHandler),
+		Selects:   func(github.Issue) bool { return true },
+		Trusts:    func(string) bool { return false },
+		Repo:      func() string { return "o/r" },
+		Wake:      func(n int) { f.woken = append(f.woken, n) },
 	}
 	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Issue: github.Issue{Number: 7}}}}
 	claimed := func() bool {

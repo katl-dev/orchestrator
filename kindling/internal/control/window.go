@@ -4,14 +4,13 @@ import (
 	"context"
 	"time"
 
-	"github.com/katl-dev/orchestrator/review/spread"
-
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
+	"github.com/katl-dev/orchestrator/review/spread"
 )
 
 // windowJob is a repository slot claimant, never an issue number or queue item.
@@ -49,9 +48,18 @@ func (s *Kindling) spreadRow() store.SpreadRow[window.Document] {
 
 func (s *Kindling) windowController() *window.Controller {
 	return window.New(window.Deps{
-		Config: s.config, Base: s.id.defaultRef, Branch: func() string { return s.id.defaultBranch }, Repo: s.gh.Repo,
-		Log: s.log, Mirror: s.ws, Store: s.spreadRow(), Records: s.store, Tracker: s.gh, Trusts: s.id.trusts,
-		Filing: s.filer, Borrow: s.lendWindow,
+		Config:  s.config,
+		Base:    s.id.defaultRef,
+		Branch:  func() string { return s.id.defaultBranch },
+		Repo:    s.gh.Repo,
+		Log:     s.log,
+		Mirror:  s.ws,
+		Store:   s.spreadRow(),
+		Records: s.store,
+		Tracker: s.gh,
+		Trusts:  s.id.trusts,
+		Filing:  s.filer,
+		Borrow:  s.lendWindow,
 	})
 }
 

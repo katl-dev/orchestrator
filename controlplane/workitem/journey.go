@@ -246,7 +246,10 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 	}
 	if run == nil || run.State != journeyPending {
 		item.JourneyRuns = append(item.JourneyRuns, journeyRun{
-			PR: f.PR.Number, Head: f.PR.Head, Selection: *item.Journey, State: journeyPending,
+			PR:        f.PR.Number,
+			Head:      f.PR.Head,
+			Selection: *item.Journey,
+			State:     journeyPending,
 		})
 		run = &item.JourneyRuns[len(item.JourneyRuns)-1]
 	}
@@ -280,12 +283,21 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 	setup := target.UpSetup{Nodes: int(nodes), Config: spec.Config}
 	return r.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: key.ID, Role: journeyRunner, Charged: []int{item.Issue},
-			StartHead: run.Head, BriefPR: run.PR, BriefPRHead: run.Head,
-			Profile: profile.String(), Rates: r.budget.Rates(profile),
+			WorkItem:    key.ID,
+			Role:        journeyRunner,
+			Charged:     []int{item.Issue},
+			StartHead:   run.Head,
+			BriefPR:     run.PR,
+			BriefPRHead: run.Head,
+			Profile:     profile.String(),
+			Rates:       r.budget.Rates(profile),
 		},
-		Generation: run.Generation, Brief: brief.String(), JourneySetup: &setup,
-		Slots: map[string]int{"agent": 1, "vm": setup.Nodes}, AvoidRunners: avoid, P0: f.P0,
+		Generation:   run.Generation,
+		Brief:        brief.String(),
+		JourneySetup: &setup,
+		Slots:        map[string]int{"agent": 1, "vm": setup.Nodes},
+		AvoidRunners: avoid,
+		P0:           f.P0,
 	})
 }
 
@@ -438,12 +450,20 @@ func (r reconciler) dispatchJourneyJudge(ctx context.Context, key controlplane.K
 	}
 	return r.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: key.ID, Role: journeyjudge.Role, Charged: []int{item.Issue},
-			StartHead: run.Head, BriefPR: run.PR, BriefPRHead: run.Head,
-			Profile: profile.String(), Rates: r.budget.Rates(profile),
+			WorkItem:    key.ID,
+			Role:        journeyjudge.Role,
+			Charged:     []int{item.Issue},
+			StartHead:   run.Head,
+			BriefPR:     run.PR,
+			BriefPRHead: run.Head,
+			Profile:     profile.String(),
+			Rates:       r.budget.Rates(profile),
 		},
-		Generation: run.JudgeGeneration, Brief: brief, Slots: map[string]int{"agent": 1},
-		Files: map[string][]byte{journeyRecordFile: record}, P0: f.P0,
+		Generation: run.JudgeGeneration,
+		Brief:      brief,
+		Slots:      map[string]int{"agent": 1},
+		Files:      map[string][]byte{journeyRecordFile: record},
+		P0:         f.P0,
 	})
 }
 
@@ -637,7 +657,9 @@ func (run *journeyRun) recordJudgement(report journeyReport, attempt controlplan
 	valid = valid && result.Covers(len(report.Surprises))
 	for i, surprise := range report.Surprises {
 		j := journeyJudgement{
-			Surprise: i + 1, Answer: "real", Reason: journeyjudge.InvalidVerdict,
+			Surprise: i + 1,
+			Answer:   "real",
+			Reason:   journeyjudge.InvalidVerdict,
 			Blocking: surprise.Severity == "blocking",
 		}
 		if valid {

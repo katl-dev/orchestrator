@@ -33,8 +33,11 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 	}
 	tokens.auth.now = func() time.Time { return runner.now }
 	f := &settingsFixture{
-		Settings: NewSettings(repo.Client, tokens), runnerAPI: runner, immutableOn: true,
-		immutableStatus: http.StatusOK, runnerStatus: http.StatusOK,
+		Settings:        NewSettings(repo.Client, tokens),
+		runnerAPI:       runner,
+		immutableOn:     true,
+		immutableStatus: http.StatusOK,
+		runnerStatus:    http.StatusOK,
 	}
 	runner.rest = func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/app" {
@@ -92,9 +95,11 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 
 func confinementRuleset(name, target string) map[string]any {
 	return map[string]any{
-		"name": name, "target": target, "enforcement": "active",
-		"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~ALL"}, "exclude": []string{}}},
-		"rules":      []map[string]string{{"type": "creation"}, {"type": "update"}, {"type": "deletion"}},
+		"name":        name,
+		"target":      target,
+		"enforcement": "active",
+		"conditions":  map[string]any{"ref_name": map[string]any{"include": []string{"~ALL"}, "exclude": []string{}}},
+		"rules":       []map[string]string{{"type": "creation"}, {"type": "update"}, {"type": "deletion"}},
 		"bypass_actors": []map[string]any{
 			{"actor_type": "Integration", "actor_id": 42}, // The orchestrator App.
 			{"actor_type": "Team", "actor_id": 73},        // A different actor type with the same ID.
@@ -112,37 +117,59 @@ func TestSettingsCheck(t *testing.T) {
 		want         SettingsGap
 	}{
 		{name: "parent and repository rulesets confine"},
-		{name: "missing branch ruleset", missing: true, want: SettingsGap{
-			"branch confinement", "missing ruleset to restrict branch creation, update and deletion",
-		}},
 		{
-			name: "evaluate enforcement", changeBranch: func(rule map[string]any) { rule["enforcement"] = "evaluate" },
-			want: SettingsGap{branch, "branch restrictions are inactive (evaluate enforcement)"},
+			name:    "missing branch ruleset",
+			missing: true,
+			want:    SettingsGap{"branch confinement", "missing ruleset to restrict branch creation, update and deletion"},
 		},
 		{
-			name: "disabled enforcement", changeBranch: func(rule map[string]any) { rule["enforcement"] = "disabled" },
-			want: SettingsGap{branch, "branch restrictions are inactive (disabled enforcement)"},
+			name:         "evaluate enforcement",
+			changeBranch: func(rule map[string]any) { rule["enforcement"] = "evaluate" },
+			want:         SettingsGap{branch, "branch restrictions are inactive (evaluate enforcement)"},
 		},
-		{name: "excludes a ref", changeBranch: func(rule map[string]any) {
-			rule["conditions"] = map[string]any{"ref_name": map[string]any{
-				"include": []string{"~ALL"}, "exclude": []string{"refs/heads/main"},
-			}}
-		}, want: SettingsGap{branch, `excludes branch refs ["refs/heads/main"]`}},
-		{name: "limited include", changeBranch: func(rule map[string]any) {
-			rule["conditions"] = map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}}
-		}, want: SettingsGap{branch, "does not cover every branch ref"}},
-		{name: "omits deletion", changeBranch: func(rule map[string]any) {
-			rule["rules"] = []map[string]string{{"type": "creation"}, {"type": "update"}}
-		}, want: SettingsGap{branch, "leaves branch deletion unrestricted"}},
-		{name: "bypasses by numeric App ID", changeBranch: func(rule map[string]any) {
-			rule["bypass_actors"] = []map[string]any{
-				{"actor_type": "Integration", "actor_id": 42},
-				{"actor_type": "Integration", "actor_id": 73},
-			}
-		}, want: SettingsGap{branch, "runner App can bypass branch restrictions"}},
 		{
-			name: "redacted bypass list", changeBranch: func(rule map[string]any) { delete(rule, "bypass_actors") },
-			want: SettingsGap{branch, "bypass list cannot be read for branch refs"},
+			name:         "disabled enforcement",
+			changeBranch: func(rule map[string]any) { rule["enforcement"] = "disabled" },
+			want:         SettingsGap{branch, "branch restrictions are inactive (disabled enforcement)"},
+		},
+		{
+			name: "excludes a ref",
+			changeBranch: func(rule map[string]any) {
+				rule["conditions"] = map[string]any{"ref_name": map[string]any{
+					"include": []string{"~ALL"},
+					"exclude": []string{"refs/heads/main"},
+				}}
+			},
+			want: SettingsGap{branch, `excludes branch refs ["refs/heads/main"]`},
+		},
+		{
+			name: "limited include",
+			changeBranch: func(rule map[string]any) {
+				rule["conditions"] = map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}}
+			},
+			want: SettingsGap{branch, "does not cover every branch ref"},
+		},
+		{
+			name: "omits deletion",
+			changeBranch: func(rule map[string]any) {
+				rule["rules"] = []map[string]string{{"type": "creation"}, {"type": "update"}}
+			},
+			want: SettingsGap{branch, "leaves branch deletion unrestricted"},
+		},
+		{
+			name: "bypasses by numeric App ID",
+			changeBranch: func(rule map[string]any) {
+				rule["bypass_actors"] = []map[string]any{
+					{"actor_type": "Integration", "actor_id": 42},
+					{"actor_type": "Integration", "actor_id": 73},
+				}
+			},
+			want: SettingsGap{branch, "runner App can bypass branch restrictions"},
+		},
+		{
+			name:         "redacted bypass list",
+			changeBranch: func(rule map[string]any) { delete(rule, "bypass_actors") },
+			want:         SettingsGap{branch, "bypass list cannot be read for branch refs"},
 		},
 		{name: "empty bypass list", changeBranch: func(rule map[string]any) { rule["bypass_actors"] = []any{} }},
 	} {

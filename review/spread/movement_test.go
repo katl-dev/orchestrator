@@ -32,9 +32,13 @@ func TestTreeMovement(t *testing.T) {
 	const extracted = "extract one\nextract two\n\nextract three\nextract four\n"
 	const copyText = "copy one\ncopy two\ncopy three\ncopy four\n"
 	for p, content := range map[string]string{
-		"binary old\n.bin": "\x00binary", "before.go": edited,
-		"amb/a.go": ambiguous, "amb/b.go": ambiguous,
-		"copy.go": copyText, "split.go": "kept\n" + extracted + "old setting\n", "deleted.go": "deleted\n",
+		"binary old\n.bin": "\x00binary",
+		"before.go":        edited,
+		"amb/a.go":         ambiguous,
+		"amb/b.go":         ambiguous,
+		"copy.go":          copyText,
+		"split.go":         "kept\n" + extracted + "old setting\n",
+		"deleted.go":       "deleted\n",
 	} {
 		write(p, content)
 	}
@@ -43,9 +47,13 @@ func TestTreeMovement(t *testing.T) {
 		remove(p)
 	}
 	for p, content := range map[string]string{
-		"binary new\t.bin": "\x00binary", "after.go": strings.Replace(edited, "old tail", "new tail", 1),
-		"amb/c.go": ambiguous, "amb/d.go": ambiguous,
-		"copy2.go": copyText, "split.go": "kept\nnew setting\n", "parts/extracted.go": extracted + "new interface\n",
+		"binary new\t.bin":   "\x00binary",
+		"after.go":           strings.Replace(edited, "old tail", "new tail", 1),
+		"amb/c.go":           ambiguous,
+		"amb/d.go":           ambiguous,
+		"copy2.go":           copyText,
+		"split.go":           "kept\nnew setting\n",
+		"parts/extracted.go": extracted + "new interface\n",
 	} {
 		write(p, content)
 	}

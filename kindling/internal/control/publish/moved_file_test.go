@@ -32,10 +32,17 @@ func newMovedFileCompletions(t *testing.T) *movedFileCompletions {
 	tracker, gh := controltest.NewGitHub(t, &githubtest.State{Issue: github.Issue{Number: 7, State: "open"}})
 	st := controltest.OpenStore(t, t.TempDir())
 	return &movedFileCompletions{
-		t: t, tracker: tracker, gh: gh, store: st,
+		t:       t,
+		tracker: tracker,
+		gh:      gh,
+		store:   st,
 		p: &publish.Publisher{
-			Store: st, GitHub: gh, Log: slog.New(slog.DiscardHandler), Trusts: func(login string) bool { return login == "me" },
-			Repo: func() string { return "o/r" }, DefaultBranch: func() string { return "main" },
+			Store:         st,
+			GitHub:        gh,
+			Log:           slog.New(slog.DiscardHandler),
+			Trusts:        func(login string) bool { return login == "me" },
+			Repo:          func() string { return "o/r" },
+			DefaultBranch: func() string { return "main" },
 		},
 	}
 }
@@ -105,8 +112,10 @@ func (f *movedFileCompletions) close(body string, c ledger.Completion) error {
 
 func movedFileMet() ledger.Attempt {
 	return ledger.Attempt{
-		Role: config.RolePlanner, Outcome: ledger.OutcomeMet, Started: time.Now(),
-		Met: &ledger.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
+		Role:    config.RolePlanner,
+		Outcome: ledger.OutcomeMet,
+		Started: time.Now(),
+		Met:     &ledger.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
 	}
 }
 

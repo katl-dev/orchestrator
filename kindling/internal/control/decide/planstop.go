@@ -20,7 +20,12 @@ func PlanStopAttempt(o Facts, act Action, started time.Time) ledger.Attempt {
 		target.PR, target.Head = o.PR.Number, o.PR.Head.SHA
 	}
 	return ledger.Attempt{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Detail: "one plan before triage: " + act.Reason, Started: started,
-		Triage: &t, TriageTarget: target, Replan: &ledger.ReplanCompletion{TriageStarted: started},
+		Role:         ledger.RoleKindling,
+		Outcome:      ledger.OutcomeReplanned,
+		Detail:       "one plan before triage: " + act.Reason,
+		Started:      started,
+		Triage:       &t,
+		TriageTarget: target,
+		Replan:       &ledger.ReplanCompletion{TriageStarted: started},
 	}
 }

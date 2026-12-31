@@ -243,10 +243,15 @@ func (r *Runner) startWorld(ctx context.Context, lease *apiv1.Lease, input targe
 		return target.UpOutput{}, err
 	}
 	w := worldRecord{
-		id: input.ID, attempt: lease.GetAttemptId(), cleanArgv: cleanArgv,
-		develop: input.Purpose == target.PurposeDevelop, vm: input.Setup.Nodes,
-		shell: lease.GetEnvironment().GetShell(), cacheVariable: lease.GetEnvironment().GetCacheVariable(),
-		cleanMillis: lease.GetJourneyTimeoutMillis(), commandMillis: lease.GetCommandTimeoutMillis(),
+		id:            input.ID,
+		attempt:       lease.GetAttemptId(),
+		cleanArgv:     cleanArgv,
+		develop:       input.Purpose == target.PurposeDevelop,
+		vm:            input.Setup.Nodes,
+		shell:         lease.GetEnvironment().GetShell(),
+		cacheVariable: lease.GetEnvironment().GetCacheVariable(),
+		cleanMillis:   lease.GetJourneyTimeoutMillis(),
+		commandMillis: lease.GetCommandTimeoutMillis(),
 	}
 	if !w.develop {
 		// Deliberate duplication: keepWorld reads the same count from the lease

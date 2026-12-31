@@ -54,8 +54,11 @@ func Debugger(fields map[string]any) string {
 // Architecture returns a head result with the supplied fields replaced.
 func Architecture(fields map[string]any) string {
 	return result(map[string]any{
-		"status": "judged", "summary": "Architecture judgment.", "instances": []any{},
-		"spread_answers": []any{}, "need": nil,
+		"status":         "judged",
+		"summary":        "Architecture judgment.",
+		"instances":      []any{},
+		"spread_answers": []any{},
+		"need":           nil,
 	}, fields)
 }
 

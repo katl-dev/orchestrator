@@ -28,7 +28,9 @@ func TestFinalExistingLinksAtTriageBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{marshal(t, ledger.Triage{
-				Action: ledger.TriageExisting, BlockedBy: []int{30}, Reason: "Issue #30 supplies the parser.",
+				Action:    ledger.TriageExisting,
+				BlockedBy: []int{30},
+				Reason:    "Issue #30 supplies the parser.",
 			})})
 			f.add(github.Issue{Number: 30})
 			var history []ledger.Attempt

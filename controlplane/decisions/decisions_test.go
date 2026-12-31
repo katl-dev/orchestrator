@@ -57,7 +57,10 @@ func (g *github) CreateComment(_ context.Context, number int, body string) (int6
 	g.lastID++
 	id := g.lastID
 	g.comments[number] = append(g.comments[number], decisions.Comment{
-		ID: id, Body: body, URL: fmt.Sprintf("https://github.test/%d#comment-%d", number, id), CreatedAt: g.now,
+		ID:        id,
+		Body:      body,
+		URL:       fmt.Sprintf("https://github.test/%d#comment-%d", number, id),
+		CreatedAt: g.now,
 	})
 	g.timeline[number] = append(g.timeline[number], ghapi.IssueEvent{ID: id, Event: "commented", CreatedAt: g.now})
 	g.writes = append(g.writes, "comment")
@@ -183,8 +186,10 @@ func setup(t *testing.T) *fixture {
 		path: filepath.Join(t.TempDir(), "seter.db"),
 		now:  time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC),
 		gh: &github{
-			comments: make(map[int][]decisions.Comment), labels: make(map[int][]string),
-			now: time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC), timeline: make(map[int][]ghapi.IssueEvent),
+			comments: make(map[int][]decisions.Comment),
+			labels:   make(map[int][]string),
+			now:      time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC),
+			timeline: make(map[int][]ghapi.IssueEvent),
 		},
 		asker: &asker{
 			batches: make(map[string]decisions.Batch),
@@ -207,7 +212,8 @@ func (f *fixture) open() {
 	f.t.Cleanup(func() { _ = store.Close() })
 	f.store = store
 	f.decisions, err = decisions.New(store, f.gh, f.asker, decisions.Config{
-		Prefix: "seter", Now: func() time.Time { return f.now },
+		Prefix: "seter",
+		Now:    func() time.Time { return f.now },
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -216,9 +222,16 @@ func (f *fixture) open() {
 
 func question(number int) decisions.Question {
 	return decisions.Question{
-		Target: number, Rule: "classify", Cause: "head", Kind: "classification", Context: "cut",
-		Text: "What should happen next?", Options: []string{"stop", "continue"}, Default: "stop",
-		Deadline: time.Hour, Links: []int{71},
+		Target:   number,
+		Rule:     "classify",
+		Cause:    "head",
+		Kind:     "classification",
+		Context:  "cut",
+		Text:     "What should happen next?",
+		Options:  []string{"stop", "continue"},
+		Default:  "stop",
+		Deadline: time.Hour,
+		Links:    []int{71},
 	}
 }
 
@@ -866,9 +879,13 @@ func pointers(f *fixture, number int) []decisions.Comment {
 func TestPollHold(t *testing.T) {
 	f := setup(t)
 	r := decisions.HoldRequest{
-		Number: 7, Category: decisions.HoldStop, Cause: "attempt",
-		Heading: "The attempt stopped", What: "The brief was too large.",
-		Why: "The triage lease cannot be sent.", Steps: "Leave guidance on the issue.",
+		Number:   7,
+		Category: decisions.HoldStop,
+		Cause:    "attempt",
+		Heading:  "The attempt stopped",
+		What:     "The brief was too large.",
+		Why:      "The triage lease cannot be sent.",
+		Steps:    "Leave guidance on the issue.",
 	}
 	poll := func(want decisions.HoldState) time.Duration {
 		t.Helper()
@@ -1182,7 +1199,11 @@ func setupLabelGate(t *testing.T, kind string) *labelGateFixture {
 	} else {
 		g.step = func(ctx context.Context, head string) (bool, time.Duration, error) {
 			state, after, err := f.decisions.Approve(ctx, decisions.ApprovalRequest{
-				Action: decisions.ActionMergeProtectedSection, Number: 7, Head: head, Requester: "merge", Quote: "Change the goal.",
+				Action:    decisions.ActionMergeProtectedSection,
+				Number:    7,
+				Head:      head,
+				Requester: "merge",
+				Quote:     "Change the goal.",
 			})
 			return state == decisions.Granted, after, err
 		}

@@ -31,7 +31,10 @@ func movedFileObserve(t *testing.T, st *githubtest.State, doc issue.Document) Ob
 	trusts := func(login string) bool { return login == "me" }
 	ref := func() string { return "origin/main" }
 	rd := &Reader{
-		Config: configured, Log: log, GitHub: gh, Trusts: trusts,
+		Config:        configured,
+		Log:           log,
+		GitHub:        gh,
+		Trusts:        trusts,
 		Filer:         filing.New(filing.Deps{Config: configured, Log: log, GitHub: gh, Repo: func() string { return gh.Repo }, Trusts: trusts, Store: controltest.OpenStore(t, t.TempDir())}),
 		Updates:       selfupdate.New(configured, log, nil, ref),
 		Consolidation: consolidation.New(configured, ref, log, nil, gh, nil, trusts),
@@ -66,9 +69,11 @@ func movedFileReviews(reviews ...issue.Review) map[int]issue.PullRequestRecords 
 }
 
 func movedFileApproval(head string, followUp issue.Draft) issue.Review {
-	return issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{
-		jobstest.NitAt("a.go", 4), jobstest.FollowUpAt("a.go", 1, followUp),
-	}}
+	return issue.Review{
+		Head:     head,
+		Verdict:  ledger.OutcomeApprove,
+		Findings: []issue.Finding{jobstest.NitAt("a.go", 4), jobstest.FollowUpAt("a.go", 1, followUp)},
+	}
 }
 
 func movedFileNamed(d issue.Draft, key, title string) issue.Draft {
@@ -101,7 +106,8 @@ func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
 			decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("newer"), decidetest.WithStarted(at(14))),
 		}},
 		Drafts: []issue.DisplayRecord[issue.AttemptDrafts]{
-			movedFileDrafts(at(9), a), movedFileDrafts(at(10), b),
+			movedFileDrafts(at(9), a),
+			movedFileDrafts(at(10), b),
 			movedFileDrafts(at(11), movedFileNamed(a, "other-fix", "Disconnected fix")),
 			movedFileDrafts(at(12), c, d),
 			movedFileDrafts(at(13), movedFileNamed(b, "plan-only", "Unchanged plan application")),
@@ -200,7 +206,8 @@ func TestMergedDesignTakesTheMergedAttemptsDrafts(t *testing.T) {
 	doc := issue.Document{
 		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{first, second}},
 		Drafts: []issue.DisplayRecord[issue.AttemptDrafts]{
-			movedFileDrafts(at(9), filingtest.LeaseDraft()), movedFileDrafts(at(10), filingtest.TableDraft()),
+			movedFileDrafts(at(9), filingtest.LeaseDraft()),
+			movedFileDrafts(at(10), filingtest.TableDraft()),
 		},
 	}
 	st := movedFileMerged(70, "h1")

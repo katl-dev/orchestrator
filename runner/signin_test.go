@@ -13,14 +13,15 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/grpc"
-	"google.golang.org/protobuf/proto"
 )
 
 const signInFixtureValue = "fixture-signin-???~ with symbols/+&"
@@ -41,9 +42,10 @@ func writeSignInFixture(t *testing.T, root, value string) {
 func scriptedFile(t *testing.T, script []byte, path, text string, deleteFile bool) []byte {
 	t.Helper()
 	var data bytes.Buffer
-	if err := json.NewEncoder(&data).Encode(map[string]any{"Kind": "file", "File": map[string]any{
-		"Dir": 0, "Path": path, "Contents": text, "Delete": deleteFile,
-	}}); err != nil {
+	if err := json.NewEncoder(&data).Encode(map[string]any{
+		"Kind": "file",
+		"File": map[string]any{"Dir": 0, "Path": path, "Contents": text, "Delete": deleteFile},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return append(data.Bytes(), script...)

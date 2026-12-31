@@ -136,8 +136,11 @@ func TestImplementerDecisionAccountRepair(t *testing.T) {
 func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 	sites := []roles.DecisionSite{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "c.go", Line: 1}}
 	result := author.ImplementerResult{
-		Status: ledger.OutcomeDone, Summary: "Register a role.", CommitSubject: "Register a role",
-		CommitBody: "Extend the role lists.", Decisions: []roles.DecisionGroup{{Decision: "Extend role registration", Sites: sites}},
+		Status:        ledger.OutcomeDone,
+		Summary:       "Register a role.",
+		CommitSubject: "Register a role",
+		CommitBody:    "Extend the role lists.",
+		Decisions:     []roles.DecisionGroup{{Decision: "Extend role registration", Sites: sites}},
 	}
 	for _, name := range []string{"plain check", "adopted check"} {
 		t.Run(name, func(t *testing.T) {

@@ -48,7 +48,10 @@ func TestSandboxAccount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			cmd, closeFiles, err := tc.box.Command(ctx, []string{"/bin/sh", "-ec", `
+			cmd, closeFiles, err := tc.box.Command(ctx, []string{
+				"/bin/sh",
+				"-ec",
+				`
 				id -un
 				id -gn
 				cat /etc/passwd
@@ -60,7 +63,8 @@ func TestSandboxAccount(t *testing.T) {
 						exit 1
 					fi
 				done
-			`})
+			`,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

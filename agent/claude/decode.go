@@ -118,10 +118,13 @@ func (*Harness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.
 			total.Tokens = total.Add(request)
 			total.cacheWrite += message.Usage.CacheWrite
 			totals[message.Model] = total
-			event = agent.Event{Kind: agent.EventUsage, Usage: agent.Usage{
-				ModelID: message.Model,
-				Tokens:  reconcileWrites(total.Tokens, total.cacheWrite, 0, 0),
-			}}
+			event = agent.Event{
+				Kind: agent.EventUsage,
+				Usage: agent.Usage{
+					ModelID: message.Model,
+					Tokens:  reconcileWrites(total.Tokens, total.cacheWrite, 0, 0),
+				},
+			}
 			if kind != "" {
 				load = agent.Load{
 					Kind:    kind,

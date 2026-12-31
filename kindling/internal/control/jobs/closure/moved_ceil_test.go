@@ -34,11 +34,16 @@ func TestCeilingClosureBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := github.Issue{Number: 7, State: "open", Body: "Do it."}
-			o := issue.Snapshot{Issue: source, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-				Role: config.RoleTriager, Outcome: ledger.OutcomeDone, Purpose: ledger.PurposeCeilingTriage,
-				Triage:       &ledger.Triage{Action: ledger.TriageClose, Reason: "Done elsewhere.", Evidence: "#9"},
-				TriageTarget: &ledger.TriageTarget{SourceScope: issue.ClosureScope(source)},
-			}}}}
+			o := issue.Snapshot{
+				Issue: source,
+				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
+					Role:         config.RoleTriager,
+					Outcome:      ledger.OutcomeDone,
+					Purpose:      ledger.PurposeCeilingTriage,
+					Triage:       &ledger.Triage{Action: ledger.TriageClose, Reason: "Done elsewhere.", Evidence: "#9"},
+					TriageTarget: &ledger.TriageTarget{SourceScope: issue.ClosureScope(source)},
+				}}},
+			}
 			if tc.changed {
 				o.Issue.Body += "\nchanged"
 			}

@@ -137,7 +137,11 @@ func TestCriticalPathExternalBlocker(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.edit(func(st *githubtest.State) {
 		st.ForeignBlockers = map[int][]github.Issue{7: {{
-			Number: 7, ID: 9999, Title: "Foreign issue", State: "open", RepositoryURL: "https://api.github.com/repos/other/repo",
+			Number:        7,
+			ID:            9999,
+			Title:         "Foreign issue",
+			State:         "open",
+			RepositoryURL: "https://api.github.com/repos/other/repo",
 		}}}
 	})
 	f.s.resync(context.Background())

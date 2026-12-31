@@ -11,11 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 func uploadLease(t *testing.T) (*Leases, LeaseGrant) {
@@ -187,9 +188,12 @@ func TestRecordUsageKeepsHighestOpenSnapshotAndPreservesResult(t *testing.T) {
 	var changes []Key
 	defer leases.store.Subscribe(func(key Key) { changes = append(changes, key) })()
 	want := UsageSnapshot{
-		Sequence: 2, Usage: map[string]agent.Tokens{"m": {Input: 12}},
-		Compactions: 1, CompactionsObserved: true, LoadsObserved: true,
-		Loads: map[agent.LoadKind]map[string]agent.Tokens{agent.LoadStart: {"m": {Input: 11}}},
+		Sequence:            2,
+		Usage:               map[string]agent.Tokens{"m": {Input: 12}},
+		Compactions:         1,
+		CompactionsObserved: true,
+		LoadsObserved:       true,
+		Loads:               map[agent.LoadKind]map[string]agent.Tokens{agent.LoadStart: {"m": {Input: 11}}},
 	}
 	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, want); err != nil || held != 2 {
 		t.Fatalf("record newer snapshot = (%d, %v), want (2, nil)", held, err)
@@ -258,9 +262,14 @@ func TestRecordUsageFixesRatesAtFirstObservation(t *testing.T) {
 		}
 	}
 	prices["a"] = agent.Price{Input: 10}
-	first := UsageSnapshot{Sequence: 2, Usage: map[string]agent.Tokens{
-		"a": {Input: 1_000_000}, "b": {Input: 1_000_000}, "c": {Input: 1_000_000},
-	}}
+	first := UsageSnapshot{
+		Sequence: 2,
+		Usage: map[string]agent.Tokens{
+			"a": {Input: 1_000_000},
+			"b": {Input: 1_000_000},
+			"c": {Input: 1_000_000},
+		},
+	}
 	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, first); err != nil || held != 2 {
 		t.Fatalf("first snapshot = (%d, %v), want (2, nil)", held, err)
 	}
@@ -277,9 +286,14 @@ func TestRecordUsageFixesRatesAtFirstObservation(t *testing.T) {
 		}
 	}
 	checkRates()
-	second := UsageSnapshot{Sequence: 3, Usage: map[string]agent.Tokens{
-		"a": {Input: 1_000_000}, "b": {Input: 2_000_000}, "c": {Input: 2_000_000},
-	}}
+	second := UsageSnapshot{
+		Sequence: 3,
+		Usage: map[string]agent.Tokens{
+			"a": {Input: 1_000_000},
+			"b": {Input: 2_000_000},
+			"c": {Input: 2_000_000},
+		},
+	}
 	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, second); err != nil || held != 3 {
 		t.Fatalf("next snapshot = (%d, %v), want (3, nil)", held, err)
 	}
@@ -306,9 +320,15 @@ func TestRecordResultFixesRatesWithoutSnapshot(t *testing.T) {
 		return price, ok
 	}
 	ctx := t.Context()
-	result := AttemptResult{Outcome: measures.OutcomeDone, UsageSequence: 1, UsageFinal: true, Usage: map[string]agent.Tokens{
-		"b": {Input: 1_000_000}, "c": {Input: 1_000_000},
-	}}
+	result := AttemptResult{
+		Outcome:       measures.OutcomeDone,
+		UsageSequence: 1,
+		UsageFinal:    true,
+		Usage: map[string]agent.Tokens{
+			"b": {Input: 1_000_000},
+			"c": {Input: 1_000_000},
+		},
+	}
 	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, result); err != nil {
 		t.Fatal(err)
 	}
@@ -437,8 +457,10 @@ func TestRecordResultEndsTheAttemptOnce(t *testing.T) {
 	leases, lease := uploadLease(t)
 	ctx := t.Context()
 	first := AttemptResult{
-		Outcome: measures.OutcomeDone, Usage: map[string]agent.Tokens{"m": {Input: 7}}, UsageSequence: 3,
-		Body: json.RawMessage(`{"status":"done"}`),
+		Outcome:       measures.OutcomeDone,
+		Usage:         map[string]agent.Tokens{"m": {Input: 7}},
+		UsageSequence: 3,
+		Body:          json.RawMessage(`{"status":"done"}`),
 	}
 	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, first); err != nil {
 		t.Fatal(err)
@@ -508,7 +530,8 @@ func TestAttemptEvidenceBoundedSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, AttemptResult{
-		Outcome: measures.OutcomeFailed, Body: json.RawMessage(events[2].Data),
+		Outcome: measures.OutcomeFailed,
+		Body:    json.RawMessage(events[2].Data),
 		Session: "private-result-session",
 	}); err != nil {
 		t.Fatal(err)
@@ -588,7 +611,8 @@ func TestAttemptEvidenceRetainsCauseWhenComplaintExceedsBound(t *testing.T) {
 	report, err := json.Marshal(apitransport.TerminalReport{
 		Cause: apitransport.CauseRefusal,
 		Problems: []apitransport.ValidationProblem{{
-			Path: "field", Message: string(bytes.Repeat([]byte("x"), 2*AttemptEvidenceLimit)),
+			Path:    "field",
+			Message: string(bytes.Repeat([]byte("x"), 2*AttemptEvidenceLimit)),
 		}},
 	})
 	if err != nil {

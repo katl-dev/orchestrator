@@ -151,9 +151,13 @@ func (r SpreadReview) draft(scope string, answer roles.SpreadAnswer, priority st
 	}
 	slices.Sort(keys)
 	return Draft{
-		Key: spreadKey("draft", scope, keys), Title: title, Body: body,
-		Kind: answer.Correction.Kind, NoPlan: answer.Correction.Planning == "direct",
-		Priority: priority, Areas: areas,
+		Key:      spreadKey("draft", scope, keys),
+		Title:    title,
+		Body:     body,
+		Kind:     answer.Correction.Kind,
+		NoPlan:   answer.Correction.Planning == "direct",
+		Priority: priority,
+		Areas:    areas,
 	}, nil
 }
 

@@ -38,8 +38,12 @@ func (s *Runner) recordExecution(ctx context.Context, env sandbox.Env, work, cac
 		return ledger.ExecutionEvidence{}, err
 	}
 	evidence := ledger.ExecutionEvidence{
-		Commit: head, Tree: env.Tree, Shell: env.ID, Machine: machine,
-		Harness: harness, HarnessVersion: version,
+		Commit:         head,
+		Tree:           env.Tree,
+		Shell:          env.ID,
+		Machine:        machine,
+		Harness:        harness,
+		HarnessVersion: version,
 	}
 	data, err := json.Marshal(evidence)
 	if err != nil {
@@ -59,10 +63,14 @@ func observeMachine(ctx context.Context, cache string) machineRecord {
 	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
 	cpu, _ := os.ReadFile("/proc/cpuinfo")
 	m := machineRecord{
-		Hostname: observation(host), Kindling: observation(proc.StoreRoot(exe)),
-		NixVersion: observation(nix), System: observation(system),
-		Kernel: observation(string(kernel)), CPU: observation(cpuModel(string(cpu))),
-		KVM: observeKVM(), CacheFilesystem: "unavailable",
+		Hostname:        observation(host),
+		Kindling:        observation(proc.StoreRoot(exe)),
+		NixVersion:      observation(nix),
+		System:          observation(system),
+		Kernel:          observation(string(kernel)),
+		CPU:             observation(cpuModel(string(cpu))),
+		KVM:             observeKVM(),
+		CacheFilesystem: "unavailable",
 	}
 	var cpus unix.CPUSet
 	if err := unix.SchedGetaffinity(0, &cpus); err == nil {

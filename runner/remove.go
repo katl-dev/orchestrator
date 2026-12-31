@@ -20,9 +20,10 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/gitdiff"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -139,7 +140,7 @@ func (d *diskLayout) removalRoot(path string) (root, trash, rel string, err erro
 	if root == "" {
 		err = fmt.Errorf("refusing to remove %q: outside the runner roots", path)
 	}
-	return
+	return root, trash, rel, err
 }
 
 // removalPath resolves the configured root, which may itself be a symlink.
@@ -333,12 +334,12 @@ func (d *diskLayout) recordRemoval(path string, original fs.FileInfo, err error,
 		remaining[i] = strings.ToValidUTF8(entry, "\uFFFD")
 	}
 	failure := &apiv1.RemovalFailure{
-		Path: strings.ToValidUTF8(path, "\uFFFD"), Reason: strings.ToValidUTF8(reason, "\uFFFD"), Leftovers: remaining,
+		Path:      strings.ToValidUTF8(path, "\uFFFD"),
+		Reason:    strings.ToValidUTF8(reason, "\uFFFD"),
+		Leftovers: remaining,
 	}
 	wait := min(max(drainInterval, prior.wait*2), drainMaxWait)
-	s.retries[path] = removalRetry{
-		failure: failure, original: original, due: time.Now().Add(jitter(wait)), wait: wait,
-	}
+	s.retries[path] = removalRetry{failure: failure, original: original, due: time.Now().Add(jitter(wait)), wait: wait}
 	s.mu.Unlock()
 	slog.Warn("removal-failed", "path", path, "reason", failure.Reason, "leftovers", remaining)
 }

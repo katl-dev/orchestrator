@@ -140,13 +140,24 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		return failLaunch(apitransport.CauseUnavailable)
 	}
 	box := sandbox.Box{
-		Env: p.env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
-		Work: p.worktree, WorkWrite: p.role.Access == agent.Write,
-		Cache: cache, Scratch: scratch, Etc: r.layout.etcDir(),
-		Mirror: mirror, Launch: p.launchDir, Out: out, Services: services,
-		Harness: p.harnessClosure, SignIns: signIns,
-		ExtraEnv: p.launch.Env, CacheVariable: cacheVariable,
-		RunnerBin: r.executable, RunnerCommands: []string{sandboxlayout.TrackerCommand},
+		Env:            p.env,
+		Tools:          r.cfg.Sandbox,
+		Profile:        sandbox.Agent,
+		Work:           p.worktree,
+		WorkWrite:      p.role.Access == agent.Write,
+		Cache:          cache,
+		Scratch:        scratch,
+		Etc:            r.layout.etcDir(),
+		Mirror:         mirror,
+		Launch:         p.launchDir,
+		Out:            out,
+		Services:       services,
+		Harness:        p.harnessClosure,
+		SignIns:        signIns,
+		ExtraEnv:       p.launch.Env,
+		CacheVariable:  cacheVariable,
+		RunnerBin:      r.executable,
+		RunnerCommands: []string{sandboxlayout.TrackerCommand},
 	}
 	if records != "" {
 		box.RunnerCommands = append(box.RunnerCommands, sandboxlayout.WorldCommand)
@@ -194,9 +205,16 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	clock := newTurnClock(limits)
 	// The sandbox clears the environment, so nothing passes through the unit.
 	startErr := r.units.start(call, unitSpec{
-		Name: unitPrefix + id, Slice: attemptSlice, Dir: p.launchDir, Argv: argv,
-		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
-		Limits: r.cfg.Limits, Runtime: runtime, Needs: p.launch.Needs,
+		Name:    unitPrefix + id,
+		Slice:   attemptSlice,
+		Dir:     p.launchDir,
+		Argv:    argv,
+		Stdin:   files.stdin,
+		Stdout:  files.stream,
+		Stderr:  files.log,
+		Limits:  r.cfg.Limits,
+		Runtime: runtime,
+		Needs:   p.launch.Needs,
 	})
 	cancel()
 	// Even when start returns an error, the manager may have received the
@@ -803,8 +821,10 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		}
 		if recordedTurn < 0 {
 			if err := r.runnerEvent(r.db, a, apitransport.EventTurn, turnEvent{
-				RuntimeMillis: timing.runtime.Milliseconds(), RequestMillis: timing.requestTime.Milliseconds(),
-				LimitReached: limitReached, Cause: cause,
+				RuntimeMillis: timing.runtime.Milliseconds(),
+				RequestMillis: timing.requestTime.Milliseconds(),
+				LimitReached:  limitReached,
+				Cause:         cause,
 			}); err != nil {
 				return err
 			}
@@ -855,9 +875,12 @@ func encodeUsage(usage *agent.UsageReport, sequence int64) *apiv1.UsageSnapshot 
 		loads[string(kind)] = &apiv1.TokensByModel{Tokens: encodeTokens(byModel)}
 	}
 	return &apiv1.UsageSnapshot{
-		Sequence: sequence, Usage: encodeTokens(usage.Tokens),
-		Compactions: int32(usage.Compactions), CompactionsObserved: usage.CompactionsObserved,
-		Loads: loads, LoadsObserved: usage.LoadsObserved,
+		Sequence:            sequence,
+		Usage:               encodeTokens(usage.Tokens),
+		Compactions:         int32(usage.Compactions),
+		CompactionsObserved: usage.CompactionsObserved,
+		Loads:               loads,
+		LoadsObserved:       usage.LoadsObserved,
 	}
 }
 
@@ -865,8 +888,11 @@ func encodeTokens(byModel map[string]agent.Tokens) map[string]*apiv1.Tokens {
 	tokens := make(map[string]*apiv1.Tokens, len(byModel))
 	for model, t := range byModel {
 		tokens[model] = &apiv1.Tokens{
-			Input: t.Input, Output: t.Output, CacheRead: t.CacheRead,
-			CacheWriteShort: t.CacheWriteShort, CacheWriteLong: t.CacheWriteLong,
+			Input:              t.Input,
+			Output:             t.Output,
+			CacheRead:          t.CacheRead,
+			CacheWriteShort:    t.CacheWriteShort,
+			CacheWriteLong:     t.CacheWriteLong,
 			CacheWriteUnstated: t.CacheWriteUnstated,
 		}
 	}

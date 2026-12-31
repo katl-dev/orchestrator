@@ -18,6 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -27,8 +30,6 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -244,15 +245,30 @@ func New(cfg Config) (_ *Runner, err error) {
 		walk = []string{executable, "remove-tree"}
 	}
 	r := &Runner{
-		cfg: cfg, executable: executable, poll: time.Second, recheckEvery: time.Minute,
+		cfg:          cfg,
+		executable:   executable,
+		poll:         time.Second,
+		recheckEvery: time.Minute,
 		layout: diskLayout{
-			root: root, cacheRoot: cfg.CacheRoot, runtimeRoot: runtimeRoot,
-			unshare: cfg.Unshare, hostPath: cfg.HostPath, walk: walk,
-			removal: removalState{wake: make(chan struct{}, 1)},
+			root:        root,
+			cacheRoot:   cfg.CacheRoot,
+			runtimeRoot: runtimeRoot,
+			unshare:     cfg.Unshare,
+			hostPath:    cfg.HostPath,
+			walk:        walk,
+			removal:     removalState{wake: make(chan struct{}, 1)},
 		},
-		loadRole: roles.Load, nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
-		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
-		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
+		loadRole:          roles.Load,
+		nix:               execNix,
+		currentUser:       user.Current,
+		realising:         make(map[string]chan struct{}),
+		probing:           make(map[string]bool),
+		attempts:          make(map[string]*attempt),
+		held:              make(map[string]int),
+		failures:          make(chan error, 1),
+		pushWake:          make(chan struct{}, 1),
+		pushProtocols:     []string{"https"},
+		pushDeferred:      make(map[string]bool),
 		serviceStops:      make(map[string]func()),
 		worldGate:         make(chan struct{}, 1),
 		worldCommands:     make(map[string]worldCommand),
@@ -422,8 +438,12 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 		}
 	}
 	req := &apiv1.SyncRequest{
-		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(),
-		SupportsGateBase: true, SupportsSpread: true, SupportsStructuralSpread: true,
+		Build:                      r.cfg.Build,
+		Labels:                     r.labels(),
+		EnvironmentError:           r.environmentError(),
+		SupportsGateBase:           true,
+		SupportsSpread:             true,
+		SupportsStructuralSpread:   true,
 		SupportsScreenedWorldCalls: true,
 	}
 	if canRun {
@@ -453,7 +473,9 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	for _, id := range slices.Sorted(maps.Keys(r.attempts)) {
 		a := r.attempts[id]
 		req.Attempts = append(req.Attempts, &apiv1.AttemptReport{
-			AttemptId: id, Generation: a.lease.GetGeneration(), Turns: a.rebaseUsageReports(),
+			AttemptId:  id,
+			Generation: a.lease.GetGeneration(),
+			Turns:      a.rebaseUsageReports(),
 		})
 	}
 	req.WorkItems = items
@@ -544,8 +566,10 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 	}
 	if timeout, commit := time.Duration(response.GetCommandTimeoutMillis())*time.Millisecond, response.GetConfigCommit(); timeout > 0 && commit != "" && r.hold != nil {
 		settings := envSettings{
-			shell: response.GetEnvironment().GetShell(), timeout: timeout,
-			commit: commit, rejectedCommit: response.GetRejectedConfigCommit(),
+			shell:          response.GetEnvironment().GetShell(),
+			timeout:        timeout,
+			commit:         commit,
+			rejectedCommit: response.GetRejectedConfigCommit(),
 		}
 		// Repeated syncs with the same settings leave an in-flight probe valid.
 		if r.target == nil || *r.target != settings {

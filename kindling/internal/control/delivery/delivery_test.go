@@ -58,7 +58,10 @@ func newFixture(t *testing.T, st *githubtest.State) *fixture {
 		t.Fatal(err)
 	}
 	f.d = &delivery.Deliverer{
-		Store: f.docs, Git: f.repo.WS, GitHub: gh, Log: logger,
+		Store:         f.docs,
+		Git:           f.repo.WS,
+		GitHub:        gh,
+		Log:           logger,
 		Publisher:     &publish.Publisher{Store: f.docs, GitHub: gh, Log: logger, Trusts: func(string) bool { return true }},
 		DefaultBranch: func() string { return "main" },
 	}

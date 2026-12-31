@@ -352,10 +352,20 @@ type graphPR struct {
 
 func (p graphPR) snapshot() PR {
 	result := PR{
-		Number: p.Number, BaseRef: p.BaseRefName, BaseOID: p.BaseRefOID, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
-		State: p.State, Merged: p.Merged, MergedAt: p.MergedAt, UpdatedAt: p.UpdatedAt,
-		MergeOID: p.MergeCommit.OID, IsCrossRepository: p.IsCrossRepository,
-		Title: p.Title, Body: p.Body, Author: p.Author.actor(),
+		Number:            p.Number,
+		BaseRef:           p.BaseRefName,
+		BaseOID:           p.BaseRefOID,
+		HeadRef:           p.HeadRefName,
+		HeadOID:           p.HeadRefOID,
+		State:             p.State,
+		Merged:            p.Merged,
+		MergedAt:          p.MergedAt,
+		UpdatedAt:         p.UpdatedAt,
+		MergeOID:          p.MergeCommit.OID,
+		IsCrossRepository: p.IsCrossRepository,
+		Title:             p.Title,
+		Body:              p.Body,
+		Author:            p.Author.actor(),
 	}
 	for _, label := range p.Labels.Nodes {
 		result.Labels = append(result.Labels, label.Name)
@@ -376,11 +386,20 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 		return Issue{}, fmt.Errorf("GitHub issue #%d has unreadable issue field values", node.Number)
 	}
 	issue := Issue{
-		Number: node.Number, State: node.State, StateReason: node.StateReason,
-		Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
-		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, ClosedAt: node.ClosedAt, Author: node.Author.actor(),
-		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
-		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
+		Number:      node.Number,
+		State:       node.State,
+		StateReason: node.StateReason,
+		Title:       node.Title,
+		Body:        node.Body,
+		Type:        node.IssueType.Name,
+		Milestone:   node.Milestone,
+		UpdatedAt:   node.UpdatedAt,
+		CreatedAt:   node.CreatedAt,
+		ClosedAt:    node.ClosedAt,
+		Author:      node.Author.actor(),
+		BodyEdit:    Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
+		BlockedBy:   issueRefs(node.BlockedBy.Nodes),
+		SubIssues:   issueRefs(node.SubIssues.Nodes),
 		Labels:      make(map[string]Attribution, len(node.Labels.Nodes)),
 		FieldValues: make(map[string]string),
 	}

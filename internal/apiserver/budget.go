@@ -3,13 +3,14 @@ package apiserver
 import (
 	"context"
 
-	apiv1 "github.com/katl-dev/orchestrator/api/v1"
-	"github.com/katl-dev/orchestrator/controlplane/budget"
-	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
+	"github.com/katl-dev/orchestrator/measures"
 )
 
 // WithBudget supplies the running Budget after the store opens.
@@ -40,8 +41,13 @@ func (s service) GetBudgetPacing(context.Context, *apiv1.GetBudgetPacingRequest)
 		wire := &apiv1.BudgetPool{Name: pool.Name}
 		for _, limit := range pool.Limits {
 			row := &apiv1.BudgetLimit{
-				Window: limit.Window, Scope: limit.Scope, Paced: limit.Paced, State: limit.State,
-				ResetsAt: timestamppb.New(limit.Reset), ResetSource: limit.ResetSource, Uncalibrated: limit.Uncalibrated,
+				Window:       limit.Window,
+				Scope:        limit.Scope,
+				Paced:        limit.Paced,
+				State:        limit.State,
+				ResetsAt:     timestamppb.New(limit.Reset),
+				ResetSource:  limit.ResetSource,
+				Uncalibrated: limit.Uncalibrated,
 			}
 			if limit.UsedKnown {
 				row.UsedPercent = proto.Float64(limit.Used)
@@ -67,7 +73,9 @@ func (s service) GetBudgetFigures(context.Context, *apiv1.GetBudgetFiguresReques
 	response := &apiv1.GetBudgetFiguresResponse{Samples: make([]*apiv1.BudgetSample, 0, len(view))}
 	for _, sample := range view {
 		response.Samples = append(response.Samples, &apiv1.BudgetSample{
-			Name: sample.Name, Labels: sample.Labels, Value: sample.Value,
+			Name:   sample.Name,
+			Labels: sample.Labels,
+			Value:  sample.Value,
 		})
 	}
 	return response, nil

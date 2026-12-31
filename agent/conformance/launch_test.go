@@ -27,11 +27,15 @@ type webAdapter struct {
 func TestToolServerLaunch(t *testing.T) {
 	const fakeSession agent.Session = "saved"
 	adapters := append(webAdapters(), webAdapter{
-		name: "fake", harness: fake.New("/tools/fake-harness", nil).WithResume(fakeSession, nil), resume: fakeSession,
+		name:    "fake",
+		harness: fake.New("/tools/fake-harness", nil).WithResume(fakeSession, nil),
+		resume:  fakeSession,
 	})
 	server := &agent.ToolServer{
-		Name: "tracker", Command: []string{"/tools/tracker test", `a"b`, `c\d`},
-		Tools: []string{"search_issues", "read_issue", "read_diff"}, MaxResultBytes: 1 << 20,
+		Name:           "tracker",
+		Command:        []string{"/tools/tracker test", `a"b`, `c\d`},
+		Tools:          []string{"search_issues", "read_issue", "read_diff"},
+		MaxResultBytes: 1 << 20,
 	}
 	for _, adapter := range adapters {
 		for _, access := range []agent.Access{agent.ReadOnly, agent.Write} {
@@ -45,9 +49,13 @@ func TestToolServerLaunch(t *testing.T) {
 				}{{"none", nil}, {"declared", server}} {
 					t.Run(adapter.name+"/"+string(access)+"/"+attempt.name+"/"+setting.name, func(t *testing.T) {
 						launch, err := adapter.harness.Prepare(agent.Spec{
-							Profile: agent.Profile{Harness: adapter.name, Effort: "medium"}, ModelID: "resolved-model",
-							LaunchDir: t.TempDir(), Access: access, ResultSchema: json.RawMessage(`{"type":"object"}`),
-							Resume: attempt.resume, ToolServer: setting.server,
+							Profile:      agent.Profile{Harness: adapter.name, Effort: "medium"},
+							ModelID:      "resolved-model",
+							LaunchDir:    t.TempDir(),
+							Access:       access,
+							ResultSchema: json.RawMessage(`{"type":"object"}`),
+							Resume:       attempt.resume,
+							ToolServer:   setting.server,
 						})
 						if err != nil {
 							t.Fatal(err)

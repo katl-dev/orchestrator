@@ -29,7 +29,11 @@ func TestReadConfigInstalledFixes(t *testing.T) {
 		t.Fatalf("fixes = %+v", cfg.Fixes)
 	}
 	for _, raw := range []string{
-		"", "null", "{}", "[null]", "[" + first + "] []",
+		"",
+		"null",
+		"{}",
+		"[null]",
+		"[" + first + "] []",
 		"[" + first + "," + first + "]",
 		"[" + first + "," + strings.Replace(second, `"runner":`, `"diagnoses":["diagnosis-1"],"runner":`, 1) + "]",
 		"[" + strings.Replace(first, digest, strings.ToUpper(digest), 1) + "]",

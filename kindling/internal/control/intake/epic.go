@@ -72,8 +72,11 @@ func (s *Intake) KeepEpics(ctx context.Context, withPR map[int]bool) ([]EpicStat
 		switch {
 		case issue.IsEpic(i):
 			epics = append(epics, EpicState{
-				Number: n, Title: i.Title, Empty: i.SubIssues.Total == 0,
-				Parent: p, Children: i.SubIssues.Total,
+				Number:   n,
+				Title:    i.Title,
+				Empty:    i.SubIssues.Total == 0,
+				Parent:   p,
+				Children: i.SubIssues.Total,
 			})
 			if withPR[n] {
 				report(n, problemEpicPR)

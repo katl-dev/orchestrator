@@ -81,14 +81,23 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		search = "live"
 	}
 	argv := []string{
-		h.executable, "exec",
-		"--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
-		"--cd", spec.LaunchSeen(),
+		h.executable,
+		"exec",
+		"--json",
+		"--skip-git-repo-check",
+		"--ignore-user-config",
+		"--ignore-rules",
+		"--cd",
+		spec.LaunchSeen(),
 		"--model=" + spec.ModelID,
-		"--output-schema", schema,
-		"-c", "model_reasoning_effort=" + spec.Profile.Effort,
-		"-c", "approval_policy=never",
-		"-c", "allow_login_shell=false",
+		"--output-schema",
+		schema,
+		"-c",
+		"model_reasoning_effort=" + spec.Profile.Effort,
+		"-c",
+		"approval_policy=never",
+		"-c",
+		"allow_login_shell=false",
 	}
 	argv = append(argv, authOverrides()...)
 	argv = append(argv,

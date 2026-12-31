@@ -48,8 +48,11 @@ func TestWorkflowJobsRequiresArrayOnEveryPage(t *testing.T) {
 			jobs, err := fake.WorkflowJobs(t.Context(), 102)
 			if body == `{"jobs":[]}` {
 				want := WorkflowJob{
-					ID: 5, Name: "Build", URL: "https://github.com/o/r/actions/runs/102/job/5", Conclusion: "failure",
-					Steps: []WorkflowStep{{Name: "Check", Conclusion: "failure"}},
+					ID:         5,
+					Name:       "Build",
+					URL:        "https://github.com/o/r/actions/runs/102/job/5",
+					Conclusion: "failure",
+					Steps:      []WorkflowStep{{Name: "Check", Conclusion: "failure"}},
 				}
 				if err != nil || len(jobs) != 1 || !reflect.DeepEqual(jobs[0], want) {
 					t.Fatalf("jobs with an empty last page = %v, %v, want the failed Build job", jobs, err)

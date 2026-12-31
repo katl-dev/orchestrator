@@ -10,9 +10,15 @@ import (
 // and the user supplied by its launcher.
 func FixedEnvironment(home, user, caBundle string) map[string]string {
 	return map[string]string{
-		"HOME": home, "USER": user, "LOGNAME": user,
-		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": TmpDir, "TERM": "dumb",
-		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
+		"HOME":              home,
+		"USER":              user,
+		"LOGNAME":           user,
+		"LANG":              "C.UTF-8",
+		"TZ":                "UTC",
+		"TMPDIR":            TmpDir,
+		"TERM":              "dumb",
+		"SSL_CERT_FILE":     caBundle,
+		"NIX_SSL_CERT_FILE": caBundle,
 		// Nix compiler wrappers need a writable build directory.
 		"NIX_BUILD_TOP": TmpDir,
 	}

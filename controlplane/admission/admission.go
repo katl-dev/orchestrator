@@ -170,8 +170,12 @@ func admitComments(m *Material, comments []github.Comment, t trust) {
 			m.AppTexts++
 		case commentAdmitted(c, t):
 			m.Comments = append(m.Comments, Comment{
-				ID: c.ID, Kind: c.Kind, State: c.State, AuthorID: c.Author.ID,
-				Body: Text{c.Body}, CreatedAt: c.CreatedAt,
+				ID:        c.ID,
+				Kind:      c.Kind,
+				State:     c.State,
+				AuthorID:  c.Author.ID,
+				Body:      Text{c.Body},
+				CreatedAt: c.CreatedAt,
 			})
 		default:
 			m.Withheld++

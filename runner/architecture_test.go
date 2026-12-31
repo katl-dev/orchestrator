@@ -15,32 +15,47 @@ import (
 func windowArchitectureContext() *controlplane.ResultContext {
 	return &controlplane.ResultContext{
 		RequiredSection: "Acceptance",
-		Architecture: &roles.ArchitectureContext{Window: true, Candidates: []roles.SpreadEvidence{{
-			ID: "parser", Measure: roles.SpreadCoupledUnits,
-			Sites: map[string]string{"1": "a-commit", "2": "b-commit"},
-			WindowSites: map[string]roles.SpreadEvidenceSite{
-				"1.1": {Commit: "a-commit", Path: "parse.go", File: "parse.go", Side: roles.SpreadFirstSide},
-				"1.2": {Commit: "a-commit", Path: "reader.go", File: "reader.go", Side: roles.SpreadSecondSide},
-				"2.1": {Commit: "b-commit", Path: "reader.go", File: "reader.go", Side: roles.SpreadSecondSide},
-			},
-			Matches: map[int]bool{17: true},
-		}}},
+		Architecture: &roles.ArchitectureContext{
+			Window: true,
+			Candidates: []roles.SpreadEvidence{{
+				ID:      "parser",
+				Measure: roles.SpreadCoupledUnits,
+				Sites:   map[string]string{"1": "a-commit", "2": "b-commit"},
+				WindowSites: map[string]roles.SpreadEvidenceSite{
+					"1.1": {Commit: "a-commit", Path: "parse.go", File: "parse.go", Side: roles.SpreadFirstSide},
+					"1.2": {Commit: "a-commit", Path: "reader.go", File: "reader.go", Side: roles.SpreadSecondSide},
+					"2.1": {Commit: "b-commit", Path: "reader.go", File: "reader.go", Side: roles.SpreadSecondSide},
+				},
+				Matches: map[int]bool{17: true},
+			}},
+		},
 	}
 }
 
 func windowArchitectureBody(answer roles.SpreadAnswer) string {
 	return rolestest.Architecture(map[string]any{
-		"status": "done", "summary": nil, "instances": nil, "spread_answers": []roles.SpreadAnswer{answer},
+		"status":         "done",
+		"summary":        nil,
+		"instances":      nil,
+		"spread_answers": []roles.SpreadAnswer{answer},
 	})
 }
 
 func architectureCorrection(citations ...roles.SpreadCitation) roles.SpreadAnswer {
 	return roles.SpreadAnswer{
-		Candidates: citations, Decision: "issue", Reason: "The peers keep making the same choice.",
-		Obligation: "Select one parser default.", NextEdit: "Update the default at its owner.", Cost: "The callers keep their dependencies.",
+		Candidates: citations,
+		Decision:   "issue",
+		Reason:     "The peers keep making the same choice.",
+		Obligation: "Select one parser default.",
+		NextEdit:   "Update the default at its owner.",
+		Cost:       "The callers keep their dependencies.",
 		Correction: &roles.SpreadCorrection{
-			Title: "Unify parser defaults", Kind: "task", Change: "Share the default.", Acceptance: "An empty input works on both routes.",
-			Planning: "direct", PlanningReason: "The owner and callers are known.",
+			Title:          "Unify parser defaults",
+			Kind:           "task",
+			Change:         "Share the default.",
+			Acceptance:     "An empty input works on both routes.",
+			Planning:       "direct",
+			PlanningReason: "The owner and callers are known.",
 		},
 	}
 }
@@ -49,12 +64,15 @@ func architectureCorrection(citations ...roles.SpreadCitation) roles.SpreadAnswe
 // refusals against the facts carried by the same runner lease.
 func TestRunnerArchitectureSpread(t *testing.T) {
 	bin := buildHarnessExecutable(t)
-	ctx := &controlplane.ResultContext{RequiredSection: "Acceptance", Architecture: &roles.ArchitectureContext{
-		Candidates: []roles.SpreadEvidence{
-			{ID: "parser", Sites: map[string]string{"1": "parse.go", "2": "reader.go"}, Matches: map[int]bool{17: true}},
-			{ID: "codec", Sites: map[string]string{"1": "encode.go", "2": "decode.go"}},
+	ctx := &controlplane.ResultContext{
+		RequiredSection: "Acceptance",
+		Architecture: &roles.ArchitectureContext{
+			Candidates: []roles.SpreadEvidence{
+				{ID: "parser", Sites: map[string]string{"1": "parse.go", "2": "reader.go"}, Matches: map[int]bool{17: true}},
+				{ID: "codec", Sites: map[string]string{"1": "encode.go", "2": "decode.go"}},
+			},
 		},
-	}}
+	}
 	mixedContext := *ctx
 	mixedContext.Architecture = ctx.Architecture.Clone()
 	mixedContext.Architecture.Duplicates = true
@@ -63,9 +81,16 @@ func TestRunnerArchitectureSpread(t *testing.T) {
 		roles.SpreadCitation{Candidate: "codec", Evidence: []string{"1", "2"}},
 	)
 	duplicate := map[string]any{
-		"what": "Parse a default", "relation": "duplicate", "risk": "latent", "decision": "consolidate",
-		"added": map[string]any{"path": "flake.lock", "line": 1}, "existing": []map[string]any{{"path": "other.go", "line": 1}},
-		"divergence": "One site could change alone.", "cost": "One caller moves.", "reason": "Both callers use the same default.", "revisit": "",
+		"what":       "Parse a default",
+		"relation":   "duplicate",
+		"risk":       "latent",
+		"decision":   "consolidate",
+		"added":      map[string]any{"path": "flake.lock", "line": 1},
+		"existing":   []map[string]any{{"path": "other.go", "line": 1}},
+		"divergence": "One site could change alone.",
+		"cost":       "One caller moves.",
+		"reason":     "Both callers use the same default.",
+		"revisit":    "",
 	}
 	mixed := rolestest.Architecture(map[string]any{"spread_answers": []roles.SpreadAnswer{answer}, "instances": []any{duplicate}})
 	leave := answer

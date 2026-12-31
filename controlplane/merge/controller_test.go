@@ -89,7 +89,9 @@ func openStore(t *testing.T) *controlplane.Store {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	if _, err := store.Write(t.Context(), controlplane.IssueKey(issue), controlplane.Change{
-		Phase: string(workitem.ReadyToMerge), Data: json.RawMessage(`{"issue":7}`), Cause: "ready",
+		Phase: string(workitem.ReadyToMerge),
+		Data:  json.RawMessage(`{"issue":7}`),
+		Cause: "ready",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +169,10 @@ func TestEnqueueRecoversLostResponse(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := r.store.Write(t.Context(), key, controlplane.Change{
-					ExpectedRevision: row.Revision, Phase: string(workitem.WaitMaintainer), Data: row.Data, Cause: "item held",
+					ExpectedRevision: row.Revision,
+					Phase:            string(workitem.WaitMaintainer),
+					Data:             row.Data,
+					Cause:            "item held",
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -263,9 +268,12 @@ func TestEnqueueGuards(t *testing.T) {
 		{"closed", func(g *fakeRepo, _ *reconciler) { g.pr.State = "CLOSED" }},
 		{"different base", func(g *fakeRepo, _ *reconciler) { g.pr.Base = "release" }},
 		{"different head", func(g *fakeRepo, _ *reconciler) { g.pr.Head = "new-head" }},
-		{"fresh readiness denies", func(_ *fakeRepo, r *reconciler) {
-			r.ready = func(context.Context, controlplane.Key) (int, string, error) { return 0, "", nil }
-		}},
+		{
+			"fresh readiness denies",
+			func(_ *fakeRepo, r *reconciler) {
+				r.ready = func(context.Context, controlplane.Key) (int, string, error) { return 0, "", nil }
+			},
+		},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			r, gh := fixture(t, run.name != "missing text")
@@ -327,7 +335,10 @@ func TestDirectMergeMeasuresSurviveLostResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := r.store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: string(workitem.Done), Data: row.Data, Cause: "merged PR observed",
+		ExpectedRevision: row.Revision,
+		Phase:            string(workitem.Done),
+		Data:             row.Data,
+		Cause:            "merged PR observed",
 	}); err != nil {
 		t.Fatal(err)
 	}

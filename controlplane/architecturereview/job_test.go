@@ -67,8 +67,11 @@ func TestPrepareArchitectureModes(t *testing.T) {
 		t.Fatalf("head with no candidates was sent to an evidence file: %s", head.Brief)
 	}
 	window, ok, err := Prepare(t.Context(), job, spread.ReviewEvidence{
-		End: "pinned", Window: []spread.WindowReviewCandidate{{
-			ID: "parser", Key: spread.Key{Measure: spread.Hot, Path: "parser.go"}, Related: []int{17, 18, 19, 20, 21},
+		End: "pinned",
+		Window: []spread.WindowReviewCandidate{{
+			ID:       "parser",
+			Key:      spread.Key{Measure: spread.Hot, Path: "parser.go"},
+			Related:  []int{17, 18, 19, 20, 21},
 			Evidence: spread.WindowEvidence{Count: 30, Denominator: 100, Threshold: 10},
 		}},
 	}, &author, 1, []github.Issue{

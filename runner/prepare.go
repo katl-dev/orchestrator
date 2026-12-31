@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
@@ -25,7 +27,6 @@ import (
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 // prepared holds what an attempt's unit is started from.
@@ -74,10 +75,7 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 	step, cancel := context.WithCancel(ctx)
 	a.cancelPrepare = cancel
 	slots, lease := a.prepareSlots(), proto.CloneOf(a.lease)
-	input := prepareInput{
-		rebased: a.rebased, keepLog: a.readRepair != nil,
-		rebaseAttempt: a,
-	}
+	input := prepareInput{rebased: a.rebased, keepLog: a.readRepair != nil, rebaseAttempt: a}
 	for slot, count := range slots {
 		r.held[slot] += int(count)
 	}
@@ -187,10 +185,13 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 				timeout: time.Duration(a.lease.GetCommandTimeoutMillis()) * time.Millisecond,
 				commit:  a.lease.GetConfigCommit(),
 			},
-			tree: outcome.tree, log: envErr.log,
+			tree: outcome.tree,
+			log:  envErr.log,
 		}, nil
 		return r.endWithCause(a, &apiv1.AttemptResult{
-			Outcome: string(measures.OutcomeStopped), UsageSequence: 1, EnvironmentError: envErr.log,
+			Outcome:          string(measures.OutcomeStopped),
+			UsageSequence:    1,
+			EnvironmentError: envErr.log,
 		}, apitransport.CauseEnvironment)
 	}
 	return r.finishAttemptWithCause(a, measures.OutcomeFailed, apitransport.CauseEnvironment)
@@ -504,7 +505,11 @@ func validateDeliveryLease(lease *apiv1.Lease) error {
 		return errors.New("the delivery lease carries no check command")
 	}
 	for _, command := range append([]*apiv1.Command{
-		lease.GetPrepare(), lease.GetContext(), lease.GetRefresh(), lease.GetFocused(), lease.GetCheck(),
+		lease.GetPrepare(),
+		lease.GetContext(),
+		lease.GetRefresh(),
+		lease.GetFocused(),
+		lease.GetCheck(),
 	}, lease.GetFix()...) {
 		if command.GetHost() {
 			return errors.New("delivery commands must run in a sandbox")
@@ -732,19 +737,30 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op str
 		return unitSpec{}, err
 	}
 	box := sandbox.Box{
-		Env: env, Tools: r.cfg.Sandbox, Profile: profile,
-		Work: worktree, WorkWrite: true,
-		Cache: r.layout.cacheDir(item), Scratch: r.layout.scratchDir(item, string(profile)+"-"+id), Etc: r.layout.etcDir(),
-		Mirror: r.layout.mirror(), CacheVariable: lease.GetEnvironment().GetCacheVariable(),
-		Output: options.output, Devices: options.devices,
+		Env:           env,
+		Tools:         r.cfg.Sandbox,
+		Profile:       profile,
+		Work:          worktree,
+		WorkWrite:     true,
+		Cache:         r.layout.cacheDir(item),
+		Scratch:       r.layout.scratchDir(item, string(profile)+"-"+id),
+		Etc:           r.layout.etcDir(),
+		Mirror:        r.layout.mirror(),
+		CacheVariable: lease.GetEnvironment().GetCacheVariable(),
+		Output:        options.output,
+		Devices:       options.devices,
 	}
 	argv, err := box.Argv(args)
 	if err != nil {
 		return unitSpec{}, err
 	}
 	spec := unitSpec{
-		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv,
-		Limits: r.cfg.Limits, Runtime: options.timeout,
+		Name:    prefix + id,
+		Slice:   slice,
+		Dir:     box.Work,
+		Argv:    argv,
+		Limits:  r.cfg.Limits,
+		Runtime: options.timeout,
 	}
 	err = r.commandFiles(lease, op, input, &spec, options)
 	return spec, err
@@ -792,8 +808,12 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 	}
 	reports := r.layout.reportsDir(item, id)
 	spec := unitSpec{
-		Name: hostPrefix + id, Slice: hostSlice, Dir: dir, Stdin: stdin,
-		Stdout: filepath.Join(reports, "host.out"), Stderr: filepath.Join(reports, "host.err"),
+		Name:    hostPrefix + id,
+		Slice:   hostSlice,
+		Dir:     dir,
+		Stdin:   stdin,
+		Stdout:  filepath.Join(reports, "host.out"),
+		Stderr:  filepath.Join(reports, "host.err"),
 		Runtime: timeout,
 	}
 	return r.hostCommandUnit(spec, args, env, home, cache, lease.GetEnvironment().GetCacheVariable())
@@ -808,9 +828,15 @@ func (r *Runner) hostCommandUnit(spec unitSpec, args []string, env sandbox.Env, 
 		return unitSpec{}, fmt.Errorf("look up runner user: %w", err)
 	}
 	host := sandbox.Host{
-		Env: env, EnvBin: r.cfg.Sandbox.Env, CABundle: r.cfg.Sandbox.CABundle,
-		Home: home, Runtime: r.layout.hostRuntime(spec.Name), User: account.Username,
-		Cache: cache, CacheVariable: cacheVariable, Path: r.cfg.HostPath,
+		Env:           env,
+		EnvBin:        r.cfg.Sandbox.Env,
+		CABundle:      r.cfg.Sandbox.CABundle,
+		Home:          home,
+		Runtime:       r.layout.hostRuntime(spec.Name),
+		User:          account.Username,
+		Cache:         cache,
+		CacheVariable: cacheVariable,
+		Path:          r.cfg.HostPath,
 	}
 	argv, err := host.Argv(args)
 	if err != nil {

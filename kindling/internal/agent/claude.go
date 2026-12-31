@@ -47,29 +47,39 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 		tools += ",WebFetch,WebSearch"
 	}
 	argv := []string{
-		c.Bin, "-p",
-		"--output-format", "stream-json", "--verbose",
-		"--model", s.ModelID,
-		"--effort", s.Profile.Effort,
-		"--json-schema", string(s.ResultSchema),
+		c.Bin,
+		"-p",
+		"--output-format",
+		"stream-json",
+		"--verbose",
+		"--model",
+		s.ModelID,
+		"--effort",
+		s.Profile.Effort,
+		"--json-schema",
+		string(s.ResultSchema),
 		// The sandbox is the boundary; permission prompts would only stall a
 		// headless attempt.
-		"--permission-mode", "bypassPermissions",
+		"--permission-mode",
+		"bypassPermissions",
 		"--strict-mcp-config",
 		// Every tool's definition is part of the prompt each turn pays for,
 		// so an attempt gets only the tools a role uses. The sandbox, not
 		// this list, decides what an attempt may change.
-		"--tools", tools,
+		"--tools",
+		tools,
 		// Keeps the system prompt identical across attempts, so one
 		// attempt's cached prefix serves the next while it is warm.
 		"--exclude-dynamic-system-prompt-sections",
-		"--append-system-prompt", s.Instructions,
+		"--append-system-prompt",
+		s.Instructions,
 	}
 	var trackerEnv []string
 	if s.MCP != nil {
 		const configName = "tracker.mcp.json"
 		cfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{s.MCP.Name: map[string]any{
-			"type": "http", "url": s.MCP.URL,
+			"type":    "http",
+			"url":     s.MCP.URL,
 			"headers": map[string]string{"Authorization": "Bearer ${" + trackerTokenVar + "}"},
 		}}})
 		if err != nil {
@@ -151,10 +161,16 @@ func (c *Claude) decodeResult(l claudeLine, emit func(Event) error) error {
 	sort.Strings(models)
 	for _, m := range models {
 		u := l.ModelUsage[m]
-		if err := emit(Event{Kind: EventUsage, Usage: Usage{
-			Model: m, Input: u.InputTokens, Output: u.OutputTokens,
-			CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens,
-		}}); err != nil {
+		if err := emit(Event{
+			Kind: EventUsage,
+			Usage: Usage{
+				Model:      m,
+				Input:      u.InputTokens,
+				Output:     u.OutputTokens,
+				CacheRead:  u.CacheReadInputTokens,
+				CacheWrite: u.CacheCreationInputTokens,
+			},
+		}); err != nil {
 			return err
 		}
 	}

@@ -99,8 +99,18 @@ type Deps struct {
 // New returns the window review.
 func New(d Deps) *Controller {
 	return &Controller{
-		cfg: d.Config, base: d.Base, branch: d.Branch, repo: d.Repo, log: d.Log, mirror: d.Mirror, store: d.Store,
-		records: d.Records, tracker: d.Tracker, trusts: d.Trusts, filing: d.Filing, borrow: d.Borrow,
+		cfg:     d.Config,
+		base:    d.Base,
+		branch:  d.Branch,
+		repo:    d.Repo,
+		log:     d.Log,
+		mirror:  d.Mirror,
+		store:   d.Store,
+		records: d.Records,
+		tracker: d.Tracker,
+		trusts:  d.Trusts,
+		filing:  d.Filing,
+		borrow:  d.Borrow,
 	}
 }
 
@@ -428,7 +438,9 @@ func (r *Controller) judge(ctx context.Context, c jobs.Context, slot jobs.Slot, 
 		return problems, nil
 	}
 	turn := jobs.Turn{
-		Text: brief, Schema: json.RawMessage(windowSchema), Once: true,
+		Text:         brief,
+		Schema:       json.RawMessage(windowSchema),
+		Once:         true,
 		Instructions: &jobs.Instructions{Text: windowInstructions},
 	}
 	if err := jobs.AskChecked(ctx, slot, work, &rec, turn, read); err != nil {

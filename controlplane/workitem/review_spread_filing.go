@@ -143,7 +143,10 @@ func (r reviewController) fileHeadArchitecture(ctx context.Context, key controlp
 			// The original judgment and surviving candidate IDs recover any
 			// filing already created before this round's outcomes were saved.
 			bindings, after, err := architecturereview.FileHead(ctx, filer, pr, home, filing.SpreadReview{
-				ID: round.Reviewer, Evidence: round.Context, RequiredSection: round.Section, Answers: answers,
+				ID:              round.Reviewer,
+				Evidence:        round.Context,
+				RequiredSection: round.Section,
+				Answers:         answers,
 			})
 			if err != nil || after != 0 {
 				return false, after, err

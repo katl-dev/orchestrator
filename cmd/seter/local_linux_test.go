@@ -74,11 +74,19 @@ func TestLocalCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := []string{
-		"HOME=" + data, "XDG_DATA_HOME=" + data, "XDG_RUNTIME_DIR=" + runtimeDir,
-		"PATH=" + tools, "LOCAL_TEST_OBSERVED=" + observed,
-		"SETER_REPOSITORY=o/r", "SETER_RUNNER_NAME=local-test", "SETER_RUNNER_SLOTS=agent=1",
-		"SETER_API_ADDR=ignored", "SETER_METRICS_ADDR=127.0.0.1:0",
-		"SETER_MAINTAINER_TOKEN=ignored", "SETER_RUNNER_TOKEN=ignored", "SETER_FUTURE_SECRET=canary",
+		"HOME=" + data,
+		"XDG_DATA_HOME=" + data,
+		"XDG_RUNTIME_DIR=" + runtimeDir,
+		"PATH=" + tools,
+		"LOCAL_TEST_OBSERVED=" + observed,
+		"SETER_REPOSITORY=o/r",
+		"SETER_RUNNER_NAME=local-test",
+		"SETER_RUNNER_SLOTS=agent=1",
+		"SETER_API_ADDR=ignored",
+		"SETER_METRICS_ADDR=127.0.0.1:0",
+		"SETER_MAINTAINER_TOKEN=ignored",
+		"SETER_RUNNER_TOKEN=ignored",
+		"SETER_FUTURE_SECRET=canary",
 	}
 	storePath := filepath.Join(data, "seter", "seter.db")
 	tokenPath := filepath.Join(data, "seter", "token")

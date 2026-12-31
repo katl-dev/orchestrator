@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/runner/sandbox"
-
-	"github.com/katl-dev/orchestrator/agent"
-	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/katl-dev/orchestrator/agent"
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
 
 type probeTestClient struct {

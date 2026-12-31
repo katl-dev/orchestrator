@@ -212,9 +212,13 @@ func (s *Kindling) resync(ctx context.Context) {
 	// Count listed pull requests and recover places for unfinished delivery
 	// before queuing any issue.
 	s.board.Resync(lane.Listing{
-		Open: openPR, Candidates: capCandidates, WithPR: withPR, Ready: ready, Selected: selected,
-		Running: func(n int) bool { return s.running[n] != nil },
-		Seen:    s.revisit.Seen,
+		Open:       openPR,
+		Candidates: capCandidates,
+		WithPR:     withPR,
+		Ready:      ready,
+		Selected:   selected,
+		Running:    func(n int) bool { return s.running[n] != nil },
+		Seen:       s.revisit.Seen,
 	})
 	s.life.forgetUnselected(selected)
 	sweep := s.revisit.Relist(time.Now())

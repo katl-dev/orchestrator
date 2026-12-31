@@ -261,8 +261,12 @@ func (r reconciler) followCut(ctx context.Context, cfg *target.Release, rec *sto
 	})
 	if i < 0 {
 		intent := Dispatch{
-			Workflow: cfg.Cut.Workflow, Ref: cfg.Cut.Ref, Version: rec.Version, Step: CutStep,
-			Head: rec.CutRevision, Inputs: make(map[string]string, len(cfg.Cut.Inputs)),
+			Workflow: cfg.Cut.Workflow,
+			Ref:      cfg.Cut.Ref,
+			Version:  rec.Version,
+			Step:     CutStep,
+			Head:     rec.CutRevision,
+			Inputs:   make(map[string]string, len(cfg.Cut.Inputs)),
 		}
 		for key, input := range cfg.Cut.Inputs {
 			intent.Inputs[key] = input.Fill(rec.Version, rec.CutRevision)
@@ -294,20 +298,23 @@ func (r reconciler) followCut(ctx context.Context, cfg *target.Release, rec *sto
 		}
 		return r.saveDispatch(ctx, rec, i, dispatch, fmt.Sprintf(
 			"%s workflow %s run %d failed to verify %q because the %s (wanted head %q, found %q)",
-			dispatch.Step, dispatch.Workflow, dispatch.Create.ObjectID, branch, problem, dispatch.Head, head))
+			dispatch.Step, dispatch.Workflow, dispatch.Create.ObjectID, branch, problem, dispatch.Head, head,
+		))
 	}
 	rec.CutVerified, rec.CutBranch = true, branch
 	dispatch.Outcome = dispatchPassed
 	return r.saveDispatch(ctx, rec, i, dispatch, fmt.Sprintf(
 		"%s workflow %s run %d verified branch %q at %s",
-		dispatch.Step, dispatch.Workflow, dispatch.Create.ObjectID, branch, head))
+		dispatch.Step, dispatch.Workflow, dispatch.Create.ObjectID, branch, head,
+	))
 }
 
 func (r reconciler) failRun(ctx context.Context, rec *storedRelease, i int, dispatch Dispatch) error {
 	dispatch.Outcome = dispatchFailed
 	return r.saveDispatch(ctx, rec, i, dispatch, fmt.Sprintf(
 		"%s workflow %s run %d failed with conclusion %q",
-		dispatch.Step, dispatch.Workflow, dispatch.Create.ObjectID, dispatch.Conclusion))
+		dispatch.Step, dispatch.Workflow, dispatch.Create.ObjectID, dispatch.Conclusion,
+	))
 }
 
 func (r reconciler) checkCredentials(ctx context.Context, cfg *target.Release, rec *storedRelease) error {
@@ -336,7 +343,11 @@ func (r reconciler) checkCredentials(ctx context.Context, cfg *target.Release, r
 			continue
 		}
 		if rec.appendDispatch(Dispatch{
-			Workflow: workflow.Workflow, Ref: branch, Version: rec.Version, Step: CredentialStep, Head: rec.CutRevision,
+			Workflow: workflow.Workflow,
+			Ref:      branch,
+			Version:  rec.Version,
+			Step:     CredentialStep,
+			Head:     rec.CutRevision,
 		}) {
 			added = true
 		}

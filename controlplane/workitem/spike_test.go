@@ -93,7 +93,8 @@ func TestWorkItemGrantsSpikeToInvestigator(t *testing.T) {
 			}
 			for _, want := range []string{
 				"## Open dependants\n\n- #20 First dependant\n- #21 (title withheld)\n",
-				"Required section: Acceptance criteria", filingFact,
+				"Required section: Acceptance criteria",
+				filingFact,
 			} {
 				if !strings.Contains(grant.Brief, want) {
 					t.Errorf("brief does not include %q:\n%s", want, grant.Brief)
@@ -134,7 +135,9 @@ func TestWorkItemValidatesInvestigatorResultAgainstGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupSpike(t)
 			id := f.endGrantedDelivery(controlplane.Grant{
-				Role: investigator, SpikeDependants: []controlplane.SpikeDependant{{Number: 12, Title: "Waits"}}, SpikeFiledByLoop: true,
+				Role:             investigator,
+				SpikeDependants:  []controlplane.SpikeDependant{{Number: 12, Title: "Waits"}},
+				SpikeFiledByLoop: true,
 			}, spikeResult(tc.followup), controlplane.PushMoved)
 			f.pass()
 			f.deliveryState(id, measures.StateSettled, measures.OutcomeFailed)
@@ -146,8 +149,12 @@ func TestWorkItemValidatesInvestigatorResultAgainstGrant(t *testing.T) {
 	t.Run("without a push", func(t *testing.T) {
 		f := setupSpike(t)
 		attempt, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-			Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: investigator,
-			WritesBranch: true, Branch: Branch(issueNumber),
+			Runner:       "worker",
+			Grace:        time.Hour,
+			WorkItem:     f.key.ID,
+			Role:         investigator,
+			WritesBranch: true,
+			Branch:       Branch(issueNumber),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -169,7 +176,9 @@ func TestWorkItemValidatesInvestigatorResultAgainstGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupSpike(t)
 			id := f.endGrantedDelivery(controlplane.Grant{
-				Role: investigator, SpikeDependants: []controlplane.SpikeDependant{{Number: 12, Title: "Waits"}}, SpikeFiledByLoop: true,
+				Role:             investigator,
+				SpikeDependants:  []controlplane.SpikeDependant{{Number: 12, Title: "Waits"}},
+				SpikeFiledByLoop: true,
 			}, tc.result, controlplane.PushMoved)
 			f.pass()
 			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
@@ -191,8 +200,10 @@ func TestWorkItemValidatesInvestigatorResultAgainstGrant(t *testing.T) {
 func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
 	failedAs := func(role string) controlplane.AttemptRecord {
 		return controlplane.AttemptRecord{
-			Grant: controlplane.Grant{Role: role}, State: measures.StateSettled,
-			Outcome: measures.OutcomeFailed, Settlement: measures.SettlementApplied,
+			Grant:      controlplane.Grant{Role: role},
+			State:      measures.StateSettled,
+			Outcome:    measures.OutcomeFailed,
+			Settlement: measures.SettlementApplied,
 		}
 	}
 	twice := []controlplane.AttemptRecord{failedAs(investigator), failedAs(investigator)}
@@ -218,8 +229,10 @@ func TestNextRoleKeepsInvestigatorAfterFailures(t *testing.T) {
 // Reject granting another Investigator attempt after a spike exhausts review rounds.
 func TestNextRoleTriagesSpikeAtReviewLimit(t *testing.T) {
 	f := Facts{
-		Spike: true, PR: &PRFact{Number: 42, Head: "a"}, ReviewRounds: 1,
-		Reviews: []Review{{Head: "a", Generation: 3, Verdict: review.Changes, Spike: true}},
+		Spike:        true,
+		PR:           &PRFact{Number: 42, Head: "a"},
+		ReviewRounds: 1,
+		Reviews:      []Review{{Head: "a", Generation: 3, Verdict: review.Changes, Spike: true}},
 	}
 	phase, _ := Compute(f)
 	if got := nextRole(phase, f); got != triager {

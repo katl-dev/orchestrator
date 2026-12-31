@@ -9,11 +9,12 @@ import (
 	"strings"
 	"time"
 
-	apiv1 "github.com/katl-dev/orchestrator/api/v1"
-	"github.com/katl-dev/orchestrator/machine"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/machine"
 )
 
 func (r *Runner) refreshMachine(ctx context.Context) error {
@@ -60,9 +61,12 @@ func (r *Runner) readMachine(ctx context.Context) machine.Record {
 	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
 	cpu, _ := os.ReadFile("/proc/cpuinfo")
 	record := machine.Record{
-		NixVersion: observation(string(nix)), NixSystem: observation(system),
-		Kernel: observation(string(kernel)), CPU: observation(cpuModel(string(cpu))),
-		KVM: observeKVM(), CacheFilesystem: "unavailable",
+		NixVersion:      observation(string(nix)),
+		NixSystem:       observation(system),
+		Kernel:          observation(string(kernel)),
+		CPU:             observation(cpuModel(string(cpu))),
+		KVM:             observeKVM(),
+		CacheFilesystem: "unavailable",
 	}
 	var cpus unix.CPUSet
 	if err := unix.SchedGetaffinity(0, &cpus); err == nil {

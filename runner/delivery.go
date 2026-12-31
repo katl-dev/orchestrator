@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
@@ -27,7 +29,6 @@ import (
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 type deliveryStep uint8
@@ -80,7 +81,8 @@ func (t *deliveryTurn) totalUsage(current *agent.UsageReport) *agent.UsageReport
 	}
 	tokens, _ := apitransport.DecodeTokens(base.GetUsage())
 	total := &agent.UsageReport{
-		Tokens: tokens, Loads: make(map[agent.LoadKind]map[string]agent.Tokens),
+		Tokens:              tokens,
+		Loads:               make(map[agent.LoadKind]map[string]agent.Tokens),
 		Compactions:         int(base.GetCompactions()) + current.Compactions,
 		CompactionsObserved: base.GetCompactionsObserved() && current.CompactionsObserved,
 		LoadsObserved:       base.GetLoadsObserved() && current.LoadsObserved,

@@ -76,10 +76,17 @@ func (f *fixture) configure(edit func(*config.Config)) { edit(f.cfg) }
 
 func (f *fixture) controller() *Controller {
 	return New(Deps{
-		Config: func() *config.Config { return f.cfg }, Base: func() string { return "main" },
-		Branch: func() string { return "main" }, Repo: "o/r",
-		Log: slog.New(slog.DiscardHandler), Mirror: f.mirror, Store: f.store, Records: f.records,
-		Tracker: f.gh, Trusts: func(string) bool { return true }, Filing: f.filing,
+		Config:  func() *config.Config { return f.cfg },
+		Base:    func() string { return "main" },
+		Branch:  func() string { return "main" },
+		Repo:    "o/r",
+		Log:     slog.New(slog.DiscardHandler),
+		Mirror:  f.mirror,
+		Store:   f.store,
+		Records: f.records,
+		Tracker: f.gh,
+		Trusts:  func(string) bool { return true },
+		Filing:  f.filing,
 		Borrow: func() (jobs.Context, func(string) func(), func()) {
 			var c jobs.Context
 			if f.agent != nil {
@@ -223,9 +230,11 @@ func (f *fakeFiler) OpenIssue(context.Context, int) (github.Issue, string, error
 func windowAnswer(key spread.Key, decision string) roles.SpreadAnswer {
 	a := roles.SpreadAnswer{
 		Candidates: []roles.SpreadCitation{{Candidate: ID(key), Evidence: []string{"1", "2"}}},
-		Decision:   decision, Reason: "The callers all share the same resolver choice.",
-		Obligation: "Resolve the repository name", NextEdit: "Change which resolver all callers use.",
-		Cost: "One shared resolver removes edits to every caller.",
+		Decision:   decision,
+		Reason:     "The callers all share the same resolver choice.",
+		Obligation: "Resolve the repository name",
+		NextEdit:   "Change which resolver all callers use.",
+		Cost:       "One shared resolver removes edits to every caller.",
 	}
 	if decision == "issue" {
 		a.Correction = &roles.SpreadCorrection{Title: "Centralize the resolver", Kind: "task", Change: "Move the resolver selection to its callers' shared boundary.", Acceptance: "Both affected callers use the same resolver.", Planning: "plan"}

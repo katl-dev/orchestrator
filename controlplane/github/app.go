@@ -61,7 +61,11 @@ func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, e
 		return nil, err
 	}
 	return &Client{
-		baseURL: auth.baseURL, owner: owner, repo: repo, auth: auth, appID: id,
+		baseURL:       auth.baseURL,
+		owner:         owner,
+		repo:          repo,
+		auth:          auth,
+		appID:         id,
 		http:          &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
 		accountLookup: make(chan struct{}, 1),
 	}, nil
@@ -81,9 +85,15 @@ func newAppTransport(baseURL, repository, appID string, privateKey []byte) (owne
 		return "", "", nil, err
 	}
 	return owner, repo, &appTransport{
-		baseURL: baseURL, repo: repo, repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(repo),
-		appID: appID, key: key, now: time.Now, refresh: make(chan struct{}, 1), margin: 5 * time.Minute,
-		raw: &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect},
+		baseURL:        baseURL,
+		repo:           repo,
+		repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(repo),
+		appID:          appID,
+		key:            key,
+		now:            time.Now,
+		refresh:        make(chan struct{}, 1),
+		margin:         5 * time.Minute,
+		raw:            &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect},
 	}, nil
 }
 

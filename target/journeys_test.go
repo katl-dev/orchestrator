@@ -123,8 +123,13 @@ func TestParseBuildOutputRequiresAnExistingArtifactUnderOutput(t *testing.T) {
 		t.Fatalf("valid artifact = %q, %v", got, err)
 	}
 	for _, data := range []string{
-		`{"artifacts":["escape"]}`, `{"artifacts":["../secret"]}`, `{"artifacts":["/etc/passwd"]}`,
-		`{"artifacts":["missing"]}`, `{"artifacts":[null]}`, `{}`, `{"artifacts":[]} false`,
+		`{"artifacts":["escape"]}`,
+		`{"artifacts":["../secret"]}`,
+		`{"artifacts":["/etc/passwd"]}`,
+		`{"artifacts":["missing"]}`,
+		`{"artifacts":[null]}`,
+		`{}`,
+		`{"artifacts":[]} false`,
 	} {
 		if _, err := ParseBuildOutput([]byte(data), folder); err == nil {
 			t.Errorf("invalid build output accepted: %s", data)
@@ -143,14 +148,22 @@ func TestJourneyOutputsShareFraming(t *testing.T) {
 		valid  string
 		decode func([]byte) error
 	}{
-		{"build", `{"artifacts":["image"]}`, func(data []byte) error {
-			_, err := ParseBuildOutput(data, folder)
-			return err
-		}},
-		{"up", doc(user), func(data []byte) error {
-			_, err := ParseUpOutput(data)
-			return err
-		}},
+		{
+			"build",
+			`{"artifacts":["image"]}`,
+			func(data []byte) error {
+				_, err := ParseBuildOutput(data, folder)
+				return err
+			},
+		},
+		{
+			"up",
+			doc(user),
+			func(data []byte) error {
+				_, err := ParseUpOutput(data)
+				return err
+			},
+		},
 	} {
 		t.Run(parser.name, func(t *testing.T) {
 			prefix := "journeys." + parser.name + " output:"

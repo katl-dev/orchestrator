@@ -11,7 +11,12 @@ func TestPriority(t *testing.T) {
 		option string
 		rank   int
 	}{
-		{"p0", 4}, {"P1", 3}, {"p2", 2}, {"p3", 1}, {"", 0}, {"other", 0},
+		{"p0", 4},
+		{"P1", 3},
+		{"p2", 2},
+		{"p3", 1},
+		{"", 0},
+		{"other", 0},
 	} {
 		if got := p.Rank(tc.option); got != tc.rank {
 			t.Errorf("rank of %q = %d, want %d", tc.option, got, tc.rank)

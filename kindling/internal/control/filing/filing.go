@@ -118,10 +118,22 @@ type Filer struct {
 // New returns a Filer. Every field of d must be set.
 func New(d Deps) *Filer {
 	return &Filer{
-		config: d.Config, log: d.Log, gh: d.GitHub, repo: d.Repo, store: d.Store, review: d.Repository,
-		self: d.Self, trusts: d.Trusts, selects: d.Selects, render: d.Render,
-		recorded: d.Recorded, openPRs: d.OpenPRs, display: d.Display, wake: d.Wake,
-		childLimit: d.ChildLimit, writes: d.LinkWrites,
+		config:     d.Config,
+		log:        d.Log,
+		gh:         d.GitHub,
+		repo:       d.Repo,
+		store:      d.Store,
+		review:     d.Repository,
+		self:       d.Self,
+		trusts:     d.Trusts,
+		selects:    d.Selects,
+		render:     d.Render,
+		recorded:   d.Recorded,
+		openPRs:    d.OpenPRs,
+		display:    d.Display,
+		wake:       d.Wake,
+		childLimit: d.ChildLimit,
+		writes:     d.LinkWrites,
 	}
 }
 

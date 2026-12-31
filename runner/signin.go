@@ -17,12 +17,13 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -249,8 +250,11 @@ func (r *Runner) screenWorldCall(a *attempt, record recordedWorldCall, patterns 
 	r.recordSignInMatches(a, credentialResult, fmt.Sprintf("world call %d", call.Number), matches)
 	// The remaining fields come from the lease and the validated world.
 	return json.Marshal(map[string]any{
-		"number": call.Number, "attempt": a.lease.GetAttemptId(), "purpose": target.PurposeJourney,
-		"kind": call.Kind, "withheld": true,
+		"number":   call.Number,
+		"attempt":  a.lease.GetAttemptId(),
+		"purpose":  target.PurposeJourney,
+		"kind":     call.Kind,
+		"withheld": true,
 	})
 }
 

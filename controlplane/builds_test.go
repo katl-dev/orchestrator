@@ -24,10 +24,12 @@ func TestGrantBuildEvidence(t *testing.T) {
 	leases = NewLeases(leases.store, LeaseConfig{ControlPlaneBuild: updated, Now: leases.cfg.Now})
 	wantJob(t, leases, Job{Grant: Grant{WorkItem: "second", Role: "author"}})
 	second := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{
-		Build: updated, Attempts: []AttemptReport{{ID: first.ID, Generation: first.Generation}},
+		Build:    updated,
+		Attempts: []AttemptReport{{ID: first.ID, Generation: first.Generation}},
 	}))
 	for _, test := range []struct{ id, plane, runner string }{
-		{first.ID, plane, runner}, {second.ID, updated, updated},
+		{first.ID, plane, runner},
+		{second.ID, updated, updated},
 	} {
 		record := checkAttempt(t, leases, test.id, measures.StateOpen)
 		if record.ControlPlaneBuild != test.plane || record.RunnerBuild != test.runner {

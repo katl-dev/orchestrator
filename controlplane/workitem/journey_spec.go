@@ -103,8 +103,10 @@ func (r reconciler) requestJourneySpec(ctx context.Context, key controlplane.Key
 		return 0, nil
 	}
 	req := journeyRequest{
-		Generation: generation, PlanGeneration: latestPlan(item.Plans).Generation,
-		PR: f.PR.Number, Head: f.PR.Head,
+		Generation:     generation,
+		PlanGeneration: latestPlan(item.Plans).Generation,
+		PR:             f.PR.Number,
+		Head:           f.PR.Head,
 	}
 	if item.JourneyRequest == nil || *item.JourneyRequest != req {
 		// The phase write may have advanced the row. Record the request

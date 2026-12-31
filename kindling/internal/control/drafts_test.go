@@ -82,8 +82,12 @@ func (h *designerHarness) readBrief(t *testing.T, call int) string {
 func designResult(t *testing.T, drafts ...issue.Draft) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
-		"status": "done", "summary": "Designed it.", "commit_subject": "Design the leases",
-		"commit_body": "", "need": ledger.Need{}, "drafts": append([]issue.Draft{}, drafts...),
+		"status":         "done",
+		"summary":        "Designed it.",
+		"commit_subject": "Design the leases",
+		"commit_body":    "",
+		"need":           ledger.Need{},
+		"drafts":         append([]issue.Draft{}, drafts...),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +533,8 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 		absent      []string
 	}{
 		{
-			name: "longest chain in work order", blockedBy: []int{20, 19, 20},
+			name:      "longest chain in work order",
+			blockedBy: []int{20, 19, 20},
 			issues: []github.Issue{
 				{Number: 19, Title: "Direct prerequisite"},
 				{Number: 20, Title: "Publish leases"},
@@ -542,7 +547,8 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			absent:  []string{"Write lease docs", "Direct prerequisite\n\n### Blocker #20"},
 		},
 		{
-			name: "closed blocker", blockedBy: []int{20},
+			name:      "closed blocker",
+			blockedBy: []int{20},
 			issues: []github.Issue{
 				{Number: 20, Title: "Closed prerequisite", State: "closed"},
 				{Number: 21, Title: "Former prerequisite"},
@@ -552,14 +558,17 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			absent:  []string{"Closed prerequisite", "Former prerequisite", "\n1. #"},
 		},
 		{
-			name: "missing graph", blockedBy: []int{20}, withoutPoll: true,
-			present: []string{"No complete issue graph has been published", "review continues without chains"},
-			absent:  []string{"### Blocker", "\n1. #"},
+			name:        "missing graph",
+			blockedBy:   []int{20},
+			withoutPoll: true,
+			present:     []string{"No complete issue graph has been published", "review continues without chains"},
+			absent:      []string{"### Blocker", "\n1. #"},
 		},
 		{
-			name: "cycle", blockedBy: []int{20, 21},
-			issues: []github.Issue{{Number: 20, Title: "Index leases"}, {Number: 21, Title: "List leases"}},
-			edges:  map[int][]int{20: {21}, 21: {20}},
+			name:      "cycle",
+			blockedBy: []int{20, 21},
+			issues:    []github.Issue{{Number: 20, Title: "Index leases"}, {Number: 21, Title: "List leases"}},
+			edges:     map[int][]int{20: {21}, 21: {20}},
 			present: []string{
 				"### Blocker #20\n\nA dependency cycle prevents a chain",
 				"### Blocker #21\n\nA dependency cycle prevents a chain",
@@ -568,7 +577,8 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			absent: []string{"\n1. #", "Index leases", "List leases"},
 		},
 		{
-			name: "unadmitted title", blockedBy: []int{20},
+			name:      "unadmitted title",
+			blockedBy: []int{20},
 			issues: []github.Issue{
 				{Number: 20, Title: "Publish leases"},
 				{Number: 21, Title: "Withheld title", User: github.User{Login: "outsider"}},
@@ -579,11 +589,16 @@ func TestDesignReviewBriefsShowOpenBlockerChains(t *testing.T) {
 			absent:  []string{"Withheld title"},
 		},
 		{
-			name: "external blocker shares a number", blockedBy: []int{20},
-			issues: []github.Issue{{Number: 20, Title: "Local prerequisite"}},
+			name:      "external blocker shares a number",
+			blockedBy: []int{20},
+			issues:    []github.Issue{{Number: 20, Title: "Local prerequisite"}},
 			foreign: map[int][]github.Issue{20: {{
-				Number: 20, ID: 9999, Title: "External prerequisite", State: "open",
-				RepositoryURL: "https://api.github.com/repos/other/repo", User: github.User{Login: "me"},
+				Number:        20,
+				ID:            9999,
+				Title:         "External prerequisite",
+				State:         "open",
+				RepositoryURL: "https://api.github.com/repos/other/repo",
+				User:          github.User{Login: "me"},
 			}}},
 			present: []string{"1. other/repo#20 External prerequisite\n2. #20 Local prerequisite\n"},
 		},
@@ -675,7 +690,9 @@ func TestRetiredAcceptanceDraftsDoNotFileOnReplay(t *testing.T) {
 	f.add(github.Issue{Number: 60, Title: epic.Title, Body: epic.Body + "\n" + marker, Type: typed(issue.TypeEpic)})
 	old := store.Batch{Source: 7, Home: 7, Key: "format,lease-parser,retry-budget,scheduler,storage"}
 	if err := f.s.store.RegisterFiling(old, []store.Endpoint{
-		{Number: 20, Epic: true}, {Key: epic.Key, Number: 60, Epic: true}, {Key: retired.Key},
+		{Number: 20, Epic: true},
+		{Key: epic.Key, Number: 60, Epic: true},
+		{Key: retired.Key},
 	}); err != nil {
 		t.Fatal(err)
 	}

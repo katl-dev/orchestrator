@@ -9,8 +9,12 @@ import (
 
 func TestPriceCost(t *testing.T) {
 	tokens := agent.Tokens{
-		Input: 1e6, Output: 2e6, CacheRead: 3e6,
-		CacheWriteShort: 4e6, CacheWriteLong: 5e6, CacheWriteUnstated: 6e6,
+		Input:              1e6,
+		Output:             2e6,
+		CacheRead:          3e6,
+		CacheWriteShort:    4e6,
+		CacheWriteLong:     5e6,
+		CacheWriteUnstated: 6e6,
 	}
 	for _, tc := range []struct {
 		name  string
@@ -32,7 +36,9 @@ func TestPriceCost(t *testing.T) {
 // two small prices when they are added separately after the large price.
 func TestCost(t *testing.T) {
 	prices := map[string]agent.Price{
-		"a": {Input: 1}, "b": {Output: 1}, "z": {Input: 1 << 53},
+		"a": {Input: 1},
+		"b": {Output: 1},
+		"z": {Input: 1 << 53},
 	}
 	for _, tc := range []struct {
 		name  string
@@ -40,9 +46,15 @@ func TestCost(t *testing.T) {
 		want  float64
 	}{
 		{"empty", nil, 0},
-		{"sorted sum", map[string]agent.Tokens{
-			"a": {Input: 1e6}, "b": {Output: 1e6}, "z": {Input: 1e6},
-		}, (1 << 53) + 2},
+		{
+			"sorted sum",
+			map[string]agent.Tokens{
+				"a": {Input: 1e6},
+				"b": {Output: 1e6},
+				"z": {Input: 1e6},
+			},
+			(1 << 53) + 2,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for range 64 {

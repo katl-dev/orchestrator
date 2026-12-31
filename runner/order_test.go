@@ -109,7 +109,10 @@ func TestWaitingAttemptsStartInWorkOrder(t *testing.T) {
 	r, h := orderRunner(t, 1)
 	// The arrival order is a, b, c, d; the places rank b, c, a and then d, which has none.
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{
-		grantable(t, "a", 3, 1), grantable(t, "b", 1, 1), grantable(t, "c", 2, 1), grantable(t, "d", 0, 1),
+		grantable(t, "a", 3, 1),
+		grantable(t, "b", 1, 1),
+		grantable(t, "c", 2, 1),
+		grantable(t, "d", 0, 1),
 	}})
 	waitStarts(t, r, "b")
 	waitUntil(t, "preparation", func() bool { return r.allPrepared("a", "c", "d") })

@@ -98,8 +98,12 @@ func (g *Server) dispatch(w http.ResponseWriter, r *http.Request, workflow strin
 
 	id := int64(100 + len(g.Dispatches))
 	run := github.WorkflowRun{
-		ID: id, Path: ".github/workflows/" + workflow, Event: "workflow_dispatch",
-		HeadBranch: dispatch.Ref, Status: "queued", CreatedAt: time.Now(),
+		ID:         id,
+		Path:       ".github/workflows/" + workflow,
+		Event:      "workflow_dispatch",
+		HeadBranch: dispatch.Ref,
+		Status:     "queued",
+		CreatedAt:  time.Now(),
 	}
 	run.TriggeringActor.ID = int64(g.AccountID)
 	g.WorkflowRuns = append(g.WorkflowRuns, run)

@@ -431,11 +431,15 @@ func localGitHub(t *testing.T, head string) *httptest.Server {
 				repo["pullRequests"] = map[string]any{"nodes": []any{}}
 			case strings.HasPrefix(request.Query, "query TargetConfig(") && request.Variables.Path == target.ConfigPath:
 				repo["issueFields"] = map[string]any{"nodes": []any{map[string]any{
-					"__typename": "IssueFieldSingleSelect", "id": "priority", "fullDatabaseId": "1",
-					"name": "Priority", "options": []map[string]string{{"name": "p0"}},
+					"__typename":     "IssueFieldSingleSelect",
+					"id":             "priority",
+					"fullDatabaseId": "1",
+					"name":           "Priority",
+					"options":        []map[string]string{{"name": "p0"}},
 				}}}
 				repo["defaultBranchRef"] = map[string]any{"target": map[string]any{
-					"oid": head, "file": map[string]any{"object": map[string]string{"text": localTestTarget}},
+					"oid":  head,
+					"file": map[string]any{"object": map[string]string{"text": localTestTarget}},
 				}}
 			default:
 				t.Errorf("unexpected GraphQL query %s", request.Query)

@@ -37,9 +37,15 @@ func developmentFixture(t *testing.T, runtime, requestTime time.Duration, build 
 		r.cfg.Slots["vm"] = 1
 		lease.JourneyBuild = requestShell(build)
 		lease.JourneyUp = &apiv1.Command{Args: testWorldArgv(worldUpScript, worldOutput(t, []string{}, target.Position{
-			Name: "operator", Kind: target.KindUser, Exec: []string{"echo"}, Tools: []string{"ping"},
+			Name:  "operator",
+			Kind:  target.KindUser,
+			Exec:  []string{"echo"},
+			Tools: []string{"ping"},
 		}, target.Position{
-			Name: "setup", Kind: target.KindSetup, Exec: []string{"echo"}, Tools: []string{"shell"},
+			Name:  "setup",
+			Kind:  target.KindSetup,
+			Exec:  []string{"echo"},
+			Tools: []string{"shell"},
 		}))}
 		lease.JourneyClean = &apiv1.Command{Args: testWorldArgv(worldCleanScript, cleanLog)}
 		lease.JourneyTimeoutMillis = 10_000
@@ -316,8 +322,10 @@ func TestDevelopmentWorldReservationSurvivesRestartUntilClean(t *testing.T) {
 	r.attempts[lease.AttemptId].clock = newTurnClock(roles.Limits{})
 	r.developVM[id] = &developmentWorld{attempt: lease.AttemptId, vm: 2}
 	if _, err := r.startWorld(t.Context(), lease, target.UpInput{
-		ID: id, Purpose: target.PurposeDevelop, Setup: target.UpSetup{Nodes: 2},
-		Source: r.layout.worktree(lease.WorkItem),
+		ID:      id,
+		Purpose: target.PurposeDevelop,
+		Setup:   target.UpSetup{Nodes: 2},
+		Source:  r.layout.worktree(lease.WorkItem),
 	}); err != nil {
 		t.Fatal(err)
 	}

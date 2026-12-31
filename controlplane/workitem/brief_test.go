@@ -27,8 +27,12 @@ import (
 func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 	f := setup(t)
 	f.repo.prs = []github.PR{{
-		Number: 42, HeadOID: "head", State: "OPEN", Title: "raw title", Body: "raw body",
-		Author: github.Actor{ID: botAccount, Bot: true},
+		Number:  42,
+		HeadOID: "head",
+		State:   "OPEN",
+		Title:   "raw title",
+		Body:    "raw body",
+		Author:  github.Actor{ID: botAccount, Bot: true},
 	}}
 	if err := RecordReview(t.Context(), f.store, issueNumber, Review{Generation: 1, Head: "head", Verdict: review.Changes}); err != nil {
 		t.Fatal(err)
@@ -38,7 +42,11 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 	f.pass()
 	f.noGrant()
 	if err := f.store.RecordBranchActivity(t.Context(), []controlplane.ActivityEntry{{
-		ID: 1, ActorID: 7, Ref: "refs/heads/" + Branch(issueNumber), After: "head", Type: controlplane.ActivityPush,
+		ID:      1,
+		ActorID: 7,
+		Ref:     "refs/heads/" + Branch(issueNumber),
+		After:   "head",
+		Type:    controlplane.ActivityPush,
 	}}); err != nil {
 		t.Fatal(err)
 	}

@@ -43,8 +43,9 @@ func worldFixture(t *testing.T, u units) (*Runner, repoFixture) {
 	ca := filepath.Join(t.TempDir(), "ca")
 	writeTestFile(t, ca, "")
 	r, err := New(Config{
-		Root: servicesRoot(t), RuntimeRoot: t.TempDir(),
-		Sandbox: sandbox.Tools{Env: env, CABundle: ca},
+		Root:        servicesRoot(t),
+		RuntimeRoot: t.TempDir(),
+		Sandbox:     sandbox.Tools{Env: env, CABundle: ca},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +210,11 @@ kill -0 "$pid"
 	dir := r.layout.worldDir(id)
 	home := filepath.Join(dir, "home")
 	assertWorldText(t, up.Stderr, strings.Join([]string{
-		r.layout.trustedMain(), home, filepath.Join(dir, "cache"), "from the shell", "",
+		r.layout.trustedMain(),
+		home,
+		filepath.Join(dir, "cache"),
+		"from the shell",
+		"",
 	}, "\n"))
 	data, err := os.ReadFile(filepath.Join(home, "input"))
 	if err != nil {

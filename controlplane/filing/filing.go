@@ -295,7 +295,9 @@ func (p *pass) activeState() State {
 
 func (p *pass) result(state State) Result {
 	result := Result{
-		State: state, Issues: make([]int, len(p.batch.Drafts)), OverLimit: make([]bool, len(p.batch.Drafts)),
+		State:     state,
+		Issues:    make([]int, len(p.batch.Drafts)),
+		OverLimit: make([]bool, len(p.batch.Drafts)),
 	}
 	for i, draft := range p.batch.Drafts {
 		if rec := p.Drafts[draft.Key]; rec != nil {
@@ -312,8 +314,11 @@ func (p *pass) save(ctx context.Context, state State, cause string) error {
 		return err
 	}
 	changed, err := p.filer.store.Write(ctx, p.key, controlplane.Change{
-		ExpectedRevision: p.row.Revision, Phase: string(state), Data: data,
-		Cause: cause, RecordEvent: cause != "",
+		ExpectedRevision: p.row.Revision,
+		Phase:            string(state),
+		Data:             data,
+		Cause:            cause,
+		RecordEvent:      cause != "",
 	})
 	if changed {
 		p.row.Revision++
@@ -347,9 +352,11 @@ func (p *pass) refuse(ctx context.Context, gate hold) (Result, time.Duration, er
 func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
 	gate := p.Hold
 	state, after, err := p.filer.gates.Hold(ctx, decisions.HoldRequest{
-		Number: p.batch.Home, Category: decisions.HoldFiling,
-		Cause: fmt.Sprintf("%s-%d", p.key.ID, p.HoldSequence),
-		What:  gate.What, Unconfirmed: gate.DraftKey != "",
+		Number:      p.batch.Home,
+		Category:    decisions.HoldFiling,
+		Cause:       fmt.Sprintf("%s-%d", p.key.ID, p.HoldSequence),
+		What:        gate.What,
+		Unconfirmed: gate.DraftKey != "",
 	})
 	if err != nil || state != decisions.Released {
 		return false, after, err

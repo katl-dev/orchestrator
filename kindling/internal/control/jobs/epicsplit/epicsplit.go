@@ -79,7 +79,8 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return nil, nil
 	}
 	turn := jobs.Turn{
-		Text: p.Brief, Schema: template.Schema(),
+		Text:         p.Brief,
+		Schema:       template.Schema(),
 		Instructions: &jobs.Instructions{Text: template.CommonBody + "\n\n" + template.Body, Web: template.Web},
 		Timeout:      boundedTurn(template.Limits.TurnRuntime, cfg.Limits.AttemptTimeout.Duration),
 	}

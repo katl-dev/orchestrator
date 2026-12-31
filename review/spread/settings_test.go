@@ -54,12 +54,25 @@ func TestSettingsValidation(t *testing.T) {
 		})
 	}
 	boundary := Settings{
-		RepeatFiles: 2, Window: 2, Stride: 2,
-		TotalP90: 1, CodeP90: 1, TestsP90: 1, DocsP90: 1,
-		HotPercent: 100, TogetherPercent: 100, TogetherCount: 2,
-		PairFiles: 2, TestCount: 2, RevisitPercent: 101,
-		DecisionFiles: 10, GainCount: 2, UnitPercent: 100, UnitGrowth: 1,
-		GroupCount: 2, GroupOverlapPercent: 100,
+		RepeatFiles:         2,
+		Window:              2,
+		Stride:              2,
+		TotalP90:            1,
+		CodeP90:             1,
+		TestsP90:            1,
+		DocsP90:             1,
+		HotPercent:          100,
+		TogetherPercent:     100,
+		TogetherCount:       2,
+		PairFiles:           2,
+		TestCount:           2,
+		RevisitPercent:      101,
+		DecisionFiles:       10,
+		GainCount:           2,
+		UnitPercent:         100,
+		UnitGrowth:          1,
+		GroupCount:          2,
+		GroupOverlapPercent: 100,
 	}
 	if err := boundary.Validate(); err != nil {
 		t.Fatal(err)

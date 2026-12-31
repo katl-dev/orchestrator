@@ -92,7 +92,9 @@ func worldOutput(t *testing.T, docs []string, positions ...target.Position) stri
 func vectorWorld(t *testing.T, r *Runner, lease *apiv1.Lease, id, identity string, docs []string) {
 	t.Helper()
 	lease.JourneyUp.Args = testWorldArgv(worldUpScript, worldOutput(t, docs, target.Position{
-		Name: "operator", Kind: target.KindUser, Tools: []string{"ping", "lines", "hold", "fail", "sleep"},
+		Name:  "operator",
+		Kind:  target.KindUser,
+		Tools: []string{"ping", "lines", "hold", "fail", "sleep"},
 		Exec: testWorldArgv(`
 case $2 in
 	ping) printf '%s\0' "$@"; cat ;;
@@ -105,7 +107,10 @@ case $2 in
 esac
 `, identity),
 	}, target.Position{
-		Name: "setup", Kind: target.KindSetup, Tools: []string{"other"}, Exec: []string{"false"},
+		Name:  "setup",
+		Kind:  target.KindSetup,
+		Tools: []string{"other"},
+		Exec:  []string{"false"},
 	}))
 	if _, err := r.startWorld(t.Context(), lease, testWorldInput(id)); err != nil {
 		t.Fatal(err)

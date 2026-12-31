@@ -24,17 +24,18 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 // Deliberate duplication: runnercmd's runner_test.go has the same fixture
@@ -419,9 +420,13 @@ func TestRunServesBudgetMeasuresWithoutWebhook(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cfg := Config{
-		APIAddr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", StorePath: filepath.Join(t.TempDir(), "seter.db"),
-		Repository: "o/r", MaintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
-		RunnerTokens: map[string]string{"worker": "runner-token"},
+		APIAddr:         "127.0.0.1:0",
+		MetricsAddr:     "127.0.0.1:0",
+		StorePath:       filepath.Join(t.TempDir(), "seter.db"),
+		Repository:      "o/r",
+		MaintainerToken: "maintainer-token",
+		storeRecheck:    50 * time.Millisecond,
+		RunnerTokens:    map[string]string{"worker": "runner-token"},
 		agents: &agent.Config{Pools: map[string]agent.Pool{
 			"fixture-pool": {Harness: "fixture"},
 		}},

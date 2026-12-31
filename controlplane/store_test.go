@@ -109,15 +109,27 @@ func TestOpenRejectsUnusableStore(t *testing.T) {
 		{"missing", nil, ErrStoreMissing},
 		{"zero length", func(t *testing.T, path string) { writeStoreFile(t, path, nil) }, ErrStoreEmpty},
 		{"no tables", func(t *testing.T, path string) { createSQLiteFile(t, path, "VACUUM") }, ErrStoreEmpty},
-		{"garbage", func(t *testing.T, path string) {
-			writeStoreFile(t, path, bytes.Repeat([]byte("x"), 4096))
-		}, ErrStoreUnreadable},
-		{"legacy", func(t *testing.T, path string) {
-			createSQLiteFile(t, path, "CREATE TABLE legacy (id INTEGER)")
-		}, ErrStoreUninitialised},
-		{"no record", func(t *testing.T, path string) {
-			createSQLiteFile(t, path, "CREATE TABLE store_init (id INTEGER, store_id TEXT, repository TEXT, created_at INTEGER)")
-		}, ErrStoreUninitialised},
+		{
+			"garbage",
+			func(t *testing.T, path string) {
+				writeStoreFile(t, path, bytes.Repeat([]byte("x"), 4096))
+			},
+			ErrStoreUnreadable,
+		},
+		{
+			"legacy",
+			func(t *testing.T, path string) {
+				createSQLiteFile(t, path, "CREATE TABLE legacy (id INTEGER)")
+			},
+			ErrStoreUninitialised,
+		},
+		{
+			"no record",
+			func(t *testing.T, path string) {
+				createSQLiteFile(t, path, "CREATE TABLE store_init (id INTEGER, store_id TEXT, repository TEXT, created_at INTEGER)")
+			},
+			ErrStoreUninitialised,
+		},
 		{"foreign", func(t *testing.T, path string) { initStore(t, path, "a/b", false) }, ErrStoreForeign},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,7 +164,9 @@ func TestOpenChecksDatabaseBeyondRecord(t *testing.T) {
 	payload := []byte(`"` + strings.Repeat("x", 1024) + `"`)
 	for i := range 300 {
 		writeChange(t, store, Key{Kind: WorkItem, ID: fmt.Sprint(i)}, Change{
-			Phase: "ready", Cause: "admitted", Data: payload,
+			Phase: "ready",
+			Cause: "admitted",
+			Data:  payload,
 		})
 	}
 	var pageSize int

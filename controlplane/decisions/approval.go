@@ -55,8 +55,13 @@ func (d *Decisions) Approve(ctx context.Context, r ApprovalRequest) (ApprovalSta
 		return Pending, nextPass, d.write(ctx, key, row, "requested", "requested", "", &record)
 	}
 	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
-		number: record.Request.Number, pr: record.PR, kind: "approval", pointerKind: approvalPointer,
-		terminal: "granted", body: d.renderApproval(record.Request, record.PR), additionalHoldPRs: &record.AdditionalHoldPRs,
+		number:            record.Request.Number,
+		pr:                record.PR,
+		kind:              "approval",
+		pointerKind:       approvalPointer,
+		terminal:          "granted",
+		body:              d.renderApproval(record.Request, record.PR),
+		additionalHoldPRs: &record.AdditionalHoldPRs,
 	})
 	if finished {
 		return Granted, after, err

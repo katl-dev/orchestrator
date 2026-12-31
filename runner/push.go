@@ -11,12 +11,13 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/protobuf/proto"
 )
 
 // Push kinds as the API names them.
@@ -296,9 +297,12 @@ func (r *Runner) pushPending(ctx context.Context) error {
 func (r *Runner) pushCommands(token string) (env, args []string) {
 	// A non-directory HOME gives libcurl no .netrc to read.
 	env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=/dev/null",
-		pushTokenEnv + "=" + token, "GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=/dev/null",
+		pushTokenEnv + "=" + token,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
 	}
 	args = []string{"--git-dir", r.layout.mirror(), "-c", "protocol.allow=never"}
 	for _, protocol := range r.pushProtocols {

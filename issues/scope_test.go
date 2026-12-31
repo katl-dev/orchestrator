@@ -96,47 +96,53 @@ func TestScopeDry(t *testing.T) {
 	}{
 		{"no issue in the milestone", []ScopeIssue{sel(1, 0)}, true},
 		{"a free issue", []ScopeIssue{sel(1, named)}, false},
-		{"held, skipped and waiting on a held blocker", []ScopeIssue{
-			held(sel(1, named)), skipped(sel(2, named)), sel(3, named, 4), held(sel(4, 0)),
-		}, true},
-		{"the held blocker has a WorkItem in flight", []ScopeIssue{
-			held(sel(1, named)), skipped(sel(2, named)), sel(3, named, 4), inFlight(held(sel(4, 0))),
-		}, false},
+		{
+			"held, skipped and waiting on a held blocker",
+			[]ScopeIssue{held(sel(1, named)), skipped(sel(2, named)), sel(3, named, 4), held(sel(4, 0))},
+			true,
+		},
+		{
+			"the held blocker has a WorkItem in flight",
+			[]ScopeIssue{held(sel(1, named)), skipped(sel(2, named)), sel(3, named, 4), inFlight(held(sel(4, 0)))},
+			false,
+		},
 		{"a held milestone issue has a WorkItem in flight", []ScopeIssue{inFlight(held(sel(1, named)))}, false},
-		{"a held milestone issue blocked by a design issue in the milestone", []ScopeIssue{
-			held(sel(1, named, 2)), unselected(sel(2, named)),
-		}, false},
-		{"a held milestone issue blocked by a held design issue", []ScopeIssue{
-			held(sel(1, named, 2)), held(unselected(sel(2, named))),
-		}, true},
+		{
+			"a held milestone issue blocked by a design issue in the milestone",
+			[]ScopeIssue{held(sel(1, named, 2)), unselected(sel(2, named))},
+			false,
+		},
+		{
+			"a held milestone issue blocked by a held design issue",
+			[]ScopeIssue{held(sel(1, named, 2)), held(unselected(sel(2, named)))},
+			true,
+		},
 		{"an unselected milestone issue is not workable", []ScopeIssue{unselected(sel(1, named))}, true},
 		{"an unselected milestone issue has a WorkItem in flight", []ScopeIssue{inFlight(unselected(sel(1, named)))}, false},
-		{"a skipped blocker has a WorkItem in flight", []ScopeIssue{
-			held(sel(1, named, 2)), inFlight(skipped(sel(2, 0))),
-		}, false},
-		{"a blocker's blocker is in flight though the blocker is skipped", []ScopeIssue{
-			held(sel(1, named, 2)), skipped(sel(2, 0, 3)), inFlight(sel(3, 0)),
-		}, false},
+		{
+			"a skipped blocker has a WorkItem in flight",
+			[]ScopeIssue{held(sel(1, named, 2)), inFlight(skipped(sel(2, 0)))},
+			false,
+		},
+		{
+			"a blocker's blocker is in flight though the blocker is skipped",
+			[]ScopeIssue{held(sel(1, named, 2)), skipped(sel(2, 0, 3)), inFlight(sel(3, 0))},
+			false,
+		},
 		{"an untrusted milestone issue is not workable", []ScopeIssue{untrusted(sel(1, named))}, true},
 		{"an untrusted blocker is not workable", []ScopeIssue{held(sel(1, named, 2)), untrusted(sel(2, 0))}, true},
-		{"an in-flight issue outside the milestone and its blockers", []ScopeIssue{
-			held(sel(1, named)), inFlight(sel(2, 0)),
-		}, true},
+		{
+			"an in-flight issue outside the milestone and its blockers",
+			[]ScopeIssue{held(sel(1, named)), inFlight(sel(2, 0))},
+			true,
+		},
 		{"mutual blockers", []ScopeIssue{sel(1, named, 2), sel(2, named, 1)}, true},
-		{"one held and one workable blocker", []ScopeIssue{
-			sel(1, named, 2, 3), held(sel(2, 0)), sel(3, 0),
-		}, false},
-		{"a workable blocker beyond a waiting one", []ScopeIssue{
-			sel(1, named, 2), sel(2, 0, 3), sel(3, 0),
-		}, false},
-		{"a blocker waiting on a held one", []ScopeIssue{
-			sel(1, named, 2), sel(2, 0, 3), held(sel(3, 0)),
-		}, true},
+		{"one held and one workable blocker", []ScopeIssue{sel(1, named, 2, 3), held(sel(2, 0)), sel(3, 0)}, false},
+		{"a workable blocker beyond a waiting one", []ScopeIssue{sel(1, named, 2), sel(2, 0, 3), sel(3, 0)}, false},
+		{"a blocker waiting on a held one", []ScopeIssue{sel(1, named, 2), sel(2, 0, 3), held(sel(3, 0))}, true},
 		{"only a closed blocker remains", []ScopeIssue{sel(1, named, 99)}, false},
 		{"a skipped blocker", []ScopeIssue{sel(1, named, 2), skipped(sel(2, 0))}, true},
-		{"workable work outside the milestone does not count", []ScopeIssue{
-			held(sel(1, named)), sel(2, 0),
-		}, true},
+		{"workable work outside the milestone does not count", []ScopeIssue{held(sel(1, named)), sel(2, 0)}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

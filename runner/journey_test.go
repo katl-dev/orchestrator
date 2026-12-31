@@ -76,7 +76,9 @@ func TestJourneyAttempt(t *testing.T) {
 			lease.JourneyTimeoutMillis = 5_000
 			lease.WorldHoldMillis = 60_000
 			lease.JourneySetup = &apiv1.JourneySetup{Nodes: 2, Config: "no cluster yet"}
-			lease.JourneyBuild = &apiv1.Command{Host: tc.keep, Args: testWorldArgv(`
+			lease.JourneyBuild = &apiv1.Command{
+				Host: tc.keep,
+				Args: testWorldArgv(`
 test "$(cat content)" = 'journey head'
 test "$(cat ignored/setup)" = preparerefresh
 IFS= read -r input || test -n "$input"
@@ -84,7 +86,8 @@ output=${input##*"output\":\""}
 output=${output%"\"}"}
 printf tools > "$output/tool"
 printf '{"artifacts":["tool"]}'
-`)}
+`),
+			}
 			lease.Prepare = &apiv1.Command{Args: testWorldArgv("mkdir -p ignored; printf prepare > ignored/setup")}
 			lease.Refresh = &apiv1.Command{Args: testWorldArgv("printf refresh >> ignored/setup")}
 			if tc.buildFail {
@@ -102,11 +105,14 @@ printf '{"artifacts":["tool"]}'
 			}
 			u := r.units.(*processUnits)
 			id := lease.GetAttemptId()
-			r.units = &attemptStartObserver{units: u, beforeStart: func(string) {
-				if _, err := r.callerWorld(t.Context(), id); err != nil {
-					t.Errorf("harness launched before ready world: %v", err)
-				}
-			}}
+			r.units = &attemptStartObserver{
+				units: u,
+				beforeStart: func(string) {
+					if _, err := r.callerWorld(t.Context(), id); err != nil {
+						t.Errorf("harness launched before ready world: %v", err)
+					}
+				},
+			}
 			if tc.restartWhileWaiting {
 				r.held["agent"] = 1
 			}
@@ -126,7 +132,8 @@ printf '{"artifacts":["tool"]}'
 				// Resume scheduling with the other agent slot holder gone.
 				r.machineDigest = machineDigest
 				receiveOnce(t, r, &apiv1.SyncResponse{Renewed: []*apiv1.Renewal{{
-					AttemptId: id, TimeLeftMillis: lease.GetTimeLeftMillis(),
+					AttemptId:      id,
+					TimeLeftMillis: lease.GetTimeLeftMillis(),
 				}}})
 			}
 			if !tc.buildFail && !tc.upFail {

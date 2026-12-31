@@ -36,38 +36,84 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	pending := issue.Display{Destination: 7, Marker: "pending-key", Body: "Pending ledger", Pending: true}
 	published := func(id int64) issue.Display {
 		return issue.Display{
-			ID: id, Destination: 7, Marker: fmt.Sprintf("key-%d", id), Body: "Published record",
-			URL: fmt.Sprintf("https://example.invalid/comments/%d", id), CreatedAt: start,
+			ID:          id,
+			Destination: 7,
+			Marker:      fmt.Sprintf("key-%d", id),
+			Body:        "Published record",
+			URL:         fmt.Sprintf("https://example.invalid/comments/%d", id),
+			CreatedAt:   start,
 		}
 	}
 	ledgerDisplay := published(101)
 	statement := ledger.Statement{
-		Summary: "Need a decision", Blocks: "Delivery", Why: "Requirement changed", Do: "Confirm scope",
-		Category: "requirement", Cause: ledger.CauseNeed, Raised: start, URL: "https://example.invalid/statement",
+		Summary:  "Need a decision",
+		Blocks:   "Delivery",
+		Why:      "Requirement changed",
+		Do:       "Confirm scope",
+		Category: "requirement",
+		Cause:    ledger.CauseNeed,
+		Raised:   start,
+		URL:      "https://example.invalid/statement",
 	}
 	followUp := issue.Draft{
-		Key: "verify-restart", Title: "Verify restart", Body: "Restart after import.", Kind: "task",
-		Areas: []string{"area/control-plane"}, Parent: 41, ParentDraft: 1,
-		After: []int{1}, BlockedBy: []int{45}, Blocks: []int{46}, KindlingChange: true,
+		Key:            "verify-restart",
+		Title:          "Verify restart",
+		Body:           "Restart after import.",
+		Kind:           "task",
+		Areas:          []string{"area/control-plane"},
+		Parent:         41,
+		ParentDraft:    1,
+		After:          []int{1},
+		BlockedBy:      []int{45},
+		Blocks:         []int{46},
+		KindlingChange: true,
 	}
 	tokens := agent.Usage{Model: "model", Input: 20, Output: 8, CacheRead: 6, CacheWrite: 4}
 	summary := "Implement the change"
 	attempt := ledger.Attempt{
-		Role: config.RoleImplementer, Profile: "one/a/low", Session: "s1", Outcome: ledger.OutcomePushing,
-		Detail: "Checked", Rounds: 2, Plan: true, Nit: true, Head: "new", From: "old", EnvID: "flake", Cost: 3, Started: start,
+		Role:    config.RoleImplementer,
+		Profile: "one/a/low",
+		Session: "s1",
+		Outcome: ledger.OutcomePushing,
+		Detail:  "Checked",
+		Rounds:  2,
+		Plan:    true,
+		Nit:     true,
+		Head:    "new",
+		From:    "old",
+		EnvID:   "flake",
+		Cost:    3,
+		Started: start,
 		Usage: []ledger.ModelUsage{{
-			Tokens: tokens, Price: agent.Price{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4}, FallbackModel: "fallback",
+			Tokens:        tokens,
+			Price:         agent.Price{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4},
+			FallbackModel: "fallback",
 		}},
-		SessionUsage: []agent.Usage{tokens}, OtherModels: []string{"fallback"},
+		SessionUsage: []agent.Usage{tokens},
+		OtherModels:  []string{"fallback"},
 		Triage: &ledger.Triage{
-			Evidence: "Observed failure", Action: ledger.TriageChange, Reason: "Scope changed", Issue: 41,
-			Title: "Follow-up", Body: "Track the work.", Defect: issue.DefectMerged, Guidance: "Preserve the plan.",
-			ReplacementBody: "Updated requirement", PRDisposition: "keep", KindlingChange: true,
+			Evidence:        "Observed failure",
+			Action:          ledger.TriageChange,
+			Reason:          "Scope changed",
+			Issue:           41,
+			Title:           "Follow-up",
+			Body:            "Track the work.",
+			Defect:          issue.DefectMerged,
+			Guidance:        "Preserve the plan.",
+			ReplacementBody: "Updated requirement",
+			PRDisposition:   "keep",
+			KindlingChange:  true,
 		},
-		Unchanged: true, KeptPRSummary: &summary, KeptPRTitle: "Extend the queue", PlanStarted: start,
-		TriageTarget: &ledger.TriageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
-		ClosureFor:   start, Replan: &ledger.ReplanCompletion{TriageStarted: start, Blocker: 41},
-		Final: true, Statement: &statement, PR: 70,
+		Unchanged:     true,
+		KeptPRSummary: &summary,
+		KeptPRTitle:   "Extend the queue",
+		PlanStarted:   start,
+		TriageTarget:  &ledger.TriageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
+		ClosureFor:    start,
+		Replan:        &ledger.ReplanCompletion{TriageStarted: start, Blocker: 41},
+		Final:         true,
+		Statement:     &statement,
+		PR:            70,
 	}
 	pointer := published(114)
 	pointer.Destination = 70
@@ -76,7 +122,11 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	nitLine := ledger.Location{Path: "kindling/main.go", Line: 6}
 	reviewDraft := issue.Draft{Key: "review-finding-1", Title: "Verify restart", Body: "**Done when:** The runner resumes after import.", Kind: issue.DraftTask}
 	reviewOrigin := issue.ReviewFollowUpOrigin{
-		Head: "old", Round: 1, Finding: 1, At: ledger.Location{Path: "kindling/main.go", Line: 4}, Exclusion: "capped-blocker",
+		Head:      "old",
+		Round:     1,
+		Finding:   1,
+		At:        ledger.Location{Path: "kindling/main.go", Line: 4},
+		Exclusion: "capped-blocker",
 	}
 	filedRevision := filing.Revision(reviewDraft.Title, reviewDraft.Body)
 	quote := "\t// Check it."
@@ -85,12 +135,17 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		LegacyClosingRecorded: true,
 		Scouts: []issue.DisplayRecord[issue.ScoutReport]{{
 			Value: issue.ScoutReport{
-				Started: start, Head: "new", Searched: []string{"lease parser"},
+				Started:  start,
+				Head:     "new",
+				Searched: []string{"lease parser"},
 				Candidates: []issue.Candidate{{
-					Added: issue.Range{Path: "kindling/new.go", Line: 12, Lines: 3}, Does: "Parse a lease",
+					Added: issue.Range{Path: "kindling/new.go", Line: 12, Lines: 3},
+					Does:  "Parse a lease",
 					Sites: []issue.Site{{
-						At: issue.Range{Path: "kindling/lease.go", Line: 4, Lines: 5}, Does: "Parse a lease",
-						Used: "Read stored leases", Differs: "Reports malformed fields",
+						At:      issue.Range{Path: "kindling/lease.go", Line: 4, Lines: 5},
+						Does:    "Parse a lease",
+						Used:    "Read stored leases",
+						Differs: "Reports malformed fields",
 					}},
 				}},
 			},
@@ -99,16 +154,32 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		Architectures: []issue.DisplayRecord[time.Time]{{Value: start.Add(time.Minute), Display: published(113)}},
 		Reviews: []issue.DisplayRecord[issue.Review]{{
 			Value: issue.Review{
-				PlanStarted: start, Head: "old", Verdict: ledger.OutcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
-				Nits: issue.ReviewNits{Status: issue.NitPending}, ReviewerRole: config.RoleReviewer,
-				Findings: []issue.Finding{{
-					Location: reviewOrigin.At, Severity: issue.SeverityFollowUp, Body: "Verify restart.",
-					Ground: "Restart changed", Carries: 1, Capped: true, Draft: &reviewDraft,
-					DraftEvidence: &issue.ReviewDraftEvidence{Members: 1},
-				}, {
-					Location: nitLine, Severity: issue.SeverityNit, Disposition: "nit", Body: "Name the check.",
-					Edits: []issue.TemplateLineEdit{{At: nitLine, Text: &quote, Replace: []string{"\t// Check the lease."}}},
-				}},
+				PlanStarted:  start,
+				Head:         "old",
+				Verdict:      ledger.OutcomeApprove,
+				Summary:      "Reviewed",
+				Profile:      "two/b/low",
+				Nits:         issue.ReviewNits{Status: issue.NitPending},
+				ReviewerRole: config.RoleReviewer,
+				Findings: []issue.Finding{
+					{
+						Location:      reviewOrigin.At,
+						Severity:      issue.SeverityFollowUp,
+						Body:          "Verify restart.",
+						Ground:        "Restart changed",
+						Carries:       1,
+						Capped:        true,
+						Draft:         &reviewDraft,
+						DraftEvidence: &issue.ReviewDraftEvidence{Members: 1},
+					},
+					{
+						Location:    nitLine,
+						Severity:    issue.SeverityNit,
+						Disposition: "nit",
+						Body:        "Name the check.",
+						Edits:       []issue.TemplateLineEdit{{At: nitLine, Text: &quote, Replace: []string{"\t// Check the lease."}}},
+					},
+				},
 			},
 			Display: published(102),
 		}},
@@ -128,12 +199,17 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	first := issues.IssueRef{Repository: "o/r", Number: 31}
 	second := issues.IssueRef{Repository: "o/r", Number: 32}
 	split := issue.EpicSplit{
-		Source: 70, Batch: followUp.Key, Key: followUp.Key, Epic: epic.Number,
+		Source:     70,
+		Batch:      followUp.Key,
+		Key:        followUp.Key,
+		Epic:       epic.Number,
 		Placements: []issue.EpicPlacement{{Key: followUp.Key, Child: 41, Parent: epic.Number}},
 		Snapshot: issues.SplitSnapshot{
-			EpicPath: []issues.IssueRef{epic}, Home: 7,
+			EpicPath:        []issues.IssueRef{epic},
+			Home:            7,
 			PendingChild:    issues.IssueRef{Repository: "o/r", Number: 41},
-			RequiredSection: issue.DoneWhenName, BatchCap: 20,
+			RequiredSection: issue.DoneWhenName,
+			BatchCap:        20,
 			Members: []issues.SplitMember{
 				{Issue: first, Parent: epic, Closed: true, Movable: true},
 				{Issue: second, Parent: epic, Movable: true},
@@ -141,7 +217,9 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		},
 		Brief: "Group related children to make room.",
 		Groups: []issues.SplitGroup{{
-			Key: "related", Title: "Related work", Body: "**Done when:** Both children are complete.",
+			Key:     "related",
+			Title:   "Related work",
+			Body:    "**Done when:** Both children are complete.",
 			Members: []int{31, 32},
 		}},
 		Plan: issues.SplitPlan{
@@ -151,8 +229,12 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			},
 			FreedPlaces: 1,
 		},
-		Applying: true, Numbers: map[string]int{"related": 43}, Moved: []int{31},
-		Refused: true, Refusals: 1, LastRefusal: "The second move was refused.",
+		Applying:    true,
+		Numbers:     map[string]int{"related": 43},
+		Moved:       []int{31},
+		Refused:     true,
+		Refusals:    1,
+		LastRefusal: "The second move was refused.",
 	}
 	completedSplit := split
 	completedSplit.Moved, completedSplit.Attached = []int{31, 32}, []int{43}
@@ -183,9 +265,15 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			MovedRequirements: &issue.Closing{Moved: []int{41}},
 			ClosureAssessments: []issue.DisplayRecord[issue.ClosureResult]{{
 				Value: issue.ClosureResult{
-					Verdict: "close", Reason: "Moved", Drafts: []issue.Draft{followUp},
+					Verdict: "close",
+					Reason:  "Moved",
+					Drafts:  []issue.Draft{followUp},
 					Account: []issue.RequirementDisposition{{
-						Quote: "Verify restart", Disposition: "moved", Evidence: "Tracked in 41", Issue: 41, Draft: followUp.Key,
+						Quote:       "Verify restart",
+						Disposition: "moved",
+						Evidence:    "Tracked in 41",
+						Issue:       41,
+						Draft:       followUp.Key,
 					}},
 					Replacements: []issue.ClosureReplacement{{Issue: 41, Revision: "rev", Body: "Move the requirement."}},
 				},
@@ -197,9 +285,12 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			SpreadMerges: map[int]issue.SpreadMerge{70: {
 				Revision: "squash",
 				Decisions: []spread.CheckedDecision{
-					{Decision: "Register the lease", Sites: []spread.CheckedSite{
-						{DecisionSite: roles.DecisionSite{Path: "kindling/lease.go", Line: 5}, Digest: "digest"},
-					}},
+					{
+						Decision: "Register the lease",
+						Sites: []spread.CheckedSite{
+							{DecisionSite: roles.DecisionSite{Path: "kindling/lease.go", Line: 5}, Digest: "digest"},
+						},
+					},
 				},
 				Cohorts: map[string][]spread.HeadIdentity{"spread-lease": {{ID: "lease", Kind: spread.RepeatedEdit}}},
 			}},
@@ -211,21 +302,35 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			Running:       []ledger.Attempt{{Role: config.RoleDesigner, Profile: "one/a/low", Started: start.Add(time.Minute)}},
 			LedgerDisplay: &pending,
 			FiledReviewFollowUps: []issue.FiledReviewFollowUp{{
-				SourcePR: 70, Key: reviewDraft.Key, Origin: reviewOrigin, Revision: filedRevision, Exclusion: reviewOrigin.Exclusion,
+				SourcePR:  70,
+				Key:       reviewDraft.Key,
+				Origin:    reviewOrigin,
+				Revision:  filedRevision,
+				Exclusion: reviewOrigin.Exclusion,
 			}},
 		},
 		{
 			Suspended: &issue.SuspendedJob{
-				State: map[string]json.RawMessage{"brief": json.RawMessage(`"Apply the plan."`)},
-				Kind:  "implement", Work: "/state/work/issue-9/src", Head: "base", Expected: "old",
-				Brief: "Apply the plan.",
+				State:    map[string]json.RawMessage{"brief": json.RawMessage(`"Apply the plan."`)},
+				Kind:     "implement",
+				Work:     "/state/work/issue-9/src",
+				Head:     "base",
+				Expected: "old",
+				Brief:    "Apply the plan.",
 				Attempts: []issue.SuspendedAttempt{{
 					Attempt: ledger.Attempt{
-						Role: config.RoleImplementer, Profile: "one/a/low", Started: start.Add(2 * time.Minute),
-						Session: "s2", Rounds: 1, Cost: 3, SessionUsage: []agent.Usage{tokens},
+						Role:         config.RoleImplementer,
+						Profile:      "one/a/low",
+						Started:      start.Add(2 * time.Minute),
+						Session:      "s2",
+						Rounds:       1,
+						Cost:         3,
+						SessionUsage: []agent.Usage{tokens},
 					},
 					Run: &issue.StoredRun{
-						Session: "s2", Result: json.RawMessage(`{"status":"done"}`), SessionUsage: []agent.Usage{tokens},
+						Session:      "s2",
+						Result:       json.RawMessage(`{"status":"done"}`),
+						SessionUsage: []agent.Usage{tokens},
 					},
 				}},
 			},
@@ -301,12 +406,14 @@ func TestStoreRetiresAcceptanceFilingReservations(t *testing.T) {
 	doc := map[string]any{
 		"ledger": ledger.Ledger{Attempts: []ledger.Attempt{{Started: started}}},
 		"drafts": []map[string]any{{"value": map[string]any{
-			"started": started, "drafts": json.RawMessage("[" + retired + "]"),
+			"started": started,
+			"drafts":  json.RawMessage("[" + retired + "]"),
 		}}},
 		"closure_assessments": []map[string]any{{
 			"display": issue.Display{Marker: issue.KeyMarker(issue.KindClosure, ledger.TimeKey(started))},
 			"value": map[string]any{
-				"verdict": issue.ClosureClose, "reason": "Transfer work",
+				"verdict": issue.ClosureClose,
+				"reason":  "Transfer work",
 				"account": []issue.RequirementDisposition{
 					{Quote: "First requirement", Disposition: "draft", Draft: "old-acceptance"},
 					{Quote: "Second requirement", Disposition: "draft", Draft: "other-work"},

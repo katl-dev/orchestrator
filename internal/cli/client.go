@@ -8,10 +8,11 @@ import (
 	"strings"
 	"unicode"
 
-	apiv1 "github.com/katl-dev/orchestrator/api/v1"
-	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 )
 
 type Client struct {

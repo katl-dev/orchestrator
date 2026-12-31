@@ -18,12 +18,22 @@ func TestMirrorLabelsAfterDeselection(t *testing.T) {
 		name, kind, removed string
 		deselect            func(*fixture)
 	}{
-		{"design loses priority", "kind/design", "priority/p1", func(f *fixture) {
-			f.edit(func(st *githubtest.State) { st.Issue.FieldValues = nil })
-		}},
-		{"task loses selection label", issue.LabelTask, issue.LabelTask, func(f *fixture) {
-			f.removeLabel(issue.LabelTask)
-		}},
+		{
+			"design loses priority",
+			"kind/design",
+			"priority/p1",
+			func(f *fixture) {
+				f.edit(func(st *githubtest.State) { st.Issue.FieldValues = nil })
+			},
+		},
+		{
+			"task loses selection label",
+			issue.LabelTask,
+			issue.LabelTask,
+			func(f *fixture) {
+				f.removeLabel(issue.LabelTask)
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := priorityFixture(t, tc.kind, "area/x")

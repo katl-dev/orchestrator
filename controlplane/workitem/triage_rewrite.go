@@ -73,7 +73,11 @@ func (r reconciler) rewriteTriageBody(ctx context.Context, row *controlplane.Res
 			return true, nil
 		}
 		item.IssueRewrites = append(item.IssueRewrites, admission.IssueRewrite{
-			Decision: d.Generation, Action: choice.Action, Input: rev, Readiness: readiness, Output: output,
+			Decision:  d.Generation,
+			Action:    choice.Action,
+			Input:     rev,
+			Readiness: readiness,
+			Output:    output,
 		})
 		// The next pass reads back the input and checks admission again before
 		// doing the write, even if nothing in the current process was lost.

@@ -16,7 +16,9 @@ func TestArchitectureReportUsesPersistedGrant(t *testing.T) {
 	store := openStore(t, path)
 	leases := NewLeases(store, LeaseConfig{})
 	context := &roles.ArchitectureContext{Candidates: []roles.SpreadEvidence{{
-		ID: "choice", Sites: map[string]string{"1": "a.go", "2": "b.go"}, Matches: map[int]bool{17: true},
+		ID:      "choice",
+		Sites:   map[string]string{"1": "a.go", "2": "b.go"},
+		Matches: map[int]bool{17: true},
 	}}}
 	job := Job{
 		Grant:         Grant{WorkItem: "1", Role: roles.ArchitectureRole, StartHead: "pinned"},
@@ -44,12 +46,19 @@ func TestArchitectureReportUsesPersistedGrant(t *testing.T) {
 	} {
 		answer := roles.SpreadAnswer{
 			Candidates: []roles.SpreadCitation{{Candidate: "choice", Evidence: []string{"1", "2"}}},
-			Decision:   "issue", Reason: "Two callers agree.", Obligation: "Choose the default.",
-			NextEdit: "Change the default in one place.", Cost: "No new dependency.", CoveredBy: &tc.match,
+			Decision:   "issue",
+			Reason:     "Two callers agree.",
+			Obligation: "Choose the default.",
+			NextEdit:   "Change the default in one place.",
+			Cost:       "No new dependency.",
+			CoveredBy:  &tc.match,
 		}
-		result := AttemptResult{Outcome: measures.OutcomeDone, Body: []byte(rolestest.Architecture(map[string]any{
-			"spread_answers": []roles.SpreadAnswer{answer},
-		}))}
+		result := AttemptResult{
+			Outcome: measures.OutcomeDone,
+			Body: []byte(rolestest.Architecture(map[string]any{
+				"spread_answers": []roles.SpreadAnswer{answer},
+			})),
+		}
 		for range 2 {
 			record, _, err := store.EndAttempt(t.Context(), tc.id, result)
 			if err != nil || record.Outcome != tc.outcome || record.Ended.IsZero() {

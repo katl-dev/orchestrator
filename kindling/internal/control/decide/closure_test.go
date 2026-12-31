@@ -13,9 +13,12 @@ import (
 // Rejects holding an issue whose source changed, which is assessed again, and
 // repeating a refusal the epic split has had before.
 func TestRouteClosureRefusal(t *testing.T) {
-	o := Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-		decidetest.TriageRow(ledger.Triage{Action: ledger.TriageClose}),
-	}}}}
+	o := Facts{Snapshot: issue.Snapshot{
+		Issue: decidetest.OpenIssue(),
+		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
+			decidetest.TriageRow(ledger.Triage{Action: ledger.TriageClose}),
+		}},
+	}}
 	changed := RouteClosureRefusal(o, obsolete.SourceChanged, false, time.Time{})
 	if changed.Record == nil || !changed.Requeue {
 		t.Errorf("changed source = %+v, want a record and another pass", changed)

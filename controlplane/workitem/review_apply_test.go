@@ -78,24 +78,37 @@ func TestReviewRecordsFindingCorrections(t *testing.T) {
 		elsewhere, confirmed                    []resultSite
 	}{
 		{
-			name: "overturned block", found: strings.Replace(noElsewhere, `"operator"`, `"ordinary"`, 1),
-			checks:   strings.Replace(confirmedBlock(), `"ordinary"`, `"operator"`, 1),
-			reported: review.Ordinary, checked: review.Operator,
-			reportedDisposition: review.Block, checkedDisposition: review.FollowUp,
-			elsewhere: []resultSite{}, confirmed: []resultSite{},
+			name:                "overturned block",
+			found:               strings.Replace(noElsewhere, `"operator"`, `"ordinary"`, 1),
+			checks:              strings.Replace(confirmedBlock(), `"ordinary"`, `"operator"`, 1),
+			reported:            review.Ordinary,
+			checked:             review.Operator,
+			reportedDisposition: review.Block,
+			checkedDisposition:  review.FollowUp,
+			elsewhere:           []resultSite{},
+			confirmed:           []resultSite{},
 		},
 		{
-			name: "promoted follow-up", found: noElsewhere, checks: confirmedBlock(),
-			reported: review.Operator, checked: review.Ordinary,
-			reportedDisposition: review.FollowUp, checkedDisposition: review.Block,
-			elsewhere: []resultSite{}, confirmed: []resultSite{},
+			name:                "promoted follow-up",
+			found:               noElsewhere,
+			checks:              confirmedBlock(),
+			reported:            review.Operator,
+			checked:             review.Ordinary,
+			reportedDisposition: review.FollowUp,
+			checkedDisposition:  review.Block,
+			elsewhere:           []resultSite{},
+			confirmed:           []resultSite{},
 		},
 		{
-			name: "corrected sites", found: foundDefect, checks: confirmedDefect,
-			reported: review.Operator, checked: review.Ordinary,
-			reportedDisposition: review.ArchitectureFollowUp, checkedDisposition: review.ArchitectureFollowUp,
-			elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
-			confirmed: []resultSite{{Path: "main.go", Line: 3}},
+			name:                "corrected sites",
+			found:               foundDefect,
+			checks:              confirmedDefect,
+			reported:            review.Operator,
+			checked:             review.Ordinary,
+			reportedDisposition: review.ArchitectureFollowUp,
+			checkedDisposition:  review.ArchitectureFollowUp,
+			elsewhere:           []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
+			confirmed:           []resultSite{{Path: "main.go", Line: 3}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,13 +119,19 @@ func TestReviewRecordsFindingCorrections(t *testing.T) {
 
 			want := []recordedFinding{{
 				Reported: reportedFindingFacts{
-					Question: review.Defect, Origin: review.Change, Trigger: tc.reported,
-					Consequence: review.WrongResult, Elsewhere: tc.elsewhere,
+					Question:    review.Defect,
+					Origin:      review.Change,
+					Trigger:     tc.reported,
+					Consequence: review.WrongResult,
+					Elsewhere:   tc.elsewhere,
 				},
 				ReportedDisposition: tc.reportedDisposition,
 				Holds:               true,
 				Checked: &checkedFindingFacts{
-					Origin: review.Change, Trigger: tc.checked, Consequence: review.WrongResult, Confirmed: tc.confirmed,
+					Origin:      review.Change,
+					Trigger:     tc.checked,
+					Consequence: review.WrongResult,
+					Confirmed:   tc.confirmed,
 				},
 				CheckedDisposition: tc.checkedDisposition,
 			}}
@@ -141,21 +160,29 @@ func TestReviewPostsRefutedFinding(t *testing.T) {
 	want := []recordedFinding{
 		{
 			Reported: reportedFindingFacts{
-				Question: review.Contract, Origin: review.Change, Trigger: review.Ordinary,
-				Consequence: review.DataLoss, Elsewhere: []resultSite{},
+				Question:    review.Contract,
+				Origin:      review.Change,
+				Trigger:     review.Ordinary,
+				Consequence: review.DataLoss,
+				Elsewhere:   []resultSite{},
 			},
 			ReportedDisposition: review.Block,
 		},
 		{
 			Reported: reportedFindingFacts{
-				Question: review.Defect, Origin: review.Change, Trigger: review.Operator, Consequence: review.WrongResult,
-				Elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
+				Question:    review.Defect,
+				Origin:      review.Change,
+				Trigger:     review.Operator,
+				Consequence: review.WrongResult,
+				Elsewhere:   []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
 			},
 			ReportedDisposition: review.ArchitectureFollowUp,
 			Holds:               true,
 			Checked: &checkedFindingFacts{
-				Origin: review.Change, Trigger: review.Ordinary, Consequence: review.WrongResult,
-				Confirmed: []resultSite{{Path: "main.go", Line: 3}},
+				Origin:      review.Change,
+				Trigger:     review.Ordinary,
+				Consequence: review.WrongResult,
+				Confirmed:   []resultSite{{Path: "main.go", Line: 3}},
 			},
 			CheckedDisposition: review.ArchitectureFollowUp,
 		},
@@ -231,8 +258,12 @@ func TestReviewDistinguishesNoFindingsFromNoEntries(t *testing.T) {
 			f.endReview(g, noReviewFindings)
 			if tc.legacy {
 				if err := RecordReview(ctx, f.store, issueNumber, Review{
-					Generation: g.Generation, PR: 42, Head: g.StartHead, Reviewer: g.ID,
-					Verdict: review.Approve, Post: github.ReviewRecord{Head: g.StartHead, Plan: "0"},
+					Generation: g.Generation,
+					PR:         42,
+					Head:       g.StartHead,
+					Reviewer:   g.ID,
+					Verdict:    review.Approve,
+					Post:       github.ReviewRecord{Head: g.StartHead, Plan: "0"},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -310,7 +341,8 @@ func TestReviewStopBriefIncludesVerifiedFindings(t *testing.T) {
 				"### Open decision\n\nWhich inputs must the parser accept?",
 				"### Verified findings\n\nFinding 1",
 				"The changed parser rejects <empty> input.",
-				`"disposition":"block"`, `"trigger":"ordinary"`,
+				`"disposition":"block"`,
+				`"trigger":"ordinary"`,
 			} {
 				if !strings.Contains(brief, want) {
 					t.Errorf("brief missing %q: %s", want, brief)
@@ -331,7 +363,10 @@ func TestReviewFixBriefIncludesFindingsAndFailedChecks(t *testing.T) {
 	f := setupReview(t, ciConfig)
 	ctx := t.Context()
 	a, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: f.key.ID, Runner: "worker", Role: implementer, Profile: "fixture/write/medium",
+		WorkItem: f.key.ID,
+		Runner:   "worker",
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -372,20 +407,32 @@ func TestReviewRestartBetweenRecordSettlementAndPost(t *testing.T) {
 	// follow-up and block, so rejudging during settlement or posting fails.
 	entries := []recordedFinding{{
 		Reported: reportedFindingFacts{
-			Question: review.Defect, Origin: review.Change, Trigger: review.Operator, Consequence: review.WrongResult,
-			Elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
+			Question:    review.Defect,
+			Origin:      review.Change,
+			Trigger:     review.Operator,
+			Consequence: review.WrongResult,
+			Elsewhere:   []resultSite{{Path: "main.go", Line: 3}, {Path: "runner.go", Line: 1}},
 		},
 		ReportedDisposition: review.Block,
 		Holds:               true,
 		Checked: &checkedFindingFacts{
-			Origin: review.Change, Trigger: review.Ordinary, Consequence: review.WrongResult, Confirmed: []resultSite{},
+			Origin:      review.Change,
+			Trigger:     review.Ordinary,
+			Consequence: review.WrongResult,
+			Confirmed:   []resultSite{},
 		},
 		CheckedDisposition: review.FollowUp,
 	}}
 	if err := RecordReview(ctx, f.store, issueNumber, Review{
-		Generation: g.Generation, PR: 42, Head: g.StartHead, Reviewer: g.ID, Checker: c.ID,
-		Verdict: review.Changes, Dispositions: []review.Disposition{review.Block}, Findings: entries,
-		Post: github.ReviewRecord{Head: g.StartHead, Plan: "0"},
+		Generation:   g.Generation,
+		PR:           42,
+		Head:         g.StartHead,
+		Reviewer:     g.ID,
+		Checker:      c.ID,
+		Verdict:      review.Changes,
+		Dispositions: []review.Disposition{review.Block},
+		Findings:     entries,
+		Post:         github.ReviewRecord{Head: g.StartHead, Plan: "0"},
 	}); err != nil {
 		t.Fatal(err)
 	}

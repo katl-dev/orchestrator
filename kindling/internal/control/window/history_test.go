@@ -27,8 +27,11 @@ func TestSpreadHistoryWindow(t *testing.T) {
 	f := newFixture(t)
 	r := f.repo
 	r.Commit("main", map[string]string{
-		"config.go": "a\n", "manual.md": "a\n", "example.toml": "a\n",
-		"case_test.go": "case A\n", "old.txt": "rename me\n",
+		"config.go":    "a\n",
+		"manual.md":    "a\n",
+		"example.toml": "a\n",
+		"case_test.go": "case A\n",
+		"old.txt":      "rename me\n",
 	}, "setup")
 	r.Commit("squash", map[string]string{"config.go": "b\n", "manual.md": "b\n"}, "part one")
 	r.Commit("squash", map[string]string{"example.toml": "b\n", "case_test.go": "case B\n"}, "part two")
@@ -49,11 +52,19 @@ func TestSpreadHistoryWindow(t *testing.T) {
 	r.Commit("main", map[string]string{"case_test.go": "case C\n"}, "replace test")
 	r.Commit("main", map[string]string{"case_test.go": "case C\ncase D\n"}, "add test")
 	r.Commit("main", map[string]string{
-		"config.go": "d\n", "a": "a", "b": "b", "c": "c", "d": "d",
+		"config.go": "d\n",
+		"a":         "a",
+		"b":         "b",
+		"c":         "c",
+		"d":         "d",
 	}, "large change without companion")
 	r.Commit("main", map[string]string{
-		"config.go": "e\n", "manual.md": "e\n", "example.toml": "e\n",
-		"a": "aa", "b": "bb", "c": "cc",
+		"config.go":    "e\n",
+		"manual.md":    "e\n",
+		"example.toml": "e\n",
+		"a":            "aa",
+		"b":            "bb",
+		"c":            "cc",
 	}, "large change with companion")
 	r.Run(r.Origin, "commit", "--allow-empty", "-qm", "empty step")
 	end := r.Commit("main", map[string]string{"manual.md": "f\n"}, "manual alone again")
@@ -63,7 +74,9 @@ func TestSpreadHistoryWindow(t *testing.T) {
 	settings.TotalP90, settings.CodeP90, settings.TestsP90, settings.DocsP90 = 5, 1, 1, 1
 	f.cfg.Spread = settings
 	f.cfg.Architecture = config.Architecture{
-		Code: []string{"**/*.go"}, Tests: []string{"**/*_test.go"}, Docs: []string{"**/*.md"},
+		Code:  []string{"**/*.go"},
+		Tests: []string{"**/*_test.go"},
+		Docs:  []string{"**/*.md"},
 	}
 	f.edit(func(st *githubtest.State) {
 		p := github.PR{Number: 70, State: "closed", MergedAt: new("2026-12-01T00:00:00Z"), MergeCommitSHA: squash}
@@ -177,9 +190,12 @@ func TestSpreadMergeCostsFromStore(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	checked := []spread.CheckedDecision{{Decision: "Choose a route", Sites: []spread.CheckedSite{
-		{DecisionSite: roles.DecisionSite{Path: "route.go", Line: 5}, Digest: "checked"},
-	}}}
+	checked := []spread.CheckedDecision{{
+		Decision: "Choose a route",
+		Sites: []spread.CheckedSite{
+			{DecisionSite: roles.DecisionSite{Path: "route.go", Line: 5}, Digest: "checked"},
+		},
+	}}
 	if err := st.Edit(7, func(d *issue.Document) {
 		d.SpreadMerges = map[int]issue.SpreadMerge{
 			11: {Revision: "second", Decisions: checked},

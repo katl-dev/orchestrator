@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -20,7 +22,6 @@ import (
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
-	"golang.org/x/sys/unix"
 )
 
 func TestWorldCommandOnRunner(t *testing.T) {
@@ -68,8 +69,10 @@ func TestWorldCommandOnRunner(t *testing.T) {
 	lease.StartHead, lease.Role = repo.main, "journey-runner"
 	lease.JourneyTimeoutMillis = 15_000
 	document := worldOutput(t, []string{"flake.lock"}, target.Position{
-		Name: "operator", Kind: target.KindUser, Tools: []string{"step"},
-		Exec: testWorldArgv(`[[ "$3" == step ]]; exec "$1" kvm-step "$2"`, probe, socket),
+		Name:  "operator",
+		Kind:  target.KindUser,
+		Tools: []string{"step"},
+		Exec:  testWorldArgv(`[[ "$3" == step ]]; exec "$1" kvm-step "$2"`, probe, socket),
 	})
 	lease.JourneyUp.Args = testWorldArgv(`
 "$1" kvm-serve "$2" &
@@ -92,17 +95,29 @@ printf '%s\n' "$3"
 		t.Fatal(err)
 	}
 	box := sandbox.Box{
-		Profile: sandbox.Agent, Tools: r.cfg.Sandbox, Work: docs, Scratch: t.TempDir(),
-		Etc: r.layout.etcDir(), Services: services, WorldRecords: records,
-		RunnerBin: client, RunnerCommands: []string{sandboxlayout.WorldCommand},
-		Env: sandbox.Env{Vars: map[string]string{"PATH": path}, Closure: strings.Fields(string(closure))},
+		Profile:        sandbox.Agent,
+		Tools:          r.cfg.Sandbox,
+		Work:           docs,
+		Scratch:        t.TempDir(),
+		Etc:            r.layout.etcDir(),
+		Services:       services,
+		WorldRecords:   records,
+		RunnerBin:      client,
+		RunnerCommands: []string{sandboxlayout.WorldCommand},
+		Env:            sandbox.Env{Vars: map[string]string{"PATH": path}, Closure: strings.Fields(string(closure))},
 	}
-	args, err := box.Argv([]string{"/bin/sh", "-ec", `
+	args, err := box.Argv([]string{
+		"/bin/sh",
+		"-ec",
+		`
 [[ -f /work/flake.lock && ! -e "$1" ]]
 if (printf x > /work/canary) || (printf x > /world/canary); then exit 1; fi
 world operator step </dev/null
 world operator step </dev/null
-`, "journey", state})
+`,
+		"journey",
+		state,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +176,10 @@ func (developmentWorldHarness) Prepare(agent.Spec) (agent.Launch, error) {
 		"summary": "Explore a development world.",
 		"commit":  map[string]string{"subject": "Explore development world", "body": "Test the setup position."},
 	})
-	return agent.Launch{Argv: []string{"/bin/sh", "-ec", `
+	return agent.Launch{Argv: []string{
+		"/bin/sh",
+		"-ec",
+		`
 printf 'edited in sandbox\n' > local-edit
 opened=$(world open --setup 'development fixture' </dev/null)
 printf '%s\n' "$opened" >&2
@@ -171,7 +189,8 @@ printf '%s\n' "$answer" >&2
 case "$answer" in *$'\n1\nstatus 0, record /world/2.json'*) ;; *) exit 4 ;; esac
 printf '%s\n' 'DEVELOPMENT VM REACHED' >&2
 printf '%s\n' '{"Kind":"result","Result":` + result + `}' '{"Kind":"end","End":"done"}'
-`}}, nil
+`,
+	}}, nil
 }
 
 func TestDevelopmentWorldOnRunner(t *testing.T) {

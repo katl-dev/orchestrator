@@ -9,24 +9,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
-	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 func splitResult(t *testing.T, members ...int) string {
 	t.Helper()
 	return marshal(t, map[string]any{
-		"status": "done", "need": nil,
+		"status": "done",
+		"need":   nil,
 		"groups": []issues.SplitGroup{{Key: "related", Title: "Related completed work", Body: "**Done when:** Related work is complete.", Members: members}},
 	})
 }

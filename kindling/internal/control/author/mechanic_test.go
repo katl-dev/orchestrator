@@ -24,7 +24,8 @@ func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	tree := &jobstest.Tree{}
 
 	rec, _, err := m.Attempt(t.Context(), c, issue.Snapshot{Issue: github.Issue{Number: 7, State: "open"}}, tree, author.Task{
-		Role: config.RoleResolver, Check: func() (bool, string, error) { return true, "", nil },
+		Role:  config.RoleResolver,
+		Check: func() (bool, string, error) { return true, "", nil },
 	})
 
 	if err != nil || rec.Outcome != ledger.OutcomeDone {

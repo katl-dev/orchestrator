@@ -90,17 +90,23 @@ func (f *reviewFixture) fillReleaseFilingLimit() *githubtest.Server {
 		f.t.Fatal(err)
 	}
 	if _, err := f.store.Write(f.t.Context(), controlplane.Key{Kind: controlplane.Release, ID: foundWorkReleaseKey}, controlplane.Change{
-		Phase: string(release.Working), Data: data, Cause: "release opened",
+		Phase: string(release.Working),
+		Data:  data,
+		Cause: "release opened",
 	}); err != nil {
 		f.t.Fatal(err)
 	}
 	draft := filing.Draft{
-		Key: "registry", Title: reviewLine("Container registry credentials"),
-		Body: reviewProse("**Done when:** Registry credentials renew before expiration."),
-		Kind: "task",
+		Key:   "registry",
+		Title: reviewLine("Container registry credentials"),
+		Body:  reviewProse("**Done when:** Registry credentials renew before expiration."),
+		Kind:  "task",
 	}
 	result, after, err := f.filer.File(f.t.Context(), filing.Batch{
-		Source: 60, Home: issueNumber, Found: true, Drafts: []filing.Draft{draft},
+		Source: 60,
+		Home:   issueNumber,
+		Found:  true,
+		Drafts: []filing.Draft{draft},
 	})
 	if err != nil || result.State != filing.Filed || after != 0 || len(result.Issues) != 1 || result.Issues[0] <= 0 {
 		f.t.Fatalf("fill release filing limit = %+v, %s, %v", result, after, err)
@@ -281,8 +287,10 @@ func TestJourneyFilingFaultReruns(t *testing.T) {
 			syncOther := func(free map[string]int) []controlplane.LeaseGrant {
 				t.Helper()
 				answer, err := f.leases.Sync(t.Context(), "backup", controlplane.SyncReport{
-					Labels: []string{"fixture", "images"}, SupportsScreenedWorldCalls: true,
-					FreeSlots: free, TotalSlots: map[string]int{"agent": 1, "vm": 2},
+					Labels:                     []string{"fixture", "images"},
+					SupportsScreenedWorldCalls: true,
+					FreeSlots:                  free,
+					TotalSlots:                 map[string]int{"agent": 1, "vm": 2},
 				})
 				if err != nil {
 					t.Fatal(err)

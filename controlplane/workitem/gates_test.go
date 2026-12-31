@@ -96,8 +96,9 @@ func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			id := 100 + len(g.comments)
 			g.comments = append(g.comments, map[string]any{
-				"fullDatabaseId": fmt.Sprint(id), "body": request.Body,
-				"author": map[string]any{"__typename": "Bot", "databaseId": botAccount},
+				"fullDatabaseId": fmt.Sprint(id),
+				"body":           request.Body,
+				"author":         map[string]any{"__typename": "Bot", "databaseId": botAccount},
 			})
 			g.reply(w, map[string]any{"id": id})
 			return
@@ -184,8 +185,12 @@ func (g *gateAPI) graph(w http.ResponseWriter, r *http.Request) {
 		g.reply(w, map[string]any{"data": map[string]any{"repository": map[string]any{
 			"pullRequests": map[string]any{"nodes": []map[string]any{
 				{
-					"number": g.pr, "state": g.state, "headRefOid": g.head, "baseRefName": g.base, "baseRefOid": g.baseOID,
-					"author": map[string]any{"__typename": "Bot", "databaseId": botAccount},
+					"number":      g.pr,
+					"state":       g.state,
+					"headRefOid":  g.head,
+					"baseRefName": g.base,
+					"baseRefOid":  g.baseOID,
+					"author":      map[string]any{"__typename": "Bot", "databaseId": botAccount},
 				},
 			}},
 		}}})
@@ -275,16 +280,27 @@ func newGateFixture(t *testing.T, api *gateAPI) gateFixture {
 	t.Cleanup(func() { _ = store.Close() })
 	work := controlplane.IssueKey(issueNumber)
 	attempt, err := store.GrantAttempt(ctx, controlplane.Grant{
-		Runner: "worker", Grace: time.Hour, WorkItem: work.ID, Role: implementer, Profile: "fixture/write/medium",
-		WritesBranch: true, Branch: Branch(issueNumber), StartHead: initialGateHead,
+		Runner:       "worker",
+		Grace:        time.Hour,
+		WorkItem:     work.ID,
+		Role:         implementer,
+		Profile:      "fixture/write/medium",
+		WritesBranch: true,
+		Branch:       Branch(issueNumber),
+		StartHead:    initialGateHead,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	api.t, api.head, api.pr, api.issue = t, initialGateHead, 41, issueNumber
 	return gateFixture{
-		t: t, store: store, leases: controlplane.NewLeases(store, controlplane.LeaseConfig{}),
-		client: newGateClient(t, api), api: api, attempt: attempt.ID, key: work,
+		t:       t,
+		store:   store,
+		leases:  controlplane.NewLeases(store, controlplane.LeaseConfig{}),
+		client:  newGateClient(t, api),
+		api:     api,
+		attempt: attempt.ID,
+		key:     work,
 	}
 }
 
@@ -297,7 +313,8 @@ func newGateClient(t *testing.T, api *gateAPI) *github.Client {
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
 	client, err := github.NewClient(server.URL, "o/r", "42", pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +332,11 @@ func (f gateFixture) configure(config string) {
 func (f gateFixture) push(number int64, before, commit string) {
 	f.t.Helper()
 	outcome, move, err := f.store.RecordPush(f.t.Context(), controlplane.Push{
-		AttemptID: f.attempt, Number: number, Commit: commit, Replaces: before, Kind: controlplane.PushPassing,
+		AttemptID: f.attempt,
+		Number:    number,
+		Commit:    commit,
+		Replaces:  before,
+		Kind:      controlplane.PushPassing,
 	})
 	if err != nil || !move || outcome != controlplane.PushPending {
 		f.t.Fatalf("record push = (%q, %t, %v)", outcome, move, err)
@@ -360,8 +381,10 @@ func TestGateLabelsBeforeBranchMove(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			api := &gateAPI{
-				base: test.base, state: test.state, labels: slices.Clone(test.labels),
-				diffs: map[string][]string{initialGateHead: test.prior, firstGateHead: test.paths},
+				base:   test.base,
+				state:  test.state,
+				labels: slices.Clone(test.labels),
+				diffs:  map[string][]string{initialGateHead: test.prior, firstGateHead: test.paths},
 			}
 			f := newGateFixture(t, api)
 			if test.state == "OPEN" {
@@ -387,10 +410,7 @@ func TestGateLabelsBeforeBranchMove(t *testing.T) {
 		})
 	}
 	t.Run("shared label removed before move", func(t *testing.T) {
-		api := &gateAPI{
-			base: "release/1", state: "OPEN",
-			diffs: map[string][]string{firstGateHead: {"nodes/disk.nix"}},
-		}
+		api := &gateAPI{base: "release/1", state: "OPEN", diffs: map[string][]string{firstGateHead: {"nodes/disk.nix"}}}
 		// A live read alone would allow the second gate to restore the label.
 		api.onLabel = func() { api.labels = nil }
 		f := newGateFixture(t, api)
@@ -407,7 +427,8 @@ timeout = "1h"
 
 func TestGateLabelReturnsOnLaterMatchingHead(t *testing.T) {
 	api := &gateAPI{
-		base: "release/1", state: "OPEN",
+		base:  "release/1",
+		state: "OPEN",
 		diffs: map[string][]string{firstGateHead: {"docs/disk.nix"}, secondGateHead: {"docs/disk.nix"}},
 	}
 	f := newGateFixture(t, api)
@@ -438,7 +459,9 @@ func TestGateLabelRetriesPendingPush(t *testing.T) {
 	} {
 		t.Run(test.failure, func(t *testing.T) {
 			api := &gateAPI{
-				base: "release/1", state: "OPEN", fail: test.failure,
+				base:  "release/1",
+				state: "OPEN",
+				fail:  test.failure,
 				diffs: map[string][]string{firstGateHead: {"nodes/disk.nix"}},
 			}
 			f := newGateFixture(t, api)
@@ -459,10 +482,7 @@ func TestGateLabelRetriesPendingPush(t *testing.T) {
 }
 
 func TestGateLabelRemainsWhenFenceClosesDuringWrite(t *testing.T) {
-	api := &gateAPI{
-		base: "release/1", state: "OPEN",
-		diffs: map[string][]string{firstGateHead: {"nodes/disk.nix"}},
-	}
+	api := &gateAPI{base: "release/1", state: "OPEN", diffs: map[string][]string{firstGateHead: {"nodes/disk.nix"}}}
 	f := newGateFixture(t, api)
 	api.mu.Lock()
 	api.onLabel = func() {

@@ -63,7 +63,8 @@ func validateEnvironmentCommands(commands []string) *roles.Invalid {
 	for i, name := range commands {
 		if !shellCommandName.MatchString(name) {
 			invalid.Problems = append(invalid.Problems, roles.Problem{
-				Path: fmt.Sprintf("need.commands[%d]", i), Message: "must be a bare executable name",
+				Path:    fmt.Sprintf("need.commands[%d]", i),
+				Message: "must be a bare executable name",
 			})
 		}
 	}

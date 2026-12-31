@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -29,7 +31,6 @@ import (
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/target"
-	_ "modernc.org/sqlite"
 )
 
 const (
@@ -211,8 +212,14 @@ func (g *fakeRepository) CreatePullRequest(_ context.Context, base, head, title,
 		title = strings.ToUpper(title)
 	}
 	g.prs = append(g.prs, github.PR{
-		Number: number, State: "OPEN", BaseRef: base, HeadRef: head, HeadOID: g.branch,
-		Title: title, Body: body, Author: github.Actor{ID: botAccount},
+		Number:  number,
+		State:   "OPEN",
+		BaseRef: base,
+		HeadRef: head,
+		HeadOID: g.branch,
+		Title:   title,
+		Body:    body,
+		Author:  github.Actor{ID: botAccount},
 	})
 	g.writes = append(g.writes, "create")
 	if g.afterCreatePullRequest != nil {
@@ -536,17 +543,23 @@ type fixture struct {
 
 func fixtureAgents(primaryOff bool) *agent.Config {
 	limit := agent.Limit{
-		Window: "weekly", Length: 168 * time.Hour, Target: 90,
+		Window: "weekly",
+		Length: 168 * time.Hour,
+		Target: 90,
 		Anchor: time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC),
 	}
 	return &agent.Config{
 		Models: map[string]string{
-			"fixture/plan": "plan-model", "fixture/write": "write-model",
-			"fixture/debug": "debug-model", "alternate/plan": "fallback-model",
+			"fixture/plan":   "plan-model",
+			"fixture/write":  "write-model",
+			"fixture/debug":  "debug-model",
+			"alternate/plan": "fallback-model",
 		},
 		Prices: map[string]agent.Price{
-			"plan-model": {Input: 1}, "write-model": {Input: 2},
-			"debug-model": {Input: 3}, "fallback-model": {Input: 4},
+			"plan-model":     {Input: 1},
+			"write-model":    {Input: 2},
+			"debug-model":    {Input: 3},
+			"fallback-model": {Input: 4},
 		},
 		Roles: map[string][]agent.Profile{
 			planner: {
@@ -613,7 +626,9 @@ func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixtu
 	}
 	key := controlplane.IssueKey(issueNumber)
 	if _, err := store.Write(ctx, key, controlplane.Change{
-		Phase: "admitted", Data: json.RawMessage(`{"issue":7}`), Cause: "admitted",
+		Phase: "admitted",
+		Data:  json.RawMessage(`{"issue":7}`),
+		Cause: "admitted",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +645,8 @@ func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixtu
 
 func (f *fixture) newLeases() *controlplane.Leases {
 	return controlplane.NewLeases(f.store, controlplane.LeaseConfig{
-		Now: func() time.Time { return f.now }, Admit: f.budget.Admits,
+		Now:           func() time.Time { return f.now },
+		Admit:         f.budget.Admits,
 		RecordReading: f.budget.RecordReading,
 	})
 }
@@ -645,7 +661,9 @@ func (f *fixture) pass() {
 func (f *fixture) sync(reports ...controlplane.AttemptReport) controlplane.SyncAnswer {
 	f.t.Helper()
 	return f.syncReport(controlplane.SyncReport{
-		Attempts: reports, Labels: []string{"fixture", "alternate"}, FreeSlots: map[string]int{"agent": 1},
+		Attempts:  reports,
+		Labels:    []string{"fixture", "alternate"},
+		FreeSlots: map[string]int{"agent": 1},
 	})
 }
 
@@ -905,14 +923,14 @@ func TestWorkItemRejectsUnusablePlans(t *testing.T) {
 		name    string
 		reports [2]report
 	}{
-		{"missing file and invalid result", [2]report{
-			{planResult, nil},
-			{`{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"paths":[],"risk":[{"category":"unknown","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`, new(planText)},
-		}},
-		{"empty and whitespace-only files", [2]report{
-			{planResult, new("")},
-			{planResult, new(" \n\t")},
-		}},
+		{
+			"missing file and invalid result",
+			[2]report{
+				{planResult, nil},
+				{`{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"paths":[],"risk":[{"category":"unknown","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null,"workflow":null,"journey":null}`, new(planText)},
+			},
+		},
+		{"empty and whitespace-only files", [2]report{{planResult, new("")}, {planResult, new(" \n\t")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -1065,9 +1083,13 @@ func TestWorkItemDebuggerReceivesPlan(t *testing.T) {
 	f.pass()
 	for gen := int64(2); gen <= 3; gen++ {
 		grant := f.grant(implementer, gen)
-		f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: &controlplane.AttemptResult{
-			Outcome: measures.OutcomeFailed,
-		}})
+		f.sync(controlplane.AttemptReport{
+			ID:         grant.ID,
+			Generation: grant.Generation,
+			Result: &controlplane.AttemptResult{
+				Outcome: measures.OutcomeFailed,
+			},
+		})
 		f.pass()
 		f.pass()
 	}
@@ -1128,7 +1150,11 @@ func TestWorkItemMovesDefaultBasedDelivery(t *testing.T) {
 				push := controlplane.PushReport{
 					Generation: grant.Generation,
 					Push: controlplane.Push{
-						AttemptID: grant.ID, Number: int64(i + 1), Commit: commit, Replaces: replaces, Kind: controlplane.PushPassing,
+						AttemptID: grant.ID,
+						Number:    int64(i + 1),
+						Commit:    commit,
+						Replaces:  replaces,
+						Kind:      controlplane.PushPassing,
 					},
 				}
 				report := controlplane.SyncReport{Pushes: []controlplane.PushReport{push}}
@@ -1192,8 +1218,9 @@ func TestWorkItemObservesMergeAfterManualIssueClose(t *testing.T) {
 func TestClosedIssueWithPendingTriageReleasesWorkItem(t *testing.T) {
 	f := setup(t)
 	decision := triageDecision{
-		Generation: 3, Result: json.RawMessage(redoDecision),
-		Input: &controlplane.TriageInput{SourceRevision: "admitted", Stop: "stop"},
+		Generation: 3,
+		Result:     json.RawMessage(redoDecision),
+		Input:      &controlplane.TriageInput{SourceRevision: "admitted", Stop: "stop"},
 	}
 	if err := recordTriageDecision(t.Context(), f.store, issueNumber, decision); err != nil {
 		t.Fatal(err)
@@ -1253,7 +1280,9 @@ func TestWorkItemWithdrawsDemandOnHold(t *testing.T) {
 	f.pass()
 	f.phase(ToPlan)
 	if _, err := f.store.Write(t.Context(), controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}, controlplane.Change{
-		Phase: "held", Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`), Cause: "held",
+		Phase: "held",
+		Data:  json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
+		Cause: "held",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1366,8 +1395,9 @@ func TestWorkItemRetriesFailureThenDispatchesDebugger(t *testing.T) {
 			second := f.grant(planner, 2)
 			if expired {
 				f.sync(controlplane.AttemptReport{
-					ID: first.ID, Generation: first.Generation,
-					Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+					ID:         first.ID,
+					Generation: first.Generation,
+					Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 				})
 			}
 			fail(second)
@@ -1393,7 +1423,10 @@ func TestMergeReadinessReadsClosedIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: string(ReadyToMerge), Data: row.Data, Cause: "reviewed and checked",
+		ExpectedRevision: row.Revision,
+		Phase:            string(ReadyToMerge),
+		Data:             row.Data,
+		Cause:            "reviewed and checked",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1409,8 +1442,11 @@ func TestMergeReadinessReadsClosedIssue(t *testing.T) {
 // Rejects approving a different head or ignoring a prerequisite of rule 16.
 func TestReadyHeadUsesComputedFacts(t *testing.T) {
 	f := Facts{
-		PR: &PRFact{Number: 24, Head: "current"}, ChecksPassed: true, NitsSettled: true, ReviewRounds: 3,
-		Reviews: []Review{{Generation: 1, Head: "current", Verdict: review.Approve}},
+		PR:           &PRFact{Number: 24, Head: "current"},
+		ChecksPassed: true,
+		NitsSettled:  true,
+		ReviewRounds: 3,
+		Reviews:      []Review{{Generation: 1, Head: "current", Verdict: review.Approve}},
 	}
 	if pr, head := readyHead(f); pr != 24 || head != "current" {
 		t.Fatalf("ready head = %d %q", pr, head)
@@ -1462,8 +1498,9 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 			f.repo.prs = []github.PR{pr}
 			if test.recordedHold {
 				if _, err := f.store.Write(t.Context(), controlplane.Key{Kind: controlplane.Decision, ID: "hold/7/spend/cap"}, controlplane.Change{
-					Phase: "open", Cause: "action-needed label set",
-					Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"},"pr":24}`),
+					Phase: "open",
+					Cause: "action-needed label set",
+					Data:  json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"},"pr":24}`),
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -1491,10 +1528,14 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 func TestRestoredHeadStillShowsItsUnsettledRemoval(t *testing.T) {
 	f := setup(t)
 	f.repo.prs = []github.PR{{Number: 24, HeadOID: "A", State: "OPEN"}}
-	record := MergeRecord{PR: 24, Head: "B", Removals: []MergeRemoval{
-		{PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "removal-a", Reason: "failed_checks"}},
-		{PR: 24, Head: "B", RemovalEvent: queue.RemovalEvent{ID: "removal-b", Reason: "failed_checks"}},
-	}}
+	record := MergeRecord{
+		PR:   24,
+		Head: "B",
+		Removals: []MergeRemoval{
+			{PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "removal-a", Reason: "failed_checks"}},
+			{PR: 24, Head: "B", RemovalEvent: queue.RemovalEvent{ID: "removal-b", Reason: "failed_checks"}},
+		},
+	}
 	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, record, MergeRemoved, "", "queue removals"); err != nil {
 		t.Fatal(err)
 	}
@@ -1511,9 +1552,15 @@ func TestManualRemovalWaitsForItsHeadAndAppAccount(t *testing.T) {
 	f := setup(t)
 	f.repo.prs = []github.PR{{Number: 24, HeadOID: "B", State: "OPEN"}}
 	f.repo.appIDError = errors.New("App account unavailable")
-	record := MergeRecord{PR: 24, Head: "A", Removals: []MergeRemoval{{
-		PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "manual", Reason: "manual", ActorID: botAccount},
-	}}}
+	record := MergeRecord{
+		PR:   24,
+		Head: "A",
+		Removals: []MergeRemoval{{
+			PR:           24,
+			Head:         "A",
+			RemovalEvent: queue.RemovalEvent{ID: "manual", Reason: "manual", ActorID: botAccount},
+		}},
+	}
 	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, record, MergeRemoved, "", "queue removal"); err != nil {
 		t.Fatal(err)
 	}
@@ -1569,14 +1616,17 @@ func TestManualRemovalWithPartialActor(t *testing.T) {
 // Mechanical rebases neither add to nor interrupt the model failure streak.
 func TestNextRoleIgnoresRebases(t *testing.T) {
 	rebase := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: controlplane.RebaseRole, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto"}}}, State: measures.StateExpired,
+		Grant: controlplane.Grant{Role: controlplane.RebaseRole, Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto"}}},
+		State: measures.StateExpired,
 	}
 	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{rebase, rebase}}); got != implementer {
 		t.Fatalf("two expired rebases selected %q, want implementer", got)
 	}
 	failed := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: implementer}, State: measures.StateSettled,
-		Outcome: measures.OutcomeFailed, Settlement: measures.SettlementApplied,
+		Grant:      controlplane.Grant{Role: implementer},
+		State:      measures.StateSettled,
+		Outcome:    measures.OutcomeFailed,
+		Settlement: measures.SettlementApplied,
 	}
 	rebase.State, rebase.Outcome, rebase.Settlement = measures.StateSettled, measures.OutcomeDone, measures.SettlementApplied
 	if got := nextRole(ToImplement, Facts{Attempts: []controlplane.AttemptRecord{failed, rebase, failed}}); got != debugger {
@@ -1600,27 +1650,30 @@ func TestNextRoleIgnoresRecordedRebaseTurns(t *testing.T) {
 		t.Fatalf("settle implementer attempt = %t (%v)", applied, err)
 	}
 	rebase, err := store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: "7", Runner: "worker", Role: controlplane.RebaseRole,
-		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "base", Turns: []controlplane.TurnGrant{
-			{Role: "resolver", Profile: "test/m/default"},
-			{Role: "fixer", Profile: "test/n/default"},
-		}}},
+		WorkItem: "7",
+		Runner:   "worker",
+		Role:     controlplane.RebaseRole,
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{
+			Onto: "base",
+			Turns: []controlplane.TurnGrant{
+				{Role: "resolver", Profile: "test/m/default"},
+				{Role: "fixer", Profile: "test/n/default"},
+			},
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
 	if err := leases.RecordTurnUsage(ctx, "worker", rebase.ID, rebase.Generation, controlplane.TurnUsage{
-		Role: "resolver", Usage: controlplane.UsageSnapshot{
-			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 100}},
-		},
+		Role:  "resolver",
+		Usage: controlplane.UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 100}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := leases.RecordTurnUsage(ctx, "worker", rebase.ID, rebase.Generation, controlplane.TurnUsage{
-		Role: "fixer", Usage: controlplane.UsageSnapshot{
-			Sequence: 1, Usage: map[string]agent.Tokens{"n": {Input: 20}},
-		},
+		Role:  "fixer",
+		Usage: controlplane.UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{"n": {Input: 20}}},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/metadata"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
@@ -21,7 +23,6 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
-	"google.golang.org/grpc/metadata"
 )
 
 const (
@@ -35,9 +36,19 @@ const (
 func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest string) controlplane.AttemptReport {
 	t.Helper()
 	need := map[string]any{
-		"kind": kind, "missing": stopMissing, "blocks": nil, "why": nil, "issue": nil,
-		"commands": nil, "tried": nil, "state": nil, "concluded": nil, "suggest": nil,
-		"category": nil, "scope": nil, "steps": nil,
+		"kind":      kind,
+		"missing":   stopMissing,
+		"blocks":    nil,
+		"why":       nil,
+		"issue":     nil,
+		"commands":  nil,
+		"tried":     nil,
+		"state":     nil,
+		"concluded": nil,
+		"suggest":   nil,
+		"category":  nil,
+		"scope":     nil,
+		"steps":     nil,
 	}
 	switch kind {
 	case "environment":
@@ -96,7 +107,10 @@ func (f *fixture) requireAttempts(count int) []controlplane.AttemptRecord {
 // PR would ordinarily make the item ready. The triager needs the full need.
 func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 	for _, tc := range []struct{ kind, suggest string }{
-		{"prerequisite", ""}, {"design", ""}, {"handover", "design"}, {"handover", "split"},
+		{"prerequisite", ""},
+		{"design", ""},
+		{"handover", "design"},
+		{"handover", "split"},
 	} {
 		t.Run(tc.kind+tc.suggest, func(t *testing.T) {
 			f := setup(t)
@@ -120,8 +134,12 @@ func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 				t.Fatalf("triage grant = %+v, attempt = %+v, error = %v", g, a, err)
 			}
 			wants := []string{
-				"### Kind\n\n" + tc.kind, "### Missing\n\n" + stopMissing, planText, "The work branch has no open pull request.",
-				"Required section: Done when", "`redo`, `split`, `change`",
+				"### Kind\n\n" + tc.kind,
+				"### Missing\n\n" + stopMissing,
+				planText,
+				"The work branch has no open pull request.",
+				"Required section: Done when",
+				"`redo`, `split`, `change`",
 				"Generation 2, role implementer, state settled, outcome stopped, need " + tc.kind,
 			}
 			if tc.kind == "handover" {
@@ -754,7 +772,11 @@ func (f *fixture) recordReviewVerdict(verdict review.Verdict, risky bool) int64 
 		f.t.Fatalf("review settled = %v, error = %v", ok, err)
 	}
 	if err := RecordReview(ctx, f.store, issueNumber, Review{
-		Generation: a.Generation, Head: "head", Reviewer: a.ID, Verdict: verdict, Risky: risky,
+		Generation: a.Generation,
+		Head:       "head",
+		Reviewer:   a.ID,
+		Verdict:    verdict,
+		Risky:      risky,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -993,8 +1015,9 @@ func TestWorkItemReviewStopRequiresAction(t *testing.T) {
 					f.pass()
 					g := f.grant(role, generation+1)
 					f.sync(controlplane.AttemptReport{
-						ID: g.ID, Generation: g.Generation,
-						Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+						ID:         g.ID,
+						Generation: g.Generation,
+						Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 					})
 					f.pass()
 					generation = g.Generation
@@ -1029,8 +1052,9 @@ func TestWorkItemStepsReviewStopHoldOncePerPass(t *testing.T) {
 	f.pass()
 	g := f.grant(triager, generation+1)
 	f.sync(controlplane.AttemptReport{
-		ID: g.ID, Generation: g.Generation,
-		Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+		ID:         g.ID,
+		Generation: g.Generation,
+		Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 	})
 	for range 7 {
 		f.pass()
@@ -1078,9 +1102,14 @@ func TestWorkItemTriageEvidenceAndDecision(t *testing.T) {
 	f.pass()
 	triage := f.grant(triager, 5)
 	for _, want := range []string{
-		"Issue title", "Issue body", "trusted issue note",
-		"Open pull request #42", "Head `head`", "Verdict `changes` on head `head`",
-		"Recorded review evidence", "Handover from attempt 2",
+		"Issue title",
+		"Issue body",
+		"trusted issue note",
+		"Open pull request #42",
+		"Head `head`",
+		"Verdict `changes` on head `head`",
+		"Recorded review evidence",
+		"Handover from attempt 2",
 	} {
 		if !strings.Contains(triage.Brief, want) {
 			t.Errorf("triage brief missing %q:\n%s", want, triage.Brief)
@@ -1110,8 +1139,9 @@ func TestWorkItemTriageAfterDebuggerStop(t *testing.T) {
 		f.pass()
 		a := f.grant(planner, generation)
 		f.sync(controlplane.AttemptReport{
-			ID: a.ID, Generation: generation,
-			Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+			ID:         a.ID,
+			Generation: generation,
+			Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 		})
 		f.pass()
 	}
@@ -1121,9 +1151,14 @@ func TestWorkItemTriageAfterDebuggerStop(t *testing.T) {
 	f.pass()
 	f.pass()
 	g := f.grant(triager, 4)
-	f.sync(controlplane.AttemptReport{ID: g.ID, Generation: g.Generation, Result: &controlplane.AttemptResult{
-		Outcome: measures.OutcomeStopped, EnvironmentError: "shell did not realise",
-	}})
+	f.sync(controlplane.AttemptReport{
+		ID:         g.ID,
+		Generation: g.Generation,
+		Result: &controlplane.AttemptResult{
+			Outcome:          measures.OutcomeStopped,
+			EnvironmentError: "shell did not realise",
+		},
+	})
 	f.pass()
 	f.restart()
 	f.pass()
@@ -1183,8 +1218,9 @@ func TestWorkItemHoldsAfterPlannerFailuresOnStop(t *testing.T) {
 
 	first := f.grant(planner, 2)
 	f.sync(controlplane.AttemptReport{
-		ID: first.ID, Generation: first.Generation,
-		Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+		ID:         first.ID,
+		Generation: first.Generation,
+		Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 	})
 	f.pass()
 	f.pass()
@@ -1227,8 +1263,9 @@ func TestWorkItemPlannerFirstRetries(t *testing.T) {
 			}
 			p := f.grant(planner, 4)
 			f.sync(controlplane.AttemptReport{
-				ID: p.ID, Generation: p.Generation,
-				Result: &controlplane.AttemptResult{Outcome: measures.OutcomeStopped},
+				ID:         p.ID,
+				Generation: p.Generation,
+				Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeStopped},
 			})
 			f.pass()
 			f.pass()
@@ -1247,8 +1284,9 @@ func TestWorkItemPlannerFirstRetries(t *testing.T) {
 					p = f.grant(planner, generation)
 				}
 				f.sync(controlplane.AttemptReport{
-					ID: p.ID, Generation: p.Generation,
-					Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+					ID:         p.ID,
+					Generation: p.Generation,
+					Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 				})
 				f.pass()
 				f.pass()
@@ -1272,7 +1310,9 @@ func TestWorkItemIgnoresSupersededStop(t *testing.T) {
 	f.settleHistoricalStop(planner, "prerequisite", "", nil)
 
 	plan, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-		WorkItem: f.key.ID, Role: planner, Runner: "worker",
+		WorkItem: f.key.ID,
+		Role:     planner,
+		Runner:   "worker",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1481,7 +1521,11 @@ timeout = "1m"
 		t.Fatalf("brief admitted = %v, error = %v", admitted, err)
 	}
 	if !apiserver.LeaseFits(controlplane.LeaseGrant{
-		Role: grant.Role, Profile: grant.Profile, Brief: brief, Slots: map[string]int{"agent": 1}, StartHead: grant.StartHead,
+		Role:      grant.Role,
+		Profile:   grant.Profile,
+		Brief:     brief,
+		Slots:     map[string]int{"agent": 1},
+		StartHead: grant.StartHead,
 	}) || len(brief)+configBytes <= apitransport.MaxMessageSize {
 		t.Fatalf("brief of %d bytes must fit alone and exceed the API limit with %d configuration bytes", len(brief), configBytes)
 	}
@@ -1496,7 +1540,8 @@ timeout = "1m"
 	for range 6 {
 		f.pass()
 		reply, err := api.Sync(ctx, &apiv1.SyncRequest{
-			Labels: []string{"fixture"}, FreeSlots: map[string]int32{"agent": 1},
+			Labels:    []string{"fixture"},
+			FreeSlots: map[string]int32{"agent": 1},
 		})
 		if err != nil || len(reply.GetGranted()) != 0 {
 			t.Fatalf("sync granted %d leases, error = %v", len(reply.GetGranted()), err)

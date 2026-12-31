@@ -203,7 +203,8 @@ func TestReviewSpikeBriefAndFixRound(t *testing.T) {
 	f := setupReview(t)
 	f.repo.liveLabels = map[string]github.Attribution{"spike": {}}
 	first := controlplane.Grant{
-		Role: investigator, Profile: "fixture/write/medium",
+		Role:            investigator,
+		Profile:         "fixture/write/medium",
 		SpikeDependants: []controlplane.SpikeDependant{{Number: 12}, {Number: 13}},
 	}
 	f.pushReviewHead(first, "authored", spikeResult(spikeFollowUp))
@@ -380,9 +381,14 @@ func TestReviewWaitsForRunnerGate(t *testing.T) {
 	gate := grants[0]
 	// Record the runner's passing evidence without exercising GitHub check
 	// publication, which the gate controller's tests cover.
-	result := controlplane.AttemptResult{Outcome: measures.OutcomeDone, Gate: &controlplane.GateResult{
-		Status: "pass", Environment: "shell", Report: []byte(`{"status":"pass","summary":"gate passed","failures":[]}`),
-	}}
+	result := controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone,
+		Gate: &controlplane.GateResult{
+			Status:      "pass",
+			Environment: "shell",
+			Report:      []byte(`{"status":"pass","summary":"gate passed","failures":[]}`),
+		},
+	}
 	if _, _, err := f.store.EndAttempt(t.Context(), gate.ID, result); err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +414,8 @@ func TestReviewDemandCoexistsWithJourneySpec(t *testing.T) {
 			}
 			roles := make(map[string]bool)
 			f.syncReport(controlplane.SyncReport{
-				Labels: []string{"fixture", "alternate"}, FreeSlots: map[string]int{"agent": 1},
+				Labels:    []string{"fixture", "alternate"},
+				FreeSlots: map[string]int{"agent": 1},
 				AdmitGrant: func(_ controlplane.SyncAnswer, lease *controlplane.LeaseGrant) bool {
 					roles[lease.Role] = true
 					return false
@@ -431,7 +438,9 @@ func TestReviewLeavesForeignPullRequestAlone(t *testing.T) {
 		f.pass()
 		f.reviewPass()
 		if grants := f.syncReport(controlplane.SyncReport{
-			SupportsGateBase: true, Labels: []string{"fixture", "alternate"}, FreeSlots: map[string]int{"agent": 1, "build": 1},
+			SupportsGateBase: true,
+			Labels:           []string{"fixture", "alternate"},
+			FreeSlots:        map[string]int{"agent": 1, "build": 1},
 		}).Granted; len(grants) != 0 {
 			t.Fatalf("foreign PR was granted work: %+v", grants)
 		}
@@ -498,9 +507,12 @@ func (f *reviewFixture) moveReviewHead(role, head string) {
 
 func (f *reviewFixture) moveRebasedReviewHead(head string, fixerFolded bool, turns ...controlplane.TurnGrant) {
 	f.t.Helper()
-	grant := controlplane.Grant{Role: controlplane.RebaseRole, Inputs: controlplane.LeaseInputs{
-		KindInputs: controlplane.RebaseInputs{Onto: defaultHead, Turns: turns},
-	}}
+	grant := controlplane.Grant{
+		Role: controlplane.RebaseRole,
+		Inputs: controlplane.LeaseInputs{
+			KindInputs: controlplane.RebaseInputs{Onto: defaultHead, Turns: turns},
+		},
+	}
 	f.recordReviewHead(grant, head, controlplane.AttemptResult{
 		Outcome: measures.OutcomeDone,
 		Rebase:  &controlplane.RebaseResult{Status: "pushed", Commit: head, FixerFolded: fixerFolded},
@@ -525,7 +537,9 @@ func (f *reviewFixture) recordReviewHead(grant controlplane.Grant, head string, 
 	rebase, _ := grant.Rebase()
 	for _, turn := range rebase.Turns {
 		if err := f.leases.RecordTurnUsage(ctx, grant.Runner, a.ID, a.Generation, controlplane.TurnUsage{
-			Role: turn.Role, Usage: controlplane.UsageSnapshot{Sequence: 1}, Final: true,
+			Role:  turn.Role,
+			Usage: controlplane.UsageSnapshot{Sequence: 1},
+			Final: true,
 		}); err != nil {
 			f.t.Fatal(err)
 		}

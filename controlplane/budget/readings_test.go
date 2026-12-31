@@ -72,7 +72,10 @@ func TestReadingCalibratesEachLimit(t *testing.T) {
 	checkCalibration(pairEnd, measured)
 
 	if _, _, err := store.EndAttempt(t.Context(), work.ID, controlplane.AttemptResult{
-		Outcome: measures.OutcomeStopped, Usage: tokens(4, 9), UsageSequence: 4, UsageFinal: true,
+		Outcome:       measures.OutcomeStopped,
+		Usage:         tokens(4, 9),
+		UsageSequence: 4,
+		UsageFinal:    true,
 	}); err != nil {
 		t.Fatal(err)
 	}

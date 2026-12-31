@@ -147,8 +147,11 @@ func setupScope(store *controlplane.Store, source *fakeSource, admitter *fakeAdm
 	}
 	source.byNumber[controlNumber] = markedIssue(controlNumber)
 	return reconciler{
-		store: store, source: source, admitter: admitter,
-		github: &fakeControlGitHub{source: source}, now: func() time.Time { return testNow },
+		store:    store,
+		source:   source,
+		admitter: admitter,
+		github:   &fakeControlGitHub{source: source},
+		now:      func() time.Time { return testNow },
 	}
 }
 
@@ -181,9 +184,13 @@ func events(t *testing.T, store *controlplane.Store) []controlplane.Event {
 // admitting after seeing only one of two completed blockers.
 func TestScopeWaitsForEveryBlocker(t *testing.T) {
 	store := recordedStore(t, "")
-	dependent := github.Issue{Number: 1, BlockedBy: []github.IssueRef{
-		{Number: 2, Repository: repository}, {Number: 3, Repository: "O/R"},
-	}}
+	dependent := github.Issue{
+		Number: 1,
+		BlockedBy: []github.IssueRef{
+			{Number: 2, Repository: repository},
+			{Number: 3, Repository: "O/R"},
+		},
+	}
 	source := &fakeSource{
 		open: []github.Issue{dependent},
 		byNumber: map[int]github.Issue{
@@ -443,11 +450,16 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 func TestScopeRequiresBothAdmissionChecks(t *testing.T) {
 	store := recordedStore(t, "")
 	source := &fakeSource{open: []github.Issue{
-		{Number: 1, FieldValues: map[string]string{"Urgency": "p0"}}, {Number: 2}, {Number: 3}, {Number: 4},
+		{Number: 1, FieldValues: map[string]string{"Urgency": "p0"}},
+		{Number: 2},
+		{Number: 3},
+		{Number: 4},
 	}}
 	refreshErr := errors.New("refresh failed")
 	admitter := &fakeAdmitter{
-		cachedDenied: map[int]bool{2: true}, freshDenied: map[int]bool{3: true}, freshErrors: map[int]error{1: refreshErr},
+		cachedDenied: map[int]bool{2: true},
+		freshDenied:  map[int]bool{3: true},
+		freshErrors:  map[int]error{1: refreshErr},
 	}
 	r := setupScope(store, source, admitter)
 	if _, err := r.reconcile(t.Context(), controlplane.ScopeKey); !errors.Is(err, refreshErr) {
@@ -472,7 +484,9 @@ func TestScopeRequiresBothAdmissionChecks(t *testing.T) {
 func TestScopeDoesNotAdmitTwice(t *testing.T) {
 	store := recordedStore(t, "")
 	if changed, err := store.Write(t.Context(), controlplane.IssueKey(2), controlplane.Change{
-		Phase: "working", Data: []byte(`{"issue":2}`), Cause: "work started",
+		Phase: "working",
+		Data:  []byte(`{"issue":2}`),
+		Cause: "work started",
 	}); err != nil || !changed {
 		t.Fatalf("seed WorkItem = (%v, %v)", changed, err)
 	}
@@ -504,7 +518,8 @@ func TestScopeSkipsReleaseIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.Write(t.Context(), controlplane.Key{Kind: controlplane.Release, ID: rec.Key}, controlplane.Change{
-		Phase: string(release.Planning), Data: data,
+		Phase: string(release.Planning),
+		Data:  data,
 		Cause: "release issue checkpointed",
 	}); err != nil {
 		t.Fatal(err)

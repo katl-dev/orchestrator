@@ -37,8 +37,12 @@ func (fakeFacts) SyncBuild(context.Context) (string, error) { return "", nil }
 func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleDiagnoser: {Profiles: []string{"two/c/low"}}}}
 	j := &Job{
-		cfg: func() *config.Config { return cfg }, base: func() string { return "origin/main" },
-		family: func(string) string { return "c" }, dirs: fakeDirs(t.TempDir()), facts: fakeFacts{}, builds: fakeFacts{},
+		cfg:    func() *config.Config { return cfg },
+		base:   func() string { return "origin/main" },
+		family: func(string) string { return "c" },
+		dirs:   fakeDirs(t.TempDir()),
+		facts:  fakeFacts{},
+		builds: fakeFacts{},
 	}
 	for _, tt := range []struct {
 		name  string

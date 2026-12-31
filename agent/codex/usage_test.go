@@ -41,15 +41,16 @@ func TestPlanUsage(t *testing.T) {
 		fixture string
 		rows    []agent.LimitRow
 	}{
-		{"usage", []agent.LimitRow{
-			{Window: agent.WindowWeekly, Used: 31, ResetsAt: reset},
-		}},
-		{"usage-swapped", []agent.LimitRow{
-			{Window: agent.WindowWeekly, Used: 41, ResetsAt: reset},
-			{Window: agent.WindowSession, Used: 0},
-			{Window: agent.WindowWeekly, Scope: "alpha", Used: 11},
-			{Window: agent.WindowOther, Scope: "zeta", Used: 19},
-		}},
+		{"usage", []agent.LimitRow{{Window: agent.WindowWeekly, Used: 31, ResetsAt: reset}}},
+		{
+			"usage-swapped",
+			[]agent.LimitRow{
+				{Window: agent.WindowWeekly, Used: 41, ResetsAt: reset},
+				{Window: agent.WindowSession, Used: 0},
+				{Window: agent.WindowWeekly, Scope: "alpha", Used: 11},
+				{Window: agent.WindowOther, Scope: "zeta", Used: 19},
+			},
+		},
 	} {
 		t.Run(test.fixture, func(t *testing.T) {
 			output, err := os.ReadFile(filepath.Join("testdata", test.fixture+".jsonl"))

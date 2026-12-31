@@ -86,13 +86,24 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		tools += ",WebSearch,WebFetch"
 	}
 	argv := []string{
-		h.executable, "--print", "--output-format", "stream-json", "--verbose",
-		"--model", spec.ModelID, "--effort", spec.Profile.Effort,
-		"--json-schema", string(spec.ResultSchema),
-		"--append-system-prompt", spec.Instructions,
+		h.executable,
+		"--print",
+		"--output-format",
+		"stream-json",
+		"--verbose",
+		"--model",
+		spec.ModelID,
+		"--effort",
+		spec.Profile.Effort,
+		"--json-schema",
+		string(spec.ResultSchema),
+		"--append-system-prompt",
+		spec.Instructions,
 		"--exclude-dynamic-system-prompt-sections",
-		"--permission-mode", "bypassPermissions",
-		"--tools", tools,
+		"--permission-mode",
+		"bypassPermissions",
+		"--tools",
+		tools,
 	}
 	argv = append(argv, isolatedConfigFlags()...)
 	if server := spec.ToolServer; server != nil {

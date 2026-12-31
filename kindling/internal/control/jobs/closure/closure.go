@@ -76,8 +76,11 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	cfg := j.cfg()
 	role := config.RoleDesigner
 	rec := ledger.Attempt{
-		Role: role, Profile: jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0),
-		Started: time.Now(), EnvID: work.EnvID(), ClosureFor: decision.Started,
+		Role:       role,
+		Profile:    jobs.Escalate(o.Ledger, role, cfg.Roles[role].Profiles, 0),
+		Started:    time.Now(),
+		EnvID:      work.EnvID(),
+		ClosureFor: decision.Started,
 	}
 	atCeiling := decision.Purpose == ledger.PurposeCeilingTriage || o.Spend.Outcome == issues.AtCeiling
 	allowFiling := j.facts.Triageable(o)

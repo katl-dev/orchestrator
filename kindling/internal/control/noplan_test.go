@@ -28,7 +28,9 @@ func deliveryStops() []failedDelivery {
 		{name: "handover suggests design", stop: func(string) []ledger.Attempt { return []ledger.Attempt{decidetest.HandoverStop("design")} }},
 		{name: "handover suggests split", stop: func(string) []ledger.Attempt { return []ledger.Attempt{decidetest.HandoverStop("split")} }},
 		{
-			name: "spent attempts", limits: func(l *config.Limits) { l.Attempts = 1 }, verdict: ledger.OutcomeChanges,
+			name:    "spent attempts",
+			limits:  func(l *config.Limits) { l.Attempts = 1 },
+			verdict: ledger.OutcomeChanges,
 			stop: func(head string) []ledger.Attempt {
 				if head == "" {
 					return []ledger.Attempt{decidetest.EndedRow(config.RoleImplementer, ledger.OutcomeChecksFailed, decidetest.WithProfile("two/c/low"))}

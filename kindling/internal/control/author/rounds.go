@@ -76,10 +76,13 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 				state = "no check ran"
 			}
 			a.Need = &ledger.Need{
-				Kind: ledger.NeedHandover, Built: true, Suggest: "retry",
+				Kind:    ledger.NeedHandover,
+				Built:   true,
+				Suggest: "retry",
 				Summary: ledger.OneLine("ended "+a.Outcome+": "+a.Detail, 120),
-				What:    a.Detail, Why: "Kindling built this handover because it obtained none from the session.",
-				State: state,
+				What:    a.Detail,
+				Why:     "Kindling built this handover because it obtained none from the session.",
+				State:   state,
 			}
 		}
 	}()

@@ -152,7 +152,8 @@ func TestLedgerKeepsHistoricalSpend(t *testing.T) {
 func nitReview() issue.Review {
 	at := func(path string) ledger.Location { return ledger.Location{Path: path, Line: 1} }
 	return issue.Review{
-		Head: "approved", Verdict: ledger.OutcomeApprove,
+		Head:    "approved",
+		Verdict: ledger.OutcomeApprove,
 		Findings: []issue.Finding{
 			{Location: at("a.go"), Disposition: reviewpolicy.Nit, Severity: issue.SeverityNit, Body: "Capitalize the opening word."},
 			{Location: at("b.go"), Disposition: reviewpolicy.Nit, Severity: issue.SeverityNit, Body: "Reword the first line."},
@@ -229,8 +230,11 @@ func TestRenderedReviewCarriesNitsToAFixRound(t *testing.T) {
 	r := nitReview()
 	r.Verdict = ledger.OutcomeChanges
 	r.Findings[1] = issue.Finding{
-		Location: at, Disposition: reviewpolicy.Nit, Severity: issue.SeverityNit, Body: "nit",
-		Edits: []issue.TemplateLineEdit{{At: at, Text: &text, Replace: []string{"Line 2"}}},
+		Location:    at,
+		Disposition: reviewpolicy.Nit,
+		Severity:    issue.SeverityNit,
+		Body:        "nit",
+		Edits:       []issue.TemplateLineEdit{{At: at, Text: &text, Replace: []string{"Line 2"}}},
 	}
 
 	var b strings.Builder

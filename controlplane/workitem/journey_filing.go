@@ -150,9 +150,12 @@ func journeyDraft(run journeyRun, runner string, report journeyReport, calls []a
 	lines := journeyDraftCalls(header, cited, budget)
 	observations := journeyDraftSurprises(surprises, judgements, budget)
 	return filing.Draft{
-		Key: key, Title: reviewLine(reviewDraftExcerpt(journeyDraftText(title), field.LineCap)),
-		Body: reviewDraftBody(section, lines, observations),
-		Kind: "task", Defect: !environment, Priority: cfg.Priority.FoundWorkOption(),
+		Key:      key,
+		Title:    reviewLine(reviewDraftExcerpt(journeyDraftText(title), field.LineCap)),
+		Body:     reviewDraftBody(section, lines, observations),
+		Kind:     "task",
+		Defect:   !environment,
+		Priority: cfg.Priority.FoundWorkOption(),
 	}
 }
 

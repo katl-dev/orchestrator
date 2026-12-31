@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
+
 	"github.com/katl-dev/orchestrator/issues"
 )
 

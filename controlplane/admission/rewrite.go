@@ -32,7 +32,11 @@ func RewriteRevision(issue github.Issue) (IssueRevision, bool) {
 		return IssueRevision{}, false
 	}
 	return IssueRevision{
-		Title: issue.Title, Body: issue.Body, TitleEdit: title, BodyEdit: body, BodyEdits: issue.BodyHistory.Count,
+		Title:              issue.Title,
+		Body:               issue.Body,
+		TitleEdit:          title,
+		BodyEdit:           body,
+		BodyEdits:          issue.BodyHistory.Count,
 		PreviousBodyEditID: issue.BodyHistory.PreviousID,
 	}, true
 }

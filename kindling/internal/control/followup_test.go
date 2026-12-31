@@ -176,8 +176,11 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithProfile("claude/sonnet/medium"), decidetest.WithHead(head), decidetest.WithStarted(started)))
 	lease := filingtest.LeaseDraft()
 	lease.Workflow = &roles.OperatorWorkflow{
-		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
-		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
+		Start:    "A runner with leases on disk",
+		Commands: "seter-runner --check-leases",
+		Progress: "Each malformed lease is named.",
+		Errors:   "Remove the named lease and rerun.",
+		End:      "Every lease parses.",
 	}
 	f.postDrafts(started, lease, filingtest.TableDraft())
 
@@ -419,10 +422,13 @@ func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 	f.s.config().Limits.AuthorFollowUps = 3
-	f.fakeDelivery(refusedThenCleanDelivery{deliveryHarness{
-		"c": "printf 'resolved\n' > a.txt",
-		"d": "printf 'repair\n' > repair.txt",
-	}, new(int)})
+	f.fakeDelivery(refusedThenCleanDelivery{
+		deliveryHarness{
+			"c": "printf 'resolved\n' > a.txt",
+			"d": "printf 'repair\n' > repair.txt",
+		},
+		new(int),
+	})
 	f.s.setSlots(1)
 	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))

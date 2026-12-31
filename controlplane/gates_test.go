@@ -35,7 +35,9 @@ func TestGateChecksOn(t *testing.T) {
 		{GateCheckKey(IssueKey(4), "head", "vmXtest"), ""},
 	} {
 		if _, err := store.Write(t.Context(), row.key, Change{
-			Phase: row.phase, Data: []byte(`{}`), Cause: "track gate check publication",
+			Phase: row.phase,
+			Data:  []byte(`{}`),
+			Cause: "track gate check publication",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +91,9 @@ func TestActiveGateChecks(t *testing.T) {
 		{GateCheckKey(item, "other-head", "vm"), ""},
 	} {
 		if _, err := store.Write(t.Context(), row.key, Change{
-			Phase: row.phase, Data: []byte(`{}`), Cause: "track gate check publication",
+			Phase: row.phase,
+			Data:  []byte(`{}`),
+			Cause: "track gate check publication",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -202,8 +206,9 @@ func TestGateResultsOpenLegacyStore(t *testing.T) {
 	result := &AttemptResult{
 		Outcome: measures.OutcomeDone,
 		Gate: &GateResult{
-			Status: "pass", Environment: "/nix/store/env",
-			Report: []byte(`{"status":"pass","summary":"passed","failures":[],"omitted":0}`),
+			Status:      "pass",
+			Environment: "/nix/store/env",
+			Report:      []byte(`{"status":"pass","summary":"passed","failures":[],"omitted":0}`),
 		},
 	}
 	status.Attempts = []AttemptReport{{ID: expired.ID, Generation: expired.Generation, Result: result}}

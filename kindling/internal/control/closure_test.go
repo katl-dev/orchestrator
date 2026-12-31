@@ -27,7 +27,8 @@ func closeFinding(t *testing.T) string {
 
 func moveQueueRequirements() issue.ClosureResult {
 	return issue.ClosureResult{
-		Verdict: issue.ClosureClose, Reason: "The shared queue superseded this issue.",
+		Verdict: issue.ClosureClose,
+		Reason:  "The shared queue superseded this issue.",
 		Account: []issue.RequirementDisposition{
 			{Quote: "Keep the queue observable.", Disposition: "met", Evidence: "The shared queue publishes health on the default branch."},
 			{Quote: "Reports start time.", Disposition: "moved", Issue: 30},

@@ -25,16 +25,22 @@ var decidedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 func closing() issue.Snapshot {
 	source := github.Issue{Number: 7, State: "open", Body: "Reports start time."}
-	return issue.Snapshot{Issue: source, Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-		Role: config.RoleTriager, Outcome: ledger.OutcomeDone, Started: decidedAt,
-		Triage:       &ledger.Triage{Action: ledger.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses it."},
-		TriageTarget: &ledger.TriageTarget{SourceScope: issue.ClosureScope(source)},
-	}}}}
+	return issue.Snapshot{
+		Issue: source,
+		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
+			Role:         config.RoleTriager,
+			Outcome:      ledger.OutcomeDone,
+			Started:      decidedAt,
+			Triage:       &ledger.Triage{Action: ledger.TriageClose, Reason: "The other queue serves this purpose.", Evidence: "The default branch now uses it."},
+			TriageTarget: &ledger.TriageTarget{SourceScope: issue.ClosureScope(source)},
+		}}},
+	}
 }
 
 func met() issue.ClosureResult {
 	return issue.ClosureResult{
-		Verdict: issue.ClosureClose, Reason: "Superseded.",
+		Verdict: issue.ClosureClose,
+		Reason:  "Superseded.",
 		Account: []issue.RequirementDisposition{{Quote: "Reports start time.", Disposition: "met", Evidence: "It does."}},
 	}
 }

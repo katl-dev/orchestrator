@@ -60,8 +60,12 @@ type pushRetry struct {
 // beforeMove prepares the admitted head after the branch compare succeeds.
 func NewBranchStep(store *Store, refs branchRefs, beforeMove func(context.Context, string, string) error) func(context.Context, Key) (time.Duration, error) {
 	mover := &workItemMover{
-		store: store, refs: refs, beforeMove: beforeMove, delay: pushBackoff, now: time.Now,
-		failed: make(map[pushKey]pushRetry),
+		store:      store,
+		refs:       refs,
+		beforeMove: beforeMove,
+		delay:      pushBackoff,
+		now:        time.Now,
+		failed:     make(map[pushKey]pushRetry),
 	}
 	return mover.reconcile
 }

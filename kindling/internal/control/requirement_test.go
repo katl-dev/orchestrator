@@ -7,16 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/agent"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -28,17 +27,28 @@ const (
 
 func splitRequirement(scope string) ledger.Need {
 	return ledger.Need{
-		Kind: ledger.NeedMaintainer, Category: ledger.CategoryRequirement, Scope: scope,
-		Summary: "Decide how admission survives controller-authored issue rewrites",
-		What:    splitConflict, Why: "An App-applied readiness label cannot vouch for a rewritten body.", Do: splitOptions,
+		Kind:     ledger.NeedMaintainer,
+		Category: ledger.CategoryRequirement,
+		Scope:    scope,
+		Summary:  "Decide how admission survives controller-authored issue rewrites",
+		What:     splitConflict,
+		Why:      "An App-applied readiness label cannot vouch for a rewritten body.",
+		Do:       splitOptions,
 	}
 }
 
 func requirementResult(t *testing.T, action string) string {
 	t.Helper()
 	out := map[string]any{
-		"action": action, "reason": "Both requirements must hold for the remainder.", "evidence": "The source rewrite and admission rules and review finding 4.",
-		"original": nil, "replacement": nil, "rejected": nil, "question": nil, "missing": nil, "steps": nil,
+		"action":      action,
+		"reason":      "Both requirements must hold for the remainder.",
+		"evidence":    "The source rewrite and admission rules and review finding 4.",
+		"original":    nil,
+		"replacement": nil,
+		"rejected":    nil,
+		"question":    nil,
+		"missing":     nil,
+		"steps":       nil,
 	}
 	switch action {
 	case ledger.RequirementDecide:

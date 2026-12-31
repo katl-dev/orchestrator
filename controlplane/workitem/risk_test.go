@@ -105,7 +105,10 @@ func TestWorkItemRiskChangeDoesNotReviveApproval(t *testing.T) {
 	f.pass()
 	f.phase(WaitChecks)
 	if err := RecordReview(t.Context(), f.store, issueNumber, Review{
-		Generation: 2, Head: f.repo.prs[0].HeadOID, Verdict: review.Changes, Risky: true,
+		Generation: 2,
+		Head:       f.repo.prs[0].HeadOID,
+		Verdict:    review.Changes,
+		Risky:      true,
 	}); err != nil {
 		t.Fatal(err)
 	}

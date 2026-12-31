@@ -11,8 +11,11 @@ import (
 
 func handIssue(n int) github.Issue {
 	return github.Issue{
-		Number: n, State: "open", User: github.User{Login: "a"},
-		Title: "Parse the lease file", Body: "Read leases from disk and reject malformed entries.\n\n## Done when\n\nThe lease parser rejects a truncated entry.",
+		Number: n,
+		State:  "open",
+		User:   github.User{Login: "a"},
+		Title:  "Parse the lease file",
+		Body:   "Read leases from disk and reject malformed entries.\n\n## Done when\n\nThe lease parser rejects a truncated entry.",
 	}
 }
 

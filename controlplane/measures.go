@@ -29,8 +29,13 @@ func NewMeasuresLoop(store *Store, exporter *measures.Exporter, github func(cont
 		return nil, errors.New("budget measures require a store and exporter")
 	}
 	return &MeasuresLoop{
-		store: store, exporter: exporter, github: github, mergeHeads: mergeHeads,
-		interval: 5 * time.Minute, now: time.Now, wake: make(chan struct{}, 1),
+		store:      store,
+		exporter:   exporter,
+		github:     github,
+		mergeHeads: mergeHeads,
+		interval:   5 * time.Minute,
+		now:        time.Now,
+		wake:       make(chan struct{}, 1),
 	}, nil
 }
 
@@ -90,8 +95,11 @@ func (m *MeasuresLoop) recompute(ctx context.Context) error {
 			return fmt.Errorf("decode runner %q: %w", key.ID, err)
 		}
 		records.Runners = append(records.Runners, measures.Runner{
-			Name: key.ID, RemovalFailures: len(runner.RemovalFailures), DiskBytes: runner.DiskBytes,
-			CredentialMatches: runner.CredentialMatches, DiskOrphans: runner.DiskOrphans,
+			Name:              key.ID,
+			RemovalFailures:   len(runner.RemovalFailures),
+			DiskBytes:         runner.DiskBytes,
+			CredentialMatches: runner.CredentialMatches,
+			DiskOrphans:       runner.DiskOrphans,
 		})
 	}
 	if m.github != nil {

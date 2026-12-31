@@ -50,8 +50,12 @@ func (f *fakeBranches) movesCleanly(branch, before, after string) error {
 
 func newTestMover(leases *Leases, refs *fakeBranches) *workItemMover {
 	return &workItemMover{
-		store: leases.store, refs: refs, now: time.Now, failed: make(map[pushKey]pushRetry),
-		delay: func(int) time.Duration { return time.Millisecond }, beforeMove: noopBeforeMove,
+		store:      leases.store,
+		refs:       refs,
+		now:        time.Now,
+		failed:     make(map[pushKey]pushRetry),
+		delay:      func(int) time.Duration { return time.Millisecond },
+		beforeMove: noopBeforeMove,
 	}
 }
 
@@ -71,8 +75,13 @@ func newPushFixture(t *testing.T) pushFixture {
 	refs := &fakeBranches{heads: map[string]string{"wi-A": "start"}}
 	refs.updateFn = refs.movesCleanly
 	record, err := leases.store.GrantAttempt(t.Context(), Grant{
-		Runner: "a", Grace: time.Hour, WorkItem: "A", Role: "implementer",
-		WritesBranch: true, Branch: "wi-A", StartHead: "start",
+		Runner:       "a",
+		Grace:        time.Hour,
+		WorkItem:     "A",
+		Role:         "implementer",
+		WritesBranch: true,
+		Branch:       "wi-A",
+		StartHead:    "start",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +92,8 @@ func newPushFixture(t *testing.T) pushFixture {
 func (f pushFixture) report(t *testing.T, number int64, commit, replaces string, kind PushKind) SyncAnswer {
 	t.Helper()
 	return syncRunner(t, f.leases, "a", SyncReport{Pushes: []PushReport{{
-		Generation: 1, Push: Push{AttemptID: f.id, Number: number, Commit: commit, Replaces: replaces, Kind: kind},
+		Generation: 1,
+		Push:       Push{AttemptID: f.id, Number: number, Commit: commit, Replaces: replaces, Kind: kind},
 	}}})
 }
 
@@ -346,14 +356,20 @@ func TestPushOfAnAttemptNoLongerOpenIsSalvage(t *testing.T) {
 func TestPushReportedAfterTheDeadlineExpiresTheLease(t *testing.T) {
 	leases, offset := testLeases(t)
 	record, err := leases.store.GrantAttempt(t.Context(), Grant{
-		Runner: "a", Grace: time.Minute, WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-A",
+		Runner:       "a",
+		Grace:        time.Minute,
+		WorkItem:     "A",
+		Role:         "implementer",
+		WritesBranch: true,
+		Branch:       "wi-A",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	*offset = time.Hour // The controller has not yet processed the deadline.
 	answer := syncRunner(t, leases, "a", SyncReport{Pushes: []PushReport{{
-		Generation: 1, Push: Push{AttemptID: record.ID, Number: 1, Commit: "late", Kind: PushPassing, Environment: "checked-shell"},
+		Generation: 1,
+		Push:       Push{AttemptID: record.ID, Number: 1, Commit: "late", Kind: PushPassing, Environment: "checked-shell"},
 	}}})
 	wantAcks(t, answer, PushAck{AttemptID: record.ID, Number: 1})
 	assertCommitEnvironment(t, leases.store, "late", "checked-shell")
@@ -409,7 +425,12 @@ func TestTransitionDuringTheBranchReadStopsTheMove(t *testing.T) {
 		},
 		"replacement is granted": func(t *testing.T, f pushFixture) {
 			if _, err := f.leases.store.GrantAttempt(t.Context(), Grant{
-				Runner: "b", Grace: time.Hour, WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-A",
+				Runner:       "b",
+				Grace:        time.Hour,
+				WorkItem:     "A",
+				Role:         "implementer",
+				WritesBranch: true,
+				Branch:       "wi-A",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -455,7 +476,13 @@ func TestGrantWithoutABranchHoldsItsPushWithoutContactingGitHub(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.db")
 	store := openStore(t, path)
 	id := grantAttempt(t, store, Grant{
-		Runner: "a", Grace: time.Hour, WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-A", StartHead: "start",
+		Runner:       "a",
+		Grace:        time.Hour,
+		WorkItem:     "A",
+		Role:         "implementer",
+		WritesBranch: true,
+		Branch:       "wi-A",
+		StartHead:    "start",
 	}).ID
 	// A grant stored before attempts named their branch has no such field.
 	if _, err := store.db.Exec(`UPDATE attempts SET data = json_remove(data, '$.branch') WHERE id = ?`, id); err != nil {
@@ -470,7 +497,8 @@ func TestGrantWithoutABranchHoldsItsPushWithoutContactingGitHub(t *testing.T) {
 	refs.updateFn = refs.movesCleanly
 	mover := newTestMover(leases, refs)
 	syncRunner(t, leases, "a", SyncReport{Pushes: []PushReport{{
-		Generation: 1, Push: Push{AttemptID: id, Number: 1, Commit: "one", Replaces: "start", Kind: PushPassing},
+		Generation: 1,
+		Push:       Push{AttemptID: id, Number: 1, Commit: "one", Replaces: "start", Kind: PushPassing},
 	}}})
 	if _, err := mover.reconcile(t.Context(), Key{Kind: WorkItem, ID: "A"}); err != nil {
 		t.Fatal(err)
@@ -498,7 +526,8 @@ func TestUnknownAndForeignAttemptPushesAreAcknowledgedAndRecordNothing(t *testin
 		assertCommitEnvironment(t, f.leases.store, report.Commit, "")
 	}
 	answer := syncRunner(t, f.leases, "b", SyncReport{Pushes: []PushReport{{
-		Generation: 1, Push: Push{AttemptID: f.id, Number: 1, Commit: "foreign", Kind: PushPassing, Environment: "shell"},
+		Generation: 1,
+		Push:       Push{AttemptID: f.id, Number: 1, Commit: "foreign", Kind: PushPassing, Environment: "shell"},
 	}}})
 	wantAcks(t, answer, PushAck{AttemptID: f.id, Number: 1})
 	assertCommitEnvironment(t, f.leases.store, "foreign", "")

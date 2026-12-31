@@ -448,7 +448,10 @@ func TestFullEpicSplitCanAdvanceToAnotherChild(t *testing.T) {
 	f.group(1000, 1001)
 	if err := f.store.Edit(7, func(doc *issue.Document) {
 		doc.CompletedEpicSplits = append(doc.CompletedEpicSplits, issue.EpicSplit{
-			Source: doc.EpicSplit.Source, Batch: doc.EpicSplit.Batch, Epic: 40, Key: second.FilingKey(),
+			Source: doc.EpicSplit.Source,
+			Batch:  doc.EpicSplit.Batch,
+			Epic:   40,
+			Key:    second.FilingKey(),
 		})
 	}); err != nil {
 		t.Fatal(err)

@@ -78,7 +78,10 @@ func (c *Client) UpdateBranch(ctx context.Context, branch, before, after string)
 	input := map[string]any{
 		"repositoryId": id,
 		"refUpdates": []map[string]any{{
-			"name": "refs/heads/" + branch, "beforeOid": before, "afterOid": after, "force": true,
+			"name":      "refs/heads/" + branch,
+			"beforeOid": before,
+			"afterOid":  after,
+			"force":     true,
 		}},
 	}
 	_, err = graphPost(ctx, c, updateRefsMutation, map[string]any{"input": input})

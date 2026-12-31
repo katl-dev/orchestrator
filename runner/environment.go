@@ -60,8 +60,21 @@ func (e *envError) Error() string { return "the dev shell did not realise:\n" + 
 // buildOnlyVars are the variables print-dev-env exports that describe the build
 // of the shell and not the shell.
 var buildOnlyVars = []string{
-	"HOME", "TMPDIR", "TEMP", "TMP", "TEMPDIR", "NIX_BUILD_TOP", "PWD", "OLDPWD",
-	"SHLVL", "TERM", "SHELL", "out", "outputs", "NIX_LOG_FD", "builder",
+	"HOME",
+	"TMPDIR",
+	"TEMP",
+	"TMP",
+	"TEMPDIR",
+	"NIX_BUILD_TOP",
+	"PWD",
+	"OLDPWD",
+	"SHLVL",
+	"TERM",
+	"SHELL",
+	"out",
+	"outputs",
+	"NIX_LOG_FD",
+	"builder",
 }
 
 var shellPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -322,8 +335,15 @@ func (r *Runner) evaluate(ctx context.Context, tree, system, shell string, log *
 	installable := (&url.URL{Scheme: "path", OmitHost: true, Path: src, Fragment: "devShells." + system + "." + shell}).String()
 	profile := r.layout.envProfile(tree)
 	out, err := r.nix(ctx, []string{
-		"print-dev-env", "--json", "--profile", profile, "--no-update-lock-file",
-		"--option", "accept-flake-config", "false", installable,
+		"print-dev-env",
+		"--json",
+		"--profile",
+		profile,
+		"--no-update-lock-file",
+		"--option",
+		"accept-flake-config",
+		"false",
+		installable,
 	}, log)
 	if err != nil {
 		return sandbox.Env{}, fmt.Errorf("%w: %w", errNix, err)

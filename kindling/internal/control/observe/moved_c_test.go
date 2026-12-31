@@ -31,12 +31,18 @@ func TestDiagnosedFixThatCannotBeInstalled(t *testing.T) {
 		{name: "no sources", base: "main", self: config.Self{Update: true}, want: decide.ErrRecoveryInstallation},
 		{name: "no build identity", base: "main", self: config.Self{Sources: []string{"kindling/"}, Update: true}, unknown: true, want: decide.ErrRecoveryInstallation},
 		{
-			name: "no update or rebuild", base: "main", self: config.Self{Sources: []string{"kindling/"}},
-			want: decide.ErrRecoveryInstallation, wantMessage: "no running build or rebuild procedure can be identified",
+			name:        "no update or rebuild",
+			base:        "main",
+			self:        config.Self{Sources: []string{"kindling/"}},
+			want:        decide.ErrRecoveryInstallation,
+			wantMessage: "no running build or rebuild procedure can be identified",
 		},
 		{
-			name: "fix off the default branch", base: "maintenance", self: config.Self{Sources: []string{"kindling/"}, Update: true},
-			want: decide.ErrRecoveryOffDefault, wantMessage: "the default branch does not contain the merge for #41",
+			name:        "fix off the default branch",
+			base:        "maintenance",
+			self:        config.Self{Sources: []string{"kindling/"}, Update: true},
+			want:        decide.ErrRecoveryOffDefault,
+			wantMessage: "the default branch does not contain the merge for #41",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,7 +57,8 @@ func TestDiagnosedFixThatCannotBeInstalled(t *testing.T) {
 			fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
 			fix.Merged, fix.MergeCommitSHA = true, merged
 			_, gh := controltest.NewGitHub(t, &githubtest.State{
-				Issue: github.Issue{Number: 41, State: "closed", StateReason: "completed"}, OtherPRs: []github.PR{*fix},
+				Issue:    github.Issue{Number: 41, State: "closed", StateReason: "completed"},
+				OtherPRs: []github.PR{*fix},
 			})
 
 			log := slog.New(slog.DiscardHandler)
@@ -64,7 +71,9 @@ func TestDiagnosedFixThatCannotBeInstalled(t *testing.T) {
 			}
 			reader := &Reader{Config: current, Log: log, GitHub: gh, Git: repo.WS, Updates: updates, DefaultRef: defaultRef}
 			grant := ledger.Attempt{
-				Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41},
+				Role:             ledger.RoleKindling,
+				Outcome:          ledger.OutcomeDeferred,
+				Blockers:         []int{41},
 				CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner},
 			}
 			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{grant}}}}}

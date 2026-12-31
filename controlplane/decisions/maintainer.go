@@ -55,9 +55,21 @@ func (v ApprovalView) Open() bool { return v.Phase == "requested" || v.Phase == 
 func decisionView(id, phase string, record decisionRecord) DecisionView {
 	q := record.Question
 	return DecisionView{
-		ID: id, Phase: phase, Target: q.Target, Rule: q.Rule, Kind: q.Kind, Text: q.Text,
-		Options: q.Options, Default: q.Default, AskedAt: record.AskedAt, Deadline: record.deadline(), Escalation: q.Escalation,
-		Answer: record.Answer, AnsweredBy: record.AnsweredBy, Reason: record.Reason, Choice: record.Choice,
+		ID:          id,
+		Phase:       phase,
+		Target:      q.Target,
+		Rule:        q.Rule,
+		Kind:        q.Kind,
+		Text:        q.Text,
+		Options:     q.Options,
+		Default:     q.Default,
+		AskedAt:     record.AskedAt,
+		Deadline:    record.deadline(),
+		Escalation:  q.Escalation,
+		Answer:      record.Answer,
+		AnsweredBy:  record.AnsweredBy,
+		Reason:      record.Reason,
+		Choice:      record.Choice,
 		AnswerCause: record.AnswerCause,
 	}
 }
@@ -134,8 +146,14 @@ func ListHolds(ctx context.Context, store *controlplane.Store) ([]HoldView, erro
 			return nil, err
 		}
 		views = append(views, HoldView{
-			ID: key.ID, Phase: row.Phase, Number: hold.Request.Number, PR: hold.PR,
-			Category: hold.Request.Category, Cause: hold.Request.Cause, What: hold.Request.What, Released: hold.Released,
+			ID:       key.ID,
+			Phase:    row.Phase,
+			Number:   hold.Request.Number,
+			PR:       hold.PR,
+			Category: hold.Request.Category,
+			Cause:    hold.Request.Cause,
+			What:     hold.Request.What,
+			Released: hold.Released,
 		})
 	}
 	return views, nil
@@ -195,7 +213,9 @@ func AnswerDecision(ctx context.Context, store *controlplane.Store, id, choice s
 	record.Reason = ""
 	const phase = "answering"
 	if err := write(ctx, store, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: phase, Cause: "maintainer answer",
+		ExpectedRevision: row.Revision,
+		Phase:            phase,
+		Cause:            "maintainer answer",
 	}, &record); err != nil {
 		return DecisionView{}, err
 	}
@@ -229,7 +249,10 @@ func ChooseDecision(ctx context.Context, store *controlplane.Store, id, choice s
 
 	record.Choice = choice
 	if err := write(ctx, store, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Cause: MaintainerChoiceCause, RecordEvent: true,
+		ExpectedRevision: row.Revision,
+		Phase:            row.Phase,
+		Cause:            MaintainerChoiceCause,
+		RecordEvent:      true,
 	}, &record); err != nil {
 		return DecisionView{}, err
 	}
@@ -261,7 +284,13 @@ func GetApproval(ctx context.Context, store *controlplane.Store, id string) (App
 	}
 	r := record.Request
 	return ApprovalView{
-		ID: id, Phase: row.Phase, Action: r.Action, Number: r.Number, Head: r.Head,
-		Requester: r.Requester, Quote: r.Quote, Authorises: authorises(r),
+		ID:         id,
+		Phase:      row.Phase,
+		Action:     r.Action,
+		Number:     r.Number,
+		Head:       r.Head,
+		Requester:  r.Requester,
+		Quote:      r.Quote,
+		Authorises: authorises(r),
 	}, nil
 }

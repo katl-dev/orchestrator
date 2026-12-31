@@ -53,10 +53,14 @@ func TestReplacementPlanBrief(t *testing.T) {
 			replan := ledger.Attempt{Role: config.RoleTriager, Outcome: ledger.OutcomeDone, Triage: &decision, TriageTarget: &ledger.TriageTarget{}}
 			var doc issue.Document
 			issue.AddRecord(&doc.Plans, issue.Plan{Text: prior}, 7, "key", prior)
-			o := issue.Snapshot{Issue: github.Issue{Number: 7}, Replan: &replan, Ledger: ledger.Ledger{Attempts: append(
-				deferredBy(ledger.Triage{Action: ledger.TriageRetry, Guidance: stale}),
-				replan, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned},
-			)}}
+			o := issue.Snapshot{
+				Issue:  github.Issue{Number: 7},
+				Replan: &replan,
+				Ledger: ledger.Ledger{Attempts: append(
+					deferredBy(ledger.Triage{Action: ledger.TriageRetry, Guidance: stale}),
+					replan, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned},
+				)},
+			}
 
 			got := planBrief(t, o, doc)
 

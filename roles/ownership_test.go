@@ -71,14 +71,22 @@ func TestOwnershipPlanSection(t *testing.T) {
 		{"blank route", func(a *roles.DecisionOwners) { a.Owners[0].Route = " " }, "owners[0].route"},
 		{"duplicate question", func(a *roles.DecisionOwners) { a.Owners = append(a.Owners, a.Owners[0]) }, "owners[1].question"},
 		{"too many rows", func(a *roles.DecisionOwners) { a.Owners = make([]roles.OwnerRow, 11) }, "owners"},
-		{"rendered section too long", func(a *roles.DecisionOwners) {
-			for i := range 2 {
-				full := strings.Repeat("界", 120)
-				a.Owners = append(a.Owners, roles.OwnerRow{
-					Question: fmt.Sprint(i) + strings.Repeat("界", 119), Owner: full, Route: full, Agree: full, Varies: full,
-				})
-			}
-		}, "owners"},
+		{
+			"rendered section too long",
+			func(a *roles.DecisionOwners) {
+				for i := range 2 {
+					full := strings.Repeat("界", 120)
+					a.Owners = append(a.Owners, roles.OwnerRow{
+						Question: fmt.Sprint(i) + strings.Repeat("界", 119),
+						Owner:    full,
+						Route:    full,
+						Agree:    full,
+						Varies:   full,
+					})
+				}
+			},
+			"owners",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -131,7 +139,8 @@ func TestOwnershipRepairTask(t *testing.T) {
 		t.Fatalf("missing target acceptance section in %s", body)
 	}
 	for _, want := range []string{
-		"`install/write.go` — `Write`, `resume/run.go` — `Retry` use `storage/bind.go`.", r.Preserve,
+		"`install/write.go` — `Write`, `resume/run.go` — `Retry` use `storage/bind.go`.",
+		r.Preserve,
 		"`func Bind(` once in `storage/bind.go` and zero occurrences",
 		"`func resolveAgain(` (source: `install/write.go`), " + field.CodeSpan(r.Retire[1].Literal) + " (source: `retry/write.go`)",
 	} {
@@ -169,11 +178,15 @@ func TestOwnershipRepairRejectsInvalidEvidence(t *testing.T) {
 		{"same definition", func(r *roles.OwnershipRepair) { r.Retire[0].Literal = r.Definition }, "repair.retire[0].literal"},
 		{"repeated retirement", func(r *roles.OwnershipRepair) { r.Retire = append(r.Retire, r.Retire[0]) }, "repair.retire[1]"},
 		{"repeated caller pair", func(r *roles.OwnershipRepair) { r.Callers = append(r.Callers, r.Callers[0]) }, "repair.callers[1]"},
-		{"rendered task too long", func(r *roles.OwnershipRepair) {
-			for i := range 20 {
-				r.Callers = append(r.Callers, roles.RepairCaller{Path: "install/write.go", Name: fmt.Sprintf("%03d%s", i, strings.Repeat("x", 117))})
-			}
-		}, "repair"},
+		{
+			"rendered task too long",
+			func(r *roles.OwnershipRepair) {
+				for i := range 20 {
+					r.Callers = append(r.Callers, roles.RepairCaller{Path: "install/write.go", Name: fmt.Sprintf("%03d%s", i, strings.Repeat("x", 117))})
+				}
+			},
+			"repair",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

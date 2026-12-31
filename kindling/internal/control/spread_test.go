@@ -5,10 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
@@ -18,8 +17,10 @@ func spreadFixture(t *testing.T, h *scriptedReviewer, tests bool, minAdded int) 
 	f.fakeDelivery(h)
 	f.configure(func(c *config.Config) {
 		c.Architecture = config.Architecture{
-			Code: []string{"**/*.go"}, Tests: []string{"**/*_test.go"},
-			MinAdded: minAdded, Marker: "Deliberate duplication:",
+			Code:     []string{"**/*.go"},
+			Tests:    []string{"**/*_test.go"},
+			MinAdded: minAdded,
+			Marker:   "Deliberate duplication:",
 		}
 		c.Roles = map[string]config.RoleSpec{
 			config.RoleScout:        {Profiles: []string{"two/c/low"}},

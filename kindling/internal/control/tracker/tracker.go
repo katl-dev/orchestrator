@@ -83,8 +83,12 @@ func Start(src Source, render func(login, text string) (string, bool), log *slog
 		return nil, err
 	}
 	s := &Server{
-		url: "http://" + l.Addr().String() + "/mcp", token: hex.EncodeToString(raw),
-		src: src, render: render, log: log, items: map[int]github.Issue{},
+		url:    "http://" + l.Addr().String() + "/mcp",
+		token:  hex.EncodeToString(raw),
+		src:    src,
+		render: render,
+		log:    log,
+		items:  map[int]github.Issue{},
 	}
 
 	// Deliberate duplication: internal/runnerclient/tracker.go declares the

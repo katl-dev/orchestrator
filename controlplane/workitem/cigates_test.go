@@ -11,6 +11,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
@@ -22,8 +25,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/review"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/protobuf/proto"
 )
 
 const ciConfig = `
@@ -111,7 +112,11 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 	f.now = f.now.Add(2 * time.Hour)
 	activityReads := f.repo.activityReads
 	f.repo.checkRuns = append(f.repo.checkRuns, github.MergeCheckRun{
-		ID: 45, Name: "CI", AppSlug: "github-actions", Conclusion: "success", URL: "https://example.test/check/45",
+		ID:         45,
+		Name:       "CI",
+		AppSlug:    "github-actions",
+		Conclusion: "success",
+		URL:        "https://example.test/check/45",
 	})
 	f.pass()
 	_, item = f.phase(MakeNits)
@@ -170,11 +175,18 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 	f.approveCIHead()
 	const link = "https://example.test/runs/45"
 	api := &gateAPI{
-		issue: issueNumber, pr: f.repo.prs[0].Number,
-		t: t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
+		issue: issueNumber,
+		pr:    f.repo.prs[0].Number,
+		t:     t,
+		state: "OPEN",
+		base:  "main",
+		head:  f.repo.prs[0].HeadOID,
 		checkRuns: []map[string]any{{
-			"id": 45, "name": "CI", "html_url": link, "conclusion": "success",
-			"app": map[string]any{"slug": "github-actions"},
+			"id":         45,
+			"name":       "CI",
+			"html_url":   link,
+			"conclusion": "success",
+			"app":        map[string]any{"slug": "github-actions"},
 		}},
 	}
 	f.reconciler = newReconciler(f.store, f.leases, f.budget, newGateClient(t, api), f.repo, fakeMaterial(true), nil)
@@ -221,11 +233,17 @@ func TestCIGateTimesOutOnFirstObservationAfterPushDeadline(t *testing.T) {
 	ref := "refs/heads/" + Branch(issueNumber)
 	pushedAt := f.now.Add(-2 * time.Hour).UTC()
 	api := &gateAPI{
-		issue: issueNumber, pr: f.repo.prs[0].Number,
-		t: t, state: "OPEN", base: "main", head: head,
+		issue: issueNumber,
+		pr:    f.repo.prs[0].Number,
+		t:     t,
+		state: "OPEN",
+		base:  "main",
+		head:  head,
 		checkRuns: []map[string]any{{
-			"id": 45, "name": "CI", "status": "queued",
-			"app": map[string]any{"slug": "github-actions"},
+			"id":     45,
+			"name":   "CI",
+			"status": "queued",
+			"app":    map[string]any{"slug": "github-actions"},
 		}},
 		activity: []map[string]any{
 			{"ref": "refs/heads/other", "after": head, "activity_type": "push", "timestamp": f.now},
@@ -334,7 +352,10 @@ func TestCIGateTimeoutOnRepushedHead(t *testing.T) {
 			f.noGrant()
 
 			f.repo.activity = append([]github.Activity{{
-				Ref: ref, After: original, Type: controlplane.ActivityForcePush, Timestamp: pushedAt,
+				Ref:       ref,
+				After:     original,
+				Type:      controlplane.ActivityForcePush,
+				Timestamp: pushedAt,
 			}}, f.repo.activity...)
 			f.pass()
 			_, item = f.phase(WaitChecks)
@@ -384,8 +405,13 @@ func TestCIGateFailureStartsFixWithReportAndLogs(t *testing.T) {
 	}
 	grant := f.grant(implementer, 1)
 	for _, want := range []string{
-		"## Failed checks", "Gate ci, check CI (failure)", "Tests failed", "Build / linux (src.go:18)",
-		"compiler annotation", "request timed out", "Lint\nJob log unavailable.",
+		"## Failed checks",
+		"Gate ci, check CI (failure)",
+		"Tests failed",
+		"Build / linux (src.go:18)",
+		"compiler annotation",
+		"request timed out",
+		"Lint\nJob log unavailable.",
 		"Full log: /out/ci-1-Build---linux.log, /out/ci-2-CI.log, /out/ci-3-Integration.log",
 	} {
 		if !strings.Contains(grant.Brief, want) {
@@ -421,7 +447,11 @@ func TestCIGateLargeFixLeaseFitsSyncReply(t *testing.T) {
 	client := materialClient(t, comments...)
 	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 	if err := f.store.RecordBranchActivity(t.Context(), []controlplane.ActivityEntry{{
-		ID: 1, ActorID: 7, Ref: "refs/heads/" + Branch(issueNumber), After: pr.HeadOID, Type: controlplane.ActivityPush,
+		ID:      1,
+		ActorID: 7,
+		Ref:     "refs/heads/" + Branch(issueNumber),
+		After:   pr.HeadOID,
+		Type:    controlplane.ActivityPush,
 	}}); err != nil {
 		t.Fatal(err)
 	}

@@ -37,11 +37,17 @@ func Job(pacing *budget.Budget, owner string, charged []int, startHead string, g
 	files, _ := numberedLog(cleanLines(log))
 	return controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: owner, Charged: charged, Role: Role, StartHead: startHead,
-			Profile: profile.String(), Rates: pacing.Rates(profile),
+			WorkItem:  owner,
+			Charged:   charged,
+			Role:      Role,
+			StartHead: startHead,
+			Profile:   profile.String(),
+			Rates:     pacing.Rates(profile),
 		},
-		Generation: generation, Slots: map[string]int{"agent": 1}, Files: files,
-		Brief: fmt.Sprintf("Job %q. Read the numbered log at %s/%s.", name, sandboxlayout.OutDir, logFile),
+		Generation: generation,
+		Slots:      map[string]int{"agent": 1},
+		Files:      files,
+		Brief:      fmt.Sprintf("Job %q. Read the numbered log at %s/%s.", name, sandboxlayout.OutDir, logFile),
 	}, true
 }
 
@@ -78,7 +84,7 @@ func Cut(attempt controlplane.AttemptRecord, log []byte) Excerpt {
 	return Excerpt{Lines: Tail(log), Fallback: true}
 }
 
-func selection(result []byte, log []byte) ([]string, bool) {
+func selection(result, log []byte) ([]string, bool) {
 	template, err := roles.Load(Role)
 	if err != nil || template.ValidateStored(result) != nil {
 		return nil, false

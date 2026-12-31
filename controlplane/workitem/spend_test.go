@@ -47,7 +47,9 @@ func writeSpendItem(t *testing.T, store *controlplane.Store, item itemRecord) {
 		t.Fatal(err)
 	}
 	if _, err := store.Write(t.Context(), controlplane.IssueKey(item.Issue), controlplane.Change{
-		Phase: "admitted", Data: data, Cause: "admitted",
+		Phase: "admitted",
+		Data:  data,
+		Cause: "admitted",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +121,11 @@ func TestSpendCap(t *testing.T) {
 				writeSpendItem(t, store, item)
 			}
 			source := spendIssueSource{
-				snapshot: github.Issue{State: tc.state, Labels: tc.labels}, err: tc.issueErr, knownErr: tc.knownErr,
-				pr: tc.pr, prErr: tc.prErr,
+				snapshot: github.Issue{State: tc.state, Labels: tc.labels},
+				err:      tc.issueErr,
+				knownErr: tc.knownErr,
+				pr:       tc.pr,
+				prErr:    tc.prErr,
 			}
 			// A completed item must avoid an individual lookup after cache
 			// eviction, while an item with no observed closure can fetch.
@@ -145,9 +150,10 @@ func TestRiskClassSpendHold(t *testing.T) {
 	ctx := t.Context()
 	const riskyIssue = 8
 	riskyKey := controlplane.IssueKey(riskyIssue)
-	writeSpendItem(t, f.store, itemRecord{Issue: riskyIssue, Plans: []Plan{{
-		Generation: 1, Risk: []PlanRisk{{Category: "security", Reason: "parses registry input"}},
-	}}})
+	writeSpendItem(t, f.store, itemRecord{
+		Issue: riskyIssue,
+		Plans: []Plan{{Generation: 1, Risk: []PlanRisk{{Category: "security", Reason: "parses registry input"}}}},
+	})
 	gh := holdtest.NewGitHub()
 	holds, err := decisions.New(f.store, gh, nil, decisions.Config{Prefix: "seter"})
 	if err != nil {
@@ -158,15 +164,20 @@ func TestRiskClassSpendHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	billed, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: "99", Role: implementer, Profile: "fixture/write/medium", Runner: "worker",
-		Charged: []int{issueNumber, riskyIssue}, Rates: map[string]agent.Price{"write-model": {Input: 2}},
+		WorkItem: "99",
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
+		Runner:   "worker",
+		Charged:  []int{issueNumber, riskyIssue},
+		Rates:    map[string]agent.Price{"write-model": {Input: 2}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{Admit: pacing.Admits})
 	if _, err := leases.RecordUsage(ctx, "worker", billed.ID, billed.Generation, controlplane.UsageSnapshot{
-		Sequence: 1, Usage: map[string]agent.Tokens{"write-model": {Input: 6_000_000}},
+		Sequence: 1,
+		Usage:    map[string]agent.Tokens{"write-model": {Input: 6_000_000}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +199,10 @@ func TestRiskClassSpendHold(t *testing.T) {
 	}
 	for _, key := range []controlplane.Key{f.key, riskyKey} {
 		if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
-			WorkItem: key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "worker",
+			WorkItem: key.ID,
+			Role:     implementer,
+			Profile:  "fixture/write/medium",
+			Runner:   "worker",
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +223,8 @@ func TestRiskClassSpendHold(t *testing.T) {
 	// must never raise another hold for a closed item.
 	f.repo.state = "CLOSED"
 	if _, err := leases.RecordUsage(ctx, "worker", billed.ID, billed.Generation, controlplane.UsageSnapshot{
-		Sequence: 2, Usage: map[string]agent.Tokens{"write-model": {Input: 12_000_000}},
+		Sequence: 2,
+		Usage:    map[string]agent.Tokens{"write-model": {Input: 12_000_000}},
 	}); err != nil {
 		t.Fatal(err)
 	}

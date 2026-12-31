@@ -182,8 +182,10 @@ func draftRefusal(draft Draft, outcome issues.Outcome) string {
 func (d Draft) intakeDraft(spike int) issues.Draft {
 	// Leave Parent unset so a sibling under the default parent can match.
 	return issues.Draft{
-		Text: issues.Text{Title: d.Title.Markdown(), Body: d.Body.Markdown()},
-		Kind: d.Kind, Defect: d.Defect, For: spike,
+		Text:   issues.Text{Title: d.Title.Markdown(), Body: d.Body.Markdown()},
+		Kind:   d.Kind,
+		Defect: d.Defect,
+		For:    spike,
 	}
 }
 
@@ -273,8 +275,12 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		}
 		closed := issue.State == "CLOSED"
 		corpus = append(corpus, issues.Issue{
-			Number: issue.Number, Closed: closed, Recent: closed, Bug: facts.Defect, For: filedFor,
-			Text: issues.Text{Title: issue.Title, Body: body},
+			Number: issue.Number,
+			Closed: closed,
+			Recent: closed,
+			Bug:    facts.Defect,
+			For:    filedFor,
+			Text:   issues.Text{Title: issue.Title, Body: body},
 		})
 	}
 	return corpus, nil

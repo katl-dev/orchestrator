@@ -262,7 +262,11 @@ func TestRecheckSettlementWaitsForCarry(t *testing.T) {
 			ctx := t.Context()
 			if recorded {
 				if err := RecordReview(ctx, f.store, issueNumber, Review{
-					Generation: g.Generation, PR: 42, Head: g.StartHead, Verdict: review.Approve, CarriedFrom: source.Generation,
+					Generation:  g.Generation,
+					PR:          42,
+					Head:        g.StartHead,
+					Verdict:     review.Approve,
+					CarriedFrom: source.Generation,
 				}); err != nil {
 					t.Fatal(err)
 				}

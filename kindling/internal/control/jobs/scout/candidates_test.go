@@ -14,8 +14,10 @@ func duplicateCandidate() issue.Candidate {
 		Added: issue.Range{Path: "b.go", Line: 3, Lines: 1},
 		Does:  "resolve the repository name",
 		Sites: []issue.Site{{
-			At:   issue.Range{Path: "a.go", Line: 3, Lines: 1},
-			Does: "resolve the repository name", Used: "used by status", Differs: "same name from the same input",
+			At:      issue.Range{Path: "a.go", Line: 3, Lines: 1},
+			Does:    "resolve the repository name",
+			Used:    "used by status",
+			Differs: "same name from the same input",
 		}},
 	}
 }
@@ -34,23 +36,35 @@ func TestValidateCandidates(t *testing.T) {
 		{"valid", func(c *issue.Candidate) { c.Designs = []ledger.Location{{Path: "docs/design.md", Line: 2}} }, nil},
 		{"range beyond file", func(c *issue.Candidate) { c.Sites[0].At.Lines = 4 }, []string{"candidates[0].sites[0].at: use a range of 1 to 40 lines inside the file"}},
 		{"site edited in part", func(c *issue.Candidate) { c.Sites[0].At.Lines = 3 }, nil},
-		{"site wholly added", func(c *issue.Candidate) { c.Sites[0].At.Line = 5 }, []string{
-			"candidates[0].sites[0].at: the site must include a line the change did not add",
-			"added lines in `a.go`: 5",
-		}},
+		{
+			"site wholly added",
+			func(c *issue.Candidate) { c.Sites[0].At.Line = 5 },
+			[]string{
+				"candidates[0].sites[0].at: the site must include a line the change did not add",
+				"added lines in `a.go`: 5",
+			},
+		},
 		{"added range edited in part", func(c *issue.Candidate) { c.Added = issue.Range{Path: "b.go", Line: 2, Lines: 3} }, nil},
 		{"added range outside change", func(c *issue.Candidate) { c.Added.Line = 4 }, []string{"candidates[0].added: the range must include an added line"}},
-		{"site is the added range", func(c *issue.Candidate) {
-			c.Added = issue.Range{Path: "a.go", Line: 4, Lines: 2}
-			c.Sites[0].At = c.Added
-		}, []string{
-			"candidates[0].sites[0].at: the site must not overlap the candidate's added range",
-			"added lines in `a.go`: 5",
-		}},
-		{"site beside the added range", func(c *issue.Candidate) {
-			c.Added = issue.Range{Path: "a.go", Line: 5, Lines: 1}
-			c.Sites[0].At = issue.Range{Path: "a.go", Line: 3, Lines: 2}
-		}, nil},
+		{
+			"site is the added range",
+			func(c *issue.Candidate) {
+				c.Added = issue.Range{Path: "a.go", Line: 4, Lines: 2}
+				c.Sites[0].At = c.Added
+			},
+			[]string{
+				"candidates[0].sites[0].at: the site must not overlap the candidate's added range",
+				"added lines in `a.go`: 5",
+			},
+		},
+		{
+			"site beside the added range",
+			func(c *issue.Candidate) {
+				c.Added = issue.Range{Path: "a.go", Line: 5, Lines: 1}
+				c.Sites[0].At = issue.Range{Path: "a.go", Line: 3, Lines: 2}
+			},
+			nil,
+		},
 		{"design outside docs", func(c *issue.Candidate) { c.Designs = []ledger.Location{{Path: "a.go", Line: 1}} }, []string{"candidates[0].designs[0]: cite an existing line in configured documentation"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

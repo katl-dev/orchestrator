@@ -402,7 +402,9 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 			matched := stood[k].Issue
 			if d.ReviewOrigin != nil {
 				if err := f.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
-					Origin: *d.ReviewOrigin, Matched: matched.Number, Revision: Revision(matched.Title, matched.Body),
+					Origin:   *d.ReviewOrigin,
+					Matched:  matched.Number,
+					Revision: Revision(matched.Title, matched.Body),
 				}); err != nil {
 					return nil, err
 				}
@@ -427,7 +429,8 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 		}
 		if d.ReviewOrigin != nil {
 			if err := f.rememberReviewFiling(home, source, d.FilingKey(), issue.ReviewFiling{
-				Origin: *d.ReviewOrigin, Revision: Revision(title, body),
+				Origin:   *d.ReviewOrigin,
+				Revision: Revision(title, body),
 			}); err != nil {
 				return nil, err
 			}

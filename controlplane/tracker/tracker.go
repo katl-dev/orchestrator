@@ -59,8 +59,12 @@ type Reader struct {
 
 func New(client *github.Client, cache *github.Cache, admitter materialAdmission, store *controlplane.Store, records Records) *Reader {
 	return &Reader{
-		client: client, cache: cache, admitter: admitter, store: store, records: records,
-		access: make(chan struct{}, 1),
+		client:   client,
+		cache:    cache,
+		admitter: admitter,
+		store:    store,
+		records:  records,
+		access:   make(chan struct{}, 1),
 	}
 }
 

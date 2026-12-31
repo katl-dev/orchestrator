@@ -127,7 +127,9 @@ func buildRepoTemplate(t *testing.T, parent string, brokenMain bool) repoFixture
 	fixtureGit(t, parent, "init", "--bare", "--initial-branch=main", "--object-format=sha256", f.remote)
 	fixtureGit(t, parent, "init", "--initial-branch=main", "--object-format=sha256", f.source)
 	files := map[string]string{
-		"flake.nix": fixtureFlake, "flake.lock": "{}\n", ".gitignore": "ignored/\n",
+		"flake.nix":      fixtureFlake,
+		"flake.lock":     "{}\n",
+		".gitignore":     "ignored/\n",
 		".gitattributes": "flake.nix export-ignore\n",
 	}
 	if brokenMain {
@@ -262,7 +264,7 @@ const nixConfigOK = `{"sandbox":{"value":true},"accept-flake-config":{"value":fa
 // store root of the host's env and bash.
 // Deliberate duplication: localShell in internal/local/local_e2e_linux_test.go
 // does the same. Share it if both suites share a Nix fixture.
-func shellFixture(t *testing.T) (id string, path string, closure []string) {
+func shellFixture(t *testing.T) (id, path string, closure []string) {
 	t.Helper()
 	var dirs []string
 	for _, name := range []string{"env", "bash"} {
@@ -293,8 +295,10 @@ func newFakeNix(t *testing.T) *fakeNix {
 	t.Helper()
 	id, path, closure := shellFixture(t)
 	return &fakeNix{
-		config: nixConfigOK, id: id, closure: closure,
-		vars: map[string]string{"PATH": path, "SHELL_VAR": "from the shell"},
+		config:  nixConfigOK,
+		id:      id,
+		closure: closure,
+		vars:    map[string]string{"PATH": path, "SHELL_VAR": "from the shell"},
 	}
 }
 
@@ -408,8 +412,21 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 	// Use the design's list as input, so omitting a name from the runner's
 	// filter leaves that variable visible in the resulting unit.
 	for _, name := range []string{
-		"HOME", "TMPDIR", "TEMP", "TMP", "TEMPDIR", "NIX_BUILD_TOP", "PWD", "OLDPWD",
-		"SHLVL", "TERM", "SHELL", "out", "outputs", "NIX_LOG_FD", "builder",
+		"HOME",
+		"TMPDIR",
+		"TEMP",
+		"TMP",
+		"TEMPDIR",
+		"NIX_BUILD_TOP",
+		"PWD",
+		"OLDPWD",
+		"SHLVL",
+		"TERM",
+		"SHELL",
+		"out",
+		"outputs",
+		"NIX_LOG_FD",
+		"builder",
 	} {
 		variables[name] = map[string]any{"type": "exported", "value": "/build"}
 	}
@@ -421,9 +438,16 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 // testLease is a lease for the work item whose worktree starts at commit.
 func testLease(id, commit string) *apiv1.Lease {
 	return &apiv1.Lease{
-		Kind:      apitransport.KindRole,
-		AttemptId: id, Generation: 1, WorkItem: "1", Role: "reviewer", Profile: testProfile,
-		Slots: map[string]int32{"agent": 1}, StartHead: commit, CommandTimeoutMillis: 60_000, ConfigCommit: commit,
-		Environment: &apiv1.Environment{Shell: "default", CacheVariable: "TEST_CACHE"},
+		Kind:                 apitransport.KindRole,
+		AttemptId:            id,
+		Generation:           1,
+		WorkItem:             "1",
+		Role:                 "reviewer",
+		Profile:              testProfile,
+		Slots:                map[string]int32{"agent": 1},
+		StartHead:            commit,
+		CommandTimeoutMillis: 60_000,
+		ConfigCommit:         commit,
+		Environment:          &apiv1.Environment{Shell: "default", CacheVariable: "TEST_CACHE"},
 	}
 }

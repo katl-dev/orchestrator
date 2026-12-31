@@ -23,8 +23,9 @@ type descriptor struct {
 
 func desc(name, help string, labels ...string) *descriptor {
 	return &descriptor{
-		Desc: prometheus.NewDesc("katl_orchestrator_"+name, help, labels, nil),
-		name: name, labels: labels,
+		Desc:   prometheus.NewDesc("katl_orchestrator_"+name, help, labels, nil),
+		name:   name,
+		labels: labels,
 	}
 }
 
@@ -58,11 +59,29 @@ var (
 	runnerCredentialMatchesDesc = desc("runner_credential_matches", "Model sign-in matches reported by the runner, by boundary.", "runner", "where")
 
 	descs = []*descriptor{
-		mergedHeadsDesc, readyToMergedDesc, mergeEnqueuesDesc, mergeRemovalsDesc,
-		prDollarsDesc, mergedPRsDesc, mergedPRDollarsDesc, spendDollarsDesc, attemptsDesc,
-		chargedDollarsDesc, cacheReadDesc, cacheWriteDesc, compactionsDesc, compactionObservedDesc,
-		startupDollarsDesc, startupCohortDollarsDesc, reloadDollarsDesc, reloadCohortDollarsDesc, inexactDesc,
-		runnerRemovalFailuresDesc, runnerDiskBytesDesc, runnerDiskOrphansDesc, runnerCredentialMatchesDesc,
+		mergedHeadsDesc,
+		readyToMergedDesc,
+		mergeEnqueuesDesc,
+		mergeRemovalsDesc,
+		prDollarsDesc,
+		mergedPRsDesc,
+		mergedPRDollarsDesc,
+		spendDollarsDesc,
+		attemptsDesc,
+		chargedDollarsDesc,
+		cacheReadDesc,
+		cacheWriteDesc,
+		compactionsDesc,
+		compactionObservedDesc,
+		startupDollarsDesc,
+		startupCohortDollarsDesc,
+		reloadDollarsDesc,
+		reloadCohortDollarsDesc,
+		inexactDesc,
+		runnerRemovalFailuresDesc,
+		runnerDiskBytesDesc,
+		runnerDiskOrphansDesc,
+		runnerCredentialMatchesDesc,
 	}
 )
 

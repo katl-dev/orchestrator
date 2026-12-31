@@ -15,9 +15,10 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
-	"golang.org/x/sys/unix"
 )
 
 // Env is a realised shell's output path, source tree, closure and exports.
@@ -36,10 +37,21 @@ type Env struct {
 // Variables nix print-dev-env exports that describe the build that produced
 // the shell rather than the environment a command should see.
 var buildOnlyVars = map[string]bool{
-	"HOME": true, "TMPDIR": true, "TEMP": true, "TMP": true, "TEMPDIR": true,
-	"NIX_BUILD_TOP": true, "PWD": true, "OLDPWD": true, "SHLVL": true,
-	"TERM": true, "SHELL": true, "out": true, "outputs": true,
-	"NIX_LOG_FD": true, "builder": true,
+	"HOME":          true,
+	"TMPDIR":        true,
+	"TEMP":          true,
+	"TMP":           true,
+	"TEMPDIR":       true,
+	"NIX_BUILD_TOP": true,
+	"PWD":           true,
+	"OLDPWD":        true,
+	"SHLVL":         true,
+	"TERM":          true,
+	"SHELL":         true,
+	"out":           true,
+	"outputs":       true,
+	"NIX_LOG_FD":    true,
+	"builder":       true,
 }
 
 // LoadEnv evaluates the development shell of the flake in dir. It runs on the
@@ -157,18 +169,40 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, func(), err
 	}
 
 	args := []string{
-		"--unshare-all", "--die-with-parent", "--new-session",
-		"--hostname", "kindling",
-		"--tmpfs", proc.NixStore,
-		"--proc", "/proc", "--dev", "/dev",
-		"--tmpfs", "/tmp", "--tmpfs", "/home", "--dir", agent.HomeDir,
+		"--unshare-all",
+		"--die-with-parent",
+		"--new-session",
+		"--hostname",
+		"kindling",
+		"--tmpfs",
+		proc.NixStore,
+		"--proc",
+		"/proc",
+		"--dev",
+		"/dev",
+		"--tmpfs",
+		"/tmp",
+		"--tmpfs",
+		"/home",
+		"--dir",
+		agent.HomeDir,
 		// Scripts name their interpreter by these paths; both resolve into the
 		// commit's environment.
-		"--symlink", envBin, "/usr/bin/env",
-		"--symlink", shBin, "/bin/sh",
-		"--ro-bind", b.CA, caBundle,
-		"--ro-bind-data", "4", "/etc/passwd",
-		"--ro-bind-data", "5", "/etc/group",
+		"--symlink",
+		envBin,
+		"/usr/bin/env",
+		"--symlink",
+		shBin,
+		"/bin/sh",
+		"--ro-bind",
+		b.CA,
+		caBundle,
+		"--ro-bind-data",
+		"4",
+		"/etc/passwd",
+		"--ro-bind-data",
+		"5",
+		"/etc/group",
 	}
 	// Deliberate duplication: runner/sandbox/sandbox.go also assembles store
 	// binds. Share the loop when both launchers can use one sandbox package.
@@ -274,9 +308,15 @@ func (b Box) environ() []string {
 		vars[k] = v
 	}
 	fixed := map[string]string{
-		"HOME": agent.HomeDir, "USER": accountName, "LOGNAME": accountName,
-		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": "/tmp", "TERM": "dumb",
-		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
+		"HOME":              agent.HomeDir,
+		"USER":              accountName,
+		"LOGNAME":           accountName,
+		"LANG":              "C.UTF-8",
+		"TZ":                "UTC",
+		"TMPDIR":            "/tmp",
+		"TERM":              "dumb",
+		"SSL_CERT_FILE":     caBundle,
+		"NIX_SSL_CERT_FILE": caBundle,
 		// The shell's own value names a build directory on the host, but
 		// Nix's compiler wrappers fail without one, so cgo needs it set.
 		"NIX_BUILD_TOP": "/tmp",

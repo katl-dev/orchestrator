@@ -77,7 +77,9 @@ func setup(t *testing.T) *fixture {
 	api.BranchHeads["main"] = "root"
 	api.CommitParents["root"] = nil
 	api.Issues = []githubtest.TestIssue{{
-		PostedIssue: githubtest.PostedIssue{Number: controlNumber}, AuthorID: githubtest.AppID, State: "OPEN",
+		PostedIssue: githubtest.PostedIssue{Number: controlNumber},
+		AuthorID:    githubtest.AppID,
+		State:       "OPEN",
 	}}
 	f := &fixture{t: t, api: api, reconciler: reconciler{client: client, branch: func(n int) string { return fmt.Sprintf("issue-%d", n) }}}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -180,10 +182,14 @@ func releaseIssue(number, milestone int, key string, author int, reason string) 
 	}
 	return githubtest.TestIssue{
 		PostedIssue: githubtest.PostedIssue{
-			Number: number, Title: issueTitle, Milestone: milestone,
-			Body: issues.Marker(issues.ToolPrefix, issueKind, key),
+			Number:    number,
+			Title:     issueTitle,
+			Milestone: milestone,
+			Body:      issues.Marker(issues.ToolPrefix, issueKind, key),
 		},
-		AuthorID: author, State: state, StateReason: reason,
+		AuthorID:    author,
+		State:       state,
+		StateReason: reason,
 	}
 }
 
@@ -341,7 +347,10 @@ func TestReleasePhasesUseTrustedHoldAndRecordedPlan(t *testing.T) {
 		actor int
 		phase Phase
 	}{
-		{88, Planning}, {maintainer, Held}, {githubtest.AppID, Held}, {0, Planning},
+		{88, Planning},
+		{maintainer, Held},
+		{githubtest.AppID, Held},
+		{0, Planning},
 	} {
 		f.label(issue, tt.actor)
 		f.rowPass()
@@ -433,7 +442,8 @@ func TestReleaseUnconfirmedCreate(t *testing.T) {
 			for _, want := range []string{
 				"## Action needed: the release issue for next-release could not be confirmed",
 				"Opening its release issue at " + first.Issue.IntentAt.Format(time.RFC3339),
-				"5 lookups of seter[bot]'s issues", first.Issue.LookupSince().Format(time.RFC3339),
+				"5 lookups of seter[bot]'s issues",
+				first.Issue.LookupSince().Format(time.RFC3339),
 				"the last read at " + first.WindowClosed.Format(time.RFC3339),
 				"**Then** remove the `kindling/action-needed` label to permit one more lookup",
 			} {

@@ -17,12 +17,14 @@ func TestNitBriefKeepsReplacementLinesAndEditlessFindings(t *testing.T) {
 	long := "Line 2 " + strings.Repeat("word ", 30) + "end"
 	at := ledger.Location{Path: "a.go", Line: 1}
 	edited := issue.Finding{
-		Location: at, Disposition: reviewpolicy.Nit,
-		Edits: []issue.TemplateLineEdit{{At: at, Replace: []string{tabbed, long}}},
+		Location:    at,
+		Disposition: reviewpolicy.Nit,
+		Edits:       []issue.TemplateLineEdit{{At: at, Replace: []string{tabbed, long}}},
 	}
 	editless := issue.Finding{
-		Location: ledger.Location{Path: "a.go", Line: 2}, Disposition: reviewpolicy.Nit,
-		Body: "Capitalize the opening word.",
+		Location:    ledger.Location{Path: "a.go", Line: 2},
+		Disposition: reviewpolicy.Nit,
+		Body:        "Capitalize the opening word.",
 	}
 
 	list := nitBrief("head", []string{"a.go"}, []issue.Finding{edited, editless})

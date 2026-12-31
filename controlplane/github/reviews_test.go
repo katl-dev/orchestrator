@@ -237,7 +237,10 @@ func (f *reviewFixture) record(attempt string) ReviewRecord {
 
 func seedReview(id int64, user int, state, attempt string) fakeReview {
 	item := fakeReview{
-		ID: id, State: state, Head: testReviewHead, Body: "Earlier body",
+		ID:       id,
+		State:    state,
+		Head:     testReviewHead,
+		Body:     "Earlier body",
 		Comments: []reviewComment{{Path: "src/live.go", Line: 10, Side: "RIGHT", Body: "Earlier comment"}},
 	}
 	item.User.ID = user
@@ -271,7 +274,9 @@ func TestKeepReviewPostsOneJudgedReview(t *testing.T) {
 	f := newReviewFixture(t)
 	message := reviewProse(t, "@alice fixes #42 <!-- hidden -->")
 	wanted := ReviewOutput{
-		Verdict: review.Changes, Risky: true, Summary: reviewProse(t, "Review summary"),
+		Verdict: review.Changes,
+		Risky:   true,
+		Summary: reviewProse(t, "Review summary"),
 		Findings: []ReviewFinding{
 			{Disposition: review.Nit, At: reviewLocation(t, "src/live.go", 10), Effect: message},
 			{Disposition: review.Nit, At: reviewLocation(t, "src/live.go", 51), Effect: message},
@@ -364,7 +369,8 @@ func TestKeepReviewPreservesEarlierAttempts(t *testing.T) {
 			f := newReviewFixture(t)
 			f.loseCreate = pending
 			first := ReviewOutput{
-				Verdict: review.Approve, Summary: reviewProse(t, "Earlier result"),
+				Verdict:  review.Approve,
+				Summary:  reviewProse(t, "Earlier result"),
 				Findings: []ReviewFinding{{Disposition: review.Nit, At: reviewLocation(t, "src/live.go", 10)}},
 			}
 			second := ReviewOutput{Verdict: review.Changes, Summary: reviewProse(t, "Later result")}
@@ -471,8 +477,11 @@ func TestKeepReviewFitsBodyAndInlineFindings(t *testing.T) {
 	at := reviewLocation(t, "src/live.go", 10)
 	offDiff := reviewLocation(t, "src/no-patch", 1)
 	block := ReviewFinding{
-		Disposition: review.Block, At: at, Effect: reviewProse(t, effect),
-		OnMain: reviewProse(t, onMain), Evidence: reviewProse(t, evidence),
+		Disposition: review.Block,
+		At:          at,
+		Effect:      reviewProse(t, effect),
+		OnMain:      reviewProse(t, onMain),
+		Evidence:    reviewProse(t, evidence),
 	}
 	for i := range 10 {
 		path := strings.Repeat("long-nested-directory/", 115) + strconv.Itoa(i)
@@ -481,11 +490,13 @@ func TestKeepReviewFitsBodyAndInlineFindings(t *testing.T) {
 	offDiffBlock := block
 	offDiffBlock.At, offDiffBlock.Elsewhere = offDiff, nil
 	wanted := ReviewOutput{
-		Verdict: review.Changes, Summary: reviewProse(t, strings.Repeat("🐦", field.ProseCap)),
+		Verdict: review.Changes,
+		Summary: reviewProse(t, strings.Repeat("🐦", field.ProseCap)),
 		Findings: []ReviewFinding{
 			{Disposition: review.Nit, At: offDiff, Effect: reviewProse(t, effect)},
 			{Disposition: review.Nit, At: at, Effect: reviewProse(t, evidence)},
-			offDiffBlock, block,
+			offDiffBlock,
+			block,
 		},
 	}
 	if p := f.advance(t, f.now, "first", wanted); !p.Done {
@@ -566,7 +577,9 @@ func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
 		finding.Edit[i] = edit
 	}
 	output := ReviewOutput{
-		Verdict: review.Approve, Summary: reviewProse(t, "Review summary."), Findings: make([]ReviewFinding, 30),
+		Verdict:  review.Approve,
+		Summary:  reviewProse(t, "Review summary."),
+		Findings: make([]ReviewFinding, 30),
 		FollowUps: []ReviewFollowUp{
 			{Finding: 1},
 			{Finding: 2, With: []int{3}, SplitFrom: []int{4}},
@@ -614,7 +627,9 @@ func TestKeepReviewRendersRefutedFindingOnlyInBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := ReviewOutput{
-		Verdict: review.Changes, Summary: reviewProse(t, "Review summary."), OpenDecision: reviewProse(t, "Open question."),
+		Verdict:      review.Changes,
+		Summary:      reviewProse(t, "Review summary."),
+		OpenDecision: reviewProse(t, "Open question."),
 		Findings: []ReviewFinding{
 			{Disposition: review.Block, At: offDiff},
 			{Refuted: true, At: live, Reason: reason},
@@ -647,14 +662,18 @@ func TestKeepReviewRendersBlankLineEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := ReviewOutput{Verdict: review.Approve, Findings: []ReviewFinding{{
-		Disposition: review.Nit, At: at,
-		Edit: []ReviewLineEdit{
-			{At: at, Replace: []field.EditLine{replacement}},
-			{At: at, Before: &blank, Replace: []field.EditLine{replacement}},
-			{At: at, Before: &blank},
-		},
-	}}}
+	output := ReviewOutput{
+		Verdict: review.Approve,
+		Findings: []ReviewFinding{{
+			Disposition: review.Nit,
+			At:          at,
+			Edit: []ReviewLineEdit{
+				{At: at, Replace: []field.EditLine{replacement}},
+				{At: at, Before: &blank, Replace: []field.EditLine{replacement}},
+				{At: at, Before: &blank},
+			},
+		}},
+	}
 	if p := f.advance(t, f.now, "blank-edits", output); !p.Done {
 		t.Fatalf("posting edits = %+v", p)
 	}

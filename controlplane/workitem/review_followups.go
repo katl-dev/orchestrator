@@ -208,7 +208,8 @@ func planReviewFollowups(cfg target.Config, rv Review, found reviewerResult, che
 			}
 		}
 		groups[group] = append(groups[group], reviewDraftMember{
-			number: number, finding: found.Findings[i].verified(check, disposition),
+			number:  number,
+			finding: found.Findings[i].verified(check, disposition),
 		})
 	}
 	var planned []plannedReviewIssue
@@ -221,8 +222,9 @@ func planReviewFollowups(cfg target.Config, rv Review, found reviewerResult, che
 			section, count := reviewDraftSection(cfg.Intake.RequiredSection, group[start:])
 			end := start + count
 			planned = append(planned, plannedReviewIssue{
-				members: numbers[start:end], splitFrom: slices.Concat(numbers[:start], numbers[end:]),
-				draft: renderReviewDraft(cfg, rv.Generation, section, group[start:end]),
+				members:   numbers[start:end],
+				splitFrom: slices.Concat(numbers[:start], numbers[end:]),
+				draft:     renderReviewDraft(cfg, rv.Generation, section, group[start:end]),
 			})
 			start = end
 		}
@@ -283,9 +285,12 @@ func renderReviewDraft(cfg target.Config, generation int64, section string, memb
 	}
 	first := members[0]
 	return filing.Draft{
-		Key: fmt.Sprintf("review-%d-finding-%d", generation, first.number), Title: reviewLine(first.finding.Title),
-		Body: reviewDraftBody(section, prose...),
-		Kind: "task", Defect: defect, Priority: priority,
+		Key:      fmt.Sprintf("review-%d-finding-%d", generation, first.number),
+		Title:    reviewLine(first.finding.Title),
+		Body:     reviewDraftBody(section, prose...),
+		Kind:     "task",
+		Defect:   defect,
+		Priority: priority,
 	}
 }
 
@@ -294,8 +299,11 @@ func renderReviewDecision(cfg target.Config, generation int64, decision string) 
 	title := titlePrefix + reviewDraftExcerpt(strings.Join(strings.Fields(decision), " "), field.LineCap-len(titlePrefix))
 	criterion := fmt.Sprintf("**%s:** A design records the decision and its reason.", cfg.Intake.RequiredSection)
 	return filing.Draft{
-		Key: fmt.Sprintf("review-%d-decision", generation), Title: reviewLine(title),
-		Body: reviewDraftBody(field.Neutralise(criterion), decision), Kind: "design", Priority: cfg.Priority.FoundWorkOption(),
+		Key:      fmt.Sprintf("review-%d-decision", generation),
+		Title:    reviewLine(title),
+		Body:     reviewDraftBody(field.Neutralise(criterion), decision),
+		Kind:     "design",
+		Priority: cfg.Priority.FoundWorkOption(),
 	}
 }
 

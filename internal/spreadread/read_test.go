@@ -15,9 +15,13 @@ import (
 func TestWindowDecisionRequest(t *testing.T) {
 	end := strings.Repeat("a", 40)
 	read := Request{
-		Mode: Window, End: end, ConfigCommit: strings.Repeat("b", 40),
-		Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**"}},
-		Keys: []spread.Key{{Measure: spread.Hot, Path: "a.go"}}, Evidence: true,
+		Mode:         Window,
+		End:          end,
+		ConfigCommit: strings.Repeat("b", 40),
+		Settings:     spread.Defaults(),
+		Paths:        target.SpreadPaths{Code: []string{"**"}},
+		Keys:         []spread.Key{{Measure: spread.Hot, Path: "a.go"}},
+		Evidence:     true,
 		Decisions: map[string][]spread.CheckedDecision{end: {{
 			Decision: "Use the same timeout",
 			Sites: []spread.CheckedSite{{
@@ -38,12 +42,18 @@ func TestWindowDecisionRequest(t *testing.T) {
 		change func(*Request)
 	}{
 		{"without evidence", func(r *Request) { r.Evidence = false }},
-		{"head read", func(r *Request) {
-			r.Mode, r.Base, r.Keys, r.Evidence = Head, r.ConfigCommit, nil, false
-		}},
-		{"abbreviated commit", func(r *Request) {
-			r.Decisions = map[string][]spread.CheckedDecision{end[:12]: read.Decisions[end]}
-		}},
+		{
+			"head read",
+			func(r *Request) {
+				r.Mode, r.Base, r.Keys, r.Evidence = Head, r.ConfigCommit, nil, false
+			},
+		},
+		{
+			"abbreviated commit",
+			func(r *Request) {
+				r.Decisions = map[string][]spread.CheckedDecision{end[:12]: read.Decisions[end]}
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			request := read
@@ -59,8 +69,11 @@ func TestWindowDecisionRequest(t *testing.T) {
 // same-length corrupt page as the complete measurement.
 func TestSpreadPagesRequireCompletePinnedResult(t *testing.T) {
 	read := Request{
-		Mode: Window, End: strings.Repeat("a", 40), ConfigCommit: strings.Repeat("b", 40),
-		Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**"}},
+		Mode:         Window,
+		End:          strings.Repeat("a", 40),
+		ConfigCommit: strings.Repeat("b", 40),
+		Settings:     spread.Defaults(),
+		Paths:        target.SpreadPaths{Code: []string{"**"}},
 	}
 	value := strings.Repeat("a", PageBytes*2)
 	data, err := json.Marshal(value)
@@ -102,12 +115,19 @@ func TestComparisonRequestRequiresPinnedMembership(t *testing.T) {
 		Revision: origin,
 		Key:      spread.Key{Measure: spread.UnitShare, Path: "unit", Unit: true},
 		UnitFiles: [][]spread.Name{{
-			{Path: "unit/a.go", Revision: origin}, {Path: "unit/b.go", Revision: origin},
+			{Path: "unit/a.go", Revision: origin},
+			{Path: "unit/b.go", Revision: origin},
 		}},
 	})
 	read := Request{
-		Mode: Comparison, End: end, Base: base, ConfigCommit: end, Limit: 500,
-		Settings: spread.Defaults(), Paths: target.SpreadPaths{Code: []string{"**"}}, Finding: &finding,
+		Mode:         Comparison,
+		End:          end,
+		Base:         base,
+		ConfigCommit: end,
+		Limit:        500,
+		Settings:     spread.Defaults(),
+		Paths:        target.SpreadPaths{Code: []string{"**"}},
+		Finding:      &finding,
 	}
 	data, err := read.Encode()
 	if err != nil {

@@ -146,7 +146,10 @@ func (r reconciler) stepRemovalHolds(ctx context.Context, key controlplane.Key) 
 		if removal.holdPending() {
 			var state decisions.HoldState
 			state, next, holdErr = r.decisions.Hold(ctx, decisions.HoldRequest{
-				Number: issue, Category: decisions.HoldQueueRemoval, Cause: cause, What: removal.Hold,
+				Number:   issue,
+				Category: decisions.HoldQueueRemoval,
+				Cause:    cause,
+				What:     removal.Hold,
 			})
 			if holdErr == nil && state == decisions.Released {
 				removal.Settled = "maintainer-release"
@@ -184,6 +187,9 @@ func (r reconciler) writeRemovalChange(ctx context.Context, key controlplane.Key
 	// a stale pass. Record the settlement event in the same write, without a
 	// step that could collide with an opaque GitHub event ID.
 	return writeMerge(ctx, r.store, key, record, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Cause: cause, RecordEvent: settled,
+		ExpectedRevision: row.Revision,
+		Phase:            row.Phase,
+		Cause:            cause,
+		RecordEvent:      settled,
 	})
 }

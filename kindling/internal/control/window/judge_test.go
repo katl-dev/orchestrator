@@ -29,7 +29,9 @@ func TestWindowScopeRowsSurviveWithoutAReview(t *testing.T) {
 	f.step("unclassified", 2)
 	for _, content := range []string{"base\n", "base\naddition\n"} {
 		f.repo.Commit("main", map[string]string{
-			"unit/a.go": "a\n" + content, "unit/b.go": "b\n" + content, "unit/c.go": "c\n" + content,
+			"unit/a.go": "a\n" + content,
+			"unit/b.go": "b\n" + content,
+			"unit/c.go": "c\n" + content,
 		}, "grow the unit")
 	}
 	f.reserve()

@@ -135,8 +135,14 @@ func (f limitFile) parse(modelIDs map[string]struct{}) (Limit, error) {
 	}
 
 	limit := Limit{
-		Window: f.Window, Scope: f.Scope, Models: f.Models,
-		Length: length, Anchor: anchor, Target: 90, Paced: true, Dollars: f.Dollars,
+		Window:  f.Window,
+		Scope:   f.Scope,
+		Models:  f.Models,
+		Length:  length,
+		Anchor:  anchor,
+		Target:  90,
+		Paced:   true,
+		Dollars: f.Dollars,
 	}
 	if f.Target != nil {
 		limit.Target = *f.Target

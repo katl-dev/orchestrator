@@ -107,7 +107,10 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
 		edit, _, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
-			Role: config.RoleImplementer, From: from, Brief: brief, Nit: true,
+			Role:  config.RoleImplementer,
+			From:  from,
+			Brief: brief,
+			Nit:   true,
 			Check: func() (bool, string, error) { return work.Check(ctx, nil, true) },
 		})
 		return err

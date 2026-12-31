@@ -64,10 +64,14 @@ type Scheduler struct {
 
 func New(o Options) *Scheduler {
 	return &Scheduler{
-		queue: newQueue(o.Order.Before), queueClaims: o.QueueClaims,
-		order: o.Order, slots: o.Slots,
-		running: map[int]bool{}, waiting: map[int]bool{}, returning: map[int]bool{},
-		holders: map[int]*slotHolder{},
+		queue:       newQueue(o.Order.Before),
+		queueClaims: o.QueueClaims,
+		order:       o.Order,
+		slots:       o.Slots,
+		running:     map[int]bool{},
+		waiting:     map[int]bool{},
+		returning:   map[int]bool{},
+		holders:     map[int]*slotHolder{},
 	}
 }
 

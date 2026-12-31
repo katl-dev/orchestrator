@@ -37,10 +37,16 @@ func NewRunnerTokens(baseURL, repository, appID string, privateKey []byte) (*Run
 	auth.permissions = map[string]string{"contents": "write"}
 	auth.margin = runnerTokenMargin
 	// Keep settings reads' rate-limit state independent of token minting.
-	return &RunnerTokens{auth: auth, identity: appTransport{
-		baseURL: auth.baseURL, appID: auth.appID, key: auth.key, raw: auth.raw,
-		now: func() time.Time { return auth.now() },
-	}}, nil
+	return &RunnerTokens{
+		auth: auth,
+		identity: appTransport{
+			baseURL: auth.baseURL,
+			appID:   auth.appID,
+			key:     auth.key,
+			raw:     auth.raw,
+			now:     func() time.Time { return auth.now() },
+		},
+	}, nil
 }
 
 // AppID returns the numeric App ID GitHub uses for ruleset bypass actors.

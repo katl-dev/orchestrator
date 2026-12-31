@@ -10,8 +10,11 @@ func DecodeTokens(byModel map[string]*apiv1.Tokens) (map[string]agent.Tokens, bo
 	usage := make(map[string]agent.Tokens, len(byModel))
 	for model, tokens := range byModel {
 		value := agent.Tokens{
-			Input: tokens.GetInput(), Output: tokens.GetOutput(), CacheRead: tokens.GetCacheRead(),
-			CacheWriteShort: tokens.GetCacheWriteShort(), CacheWriteLong: tokens.GetCacheWriteLong(),
+			Input:              tokens.GetInput(),
+			Output:             tokens.GetOutput(),
+			CacheRead:          tokens.GetCacheRead(),
+			CacheWriteShort:    tokens.GetCacheWriteShort(),
+			CacheWriteLong:     tokens.GetCacheWriteLong(),
 			CacheWriteUnstated: tokens.GetCacheWriteUnstated(),
 		}
 		if value.Input < 0 || value.Output < 0 || value.CacheRead < 0 || value.CacheWriteShort < 0 ||

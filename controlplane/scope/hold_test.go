@@ -106,7 +106,8 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	defer tick.Stop()
 	for {
 		reply, err := leases.Sync(ctx, "runner", controlplane.SyncReport{
-			Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+			Labels:    []string{"fixture"},
+			FreeSlots: map[string]int{"agent": 1},
 		})
 		if err != nil {
 			t.Fatal(err)

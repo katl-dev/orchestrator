@@ -29,7 +29,12 @@ func TestCriticalPathIssueAndConfig(t *testing.T) {
 
 func TestCriticalPathRejectsInvalidArguments(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"-config", "other.toml"}, {"0"}, {"-2"}, {"12", "13"}, {"12", "-config", "other.toml", "13"},
+		nil,
+		{"-config", "other.toml"},
+		{"0"},
+		{"-2"},
+		{"12", "13"},
+		{"12", "-config", "other.toml", "13"},
 	} {
 		fs := flag.NewFlagSet("critical-path", flag.ContinueOnError)
 		fs.String("config", "kindling.toml", "")

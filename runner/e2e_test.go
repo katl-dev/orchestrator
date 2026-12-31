@@ -22,6 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -33,10 +38,6 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 const testProfile = "test/m/default"
@@ -106,8 +107,13 @@ func runnerConfig(t *testing.T, client apiv1.APIClient, token string, harness ag
 		t.Fatal(err)
 	}
 	return Config{
-		Client: client, Token: token, Build: "test-build", Labels: []string{"kvm"},
-		Slots: map[string]int{"agent": 1, "build": 1}, Root: t.TempDir(), Remote: testRepo(t).remote,
+		Client:    client,
+		Token:     token,
+		Build:     "test-build",
+		Labels:    []string{"kvm"},
+		Slots:     map[string]int{"agent": 1, "build": 1},
+		Root:      t.TempDir(),
+		Remote:    testRepo(t).remote,
 		Sandbox:   sandbox.Tools{Bwrap: "/tools/bwrap", Pasta: "/tools/pasta", CABundle: ca},
 		Harnesses: map[string]agent.Harness{"test": harness},
 		Agent:     &agent.Config{Models: map[string]string{"test/m": "model-a"}},
@@ -463,7 +469,9 @@ func TestRunnerStartsWithLeaseFiles(t *testing.T) {
 			const item = "1"
 			if err := sys.leases.Want(controlplane.Job{
 				Grant: controlplane.Grant{WorkItem: item, Role: "reviewer", Profile: testProfile, StartHead: testRepo(t).main},
-				Slots: map[string]int{"agent": 1}, Brief: "read the logs", Files: files,
+				Slots: map[string]int{"agent": 1},
+				Brief: "read the logs",
+				Files: files,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -495,18 +503,21 @@ func TestRunnerStartsWithLeaseFiles(t *testing.T) {
 				r = testRunner(t, cfg)
 			}
 			starts := 0
-			r.units = &attemptStartObserver{units: r.units, beforeStart: func(id string) {
-				starts++
-				out := r.layout.outDir(item, id)
-				if entries, err := os.ReadDir(out); err != nil || len(entries) != len(files) {
-					t.Errorf("output folder at unit start = %v (%v), want %d files", entries, err, len(files))
-				}
-				for name, want := range files {
-					if got, err := os.ReadFile(filepath.Join(out, name)); err != nil || !bytes.Equal(got, want) {
-						t.Errorf("%s at unit start = %q (%v), want %q", name, got, err, want)
+			r.units = &attemptStartObserver{
+				units: r.units,
+				beforeStart: func(id string) {
+					starts++
+					out := r.layout.outDir(item, id)
+					if entries, err := os.ReadDir(out); err != nil || len(entries) != len(files) {
+						t.Errorf("output folder at unit start = %v (%v), want %d files", entries, err, len(files))
 					}
-				}
-			}}
+					for name, want := range files {
+						if got, err := os.ReadFile(filepath.Join(out, name)); err != nil || !bytes.Equal(got, want) {
+							t.Errorf("%s at unit start = %q (%v), want %q", name, got, err, want)
+						}
+					}
+				},
+			}
 			syncOnce(t, r)
 			waitForAttempts(t, r)
 			if starts != 1 {
@@ -838,8 +849,13 @@ func TestAdoptionStopsOrphanUnit(t *testing.T) {
 	}
 	for _, name := range []string{unitPrefix + "orphan", hostPrefix + "x", fetchPrefix + "x", checkPrefix + "x"} {
 		if err := r.units.start(t.Context(), unitSpec{
-			Name: name, Dir: dir, Argv: []string{bash, "-c", `exec "$1" 60`, "fixture", sleep}, Runtime: time.Minute,
-			Stdin: stdin, Stdout: filepath.Join(dir, name+".out"), Stderr: filepath.Join(dir, name+".err"),
+			Name:    name,
+			Dir:     dir,
+			Argv:    []string{bash, "-c", `exec "$1" 60`, "fixture", sleep},
+			Runtime: time.Minute,
+			Stdin:   stdin,
+			Stdout:  filepath.Join(dir, name+".out"),
+			Stderr:  filepath.Join(dir, name+".err"),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -980,16 +996,23 @@ area_prefix = "area/"
 		t.Fatal(err)
 	}
 	if err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: head},
-		Slots: map[string]int{"agent": 1}, Brief: deliveryBrief, Rounds: 1,
+		Grant:  controlplane.Grant{WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: head},
+		Slots:  map[string]int{"agent": 1},
+		Brief:  deliveryBrief,
+		Rounds: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	r := testRunner(t, cfg)
 	facts := machine.Record{
-		NixVersion: "nix (Nix) 2.34", NixSystem: "x86_64-linux", Kernel: "6.12.1",
-		CPU: "example CPU", Cores: 8, KVM: "usable", CacheFilesystem: "0x9123683e",
+		NixVersion:      "nix (Nix) 2.34",
+		NixSystem:       "x86_64-linux",
+		Kernel:          "6.12.1",
+		CPU:             "example CPU",
+		Cores:           8,
+		KVM:             "usable",
+		CacheFilesystem: "0x9123683e",
 	}
 	r.observeMachine = func(context.Context) machine.Record { return facts }
 	r.currentUser = func() (*user.User, error) { return &user.User{Username: "runner"}, nil }
@@ -1224,16 +1247,23 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 			ctx, cancel := r.apiContext(t.Context())
 			defer cancel()
 			granted, err := client.Sync(ctx, &apiv1.SyncRequest{
-				Labels: r.labels(), FreeSlots: map[string]int32{"agent": 1}, SupportsScreenedWorldCalls: true,
+				Labels:                     r.labels(),
+				FreeSlots:                  map[string]int32{"agent": 1},
+				SupportsScreenedWorldCalls: true,
 			})
 			if err != nil || len(granted.GetGranted()) != 1 {
 				t.Fatalf("grant = %v (error %v)", granted, err)
 			}
 			lease := granted.GetGranted()[0]
 			id := lease.GetAttemptId()
-			a := &attempt{lease: lease, phase: started, signIn: attemptSignIn{
-				declared: true, needs: agent.SandboxNeeds{CredentialPaths: []string{signInFixturePath}},
-			}}
+			a := &attempt{
+				lease: lease,
+				phase: started,
+				signIn: attemptSignIn{
+					declared: true,
+					needs:    agent.SandboxNeeds{CredentialPaths: []string{signInFixturePath}},
+				},
+			}
 			if err := r.saveAttempt(a); err != nil {
 				t.Fatal(err)
 			}
@@ -1279,9 +1309,7 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 			if len(client.chunks) != 0 || a.worldCallsHeld {
 				t.Fatal("uploaded a world call record while the attempt was running")
 			}
-			result := &apiv1.AttemptResult{
-				Kind: apitransport.KindRole, Outcome: "done", Body: []byte("{}"),
-			}
+			result := &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "done", Body: []byte("{}")}
 			if tc.unstaged {
 				// Stand in for an ended attempt saved without a screened copy.
 				a.phase, a.result = ended, result
@@ -1297,8 +1325,11 @@ func TestRunnerUploadsJourneyWorldCalls(t *testing.T) {
 				expected := []apitransport.WorldCall{calls[0], calls[2]}
 				for _, call := range calls[3:5] {
 					expected = append(expected, apitransport.WorldCall{
-						Number: call.Number, Attempt: id, Purpose: target.PurposeJourney,
-						Kind: call.Kind, Withheld: true,
+						Number:   call.Number,
+						Attempt:  id,
+						Purpose:  target.PurposeJourney,
+						Kind:     call.Kind,
+						Withheld: true,
 					})
 				}
 				expected = append(expected, calls[5])
@@ -1383,7 +1414,9 @@ func TestRunnerSettlesJourneyWithUnreadableWorldCalls(t *testing.T) {
 	ctx, cancel := r.apiContext(t.Context())
 	defer cancel()
 	granted, err := client.Sync(ctx, &apiv1.SyncRequest{
-		Labels: r.labels(), FreeSlots: map[string]int32{"agent": 1}, SupportsScreenedWorldCalls: true,
+		Labels:                     r.labels(),
+		FreeSlots:                  map[string]int32{"agent": 1},
+		SupportsScreenedWorldCalls: true,
 	})
 	if err != nil || len(granted.GetGranted()) != 1 {
 		t.Fatalf("grant = %v (error %v)", granted, err)
@@ -1399,8 +1432,9 @@ func TestRunnerSettlesJourneyWithUnreadableWorldCalls(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, "1.json"), `{"number":1,"kind":"user"}`)
 	writeTestFile(t, filepath.Join(dir, "2.json"), `{"number":2`)
 	result := &apiv1.AttemptResult{
-		Kind: apitransport.KindRole, Outcome: string(measures.OutcomeDone),
-		Body: []byte(`{"outcomes":[{"expected":"Ready","status":"pass","calls":["1"],"observed":"Ready."}],"surprises":[],"failed_state":null}`),
+		Kind:    apitransport.KindRole,
+		Outcome: string(measures.OutcomeDone),
+		Body:    []byte(`{"outcomes":[{"expected":"Ready","status":"pass","calls":["1"],"observed":"Ready."}],"surprises":[],"failed_state":null}`),
 	}
 	r.mu.Lock()
 	err = r.readTurnEnded(a, result, nil, nil, "")
@@ -1446,7 +1480,9 @@ func TestRunnerRetriesWorldCallRead(t *testing.T) {
 			ctx, cancel := r.apiContext(t.Context())
 			defer cancel()
 			reply, err := client.Sync(ctx, &apiv1.SyncRequest{
-				Labels: r.labels(), FreeSlots: map[string]int32{"agent": 2}, SupportsScreenedWorldCalls: true,
+				Labels:                     r.labels(),
+				FreeSlots:                  map[string]int32{"agent": 2},
+				SupportsScreenedWorldCalls: true,
 			})
 			if err != nil || len(reply.GetGranted()) != 2 {
 				t.Fatalf("grants = %v (error %v)", reply, err)
@@ -1822,10 +1858,13 @@ func TestRunnerAdoptsUnsettledLaunch(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			if tc.interrupted {
-				a.units = &attemptStartOverride{units: units, startTurn: func(ctx context.Context, _ unitSpec) error {
-					stop()
-					return ctx.Err()
-				}}
+				a.units = &attemptStartOverride{
+					units: units,
+					startTurn: func(ctx context.Context, _ unitSpec) error {
+						stop()
+						return ctx.Err()
+					},
+				}
 			}
 			sys.wantRole(t, washupWork, "reviewer")
 			if err := a.sync(ctx); err != nil {
@@ -1965,15 +2004,18 @@ func TestRunnerAdoptsRepairAfterEarlierLaunchError(t *testing.T) {
 	a := testRunner(t, cfg)
 	prepared.runner = a
 	units := a.units.(*processUnits)
-	a.units = &attemptStartOverride{units: units, startTurn: func(ctx context.Context, spec unitSpec) error {
-		if err := units.start(ctx, spec); err != nil {
-			return err
-		}
-		if units.startCount(spec.Name) == 1 {
-			return errors.New("unit manager did not confirm start")
-		}
-		return nil
-	}}
+	a.units = &attemptStartOverride{
+		units: units,
+		startTurn: func(ctx context.Context, spec unitSpec) error {
+			if err := units.start(ctx, spec); err != nil {
+				return err
+			}
+			if units.startCount(spec.Name) == 1 {
+				return errors.New("unit manager did not confirm start")
+			}
+			return nil
+		},
+	}
 	sys.wantRole(t, washupWork, "reviewer")
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()

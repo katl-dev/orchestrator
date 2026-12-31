@@ -42,10 +42,15 @@ func (f *fixture) keepUnfinished(rev string) string {
 }
 
 func stoppedResult() string {
-	return mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-		Kind: ledger.NeedPrerequisite, Summary: "A dependency must land",
-		What: "The upstream API is missing", Why: "It belongs to another change",
-	}})
+	return mustTemplated(author.ImplementerResult{
+		Status: ledger.OutcomeStopped,
+		Need: ledger.Need{
+			Kind:    ledger.NeedPrerequisite,
+			Summary: "A dependency must land",
+			What:    "The upstream API is missing",
+			Why:     "It belongs to another change",
+		},
+	})
 }
 
 // Rejects snapshotting against the delivery's new HEAD, protecting only the

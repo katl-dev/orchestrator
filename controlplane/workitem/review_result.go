@@ -182,9 +182,11 @@ func siteLocations(sites []resultSite) []field.Location {
 
 func (f findingResult) facts() review.Facts {
 	return review.Facts{
-		Question: review.Question(f.Question), Origin: review.Origin(f.Origin),
-		Trigger: review.Trigger(f.Trigger), Consequence: review.Consequence(f.Consequence),
-		Elsewhere: siteLocations(f.Elsewhere),
+		Question:    review.Question(f.Question),
+		Origin:      review.Origin(f.Origin),
+		Trigger:     review.Trigger(f.Trigger),
+		Consequence: review.Consequence(f.Consequence),
+		Elsewhere:   siteLocations(f.Elsewhere),
 	}
 }
 
@@ -205,11 +207,19 @@ func reviewChoice(s string) field.Choice {
 
 func (f findingResult) output(at field.Location, capped bool) github.ReviewFinding {
 	out := github.ReviewFinding{
-		At: at, Disposition: f.Disposition, Capped: capped,
-		Question: reviewChoice(f.Question), Origin: reviewChoice(f.Origin), Trigger: reviewChoice(f.Trigger),
-		Consequence: reviewChoice(f.Consequence), Effect: reviewProse(f.Effect), OnMain: reviewProse(f.OnMain),
-		Elsewhere: siteLocations(f.Elsewhere), Evidence: reviewProse(f.Evidence),
-		Title: reviewLine(f.Title), DoneWhen: reviewLine(f.DoneWhen),
+		At:          at,
+		Disposition: f.Disposition,
+		Capped:      capped,
+		Question:    reviewChoice(f.Question),
+		Origin:      reviewChoice(f.Origin),
+		Trigger:     reviewChoice(f.Trigger),
+		Consequence: reviewChoice(f.Consequence),
+		Effect:      reviewProse(f.Effect),
+		OnMain:      reviewProse(f.OnMain),
+		Elsewhere:   siteLocations(f.Elsewhere),
+		Evidence:    reviewProse(f.Evidence),
+		Title:       reviewLine(f.Title),
+		DoneWhen:    reviewLine(f.DoneWhen),
 	}
 	if f.Carries != nil {
 		out.Carries = reviewLine(*f.Carries)
@@ -232,13 +242,18 @@ func (f findingResult) output(at field.Location, capped bool) github.ReviewFindi
 
 func reviewOutput(cfg target.Config, rv Review, found reviewerResult, checks []checkedFinding) github.ReviewOutput {
 	output := github.ReviewOutput{
-		Verdict: rv.Verdict, Risky: rv.Risky, Summary: reviewProse(found.Summary), OpenDecision: reviewProse(found.OpenDecision),
+		Verdict:      rv.Verdict,
+		Risky:        rv.Risky,
+		Summary:      reviewProse(found.Summary),
+		OpenDecision: reviewProse(found.OpenDecision),
 	}
 	planned, duplicates := planReviewFollowups(cfg, rv, found, checks)
 	for _, issue := range planned {
 		for i, number := range issue.members {
 			output.FollowUps = append(output.FollowUps, github.ReviewFollowUp{
-				Finding: number, With: slices.Concat(issue.members[:i], issue.members[i+1:]), SplitFrom: issue.splitFrom,
+				Finding:   number,
+				With:      slices.Concat(issue.members[:i], issue.members[i+1:]),
+				SplitFrom: issue.splitFrom,
 			})
 		}
 	}

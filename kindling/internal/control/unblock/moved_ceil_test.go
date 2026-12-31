@@ -167,22 +167,34 @@ func TestCeilingSplitRefusesChangedTarget(t *testing.T) {
 		name, refusal string
 		change        func(*movedHarness)
 	}{
-		{"head", "The pull request or its head changed after triage.", func(h *movedHarness) {
-			h.repo.Commit(issue.BranchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
-			h.repo.Run(h.repo.Origin, "checkout", "-q", "main")
-		}},
-		{"scope", "The source scope changed after ceiling triage.", func(h *movedHarness) {
-			h.edit(func(st *githubtest.State) {
-				st.Issue.Body = filingtest.FormBody("Third version.", "A different outcome.")
-			})
-		}},
-		{"stacked PR", "Open PR #71 still uses the issue's branch as its base. Restack it before continuing.", func(h *movedHarness) {
-			h.edit(func(st *githubtest.State) {
-				p := github.PR{Number: 71, State: "open"}
-				p.Base.Ref = issue.BranchName(7)
-				st.OtherPRs = []github.PR{p}
-			})
-		}},
+		{
+			"head",
+			"The pull request or its head changed after triage.",
+			func(h *movedHarness) {
+				h.repo.Commit(issue.BranchName(7), map[string]string{"elsewhere.txt": "updated"}, "another push")
+				h.repo.Run(h.repo.Origin, "checkout", "-q", "main")
+			},
+		},
+		{
+			"scope",
+			"The source scope changed after ceiling triage.",
+			func(h *movedHarness) {
+				h.edit(func(st *githubtest.State) {
+					st.Issue.Body = filingtest.FormBody("Third version.", "A different outcome.")
+				})
+			},
+		},
+		{
+			"stacked PR",
+			"Open PR #71 still uses the issue's branch as its base. Restack it before continuing.",
+			func(h *movedHarness) {
+				h.edit(func(st *githubtest.State) {
+					p := github.PR{Number: 71, State: "open"}
+					p.Base.Ref = issue.BranchName(7)
+					st.OtherPRs = []github.PR{p}
+				})
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := ceilSplitHarness(t)
@@ -289,9 +301,12 @@ func TestCeilingSplitRefusesEditedReplacement(t *testing.T) {
 		name string
 		edit func(*github.Issue)
 	}{
-		{"body text", func(i *github.Issue) {
-			i.Body = strings.Replace(i.Body, "The issue now covers the queue.", "Third version.", 1)
-		}},
+		{
+			"body text",
+			func(i *github.Issue) {
+				i.Body = strings.Replace(i.Body, "The issue now covers the queue.", "Third version.", 1)
+			},
+		},
 		{"title only", func(i *github.Issue) { i.Title += " (edited)" }},
 		{"marker only", func(i *github.Issue) { i.Body += "\n\n" + issue.KeyMarker(issue.KindStatement, "unrelated") }},
 	} {

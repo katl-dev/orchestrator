@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -21,7 +23,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
-	"google.golang.org/protobuf/proto"
 )
 
 const rebaseBranch = "wi-1"
@@ -92,8 +93,11 @@ func (f *rebaseFixture) forbidRole(t *testing.T) {
 func (f *rebaseFixture) want(t *testing.T) {
 	t.Helper()
 	err := f.sys.leases.Want(controlplane.Job{Grant: controlplane.Grant{
-		WorkItem: "1", Branch: rebaseBranch, StartHead: f.head, Charged: []int{1},
-		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: f.onto, Turns: f.turns}},
+		WorkItem:  "1",
+		Branch:    rebaseBranch,
+		StartHead: f.head,
+		Charged:   []int{1},
+		Inputs:    controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: f.onto, Turns: f.turns}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -305,12 +309,15 @@ func TestRebaseFixerFoldsAndChecksCleanAndResolvedRebases(t *testing.T) {
 
 			fix := fake.New(bin, rebaseScript("repair", "fixed", fixedResult, "done", 11))
 			resolve := fake.New(bin, rebaseScript("first", "resolved", resolvedResult, "done", 7))
-			h := &rebaseHarness{Harness: fix, script: func(brief string) agent.Harness {
-				if strings.Contains(brief, "Failed checks:") {
-					return fix
-				}
-				return resolve
-			}}
+			h := &rebaseHarness{
+				Harness: fix,
+				script: func(brief string) agent.Harness {
+					if strings.Contains(brief, "Failed checks:") {
+						return fix
+					}
+					return resolve
+				},
+			}
 			useFixer(f, h)
 			baseNix, topicNix := newFakeNix(t), newFakeNix(t)
 			baseNix.vars["TEST_SHELL"], topicNix.vars["TEST_SHELL"] = "base", "topic"
@@ -328,16 +335,20 @@ func TestRebaseFixerFoldsAndChecksCleanAndResolvedRebases(t *testing.T) {
 			}
 			manager := r.units.(*processUnits)
 			checked := make(chan string, 2)
-			r.units = checkedTreeUnits{units: manager, checked: checked, beforeCheck: func() error {
-				var count int
-				if err := r.db.QueryRow("SELECT COUNT(*) FROM pushes").Scan(&count); err != nil {
-					return err
-				}
-				if count != 0 {
-					t.Error("push already recorded at check start")
-				}
-				return nil
-			}}
+			r.units = checkedTreeUnits{
+				units:   manager,
+				checked: checked,
+				beforeCheck: func() error {
+					var count int
+					if err := r.db.QueryRow("SELECT COUNT(*) FROM pushes").Scan(&count); err != nil {
+						return err
+					}
+					if count != 0 {
+						t.Error("push already recorded at check start")
+					}
+					return nil
+				},
+			}
 			f.want(t)
 			id := f.grant(t, t.Context(), false)
 			if resolved {
@@ -782,7 +793,8 @@ func TestRebaseLatePushAndResultAreFenced(t *testing.T) {
 	f.sys.check(t, id, measures.StateExpired)
 	f.want(t)
 	next, err := f.sys.leases.Sync(t.Context(), "b", controlplane.SyncReport{
-		FreeSlots: map[string]int{"build": 1}, Labels: []string{"system/x86_64-linux"},
+		FreeSlots: map[string]int{"build": 1},
+		Labels:    []string{"system/x86_64-linux"},
 	})
 	if err != nil || len(next.Granted) != 1 || next.Granted[0].Generation <= f.repo.lease.GetGeneration() {
 		t.Fatalf("no replacement writer: %+v (%v)", next, err)
@@ -900,7 +912,12 @@ func TestRebaseResumesAcrossRunnerAndControlPlaneRestarts(t *testing.T) {
 	replay := requestOnce(t, p.r)
 	replay.Attempts = []*apiv1.AttemptReport{report}
 	replay.Pushes = []*apiv1.PushReport{{
-		AttemptId: id, Generation: report.GetGeneration(), Number: 1, Commit: commit, Replaces: f.head, Kind: pushPassing,
+		AttemptId:  id,
+		Generation: report.GetGeneration(),
+		Number:     1,
+		Commit:     commit,
+		Replaces:   f.head,
+		Kind:       pushPassing,
 	}}
 	if _, err := f.sys.client.Sync(call, replay); err != nil {
 		t.Fatal(err)
@@ -1049,13 +1066,16 @@ printf '{"status":"pass","summary":"checked both resolutions"}'
 	writeTestFile(t, edit, "keep this edit")
 
 	bin := buildHarnessExecutable(t)
-	h := &rebaseHarness{Harness: fake.New(bin, nil), script: func(brief string) agent.Harness {
-		if strings.Contains(brief, `### "second"`) {
-			return fake.New(bin, rebaseScript("second", "second resolved\n", resolvedResult, "done", 13))
-		}
-		script := rebaseFile("example-markers", "<<<<<<< example\n=======\n>>>>>>> example\n")
-		return fake.New(bin, append(script, rebaseScript("first", "first resolved\n", resolvedResult, "done", 7)...))
-	}}
+	h := &rebaseHarness{
+		Harness: fake.New(bin, nil),
+		script: func(brief string) agent.Harness {
+			if strings.Contains(brief, `### "second"`) {
+				return fake.New(bin, rebaseScript("second", "second resolved\n", resolvedResult, "done", 13))
+			}
+			script := rebaseFile("example-markers", "<<<<<<< example\n=======\n>>>>>>> example\n")
+			return fake.New(bin, append(script, rebaseScript("first", "first resolved\n", resolvedResult, "done", 7)...))
+		},
+	}
 	useResolver(f, h)
 	baseNix, topicNix := newFakeNix(t), newFakeNix(t)
 	baseNix.vars["TEST_SHELL"], topicNix.vars["TEST_SHELL"] = "base", "topic"
@@ -1385,8 +1405,12 @@ func (f *rebaseFixture) replayRebaseReport(t *testing.T, report *apiv1.AttemptRe
 	req := requestOnce(t, f.repo.r)
 	req.Attempts = []*apiv1.AttemptReport{report}
 	req.Pushes = []*apiv1.PushReport{{
-		AttemptId: id, Generation: report.GetGeneration(), Number: 1, Commit: record.RebaseResult.Commit,
-		Replaces: f.head, Kind: pushPassing,
+		AttemptId:  id,
+		Generation: report.GetGeneration(),
+		Number:     1,
+		Commit:     record.RebaseResult.Commit,
+		Replaces:   f.head,
+		Kind:       pushPassing,
 	}}
 	call, done := f.repo.r.apiContext(t.Context())
 	defer done()
@@ -1415,12 +1439,15 @@ func TestRebaseResolverStopDuringRepair(t *testing.T) {
 	first := fake.New(bin, rebaseScript("", "", `{"status":"judgment","reason":null}`, "done", 7))
 	repair := fake.New(bin, rebaseScript("first", "fixed", resolvedResult, "done", 13)).
 		WithPause(2, filepath.Join(t.TempDir(), "never-release"))
-	useResolver(f, &rebaseHarness{Harness: first, script: func(brief string) agent.Harness {
-		if strings.Contains(brief, "reason") {
-			return repair
-		}
-		return first
-	}})
+	useResolver(f, &rebaseHarness{
+		Harness: first,
+		script: func(brief string) agent.Harness {
+			if strings.Contains(brief, "reason") {
+				return repair
+			}
+			return first
+		},
+	})
 	f.want(t)
 	id := f.grant(t, t.Context(), false)
 	waitForAttempts(t, r)

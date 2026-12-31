@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/grpc"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/standalone"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -16,7 +18,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/runner"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
-	"google.golang.org/grpc"
 )
 
 // deps holds the process's two external seams: the connection to the

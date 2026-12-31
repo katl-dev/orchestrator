@@ -83,7 +83,9 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	err = c.WithSlot(ctx, func(slot jobs.Slot) error {
 		var err error
 		rec, drafts, err = j.mechanic.Attempt(ctx, slot, o, work, author.Task{
-			Role: config.RoleFixer, From: head, Brief: brief,
+			Role:  config.RoleFixer,
+			From:  head,
+			Brief: brief,
 			Check: func() (bool, string, error) {
 				if report, err := author.OutsidePaths(ctx, j.git, j.mechanic.Config(), work.Dir(), o.AuthorRole()); err != nil || report != "" {
 					return false, report, err

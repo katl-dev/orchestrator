@@ -46,7 +46,11 @@ func (s *Store) GateResults(ctx context.Context, workItem string) ([]RecordedGat
 		gate, ok := record.Gate()
 		if ok && record.GateResult != nil && record.Settlement != measures.SettlementFenced {
 			results = append(results, RecordedGateResult{
-				AttemptID: record.ID, Head: record.StartHead, Generation: record.Generation, GateRun: *gate, GateResult: *record.GateResult,
+				AttemptID:  record.ID,
+				Head:       record.StartHead,
+				Generation: record.Generation,
+				GateRun:    *gate,
+				GateResult: *record.GateResult,
 			})
 		}
 	}

@@ -39,9 +39,13 @@ func refusedScouts() []ledger.Attempt {
 // the fix.
 func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	f, h := diagnosisFixture(t, marshal(t, ledger.Triage{
-		Action: ledger.TriageTask, Reason: "The range rule refuses a function edited in part.",
-		Title: "Accept a partly edited range", Body: filingtest.FormBody("The rule is too strict.", "a mixed range is accepted."),
-		Defect: issue.DefectMerged, KindlingChange: true, Guidance: "Cite the whole function.",
+		Action:         ledger.TriageTask,
+		Reason:         "The range rule refuses a function edited in part.",
+		Title:          "Accept a partly edited range",
+		Body:           filingtest.FormBody("The rule is too strict.", "a mixed range is accepted."),
+		Defect:         issue.DefectMerged,
+		KindlingChange: true,
+		Guidance:       "Cite the whole function.",
 	}))
 	f.record(refusedScouts()...)
 	reports := filepath.Join(f.s.ws.IssueDir(7), "reports")
@@ -99,9 +103,19 @@ func TestDiagnosisThatSettlesNothingIsHandedOver(t *testing.T) {
 		{"unreadable result", "not JSON", ledger.CauseRefused, "the site must not overlap"},
 		{"unknown action", marshal(t, ledger.Triage{Action: ledger.TriageRedo, Reason: "again"}), ledger.CauseRefused, "the site must not overlap"},
 		{"blocker that does not exist", marshal(t, ledger.Triage{Action: ledger.TriageExisting, Reason: "#999 fixes the rule", BlockedBy: []int{999}}), ledger.CauseRefused, "#999 does not exist"},
-		{"for the maintainer", marshal(t, ledger.Triage{
-			Action: ledger.TriageMaintainer, Reason: "The running build lacks the fix.", Summary: "rebuild kindling", Why: "It is installed by hand.", Do: "Run the rebuild.", Category: ledger.CategoryInstallation,
-		}), ledger.CauseRefused, "Run the rebuild."},
+		{
+			"for the maintainer",
+			marshal(t, ledger.Triage{
+				Action:   ledger.TriageMaintainer,
+				Reason:   "The running build lacks the fix.",
+				Summary:  "rebuild kindling",
+				Why:      "It is installed by hand.",
+				Do:       "Run the rebuild.",
+				Category: ledger.CategoryInstallation,
+			}),
+			ledger.CauseRefused,
+			"Run the rebuild.",
+		},
 		{"cause not found", marshal(t, ledger.Triage{Action: ledger.TriageMaintainer, Reason: "No cause found."}), ledger.CauseRefused, "correct the rule or the role's instructions"},
 		{"retry that stops again", marshal(t, ledger.Triage{Action: ledger.TriageRetry, Reason: "The cause has passed."}), ledger.CauseRefused, "the site must not overlap"},
 	} {

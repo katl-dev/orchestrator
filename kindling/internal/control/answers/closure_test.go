@@ -24,7 +24,8 @@ func TestClosureDraftNeedsScopeAndDoneWhen(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := issue.ClosureResult{
-				Verdict: issue.ClosureClose, Reason: "The other queue serves this purpose.",
+				Verdict: issue.ClosureClose,
+				Reason:  "The other queue serves this purpose.",
 				Account: []issue.RequirementDisposition{{Quote: requirement, Disposition: "draft", Draft: "retries"}},
 				Drafts:  issue.DraftSet{{Key: "retries", Body: tc.body}},
 			}

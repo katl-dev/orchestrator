@@ -53,9 +53,14 @@ func fixtureBox(t *testing.T, profile Profile) Box {
 		t.Fatal(err)
 	}
 	return Box{
-		Profile: profile, Env: shellFixture(t),
-		Tools: Tools{Bwrap: "/tools/bwrap", Pasta: "/tools/pasta", CABundle: ca},
-		Work:  t.TempDir(), WorkWrite: true, Cache: t.TempDir(), Scratch: t.TempDir(), Etc: t.TempDir(),
+		Profile:       profile,
+		Env:           shellFixture(t),
+		Tools:         Tools{Bwrap: "/tools/bwrap", Pasta: "/tools/pasta", CABundle: ca},
+		Work:          t.TempDir(),
+		WorkWrite:     true,
+		Cache:         t.TempDir(),
+		Scratch:       t.TempDir(),
+		Etc:           t.TempDir(),
 		CacheVariable: "CACHE_TEST",
 	}
 }
@@ -71,9 +76,23 @@ func TestArgvProfiles(t *testing.T) {
 			want := []string{box.Tools.Bwrap, "--unshare-all", "--cap-drop", "ALL"}
 			if profile != Check {
 				want = append([]string{
-					box.Tools.Pasta, "--config-net", "-t", "none", "-u", "none",
-					"-T", "none", "-U", "none", "--no-map-gw", "--map-guest-addr", "none",
-					"--dns-forward", "169.254.0.53", "-q", "--",
+					box.Tools.Pasta,
+					"--config-net",
+					"-t",
+					"none",
+					"-u",
+					"none",
+					"-T",
+					"none",
+					"-U",
+					"none",
+					"--no-map-gw",
+					"--map-guest-addr",
+					"none",
+					"--dns-forward",
+					"169.254.0.53",
+					"-q",
+					"--",
 				}, append(want, "--share-net")...)
 			}
 			if !slices.Equal(args[:min(len(args), len(want))], want) {
@@ -91,10 +110,19 @@ func TestArgvProfiles(t *testing.T) {
 
 func expectedEnv(box Box) map[string]string {
 	return map[string]string{
-		"PATH": box.Env.Vars["PATH"], "SHELL_VALUE": "from shell", "CACHE_TEST": "/cache",
-		"HOME": "/home/agent", "USER": "agent", "LOGNAME": "agent", "LANG": "C.UTF-8",
-		"TZ": "UTC", "TMPDIR": "/tmp", "TERM": "dumb", "NIX_BUILD_TOP": "/tmp",
-		"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "NIX_SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+		"PATH":              box.Env.Vars["PATH"],
+		"SHELL_VALUE":       "from shell",
+		"CACHE_TEST":        "/cache",
+		"HOME":              "/home/agent",
+		"USER":              "agent",
+		"LOGNAME":           "agent",
+		"LANG":              "C.UTF-8",
+		"TZ":                "UTC",
+		"TMPDIR":            "/tmp",
+		"TERM":              "dumb",
+		"NIX_BUILD_TOP":     "/tmp",
+		"SSL_CERT_FILE":     "/etc/ssl/certs/ca-certificates.crt",
+		"NIX_SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
 	}
 }
 
@@ -215,8 +243,10 @@ func TestWriteEtc(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"passwd": "agent:x:1000:1000::/home/agent:/bin/sh\n", "group": "agent:x:1000:\n",
-		"hostname": "seter\n", "resolv.conf": "nameserver 169.254.0.53\n",
+		"passwd":      "agent:x:1000:1000::/home/agent:/bin/sh\n",
+		"group":       "agent:x:1000:\n",
+		"hostname":    "seter\n",
+		"resolv.conf": "nameserver 169.254.0.53\n",
 	} {
 		path := filepath.Join(dir, name)
 		old, err := os.Stat(path)

@@ -283,7 +283,10 @@ func load(ctx context.Context, store *controlplane.Store, key controlplane.Key, 
 
 func (d *Decisions) write(ctx context.Context, key controlplane.Key, row controlplane.Resource, phase, cause, step string, data any) error {
 	return write(ctx, d.store, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: phase, Cause: cause, Step: step,
+		ExpectedRevision: row.Revision,
+		Phase:            phase,
+		Cause:            cause,
+		Step:             step,
 	}, data)
 }
 

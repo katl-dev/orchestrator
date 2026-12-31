@@ -33,19 +33,30 @@ func TestValidateDiagnoser(t *testing.T) {
 	role := loadRole(t, "diagnoser")
 	ctx := Context{RequiredSection: "Acceptance"}
 	draft := document{
-		"title": "Resolve the prerequisite", "body": "**Acceptance:** The prerequisite check passes.",
-		"blocked_by": []int{}, "defect": "none", "defect_pull_request": nil, "workflow": nil,
+		"title":               "Resolve the prerequisite",
+		"body":                "**Acceptance:** The prerequisite check passes.",
+		"blocked_by":          []int{},
+		"defect":              "none",
+		"defect_pull_request": nil,
+		"workflow":            nil,
 	}
 	statement := document{
-		"category": "installation", "missing": "Corrected runner",
-		"blocks": "The runner rejected the result.", "why": "The operator owns installation.",
-		"steps": "Install the corrected runner.",
+		"category": "installation",
+		"missing":  "Corrected runner",
+		"blocks":   "The runner rejected the result.",
+		"why":      "The operator owns installation.",
+		"steps":    "Install the corrected runner.",
 	}
 	fields := document{
-		"guidance": "Run the check on the corrected input.", "blocked_by": []int{12},
-		"draft": draft, "mode": "direct", "mode_reason": "The approach is decided.",
-		"affected_attempts": []string{"attempt-a"}, "component": "runner",
-		"fix_link": "https://example.com/fix", "statement": statement,
+		"guidance":          "Run the check on the corrected input.",
+		"blocked_by":        []int{12},
+		"draft":             draft,
+		"mode":              "direct",
+		"mode_reason":       "The approach is decided.",
+		"affected_attempts": []string{"attempt-a"},
+		"component":         "runner",
+		"fix_link":          "https://example.com/fix",
+		"statement":         statement,
 	}
 	base := document{"cause": "The result was refused.", "evidence": "The refusal identifies the obstacle."}
 	for name := range fields {

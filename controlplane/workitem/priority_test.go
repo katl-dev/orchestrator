@@ -33,8 +33,10 @@ func TestWorkItemReconcilesPriorityLabels(t *testing.T) {
 	pr.Labels = []string{"maintainer", "Priority/P0"}
 	f.repo.openIssues = []github.Issue{
 		{
-			Number: issueNumber + 1, State: "OPEN", FieldValues: map[string]string{"Priority": "p0"},
-			BlockedBy: []github.IssueRef{{Number: issueNumber, Repository: "o/r"}},
+			Number:      issueNumber + 1,
+			State:       "OPEN",
+			FieldValues: map[string]string{"Priority": "p0"},
+			BlockedBy:   []github.IssueRef{{Number: issueNumber, Repository: "o/r"}},
 		},
 		{Number: issueNumber + 2, State: "OPEN", FieldValues: map[string]string{"Priority": "p1"}},
 	}
@@ -165,8 +167,10 @@ func (f *fixture) recordSpendHold() (release func()) {
 	write := func(phase string, revision int64) {
 		f.t.Helper()
 		if _, err := f.store.Write(f.t.Context(), key, controlplane.Change{
-			ExpectedRevision: revision, Phase: phase, Cause: phase,
-			Data: json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
+			ExpectedRevision: revision,
+			Phase:            phase,
+			Cause:            phase,
+			Data:             json.RawMessage(`{"request":{"Number":7,"Category":"spend","Cause":"cap"}}`),
 		}); err != nil {
 			f.t.Fatal(err)
 		}

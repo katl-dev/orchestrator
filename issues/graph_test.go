@@ -91,8 +91,16 @@ func TestInCyclesReturnsABlockersError(t *testing.T) {
 // duplicate edges, and output whose order depends on map iteration.
 func TestFindStallsCycles(t *testing.T) {
 	edges := map[int][]int{
-		2: {3}, 3: {5, 5}, 5: {7}, 7: {3, 9}, 9: {9},
-		11: {12}, 12: {13}, 13: {14}, 14: {15}, 15: {9},
+		2:  {3},
+		3:  {5, 5},
+		5:  {7},
+		7:  {3, 9},
+		9:  {9},
+		11: {12},
+		12: {13},
+		13: {14},
+		14: {15},
+		15: {9},
 	}
 	want := []Cycle[int]{
 		{Members: []int{3, 5, 7}, Edges: [][2]int{{3, 5}, {5, 7}, {7, 3}}},

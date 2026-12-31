@@ -74,8 +74,12 @@ func (record *Record) Save(ctx context.Context, store *controlplane.Store, step,
 		phase = "open"
 	}
 	changed, err := store.Write(ctx, controlplane.ScopeKey, controlplane.Change{
-		ExpectedRevision: record.revision, Phase: phase, Data: data,
-		Step: step, Cause: cause, RecordEvent: cause != "",
+		ExpectedRevision: record.revision,
+		Phase:            phase,
+		Data:             data,
+		Step:             step,
+		Cause:            cause,
+		RecordEvent:      cause != "",
 	})
 	if changed {
 		record.revision++

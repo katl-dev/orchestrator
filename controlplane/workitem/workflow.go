@@ -47,7 +47,11 @@ func (item *itemRecord) acceptWorkflow(source string, generation, cycle int64, h
 	if generation > item.WorkflowUse.Generation {
 		if route != nil && (current == nil || current.Route != *route) {
 			item.Workflows = append(item.Workflows, workflowRevision{
-				ID: "attempt/" + source, Route: *route, Generation: generation, PlanGeneration: cycle, Head: head,
+				ID:             "attempt/" + source,
+				Route:          *route,
+				Generation:     generation,
+				PlanGeneration: cycle,
+				Head:           head,
 			})
 			current = item.currentWorkflow()
 		}

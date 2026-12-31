@@ -33,10 +33,7 @@ type turnHold struct {
 }
 
 func newTurnClock(limits roles.Limits) *turnClock {
-	c := &turnClock{
-		limits: limits, last: time.Now(),
-		expired: make(chan struct{}), requestSpent: make(chan struct{}),
-	}
+	c := &turnClock{limits: limits, last: time.Now(), expired: make(chan struct{}), requestSpent: make(chan struct{})}
 	c.mu.Lock()
 	c.arm()
 	c.mu.Unlock()

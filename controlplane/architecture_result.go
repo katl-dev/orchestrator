@@ -15,7 +15,8 @@ func validateArchitectureReport(record AttemptRecord, result AttemptResult) erro
 	}
 	inputs, _ := record.Inputs.KindInputs.(RoleInputs)
 	if err := template.Validate(result.Body, roles.Context{
-		Architecture: inputs.Architecture, RequiredSection: inputs.RequiredSection,
+		Architecture:    inputs.Architecture,
+		RequiredSection: inputs.RequiredSection,
 	}); err != nil {
 		return err
 	}

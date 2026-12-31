@@ -190,7 +190,9 @@ func (c *Closer) Close(ctx context.Context, o issue.Snapshot, decision, assessme
 		return nil
 	}
 	filed, err := c.Filer.File(ctx, n, n, fmt.Sprintf("_Opened by kindling to carry work from #%d._", n), drafts, filing.Hooks{
-		Before: prepare, Verify: verify, Destinations: destinations,
+		Before:       prepare,
+		Verify:       verify,
+		Destinations: destinations,
 	})
 	if err != nil {
 		return err

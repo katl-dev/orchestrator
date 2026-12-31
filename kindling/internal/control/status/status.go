@@ -177,8 +177,15 @@ func Decode(r io.Reader) (Status, error) {
 				activity = RoleActivity(j.Role, j.Profile)
 			}
 			st.LegacyJobs = append(st.LegacyJobs, JobState{
-				Number: item.Number, Kind: j.Kind, Activity: activity, Role: j.Role, Profile: j.Profile,
-				Started: j.Started, Spend: item.Spend, Last: item.Last, LastAt: item.LastAt,
+				Number:   item.Number,
+				Kind:     j.Kind,
+				Activity: activity,
+				Role:     j.Role,
+				Profile:  j.Profile,
+				Started:  j.Started,
+				Spend:    item.Spend,
+				Last:     item.Last,
+				LastAt:   item.LastAt,
 			})
 		}
 	}

@@ -17,7 +17,8 @@ import (
 func (f *fixture) rebaseGrants() []controlplane.LeaseGrant {
 	f.t.Helper()
 	return f.syncReport(controlplane.SyncReport{
-		Labels: []string{"fixture"}, FreeSlots: map[string]int{"build": 1, "agent": 1},
+		Labels:    []string{"fixture"},
+		FreeSlots: map[string]int{"build": 1, "agent": 1},
 	}).Granted
 }
 
@@ -253,18 +254,32 @@ func TestRebaseRemovalHandsOverRecordedFailure(t *testing.T) {
 				result.Outcome = measures.OutcomeFailed
 			}
 			if tc.name == "conflict" {
-				f.sync(controlplane.AttemptReport{ID: rebase.ID, Generation: rebase.Generation, Turns: []controlplane.TurnUsage{{
-					Role: resolver, Final: true, Usage: controlplane.UsageSnapshot{
-						Sequence: 1, Usage: map[string]agent.Tokens{"plan-model": {Input: 17}},
-					},
-				}}})
+				f.sync(controlplane.AttemptReport{
+					ID:         rebase.ID,
+					Generation: rebase.Generation,
+					Turns: []controlplane.TurnUsage{{
+						Role:  resolver,
+						Final: true,
+						Usage: controlplane.UsageSnapshot{
+							Sequence: 1,
+							Usage:    map[string]agent.Tokens{"plan-model": {Input: 17}},
+						},
+					}},
+				})
 			}
 			if tc.name == "checks" {
-				f.sync(controlplane.AttemptReport{ID: rebase.ID, Generation: rebase.Generation, Turns: []controlplane.TurnUsage{{
-					Role: fixer, Final: true, Usage: controlplane.UsageSnapshot{
-						Sequence: 1, Usage: map[string]agent.Tokens{"write-model": {Input: 11}},
-					},
-				}}})
+				f.sync(controlplane.AttemptReport{
+					ID:         rebase.ID,
+					Generation: rebase.Generation,
+					Turns: []controlplane.TurnUsage{{
+						Role:  fixer,
+						Final: true,
+						Usage: controlplane.UsageSnapshot{
+							Sequence: 1,
+							Usage:    map[string]agent.Tokens{"write-model": {Input: 11}},
+						},
+					}},
+				})
 			}
 			f.reportRemoval(rebase, result)
 			f.phase(ToFix)
@@ -333,10 +348,8 @@ func TestRebaseRemovalHandsOverExpiredLease(t *testing.T) {
 // Rejects overfilling the brief or cutting a multibyte character in half.
 func TestRebaseRemovalBriefFitsBudget(t *testing.T) {
 	attempt := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead}}},
-		RebaseResult: &controlplane.RebaseResult{
-			Status: "checks", Report: strings.Repeat("é", 500),
-		},
+		Grant:        controlplane.Grant{Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: defaultHead}}},
+		RebaseResult: &controlplane.RebaseResult{Status: "checks", Report: strings.Repeat("é", 500)},
 	}
 	full := rebaseBrief(attempt, 2000)
 	limit := strings.Index(full, "é") + 1

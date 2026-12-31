@@ -46,8 +46,9 @@ type checkRunState struct {
 
 func (state CheckState) payload() checkRunState {
 	return checkRunState{
-		Status: state.Status, Conclusion: state.Conclusion,
-		Output: checkOutput{Title: state.Title, Summary: state.Summary},
+		Status:     state.Status,
+		Conclusion: state.Conclusion,
+		Output:     checkOutput{Title: state.Title, Summary: state.Summary},
 	}
 }
 
@@ -104,10 +105,13 @@ func (c *Client) CheckRuns(ctx context.Context, head, name string) ([]CheckRun, 
 			continue
 		}
 		runs = append(runs, CheckRun{
-			ID: run.ID, Key: run.Key,
+			ID:  run.ID,
+			Key: run.Key,
 			CheckState: CheckState{
-				Status: run.Status, Conclusion: run.Conclusion,
-				Title: run.Output.Title, Summary: run.Output.Summary,
+				Status:     run.Status,
+				Conclusion: run.Conclusion,
+				Title:      run.Output.Title,
+				Summary:    run.Output.Summary,
 			},
 		})
 	}

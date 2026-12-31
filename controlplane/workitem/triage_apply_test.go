@@ -137,11 +137,14 @@ func setupTriageProgress(t *testing.T, withPR bool) triageFixture {
 	t.Helper()
 	f := setup(t)
 	g := &triageGitHub{
-		fakeRepository: f.repo, blockers: map[int][]int{waiter: {issueNumber, unrelated}}, hideClosedPR: true,
+		fakeRepository: f.repo,
+		blockers:       map[int][]int{waiter: {issueNumber, unrelated}},
+		hideClosedPR:   true,
 	}
 	d := triageDecision{
-		Generation: 3, Result: json.RawMessage(`{"action":"split"}`),
-		Input: &controlplane.TriageInput{SourceRevision: triageSourceRevision(admission.Material{Admitted: true}), Stop: "stop"},
+		Generation: 3,
+		Result:     json.RawMessage(`{"action":"split"}`),
+		Input:      &controlplane.TriageInput{SourceRevision: triageSourceRevision(admission.Material{Admitted: true}), Stop: "stop"},
 		Progress: triageProgress{
 			Transfers: []triageTransfer{{Waiting: waiter, Old: issueNumber, Successor: successor, RequireCompleted: true}},
 		},
@@ -284,9 +287,14 @@ func TestTriageRefusesChangedOrCyclicTargets(t *testing.T) {
 		writes    []string
 	}{
 		{"changed head", "head changed", func(g *triageGitHub) { g.prs[0].HeadOID = "changed" }, nil},
-		{"stacked dependant", "uses this work branch", func(g *triageGitHub) {
-			g.prs = append(g.prs, github.PR{Number: 63, BaseRef: Branch(issueNumber), State: "OPEN"})
-		}, nil},
+		{
+			"stacked dependant",
+			"uses this work branch",
+			func(g *triageGitHub) {
+				g.prs = append(g.prs, github.PR{Number: 63, BaseRef: Branch(issueNumber), State: "OPEN"})
+			},
+			nil,
+		},
 		{"cycle", "dependency cycle", func(g *triageGitHub) { g.blockers[successor] = []int{waiter} }, nil},
 		{"branch compare after close", "work branch changed", func(g *triageGitHub) { g.replaceBranch = true }, []string{"comment", "close"}},
 	} {
@@ -365,8 +373,11 @@ func TestTriageKeepsWorkflowsWithTheirOwnParts(t *testing.T) {
 	f := setupTriageProgress(t, false)
 	row, item, d := f.readDecision()
 	workflow := &roles.OperatorWorkflow{
-		Start: "Start with a checked-out repository.", Commands: "seter issue graph --snapshot issues/testdata/graph.json",
-		Progress: "The command prints its report.", Errors: "Correct an invalid snapshot and retry.", End: "Read the reported cycles.",
+		Start:    "Start with a checked-out repository.",
+		Commands: "seter issue graph --snapshot issues/testdata/graph.json",
+		Progress: "The command prints its report.",
+		Errors:   "Correct an invalid snapshot and retry.",
+		End:      "Read the reported cycles.",
 	}
 	d.Progress.Parts = []checkedTriagePart{
 		{ReplacementPart: issues.ReplacementPart{Key: "first", Draft: issues.Draft{Kind: "task"}}, Workflow: workflow},
@@ -404,12 +415,16 @@ func TestTriageReplacementRemainsPendingAtSourceClose(t *testing.T) {
 		PR:          &PRFact{Closed: true},
 		triageDecisions: []triageDecision{
 			{Generation: 2, Input: &controlplane.TriageInput{}},
-			{Generation: 3, Input: &controlplane.TriageInput{}, Progress: triageProgress{
-				Parts: []checkedTriagePart{
-					{ReplacementPart: issues.ReplacementPart{Key: "first"}},
-					{ReplacementPart: issues.ReplacementPart{Key: "second"}},
+			{
+				Generation: 3,
+				Input:      &controlplane.TriageInput{},
+				Progress: triageProgress{
+					Parts: []checkedTriagePart{
+						{ReplacementPart: issues.ReplacementPart{Key: "first"}},
+						{ReplacementPart: issues.ReplacementPart{Key: "second"}},
+					},
 				},
-			}},
+			},
 		},
 	}
 	if d := f.pendingTriage(); d == nil || d.Generation != 3 {
@@ -433,7 +448,8 @@ func TestTriageCompletionReleasesItsWorkOrReviewStop(t *testing.T) {
 		f := Facts{
 			Attempts: []controlplane.AttemptRecord{{
 				Grant:      controlplane.Grant{Role: triager, Triage: input},
-				Generation: 3, State: measures.StateSettled,
+				Generation: 3,
+				State:      measures.StateSettled,
 			}},
 			triageDecisions: []triageDecision{{Generation: 3, Input: input}},
 		}
