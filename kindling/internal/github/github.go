@@ -126,6 +126,8 @@ type IssueFieldValue struct {
 	FieldID   int64               `json:"issue_field_id"`
 	FieldName string              `json:"issue_field_name,omitempty"`
 	Option    *SingleSelectOption `json:"single_select_option"`
+	DataType  string              `json:"data_type,omitempty"`
+	Value     any                 `json:"value,omitempty"`
 }
 
 type SingleSelectOption struct {
@@ -146,6 +148,28 @@ func (i Issue) fieldOption(matches func(IssueFieldValue) bool) string {
 	for _, v := range i.FieldValues {
 		if v.Option != nil && matches(v) {
 			return v.Option.Name
+		}
+	}
+	return ""
+}
+
+// FieldText returns the text for the named field, if any.
+func (i Issue) FieldText(name string) string {
+	return i.fieldText(func(v IssueFieldValue) bool { return v.FieldName == name })
+}
+
+// FieldTextByID reads text even when REST omitted the field's name.
+func (i Issue) FieldTextByID(id int64) string {
+	return i.fieldText(func(v IssueFieldValue) bool { return v.FieldID == id })
+}
+
+func (i Issue) fieldText(matches func(IssueFieldValue) bool) string {
+	for _, v := range i.FieldValues {
+		if !matches(v) || v.Option != nil || v.DataType != "" && v.DataType != "text" {
+			continue
+		}
+		if value, ok := v.Value.(string); ok {
+			return value
 		}
 	}
 	return ""
@@ -716,6 +740,11 @@ func IsRefused(err error) bool {
 	}
 }
 
+type issueFieldInput struct {
+	ID    int64  `json:"field_id"`
+	Value string `json:"value"`
+}
+
 // CreateIssue opens an issue with the given type and field options when supplied.
 // A caller detects a repeat by listing the issues first. GitHub can drop field
 // values silently, so the caller checks the returned issue.
@@ -725,13 +754,9 @@ func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []s
 		req["type"] = typ
 	}
 	if len(fields) > 0 {
-		type fieldValue struct {
-			ID    int64  `json:"field_id"`
-			Value string `json:"value"`
-		}
-		values := make([]fieldValue, 0, len(fields))
+		values := make([]issueFieldInput, 0, len(fields))
 		for id, option := range fields {
-			values = append(values, fieldValue{ID: id, Value: option})
+			values = append(values, issueFieldInput{ID: id, Value: option})
 		}
 		req["issue_field_values"] = values
 	}
@@ -741,6 +766,31 @@ func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []s
 	}
 	var i Issue
 	return i, json.Unmarshal(out, &i)
+}
+
+// SetIssueField sets one text field, preserving all other fields. Callers read
+// the issue before writing, so a retry skips a write that already took effect.
+//
+// Deliberate duplication: SetIssueField in controlplane/github/issues.go uses
+// the same additive endpoint. Share the write with a common REST transport.
+func (c *Client) SetIssueField(ctx context.Context, n int, fieldID int64, value string) error {
+	if fieldID <= 0 || value == "" {
+		return fmt.Errorf("invalid text issue field value for field %d", fieldID)
+	}
+	path := fmt.Sprintf("repos/%s/issues/%d/issue-field-values", c.Repo, n)
+	request := map[string][]issueFieldInput{"issue_field_values": {{ID: fieldID, Value: value}}}
+	out, err := c.api(ctx, http.MethodPost, path, request)
+	if err != nil {
+		return err
+	}
+	var result Issue
+	if err := json.Unmarshal(out, &result.FieldValues); err != nil {
+		return fmt.Errorf("decode issue field values: %w", err)
+	}
+	if result.FieldTextByID(fieldID) != value {
+		return fmt.Errorf("GitHub did not confirm the value for issue field %d", fieldID)
+	}
+	return nil
 }
 
 // RemoveLabel clears a label. GitHub refuses to remove one the issue does not

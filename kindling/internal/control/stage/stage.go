@@ -1,7 +1,6 @@
-// Package stage owns how a stage of work is shown on GitHub: the stages' names,
-// the pull request label and its colour, and the issue's project status. Which
-// stage an issue or pull request is in, and when to show it, belong to its
-// caller.
+// Package stage owns how work is shown on GitHub: the stage label and its
+// colour, the issue's project status, and the issue field linking its pull
+// request. The caller chooses the stage and when to show it and the link.
 package stage
 
 import (
@@ -14,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -50,9 +50,11 @@ type hub interface {
 	RemoveLabel(ctx context.Context, n int, label string) error
 	PlanningStatuses(ctx context.Context) ([]github.PlanningStatus, error)
 	SetIssueStatus(ctx context.Context, n int, statusID string) error
+	TextFieldID(ctx context.Context, name string) (int64, error)
+	SetIssueField(ctx context.Context, n int, fieldID int64, value string) error
 }
 
-// Display shows stages on GitHub.
+// Display shows stages and pull request links on GitHub.
 type Display struct {
 	config func() *config.Config
 	log    *slog.Logger
@@ -60,11 +62,14 @@ type Display struct {
 
 	issueStatusMu  sync.Mutex
 	issueStatusIDs map[status]string // cached once available, guarded by issueStatusMu
+
+	pullRequestMu       sync.Mutex
+	pullRequestFailures map[int]string // guarded by pullRequestMu
 }
 
 // New returns a Display writing through gh.
 func New(config func() *config.Config, log *slog.Logger, gh hub) *Display {
-	return &Display{config: config, log: log, gh: gh}
+	return &Display{config: config, log: log, gh: gh, pullRequestFailures: map[int]string{}}
 }
 
 func color(stage string) string {
@@ -105,6 +110,62 @@ func (s *Display) ShowPR(ctx context.Context, pr *github.PR, stage string) error
 		}
 	}
 	return nil
+}
+
+// ShowPullRequest displays pr's URL on the issue. Each pass compares the
+// observed value, so it also repairs a failed write or replaces an old URL.
+func (s *Display) ShowPullRequest(ctx context.Context, i github.Issue, pr *github.PR) {
+	err := s.updatePullRequest(ctx, i, pr.HTMLURL)
+	s.pullRequestMu.Lock()
+	defer s.pullRequestMu.Unlock()
+	if err == nil {
+		delete(s.pullRequestFailures, i.Number)
+		return
+	}
+	detail := err.Error()
+	seen := false
+	for _, previous := range s.pullRequestFailures {
+		if previous == detail {
+			seen = true
+			break
+		}
+	}
+	if !seen {
+		s.log.Warn("show issue field", "field", issue.PullRequestField, "issue", i.Number, "err", err)
+	}
+	s.pullRequestFailures[i.Number] = detail
+}
+
+func (s *Display) updatePullRequest(ctx context.Context, i github.Issue, url string) error {
+	if i.FieldText(issue.PullRequestField) == url {
+		return nil
+	}
+	id, err := s.gh.TextFieldID(ctx, issue.PullRequestField)
+	if err != nil {
+		return err
+	}
+	if i.FieldTextByID(id) == url {
+		return nil
+	}
+	return s.gh.SetIssueField(ctx, i.Number, id, url)
+}
+
+// PullRequestWarnings groups equal failures for issues still showing a PR.
+func (s *Display) PullRequestWarnings(accept func(int) bool) []string {
+	s.pullRequestMu.Lock()
+	defer s.pullRequestMu.Unlock()
+	groups := map[string][]string{}
+	for _, n := range slices.Sorted(maps.Keys(s.pullRequestFailures)) {
+		if accept(n) {
+			detail := s.pullRequestFailures[n]
+			groups[detail] = append(groups[detail], fmt.Sprintf("#%d", n))
+		}
+	}
+	var warnings []string
+	for _, detail := range slices.Sorted(maps.Keys(groups)) {
+		warnings = append(warnings, fmt.Sprintf("%s issue field for %s: %s", issue.PullRequestField, strings.Join(groups[detail], ", "), detail))
+	}
+	return warnings
 }
 
 type status string

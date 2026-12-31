@@ -30,6 +30,9 @@ const (
 	PriorityP2          = "p2"
 	PriorityP3          = "p3"
 	LabelPriorityPrefix = "priority/"
+
+	// PullRequestField displays the URL of the issue's pull request.
+	PullRequestField = "Pull request"
 )
 
 // IsEpic reports whether i is an epic: its type says so. The label decides
