@@ -27,6 +27,56 @@ func (g *rewriteIssueSource) RefreshIssue(context.Context, int) (github.Issue, e
 	return g.source, nil
 }
 
+func rewriteMaterial(t *testing.T, f *fixture, issue github.Issue, previous *github.Attribution) *admission.Admitter {
+	t.Helper()
+	actorNode := func(actor github.Actor) map[string]any {
+		kind := "User"
+		if actor.Bot {
+			kind = "Bot"
+		}
+		return map[string]any{"__typename": kind, "databaseId": actor.ID}
+	}
+	editNode := func(edit github.Attribution) map[string]any {
+		return map[string]any{"id": edit.ID, "editedAt": edit.At, "editor": actorNode(edit.Actor)}
+	}
+	label := map[string]string{"name": rewriteReady}
+	ready := issue.Labels[rewriteReady]
+	node := map[string]any{
+		"number":           issue.Number,
+		"state":            issue.State,
+		"title":            issue.Title,
+		"body":             issue.Body,
+		"createdAt":        issue.CreatedAt,
+		"author":           actorNode(issue.Author),
+		"issueFieldValues": map[string]any{"nodes": []any{}},
+		"editor":           nil,
+		"lastEditedAt":     nil,
+		"labels":           map[string]any{"nodes": []map[string]string{label}},
+		"timelineItems": map[string]any{"nodes": []map[string]any{
+			{"id": ready.ID, "label": label, "createdAt": ready.At, "actor": actorNode(ready.Actor)},
+		}},
+	}
+	edits := make([]map[string]any, 0, 2)
+	if issue.BodyEdit.Edited {
+		node["editor"] = actorNode(issue.BodyEdit.Actor)
+		node["lastEditedAt"] = issue.BodyEdit.At
+		edits = append(edits, editNode(issue.BodyEdit))
+	}
+	if previous != nil {
+		if previous.ID != issue.BodyHistory.PreviousID {
+			t.Fatalf("previous body edit ID = %q, want %q", previous.ID, issue.BodyHistory.PreviousID)
+		}
+		edits = append(edits, editNode(*previous))
+	}
+	node["userContentEdits"] = map[string]any{"totalCount": issue.BodyHistory.Count, "nodes": edits}
+	data, err := json.Marshal(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := materialClientWithIssues(t, map[int]string{issue.Number: string(data)})
+	return admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+}
+
 func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewriteIssueSource) {
 	t.Helper()
 	f := setup(t)
@@ -46,21 +96,25 @@ func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewri
 			},
 		},
 	}
-	rev, ok := admission.RewriteRevision(source.source)
-	if !ok {
-		t.Fatal("fixture has no source revision")
+	material := rewriteMaterial(t, f, source.source, nil)
+	f.material, f.admitSource = material, material.EvaluateIssue
+	input, err := material.IssueMaterial(t.Context(), issueNumber, rewriteReady)
+	if err != nil || !input.Admitted || input.RewriteRevision == "" {
+		t.Fatalf("original source material = %+v, %v", input, err)
 	}
 	d := triageDecision{
-		Generation:  2,
-		Result:      json.RawMessage(fmt.Sprintf(`{"action":%q}`, action)),
-		Input:       &controlplane.TriageInput{RewriteRevision: rev.Key(), Stop: "stopped"},
+		Generation: 2,
+		Result:     json.RawMessage(fmt.Sprintf(`{"action":%q}`, action)),
+		Input: &controlplane.TriageInput{
+			SourceRevision:  triageSourceRevision(input),
+			RewriteRevision: input.RewriteRevision,
+			Stop:            "stopped",
+		},
 		Replacement: "New scope\n\n**Done when:** New behaviour works.",
 	}
 	if err := recordTriageDecision(t.Context(), f.store, issueNumber, d); err != nil {
 		t.Fatal(err)
 	}
-	client := materialClient(t)
-	f.admitSource = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7}).EvaluateIssue
 	f.issues = source
 	return f, source
 }
@@ -71,8 +125,8 @@ func readRewriteDecision(t *testing.T, f *fixture) (controlplane.Resource, itemR
 }
 
 // A retained intent distinguishes a committed PATCH with a lost response from
-// a write still owed. Reusing the real planner dispatch path must admit the
-// confirmed output for an outside author with the original label application.
+// a write still owed. The retained decision must pass the scope check against
+// its verified output before planning and refuse any other admitted revision.
 func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 	for _, action := range []string{"change", "redo"} {
 		t.Run(action, func(t *testing.T) {
@@ -119,22 +173,19 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 			if err := resume(); err != nil || writes != 1 {
 				t.Fatalf("recovery = %v, %d writes", err, writes)
 			}
-			_, item, d = readRewriteDecision(t, f)
+			verifiedRow, item, d := readRewriteDecision(t, f)
 			if edit := item.issueRewrite(d.Generation); edit == nil || edit.Result == nil || edit.Result.ID != "app-write" {
 				t.Fatalf("missing App verification: %+v", edit)
 			}
-			issue := source.source
-			node := fmt.Sprintf(`{
-				"number":7,"state":"OPEN","title":%q,"body":%q,"createdAt":%q,
-				"author":{"__typename":"User","databaseId":8},"issueFieldValues":{"nodes":[]},
-				"editor":{"__typename":"Bot","databaseId":99},"lastEditedAt":%q,
-				"userContentEdits":{"totalCount":1,"nodes":[{"id":"app-write","editedAt":%q,"editor":{"__typename":"Bot","databaseId":99}}]},
-				"labels":{"nodes":[{"name":"ready"}]},"timelineItems":{"nodes":[
-					{"id":"ready-1","label":{"name":"ready"},"createdAt":%q,"actor":{"__typename":"User","databaseId":7}}]}
-				}`, issue.Title, issue.Body, issue.CreatedAt.Format(time.RFC3339), issue.BodyEdit.At.Format(time.RFC3339),
-				issue.BodyEdit.At.Format(time.RFC3339), issue.Labels[rewriteReady].At.Format(time.RFC3339))
-			client := materialClientWithIssues(t, map[int]string{issueNumber: node})
-			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+			f.material = rewriteMaterial(t, f, source.source, nil)
+			if err := resume(); err != nil || writes != 1 {
+				t.Fatalf("reconcile after verification = %v, %d writes", err, writes)
+			}
+			row, item, d = readRewriteDecision(t, f)
+			if d.Progress.Refusal != "" || d.Progress.HoldRound != 0 || row.Revision != verifiedRow.Revision {
+				t.Fatalf("scope check after verification: refusal %q, hold round %d, row revision %d, want %d",
+					d.Progress.Refusal, d.Progress.HoldRound, row.Revision, verifiedRow.Revision)
+			}
 			nextTriage := controlplane.Grant{Role: triager}
 			_, admitted, err := f.brief(ctx, item, Facts{}, &nextTriage, 4, rewriteReady, "Done when")
 			if err != nil || !admitted || nextTriage.Triage.RewriteRevision != item.issueRewrite(d.Generation).OutputRevision().Key() {
@@ -148,6 +199,34 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 			}
 			if grant := f.grant(planner, 1); !strings.Contains(grant.Brief, d.Replacement) {
 				t.Fatalf("planner did not receive the verified replacement: %q", grant.Brief)
+			}
+
+			previous := source.source.BodyEdit
+			maintainer := github.Actor{ID: 7}
+			source.source.Body = "Maintainer revised scope"
+			source.source.BodyEdit = github.Attribution{
+				ID:     "maintainer-write",
+				Actor:  maintainer,
+				At:     previous.At.Add(time.Minute),
+				Edited: true,
+			}
+			source.source.BodyHistory = &github.BodyHistory{Count: 2, PreviousID: previous.ID}
+			source.source.Labels[rewriteReady] = github.Attribution{
+				ID:    "ready-2",
+				Actor: maintainer,
+				At:    source.source.BodyEdit.At.Add(time.Minute),
+			}
+			f.material = rewriteMaterial(t, f, source.source, &previous)
+			material, err := f.material.IssueMaterial(ctx, issueNumber, rewriteReady)
+			if err != nil || !material.Admitted || material.RewriteRevision == "" {
+				t.Fatalf("later source material = %+v, %v", material, err)
+			}
+			if err := resume(); err != nil || writes != 1 {
+				t.Fatalf("reconcile after later edit = %v, %d writes", err, writes)
+			}
+			_, _, d = readRewriteDecision(t, f)
+			if d.Progress.Refusal != "The admitted source scope changed after triage." {
+				t.Fatalf("scope check after later edit: unexpected refusal %q", d.Progress.Refusal)
 			}
 		})
 	}
