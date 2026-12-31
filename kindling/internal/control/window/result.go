@@ -14,7 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-const windowSchema = `{"type":"object","additionalProperties":false,"required":["status","spread_answers","need"],"properties":{"status":{"type":"string","enum":["done","stopped"]},"spread_answers":` + roles.SpreadAnswersSchema + `,"need":` + answers.NeedSchema + `}}`
+var windowSchema = `{"type":"object","additionalProperties":false,"required":["status","spread_answers","need"],"properties":{"status":{"type":"string","enum":["done","stopped"]},"spread_answers":` + roles.SpreadAnswersSchema + `,"need":` + answers.NeedSchema + `}}`
 
 type windowResult struct {
 	Status        string               `json:"status"`

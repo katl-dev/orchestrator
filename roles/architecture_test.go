@@ -2,12 +2,55 @@ package roles
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
+
+// Describing only the list or its immediate fields would omit the rules for
+// correction fields. A single rule for all fields would misstate Line or Prose.
+func TestArchitectureSpreadTextDescriptions(t *testing.T) {
+	_, root := orderedProperties(t, readSchema(t, loadRole(t, ArchitectureRole).Schema()).Properties)
+	items := readSchema(t, readSchema(t, root["spread_answers"]).Items)
+	_, answer := orderedProperties(t, items.Properties)
+	branches := readSchema(t, answer["correction"]).AnyOf
+	if len(branches) != 2 {
+		t.Fatalf("correction should have null and object branches, got %s", answer["correction"])
+	}
+	_, correction := orderedProperties(t, readSchema(t, branches[1]).Properties)
+
+	lineRule := fmt.Sprintf("at most %d characters, with no control characters.", field.LineCap)
+	proseRule := fmt.Sprintf("At most %d characters, with no control characters but newline and tab.", field.ProseCap)
+	for _, tc := range []struct {
+		name   string
+		schema json.RawMessage
+		rule   string
+		extra  string
+	}{
+		{"reason", answer["reason"], lineRule, ""},
+		{"obligation", answer["obligation"], lineRule, ""},
+		{"next_edit", answer["next_edit"], proseRule, ""},
+		{"cost", answer["cost"], proseRule, ""},
+		{"correction.title", correction["title"], lineRule, "limit also holds after code neutralises"},
+		{"correction.change", correction["change"], proseRule, ""},
+		{"correction.acceptance", correction["acceptance"], proseRule, ""},
+		{"correction.planning_reason", correction["planning_reason"], lineRule, "Otherwise an empty string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := readSchema(t, tc.schema)
+			requireSchemaType(t, node, "string", false)
+			for _, want := range []string{tc.rule, "non-whitespace text", tc.extra} {
+				if !strings.Contains(node.Description, want) {
+					t.Errorf("description %q omits %q", node.Description, want)
+				}
+			}
+		})
+	}
+}
 
 // Shape-only validation would accept invented keys, unsupported coverage
 // and citations that repeat the same change under different identifiers.
@@ -81,6 +124,16 @@ func TestArchitectureSpreadAnswers(t *testing.T) {
 		},
 		{name: "invalid planning choice", problem: "task planning must be", change: func(a *SpreadAnswer) { a.Correction.Planning = "" }},
 		{name: "spread consolidation", problem: "decision must be leave or issue", change: func(a *SpreadAnswer) { a.Decision = "consolidate" }},
+		{
+			name:    "reason over the Line limit",
+			problem: "spread_answers[0].reason: expected at most 120 characters",
+			change:  func(a *SpreadAnswer) { a.Reason = strings.Repeat("x", 129) },
+		},
+		{
+			name:    "acceptance over the Prose limit",
+			problem: "spread_answers[0].correction.acceptance: expected at most 4000 characters",
+			change:  func(a *SpreadAnswer) { a.Correction.Acceptance = strings.Repeat("x", 4001) },
+		},
 		{name: "oversized draft", problem: "rendered correction exceeds", change: func(a *SpreadAnswer) { a.Cost = strings.Repeat("x", 4000) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
