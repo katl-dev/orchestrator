@@ -65,6 +65,7 @@ func TestReleaseCutRule(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		open       bool
+		openedLate bool
 		priority   string
 		due        string
 		hold       int
@@ -78,6 +79,7 @@ func TestReleaseCutRule(t *testing.T) {
 		{name: "work without a date", open: true, due: "absent"},
 		{name: "due with lower priority work", open: true, priority: "p1", due: "passed", wantCut: true},
 		{name: "due with top priority work", open: true, priority: "p0", due: "passed"},
+		{name: "due with top priority opened since resync", openedLate: true, priority: "p0", due: "passed"},
 		{name: "release held", hold: runReleaseIssue},
 		{name: "control held", hold: controlNumber},
 	} {
@@ -100,6 +102,10 @@ func TestReleaseCutRule(t *testing.T) {
 				f.label(tt.hold, maintainer)
 			}
 			f.resync()
+			if tt.openedLate {
+				f.addCandidate(10, 1, tt.priority)
+				f.cache.InvalidateIssue(10)
+			}
 			if tt.closeIssue {
 				f.issue(10).State = "CLOSED"
 				f.cache.InvalidateIssue(10)

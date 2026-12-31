@@ -18,18 +18,33 @@ type cutMoves struct {
 	Comment github.KeyedCreate `json:"comment"`
 }
 
+// A saved plan identifies a legacy cut of the release in work even after
+// its milestone has been renamed. Existing move progress always takes precedence.
+func (rec *storedRelease) enrollCutMoves(wasInWork bool) bool {
+	if rec.CutMoves != nil || (!wasInWork && rec.Plan == nil) {
+		return false
+	}
+	rec.CutMoves = &cutMoves{}
+	return true
+}
+
 func (r reconciler) openMilestoneWork(ctx context.Context, rec *storedRelease) ([]github.Issue, error) {
+	numbers, err := r.client.OpenMilestoneIssueNumbers(ctx, rec.Milestone)
+	if err != nil {
+		return nil, fmt.Errorf("list open issues in release milestone %d: %w", rec.Milestone, err)
+	}
+	slices.Sort(numbers)
 	var open []github.Issue
-	for _, snapshot := range r.cache.OpenIssues() {
-		if snapshot.Number == int(rec.Issue.ObjectID) {
+	for _, n := range numbers {
+		if n == int(rec.Issue.ObjectID) {
 			continue
 		}
-		issue, err := r.cache.Issue(ctx, snapshot.Number)
+		issue, err := r.cache.RefreshIssue(ctx, n)
 		if errors.Is(err, github.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read open issue #%d for release %s: %w", snapshot.Number, rec.Key, err)
+			return nil, fmt.Errorf("read open issue #%d for release %s: %w", n, rec.Key, err)
 		}
 		if issue.State == "OPEN" && issue.Milestone.Number == rec.Milestone {
 			open = append(open, issue)
@@ -49,7 +64,15 @@ func (r reconciler) moveCutIssues(ctx context.Context, priority issues.Priority,
 	}
 	for i := range releases {
 		cut := &releases[i]
-		if cut.Version == "" || cut.CutMoves == nil || cut.CutMoves.Done {
+		if cut.Version == "" {
+			continue
+		}
+		if cut.enrollCutMoves(false) {
+			if err := cut.save(ctx, r.store, Phase(cut.row.Phase), "release moves enabled after restore"); err != nil {
+				return false, err
+			}
+		}
+		if cut.CutMoves == nil || cut.CutMoves.Done {
 			continue
 		}
 		if done, err := r.moveCutWork(ctx, priority, destination, cut); err != nil || !done {
@@ -100,6 +123,13 @@ func (r reconciler) moveCutWork(ctx context.Context, priority issues.Priority, d
 		}
 		if issue.Milestone.Number == destination {
 			moved = append(moved, n)
+		}
+	}
+	if len(numbers) != 0 {
+		// Work can join the milestone while the moves are being settled.
+		remaining, err := r.openMilestoneWork(ctx, cut)
+		if err != nil || slices.ContainsFunc(remaining, func(issue github.Issue) bool { return !skip(issue) }) {
+			return false, err
 		}
 	}
 	moves.Issues, moves.Done = moved, true

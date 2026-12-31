@@ -165,15 +165,11 @@ func TestReleaseMovesUnfinishedIssuesBeforePlanning(t *testing.T) {
 	if next := f.releaseRow(nextKey, Planning); next.Issue.ObjectID == 0 || next.Round != 0 || next.Plan != nil {
 		t.Fatalf("planner started before moves finished: %+v", next)
 	}
-	if move := f.releaseRow(key, Cutting).CutMoves; move.Done || !slices.Equal(move.Issues, []int{10, 11, 13, 14}) {
+	if move := f.releaseRow(key, Cutting).CutMoves; move.Done || !slices.Equal(move.Issues, []int{10, 11, 14}) {
 		t.Fatalf("move intent = %+v", move)
 	}
 	f.issue(runReleaseIssue).State = "CLOSED"
 	f.issue(14).State = "CLOSED"
-	f.pass(nextKey)
-	if next := f.releaseRow(nextKey, Planning); next.Round != 0 {
-		t.Fatalf("planner started with a stale move snapshot: %+v", next)
-	}
 	f.pass(nextKey)
 	if next := f.releaseRow(nextKey, Planning); next.Round != 1 {
 		t.Fatalf("planner did not start after moves: %+v", next)
@@ -252,6 +248,119 @@ func TestReleaseWaitsForOpenCut(t *testing.T) {
 	f.pass(second)
 	if rec := f.releaseRow(second, Cutting); rec.Version != "2026.12.1" || rec.CutRevision != "root" {
 		t.Fatalf("second cut checkpoint = %+v", rec)
+	}
+}
+
+// A backup taken before carryover was checkpointed can still own the cut.
+// The next planner must inherit its live open work without another resync.
+func TestReleaseCarriesOverFromLegacyCheckpointAfterRename(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "with move checkpoint"
+		if legacy {
+			name = "legacy checkpoint"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, key := cutFixture(t)
+			cfg := strings.Replace(baseConfig, `options = ["p0"]`, `options = ["p0", "p1"]`, 1) + releaseConfig
+			if err := f.store.RecordTarget([]byte(cfg), "two-priorities"); err != nil {
+				t.Fatal(err)
+			}
+			f.api.Milestones[0].Due = f.now().Add(-time.Hour)
+			f.addCandidate(10, 1, "p1")
+			f.issue(10).State = "CLOSED"
+			f.resync()
+			f.issue(10).State = "OPEN"
+			f.addCandidate(11, 1, "p1")
+			f.cache.InvalidateIssue(10)
+			f.cache.InvalidateIssue(11)
+			f.pass(key)
+			f.pass(key)
+			if legacy {
+				f.changeRelease(key, func(rec *Record) { rec.CutMoves = nil })
+			}
+			f.pass(controlplane.ReleaseKey)
+			f.enableRoleLeases(roles.ReleasePlannerRole)
+			f.api.AfterWrite = func(write string) {
+				if write == "milestone-10-to-2" {
+					f.addCandidate(12, 1, "p1")
+				}
+			}
+			f.rowPass()
+			if next := f.release(Planning); next.Round != 0 {
+				t.Fatalf("planner started while new work was still in the cut: %+v", next)
+			}
+			f.rowPass()
+			if next := f.release(Planning); next.Round != 1 {
+				t.Fatalf("next planner did not start: %+v", next)
+			}
+			for _, n := range []int{10, 11, 12} {
+				if got := f.issue(n).Milestone; got != 2 {
+					t.Errorf("issue #%d is in milestone %d, want 2", n, got)
+				}
+			}
+			if moves := f.releaseRow(key, Cutting).CutMoves; moves == nil || !moves.Done ||
+				!slices.Equal(moves.Issues, []int{10, 11, 12}) {
+				t.Fatalf("completed moves = %+v", moves)
+			}
+			grants := f.syncReleaseRunner()
+			if len(grants) != 1 || grants[0].ResultContext == nil {
+				t.Fatalf("next planner grants = %+v", grants)
+			}
+			if got := grants[0].ResultContext.ReleaseCandidates; !slices.Equal(got, []int{10, 11, 12}) {
+				t.Fatalf("next plan candidates = %v, want [10 11 12]", got)
+			}
+		})
+	}
+}
+
+// Reject leaving a checkpointed cut in the configured milestone when its
+// issue closes between the store write and the rename.
+func TestClosedReleaseFinishesPendingRename(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "version and revision"
+		if legacy {
+			name = "legacy version only"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, key := cutFixture(t)
+			f.resync()
+			if legacy {
+				f.changeRelease(key, func(rec *Record) { rec.Version = "2026.12.0" })
+			} else {
+				f.pass(key)
+			}
+			f.issue(runReleaseIssue).State = "CLOSED"
+			f.pass(key)
+			f.pass(controlplane.ReleaseKey)
+			if got := f.api.Milestones[0]; got.Number != 1 || got.Title != "v2026.12.0" {
+				t.Fatalf("version milestone = %+v", got)
+			}
+			if next := f.release(Opening); next.Key != "2-0" || len(f.api.Milestones) != 2 {
+				t.Fatalf("next release = %+v, milestones = %+v", next, f.api.Milestones)
+			}
+			if rec := f.releaseRow(key, Cutting); len(rec.Dispatches) != 0 || len(f.api.Dispatches) != 0 {
+				t.Fatalf("closed release recorded or sent a dispatch: %+v", rec.Dispatches)
+			}
+		})
+	}
+}
+
+// A deleted historical issue is no longer an open cut.
+func TestReleaseIgnoresDeletedHistoricalCutIssue(t *testing.T) {
+	f, first := cutFixture(t)
+	f.resync()
+	f.pass(first)
+	f.pass(first)
+	f.pass(controlplane.ReleaseKey)
+	f.rowPass()
+	second := controlplane.Key{Kind: controlplane.Release, ID: "2-0"}
+	f.changeRelease(second, func(rec *Record) { rec.Plan = []int{} })
+	f.api.Issues = slices.DeleteFunc(f.api.Issues, func(issue githubtest.TestIssue) bool {
+		return issue.Number == runReleaseIssue
+	})
+	f.pass(second)
+	if rec := f.releaseRow(second, Cutting); rec.Version != "2026.12.1" || rec.CutRevision != "root" {
+		t.Fatalf("cut after deleting the first release issue = %+v", rec)
 	}
 }
 

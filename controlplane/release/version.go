@@ -99,24 +99,29 @@ func (r reconciler) releaseMilestone(ctx context.Context, number int) (github.Mi
 	return milestones[index], milestones, nil
 }
 
-func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template, title string, milestones []github.Milestone, revision string) error {
+func (r reconciler) recoverMilestoneVersion(ctx context.Context, rec *storedRelease, title string) (bool, error) {
+	if rec.Version != "" || !versionMilestone.MatchString(title) {
+		return false, nil
+	}
+	return true, r.saveCutVersion(ctx, rec, strings.TrimPrefix(title, "v"), "", "release version read from milestone")
+}
+
+func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template, milestones []github.Milestone, revision string) error {
 	// A repeat finds the version already checkpointed on the release record.
 	if rec.Version != "" {
 		return nil
 	}
-	cause := "release version read from milestone"
-	if versionMilestone.MatchString(title) {
-		rec.Version = strings.TrimPrefix(title, "v")
-	} else {
-		version, err := r.nextVersion(ctx, branch, milestones)
-		if err != nil {
-			return err
-		}
-		rec.Version = version
-		cause = "release version taken"
+	version, err := r.nextVersion(ctx, branch, milestones)
+	if err != nil {
+		return err
 	}
+	return r.saveCutVersion(ctx, rec, version, revision, "release version taken")
+}
+
+func (r reconciler) saveCutVersion(ctx context.Context, rec *storedRelease, version, revision, cause string) error {
 	priorRevision, priorMoves := rec.CutRevision, rec.CutMoves
-	rec.CutRevision, rec.CutMoves = revision, &cutMoves{}
+	rec.Version, rec.CutRevision = version, revision
+	rec.enrollCutMoves(true)
 	if err := rec.save(ctx, r.store, Cutting, cause); err != nil {
 		rec.Version = ""
 		rec.CutRevision, rec.CutMoves = priorRevision, priorMoves

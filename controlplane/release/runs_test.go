@@ -182,6 +182,41 @@ func TestReleaseDispatchLooksUpAppRun(t *testing.T) {
 	}
 }
 
+// A lost reply for the next cut must resolve to its own run even while the
+// previous cut's run is within the lookup's clock-skew window.
+func TestReleaseDispatchSkipsRunOwnedByPreviousCut(t *testing.T) {
+	f, first := cutFixture(t)
+	f.resync()
+	f.pass(first)
+	f.pass(first)
+	f.pass(first)
+	if got := f.releaseRow(first, Cutting).Dispatches[0].Create.ObjectID; got != 101 {
+		t.Fatalf("first cut run = %d, want 101", got)
+	}
+	f.api.WorkflowRuns[0].CreatedAt = f.now()
+	f.issue(runReleaseIssue).State = "CLOSED"
+	f.pass(controlplane.ReleaseKey)
+	f.rowPass()
+	second := controlplane.Key{Kind: controlplane.Release, ID: "2-0"}
+	f.changeRelease(second, func(rec *Record) { rec.Plan = []int{} })
+	f.pass(second)
+	f.pass(second)
+	f.api.DispatchOutcomes = []string{"empty"}
+	delay := f.pass(second)
+	if len(f.api.WorkflowRuns) != 2 || delay <= 0 {
+		t.Fatalf("second dispatch after losing its response: %d runs, retry %v", len(f.api.WorkflowRuns), delay)
+	}
+	f.api.WorkflowRuns[1].CreatedAt = f.now()
+	f.advance(delay)
+	f.pass(second)
+	if got := f.releaseRow(second, Cutting).Dispatches[0].Create.ObjectID; got != 102 {
+		t.Fatalf("second cut run = %d, want 102", got)
+	}
+	if posts, _, _, _ := f.workflowCounts(); posts != 2 {
+		t.Fatalf("workflow POSTs = %d, want 2", posts)
+	}
+}
+
 // A successful POST with an unusable response may have created a run.
 func TestReleaseDispatchAdoptsRunWithUnusableResponse(t *testing.T) {
 	for _, outcome := range []string{"empty", "malformed"} {

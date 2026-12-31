@@ -3,6 +3,7 @@ package release
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -23,7 +24,7 @@ func (r reconciler) cut(ctx context.Context, cfg target.Config, rec *storedRelea
 		if err != nil || revision == "" {
 			return err
 		}
-		return r.takeVersion(ctx, rec, cfg.Release.Branch, milestone.Title, milestones, revision)
+		return r.takeVersion(ctx, rec, cfg.Release.Branch, milestones, revision)
 	}
 	if rec.CutRevision == "" {
 		return r.checkpointCut(ctx, cfg, rec)
@@ -37,24 +38,12 @@ func (r reconciler) cut(ctx context.Context, cfg target.Config, rec *storedRelea
 func (r reconciler) recordCutOnGitHub(ctx context.Context, workTitle string, rec *storedRelease, issue github.Issue, milestone github.Milestone) error {
 	versionTitle := "v" + rec.Version
 	if milestone.Title != versionTitle {
-		if milestone.Title == workTitle && rec.CutMoves == nil {
-			// Older checkpoints could already hold a version while the
-			// release still occupied the milestone in work.
-			rec.CutMoves = &cutMoves{}
-			if err := rec.save(ctx, r.store, Cutting, "release moves enabled before rename"); err != nil {
-				return err
-			}
+		if err := r.renameCutMilestone(ctx, workTitle, rec, milestone, versionTitle); err != nil {
+			return err
 		}
-		err := r.client.RenameMilestone(ctx, milestone.Number, versionTitle)
-		for _, snapshot := range r.cache.OpenIssues() {
-			if snapshot.Milestone.Number == milestone.Number {
-				r.cache.InvalidateIssue(snapshot.Number)
-			}
-		}
-		r.store.Requeue(controlplane.ReleaseKey)
-		if err != nil {
-			return fmt.Errorf("rename release milestone %d to %s: %w", milestone.Number, versionTitle, err)
-		}
+	}
+	if issue.Number == 0 {
+		return nil
 	}
 	title := "Release " + versionTitle
 	key, version, hasMarker := parseIssueMarker(issue)
@@ -75,6 +64,26 @@ func (r reconciler) recordCutOnGitHub(ctx context.Context, workTitle string, rec
 	r.cache.InvalidateIssue(issue.Number)
 	if err != nil {
 		return fmt.Errorf("retitle release issue #%d: %w", issue.Number, err)
+	}
+	return nil
+}
+
+func (r reconciler) renameCutMilestone(ctx context.Context, workTitle string, rec *storedRelease, milestone github.Milestone, versionTitle string) error {
+	if rec.enrollCutMoves(milestone.Title == workTitle) {
+		if err := rec.save(ctx, r.store, Cutting, "release moves enabled before rename"); err != nil {
+			rec.CutMoves = nil
+			return err
+		}
+	}
+	err := r.client.RenameMilestone(ctx, milestone.Number, versionTitle)
+	for _, snapshot := range r.cache.OpenIssues() {
+		if snapshot.Milestone.Number == milestone.Number {
+			r.cache.InvalidateIssue(snapshot.Number)
+		}
+	}
+	r.store.Requeue(controlplane.ReleaseKey)
+	if err != nil {
+		return fmt.Errorf("rename release milestone %d to %s: %w", milestone.Number, versionTitle, err)
 	}
 	return nil
 }
@@ -130,6 +139,9 @@ func (r reconciler) hasOpenCut(ctx context.Context, current string) (bool, error
 		}
 		n := int(rec.Issue.ObjectID)
 		issue, err := r.cache.RefreshIssue(ctx, n)
+		if errors.Is(err, github.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return false, fmt.Errorf("read cut release issue #%d: %w", n, err)
 		}

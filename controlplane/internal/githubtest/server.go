@@ -573,7 +573,8 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	milestone, _ := strconv.Atoi(query.Get("milestone"))
-	if query.Get("state") != "all" || query.Get("creator") != "seter[bot]" {
+	openMilestone := query.Get("state") == "open" && milestone != 0 && query.Get("creator") == ""
+	if !openMilestone && (query.Get("state") != "all" || query.Get("creator") != "seter[bot]") {
 		g.T.Errorf("invalid lookup query %s", r.URL.RawQuery)
 	}
 	if milestone == 0 {
@@ -589,7 +590,10 @@ func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
 	ordered := slices.Clone(g.Issues)
 	slices.SortFunc(ordered, func(a, b TestIssue) int { return cmp.Compare(b.Number, a.Number) })
 	for _, issue := range ordered {
-		if milestone != 0 && issue.Milestone != milestone || g.HideIssueLookup && issue.AuthorID == AppID {
+		if milestone != 0 && issue.Milestone != milestone {
+			continue
+		}
+		if openMilestone && issue.State != "OPEN" || !openMilestone && g.HideIssueLookup && issue.AuthorID == AppID {
 			continue
 		}
 		rows = append(rows, map[string]any{

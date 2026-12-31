@@ -62,8 +62,12 @@ func (d Dispatch) publish() bool {
 	return d.Step == CandidateStep || d.Step == FinalStep
 }
 
-// appendDispatch serializes unresolved intents on a workflow and ref so
-// their lookups cannot adopt each other's runs.
+func (d Dispatch) pending() bool {
+	return !d.Completed
+}
+
+// appendDispatch serializes unresolved intents within a release on a
+// workflow and ref so their lookups cannot adopt each other's runs.
 func (rec *Record) appendDispatch(dispatch Dispatch) bool {
 	for _, existing := range rec.Dispatches {
 		if existing.Workflow == dispatch.Workflow && existing.Ref == dispatch.Ref && existing.Create.ObjectID == 0 {
@@ -135,9 +139,10 @@ func (r reconciler) stepRuns(ctx context.Context, rec *storedRelease, dispatchBl
 	var after time.Duration
 	var result error
 	for i, dispatch := range rec.Dispatches {
-		switch {
-		case dispatch.Completed:
+		if !dispatch.pending() {
 			continue
+		}
+		switch {
 		case dispatch.Create.ObjectID != 0:
 			result = errors.Join(result, r.readRun(ctx, rec, i))
 		case !dispatchBlocked:
@@ -172,13 +177,7 @@ func (r reconciler) stepDispatch(ctx context.Context, rec *storedRelease, i int)
 			if err != nil {
 				return nil, err
 			}
-			var found []github.Keyed
-			for _, run := range runs {
-				if rec.dispatchForRun(run.ID) < 0 {
-					found = append(found, github.Keyed{ID: run.ID, Kind: kind, Key: key})
-				}
-			}
-			return found, nil
+			return r.unclaimedRuns(ctx, runs, kind, key)
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// This intent can repeat once after a window of empty lookups.
@@ -202,6 +201,24 @@ func (r reconciler) stepDispatch(ctx context.Context, rec *storedRelease, i int)
 		return 0, nil
 	}
 	return progress.After, nil
+}
+
+func (r reconciler) unclaimedRuns(ctx context.Context, runs []github.WorkflowRun, kind, key string) ([]github.Keyed, error) {
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	releases, err := listReleases(ctx, r.store)
+	if err != nil {
+		return nil, err
+	}
+	var found []github.Keyed
+	for _, run := range runs {
+		// The observation window can include a previous release's run.
+		if !slices.ContainsFunc(releases, func(rec storedRelease) bool { return rec.dispatchForRun(run.ID) >= 0 }) {
+			found = append(found, github.Keyed{ID: run.ID, Kind: kind, Key: key})
+		}
+	}
+	return found, nil
 }
 
 func (r reconciler) readRun(ctx context.Context, rec *storedRelease, i int) error {
@@ -246,7 +263,7 @@ func RequeueRuns(ctx context.Context, store *controlplane.Store) error {
 		return err
 	}
 	for _, rec := range releases {
-		if slices.ContainsFunc(rec.Dispatches, func(d Dispatch) bool { return !d.Completed }) {
+		if slices.ContainsFunc(rec.Dispatches, Dispatch.pending) {
 			store.Requeue(rec.key())
 		}
 	}

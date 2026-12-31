@@ -244,6 +244,34 @@ func (c *Client) AppIssuesInMilestone(ctx context.Context, milestone int) ([]Iss
 	return c.appIssues(ctx, url.Values{"milestone": {strconv.Itoa(milestone)}})
 }
 
+// OpenMilestoneIssueNumbers lists the open issues currently in a milestone.
+func (c *Client) OpenMilestoneIssueNumbers(ctx context.Context, milestone int) ([]int, error) {
+	query := url.Values{"milestone": {strconv.Itoa(milestone)}, "state": {"open"}}
+	var result []int
+	err := c.listRepositoryIssues(ctx, query, func(item issueRow) {
+		result = append(result, item.Number)
+	})
+	return result, err
+}
+
+type issueRow struct {
+	Number      int
+	Body, State string
+	StateReason string `json:"state_reason"`
+	User        struct{ ID int64 }
+	PullRequest json.RawMessage `json:"pull_request"`
+}
+
+func (c *Client) listRepositoryIssues(ctx context.Context, query url.Values, visit func(issueRow)) error {
+	query.Set("per_page", "100")
+	return readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) bool {
+		if item.PullRequest == nil {
+			visit(item)
+		}
+		return true
+	})
+}
+
 func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, error) {
 	id, slug, err := c.appAccount(ctx)
 	if err != nil {
@@ -251,17 +279,9 @@ func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, erro
 	}
 	query.Set("state", "all")
 	query.Set("creator", appLogin(slug))
-	query.Set("per_page", "100")
-	type issueRow struct {
-		Number      int
-		Body, State string
-		StateReason string `json:"state_reason"`
-		User        struct{ ID int64 }
-		PullRequest json.RawMessage `json:"pull_request"`
-	}
 	var result []Issue
-	err = readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) bool {
-		if item.PullRequest == nil && item.User.ID == id {
+	err = c.listRepositoryIssues(ctx, query, func(item issueRow) {
+		if item.User.ID == id {
 			result = append(result, Issue{
 				Number:      item.Number,
 				Body:        item.Body,
@@ -270,7 +290,6 @@ func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, erro
 				Author:      Actor{ID: id, Bot: true},
 			})
 		}
-		return true
 	})
 	if err != nil {
 		return nil, err

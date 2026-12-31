@@ -18,13 +18,16 @@ import (
 
 func (f *fixture) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template) error {
 	if rec.Version != "" {
-		return f.reconciler.takeVersion(ctx, rec, branch, "", nil, "")
+		return f.reconciler.takeVersion(ctx, rec, branch, nil, "")
 	}
 	milestone, milestones, err := f.releaseMilestone(ctx, rec.Milestone)
 	if err != nil {
 		return err
 	}
-	return f.reconciler.takeVersion(ctx, rec, branch, milestone.Title, milestones, "")
+	if restored, err := f.recoverMilestoneVersion(ctx, rec, milestone.Title); restored || err != nil {
+		return err
+	}
+	return f.reconciler.takeVersion(ctx, rec, branch, milestones, "")
 }
 
 const (

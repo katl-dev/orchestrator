@@ -103,13 +103,15 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 
 	n := int(rec.Issue.ObjectID)
 	issue, err := r.cache.RefreshIssue(ctx, n)
-	if err != nil {
+	missing := errors.Is(err, github.ErrNotFound)
+	if err != nil && (!missing || rec.Version == "") {
 		return after, fmt.Errorf("read release issue #%d: %w", n, err)
 	}
 	held, err := control.Held(ctx, issue, r.admitter.TrustedAccount)
 	if err != nil {
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
+	ended := missing || issue.State == "CLOSED"
 	paused := held || issue.State != "OPEN" || rec.Abandonment != nil
 	if paused && plannerPending {
 		r.withdrawPlanner(rec)
@@ -117,17 +119,18 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	var milestone github.Milestone
 	var milestones []github.Milestone
 	var cutErr error
-	if rec.Version != "" && !paused {
+	if rec.Version != "" && (!paused || (ended && rec.Abandonment == nil)) {
 		// An unsent dispatch can already be checkpointed, including in a
-		// store that predates the rename. Repair GitHub before sending it.
+		// store that predates the rename. A closed issue still leaves the
+		// cut's milestone to rename so the next release can open.
 		milestone, _, cutErr = r.releaseMilestone(ctx, rec.Milestone)
-		if cutErr == nil && rec.CutRevision != "" {
+		if cutErr == nil && (rec.CutRevision != "" || ended) {
 			cutErr = r.recordCutOnGitHub(ctx, cfg.Scope.Milestone, &rec, issue, milestone)
 		}
 	}
 	runDelay, runErr := r.stepRuns(ctx, &rec, paused || cutErr != nil)
 	after = controlplane.Sooner(after, runDelay)
-	if cutErr != nil {
+	if cutErr != nil || missing {
 		return after, errors.Join(runErr, cutErr)
 	}
 	if rec.Version == "" {
@@ -135,13 +138,12 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 		if err != nil {
 			return after, errors.Join(runErr, err)
 		}
-		if versionMilestone.MatchString(milestone.Title) {
-			if err := r.takeVersion(ctx, &rec, cfg.Release.Branch, milestone.Title, milestones, ""); err != nil {
-				return after, errors.Join(runErr, err)
-			}
-			if plannerPending {
-				r.withdrawPlanner(rec)
-			}
+		restored, err := r.recoverMilestoneVersion(ctx, &rec, milestone.Title)
+		if err != nil {
+			return after, errors.Join(runErr, err)
+		}
+		if restored && plannerPending {
+			r.withdrawPlanner(rec)
 		}
 	}
 	judgeDelay, judgeErr := r.stepRunFailures(ctx, cfg, &rec, issue, paused)
@@ -222,9 +224,7 @@ func (r reconciler) open(ctx context.Context, title string, cadence time.Duratio
 		}
 	}
 	rec := storedRelease{Record: Record{Key: fmt.Sprintf("%d-%d", milestone, count), Milestone: milestone}}
-	if existing := matchingIssues(found, rec.Key); len(existing) != 0 {
-		rec.Issue.Checkpoint(now, existing[0].ID)
-	}
+	checkpointExistingReleaseIssue(found, rec.Key, &rec.Issue, now)
 	// The write enqueues the row. Its fresh intent only creates after the
 	// milestone lookup has checked for an issue left by a previous store.
 	return rec.save(ctx, r.store, phaseFor(rec.Record, false), "release milestone selected")
@@ -260,6 +260,15 @@ func matchingIssues(found []github.Issue, key string) []github.Keyed {
 	}
 	slices.SortFunc(matches, func(a, b github.Keyed) int { return cmp.Compare(a.ID, b.ID) })
 	return matches
+}
+
+func checkpointExistingReleaseIssue(found []github.Issue, key string, intent *github.KeyedCreate, now time.Time) bool {
+	matches := matchingIssues(found, key)
+	if len(matches) == 0 {
+		return false
+	}
+	intent.Checkpoint(now, matches[0].ID)
+	return true
 }
 
 func (r reconciler) stepIssue(ctx context.Context, rec *storedRelease) (time.Duration, error) {
@@ -318,8 +327,7 @@ func (r reconciler) stepIssue(ctx context.Context, rec *storedRelease) (time.Dur
 		if err != nil {
 			return 0, fmt.Errorf("look up release issue %s: %w", rec.Key, err)
 		}
-		if existing := matchingIssues(found, rec.Key); len(existing) != 0 {
-			intent.Checkpoint(now, existing[0].ID)
+		if checkpointExistingReleaseIssue(found, rec.Key, &intent, now) {
 			return 0, scope.Save(ctx)
 		}
 	}
