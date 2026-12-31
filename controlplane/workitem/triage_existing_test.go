@@ -38,9 +38,9 @@ func existingTriageResult(t *testing.T, blockers, dependants []int) string {
 	return fmt.Sprintf(`{"action":"existing","reason":"This work needs the named issues.","guidance":null,"blocked_by":%s,"release_dependants":%s,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":null}`, b, d)
 }
 
-func existingTriageFixture(t *testing.T, stop string) (triageFixture, controlplane.LeaseGrant) {
+func existingTriageFixture(f *fixture, stop string) (triageFixture, controlplane.LeaseGrant) {
+	t := f.t
 	t.Helper()
-	f := setup(t)
 	var grant controlplane.LeaseGrant
 	switch stop {
 	case "design review":
@@ -48,6 +48,8 @@ func existingTriageFixture(t *testing.T, stop string) (triageFixture, controlpla
 		f.repo.prs[0].HeadRef, f.repo.prs[0].BaseRef = Branch(issueNumber), "main"
 		f.pass()
 		grant = f.grant(triager, generation+1)
+	case "planner":
+		grant = f.triagePlannerStop()
 	case "author with PR":
 		f.planFirst()
 		author := f.grant(implementer, 2)
@@ -95,7 +97,7 @@ func (f triageFixture) publishExistingWait(waiting bool) {
 func TestWorkItemTriageExistingWaitsAndResumes(t *testing.T) {
 	for _, stop := range []string{"author", "author with PR", "design review"} {
 		t.Run(stop, func(t *testing.T) {
-			f, triage := existingTriageFixture(t, stop)
+			f, triage := existingTriageFixture(setup(t), stop)
 			f.publishExistingWait(false)
 			f.gh.blockers[successor] = []int{waiter}
 			f.gh.blockers[waiter] = []int{issueNumber, unrelated}
@@ -158,7 +160,7 @@ func TestWorkItemTriageExistingRestartsAfterWrites(t *testing.T) {
 	want := []string{"unlink", "unlink", "add", "add"}
 	for cut := range want {
 		t.Run(fmt.Sprintf("write-%d", cut+1), func(t *testing.T) {
-			f, triage := existingTriageFixture(t, "author")
+			f, triage := existingTriageFixture(setup(t), "author")
 			f.gh.blockers[waiter], f.gh.blockers[secondWaiter] = []int{issueNumber}, []int{issueNumber}
 			f.reportTriage(triage, existingTriageResult(t, []int{successor, secondBlocker}, []int{waiter, secondWaiter}))
 			f.pass()
@@ -198,7 +200,7 @@ func TestWorkItemTriageExistingRestartsAfterWrites(t *testing.T) {
 // Reject waiting for a graph to show an open dependency when every staged
 // blocker closed before that graph was published.
 func TestWorkItemTriageExistingBlockersCloseBeforePublication(t *testing.T) {
-	f, triage := existingTriageFixture(t, "author")
+	f, triage := existingTriageFixture(setup(t), "author")
 	f.publishExistingWait(false)
 	f.reportTriage(triage, existingTriageResult(t, []int{successor}, []int{}))
 	f.pass()
@@ -249,7 +251,7 @@ func TestWorkItemTriageExistingRefusals(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, triage := existingTriageFixture(t, "author")
+			f, triage := existingTriageFixture(setup(t), "author")
 			hold := f.setupStopHolds()
 			f.gh.blockers[waiter] = []int{issueNumber}
 			f.reportTriage(triage, existingTriageResult(t, []int{tc.blocker}, []int{waiter}))
@@ -294,7 +296,7 @@ func (f triageFixture) requireExistingHold(generation int64, hold *stopHoldGitHu
 func TestWorkItemTriageExistingCycleAfterRelease(t *testing.T) {
 	for _, corrected := range []bool{false, true} {
 		t.Run(fmt.Sprintf("corrected-%t", corrected), func(t *testing.T) {
-			f, triage := existingTriageFixture(t, "author")
+			f, triage := existingTriageFixture(setup(t), "author")
 			hold := f.setupStopHolds()
 			f.gh.blockers[waiter] = []int{issueNumber}
 			f.gh.blockers[successor] = []int{waiter, unrelated}
@@ -332,7 +334,7 @@ func TestWorkItemTriageExistingCycleAfterRelease(t *testing.T) {
 // Reject writing to any endpoint while a staged dependant is held, or
 // unblocking the source before verifying the releases and new wait.
 func TestWorkItemTriageExistingRechecksStagedHolds(t *testing.T) {
-	f, triage := existingTriageFixture(t, "author")
+	f, triage := existingTriageFixture(setup(t), "author")
 	f.gh.blockers[waiter], f.gh.blockers[secondWaiter] = []int{issueNumber}, []int{issueNumber}
 	f.reportTriage(triage, existingTriageResult(t, []int{successor}, []int{waiter, secondWaiter}))
 	f.pass()
@@ -354,7 +356,7 @@ func TestWorkItemTriageExistingRechecksStagedHolds(t *testing.T) {
 // Reject reporting a merged delivery as a reconciliation error when the
 // maintainer releases the refusal hold before any dependency write began.
 func TestWorkItemTriageExistingHoldReleaseAfterMerge(t *testing.T) {
-	f, triage := existingTriageFixture(t, "author with PR")
+	f, triage := existingTriageFixture(setup(t), "author with PR")
 	hold := f.setupStopHolds()
 	f.gh.missing[successor] = true
 	f.reportTriage(triage, existingTriageResult(t, []int{successor}, []int{}))
@@ -372,7 +374,7 @@ func TestWorkItemTriageExistingHoldReleaseAfterMerge(t *testing.T) {
 // A restored endpoint can still be on hold when the source's refusal hold is
 // released. Reject superseding the decision or writing while that hold lasts.
 func TestWorkItemTriageExistingHoldReleaseWaitsForEndpoint(t *testing.T) {
-	f, triage := existingTriageFixture(t, "author")
+	f, triage := existingTriageFixture(setup(t), "author")
 	hold := f.setupStopHolds()
 	f.gh.missing[successor] = true
 	f.reportTriage(triage, existingTriageResult(t, []int{successor}, []int{}))

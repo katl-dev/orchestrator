@@ -68,6 +68,14 @@ func TestWorkItemTriageAllowanceFromGrants(t *testing.T) {
 				f.pass()
 				stopAuthor(next)
 				next++
+				final := f.grant(triager, next)
+				attempt, err := f.store.Attempt(t.Context(), final.ID)
+				if err != nil || attempt.Triage == nil || attempt.Triage.Mode != controlplane.TriageFinal ||
+					attempt.Triage.Limits == nil || attempt.Triage.Limits.OrdinaryUsed != 2 {
+					t.Fatalf("final triage input = %+v (error %v)", attempt.Triage, err)
+				}
+				f.endTriageFailed(final)
+				next++
 			} else {
 				f.sync(controlplane.AttemptReport{
 					ID:         second.ID,
@@ -226,13 +234,19 @@ func TestWorkItemTriageZeroSlots(t *testing.T) {
 	f.pass()
 	a := f.grant(planner, 1)
 	f.sync(reportStop(t, a, "prerequisite", ""))
+	f.pass()
+	f.pass()
+	final := f.grant(triager, 2)
+	f.requireFinalOffer(final, 0, finalActions, "ordinary slots used 0/0")
+	// Missing required role fields leaves no decision for the controller to apply.
+	f.reportTriage(final, `{"action":"existing","reason":"The named work must land first."}`)
 	for range 7 {
 		f.pass()
 		f.noGrant()
 	}
 	f.phase(WaitMaintainer)
-	f.requireAttempts(1)
-	f.requireStopHold(gh, "ordinary triage allowance (work.triages) is exhausted", "ordinary slots used 0/0")
+	f.requireAttempts(2)
+	f.requireStopHold(gh, "Final triage ended without a usable decision.", "ordinary triage allowance (work.triages) is exhausted", "ordinary slots used 0/0")
 }
 
 // Reject conflating the filing and division bounds on a final grant.
@@ -244,8 +258,8 @@ func TestFinalTriageDivisionAtGenerationLimit(t *testing.T) {
 	}
 	stop := facts.resolveStop(workStop{phase: ToTriage}, 0)
 	want := controlplane.TriageLimits{OriginKey: "90/part", Origin: origin, OrdinaryLimit: 2}
-	if stop.grantTriager || stop.triageBound == nil || *stop.triageBound != want ||
-		!strings.Contains(stop.holdReason, "filing generation limit") {
+	if stop.phase != ToTriage || !stop.grantTriager || stop.triageMode != controlplane.TriageFinal ||
+		stop.triageBound == nil || *stop.triageBound != want {
 		t.Fatalf("generation bound = %+v", stop)
 	}
 	for _, mode := range []controlplane.TriageMode{controlplane.TriageFinal, controlplane.TriageRestricted} {

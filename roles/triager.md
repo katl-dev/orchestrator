@@ -151,6 +151,9 @@ against its linked work, a tracker search for unlinked work, and the current
 default branch. Check the claimed obstacle against the repository before
 choosing a decision. The orchestrator carries it out.
 
+When the brief has a `Final triage` section, choose only from the actions
+it lists. The general guidance below explains when to use each action.
+
 - Choose `retry` when the obstacle has been resolved or the evidence shows
   the work was already unblocked.
 - Choose `existing` when open issues provide what the source issue needs.
