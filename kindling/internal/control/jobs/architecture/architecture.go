@@ -90,6 +90,11 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
+	incomplete := o.Ledger.IncompleteArchitecture(head, o.PlanScope()) != nil
+	if incomplete {
+		// A spread judgment can still run after the scout's review is exhausted.
+		o.ScoutReport = nil
+	}
 	moreAllowed := o.ScoutReport != nil && len(o.ScoutReport.Candidates) > 0 && !o.ScoutRan(head, issue.ScoutMore)
 	if o.ScoutReport == nil {
 		o.ScoutReport = &issue.ScoutReport{}
@@ -106,13 +111,13 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
-	check := instanceCheck{added: added, moreAllowed: moreAllowed}
+	check := instanceCheck{added: added, moreAllowed: moreAllowed, classify: j.cfg().Architecture.Classify}
 	for _, c := range o.ScoutReport.Candidates {
 		for _, site := range c.Sites {
 			check.sites = append(check.sites, site.At)
 		}
 	}
-	if earlier := o.LatestJudged; earlier != nil {
+	if earlier := o.LatestJudged; earlier != nil && !incomplete {
 		if o.Ledger.KeptChange(head, earlier.Head) {
 			check.judgedOnHead = o.JudgedOnHead
 		} else {
@@ -148,6 +153,9 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if err != nil {
 		return nil, err
 	}
+	if incomplete {
+		b.Task("The scout review did not complete. Judge only the spread candidates and return an empty instances array.")
+	}
 	b.Text("%s", spreadText+j.unitContext(o, len(spreadText)))
 	brief, files := b.Turn()
 
@@ -158,6 +166,9 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		if !answers.Decode(&rec, run, &answer) {
 			return nil, nil
 		}
+		if incomplete && len(answer.Instances) > 0 {
+			return []string{"instances: use an empty array because only spread candidates are being judged"}, nil
+		}
 		counts := answers.HeadLines{Git: j.git, Ctx: ctx, Rev: head, Counts: map[string]int{}, Contents: map[string][]string{}}
 		if answer.Status == "judged" {
 			for _, in := range answer.Instances {
@@ -165,9 +176,21 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 				for _, at := range in.Existing {
 					counts.Read(at.Path)
 				}
+				if in.Agreement != nil {
+					counts.Read(in.Agreement.Path)
+				}
+				if in.Repair != nil {
+					for _, retirement := range in.Repair.Retire {
+						counts.Read(retirement.Path)
+					}
+					for _, caller := range in.Repair.Callers {
+						counts.Read(caller.Path)
+					}
+				}
 			}
 		}
 		check.lines = counts.Counts
+		check.contents = counts.Contents
 		problems := validateInstances(check, answer)
 		if answer.Status == ledger.OutcomeMore {
 			if len(answer.SpreadAnswers) != 0 {

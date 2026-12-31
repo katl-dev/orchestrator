@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // scoutResult is what a scout answers with.
@@ -71,6 +72,19 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			invalid.Sites[0].At.Line = 40
 			in := decidetest.DuplicateInstance()
 			in.Decision, in.Revisit = decision, "A third implementation of the same contract appears."
+			if decision == ledger.DecisionConsolidate {
+				in.Repair = &roles.OwnershipRepair{
+					Question:      "Which repository name is current?",
+					OwnerPath:     "a.go",
+					Definition:    "func repoName(",
+					Retire:        []roles.RepairRetirement{{Path: "b.go", Literal: "func projectName("}},
+					Callers:       []roles.RepairCaller{{Path: "b.go", Name: "projectName"}},
+					Preserve:      "Display the current repository name.",
+					Compatibility: "none",
+				}
+			} else {
+				in.Relation, in.Reason = "similar", "The project label and repository name can vary independently."
+			}
 			h := &scriptedReviewer{results: []string{
 				jobstest.JSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{invalid}}),
 				jobstest.JSON(scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{valid}}),

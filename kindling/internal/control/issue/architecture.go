@@ -43,6 +43,9 @@ func WriteInstances(b *strings.Builder, instances []ledger.Instance) {
 		if in.Revisit != "" {
 			fmt.Fprintf(b, "  Revisit: %s\n", in.Revisit)
 		}
+		if in.Agreement != nil {
+			fmt.Fprintf(b, "  Shared contract test: %s\n", Located(*in.Agreement))
+		}
 	}
 }
 

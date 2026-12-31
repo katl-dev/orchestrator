@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const (
@@ -25,16 +26,18 @@ type Location struct {
 }
 
 type Instance struct {
-	What       string     `json:"what"`
-	Added      Location   `json:"added"`
-	Existing   []Location `json:"existing"`
-	Relation   string     `json:"relation"`
-	Risk       string     `json:"risk"`
-	Divergence string     `json:"divergence"`
-	Cost       string     `json:"cost"`
-	Decision   string     `json:"decision"`
-	Reason     string     `json:"reason"`
-	Revisit    string     `json:"revisit"`
+	What       string                 `json:"what"`
+	Added      Location               `json:"added"`
+	Existing   []Location             `json:"existing"`
+	Relation   string                 `json:"relation"`
+	Risk       string                 `json:"risk"`
+	Divergence string                 `json:"divergence"`
+	Cost       string                 `json:"cost"`
+	Decision   string                 `json:"decision"`
+	Reason     string                 `json:"reason"`
+	Revisit    string                 `json:"revisit"`
+	Repair     *roles.OwnershipRepair `json:"repair"`
+	Agreement  *Location              `json:"agreement"`
 }
 
 // ArchRefused reports whether the scout or the architectural judge ended on a
@@ -50,12 +53,15 @@ func (a Attempt) MixedArchReview() bool {
 	return len(a.SpreadCandidates) > 0 && a.Candidates > 0
 }
 
-// archRefusals counts refused architectural judge attempts for the kept change
-// since the last successful architectural judge step in this plan.
+// archRefusals counts refused scout and duplicate judgments for the kept
+// change. Spread-only attempts settle their own candidates.
 func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt) {
 	for i := range l.Attempts {
 		a := &l.Attempts[i]
 		if !a.PlanStarted.Equal(scope) {
+			continue
+		}
+		if len(a.SpreadCandidates) > 0 && !a.MixedArchReview() {
 			continue
 		}
 		switch {

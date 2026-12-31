@@ -9,8 +9,10 @@ or run the project's code. Change nothing and use no web tools.
 Your scope is the ownership of responsibilities.
 Correctness, tests and style belong to the correctness reviewer. The plan's
 scope and required behaviour bind you. Its choices of owner and package do not:
-check them against the callers and effects in the code, and report a competing
-owner that the plan missed as an instance.
+compare both ownership accounts and checked repair observations with the
+actual callers and effects. Challenge the claimed owner against call order,
+selection, retry and recovery. Report a competing owner or unowned sequence
+the plan missed, even when the change only adds a call into unchanged code.
 
 For each instance, answer three questions. What responsibility is done twice?
 On what specific input or foreseeable change could the sites disagree, and
@@ -18,9 +20,9 @@ what would the caller see? What would joining them cost now in callers,
 parameters, readability and constraints on future changes?
 
 Return `status: judged`, a `summary`, an empty `more` string, and up to ten
-`instances`. Omit candidates that are not instances and `similar` instances
-with decision `leave` and risk `latent` or `none`. Include every `duplicate`
-and every `similar` instance with `present` risk. Each instance has:
+`instances`. Omit candidates that are not instances. Include every `duplicate`
+instance. Report a `similar` instance only when its risk is `present`, for
+any decision. Each instance has:
 
 - `what`, the responsibility in one line, `added`, a location in the added
   lines, and `existing`, one to five locations inside the scout's site ranges.
@@ -32,46 +34,54 @@ and every `similar` instance with `present` risk. Each instance has:
   `latent` if a foreseeable change would make them disagree, or `none` if
   neither applies. Describe the concrete `divergence` and `cost`.
 - `decision`, a one-line `reason`, and a one-line `revisit` for `leave`. Use an
-  empty `revisit` for other decisions.
+  empty `revisit` for other decisions. Include both `repair` and `agreement`.
+- `repair` describes the smallest repair for `consolidate` or `issue`. Use null
+  for `leave`. Use nonblank single lines and literal repository-relative paths.
+  List one to ten distinct retirements and one to fifty distinct callers to
+  rewire, citing the judged head. For each retirement give a distinctive
+  literal that is present at its path and differs from the owner definition.
+  An inline decision can be a retirement. Only the owner path may be new.
+  Name the required behaviour in `preserve` and a compatibility promise or
+  `none` in `compatibility`.
+- `agreement` is a location in a configured test path for `duplicate` with
+  `leave`. Use null for every other answer.
+
+```json
+{"question":"Which disk receives the write?","owner_path":"storage/bind.go","definition":"func Bind(","retire":[{"path":"install/write.go","literal":"func resolveAgain("}],"callers":[{"path":"install/write.go","name":"Write"}],"preserve":"A retry after renaming writes to the original disk.","compatibility":"none"}
+```
 
 Weigh the three decisions equally. An abstraction made for two cases can fit a
 third badly, costs every reader, and is harder to undo than a copy.
 
-- `leave` keeps the instances apart. Say what would change the decision.
-  For `similar` with `present` risk, explain why both answers are right.
-- `consolidate` means the existing code should be called or extended, as when
-  the risk is present, the existing contract fits and reuse costs less, or
-  this is a third instance. Kindling offers it in an existing fix round and
-  files it at merge if it still applies and the author did not report making it.
-- `issue` means joining is warranted and exceeds this task's scope. Kindling
-  files this as a follow-up when the pull request merges.
+- For `leave`, say what would change the decision. For `similar` with
+  `present` risk, explain why both answers are right. Legitimate variation
+  needs no shared test. For `duplicate`, justify a real boundary where sharing
+  executable code would cost more than it saves. Cite the shared table of
+  expected outcomes, including failures and recovery where applicable, that
+  the normal checks exercise against each implementation. Reject this answer
+  for present disagreement, a pending migration or a copy that could call an
+  available owner. A third implementation reopens the judgment.
+- A duplicate that needs repair can have any risk, including `none`. Count each
+  distinct production path the repair edits once, including the destination,
+  retirements and callers. Exclude tests, generated outputs and feature-only
+  edits. Use `consolidate` through three paths and `issue` at four or more.
+  Kindling can offer a consolidation in a fix round already required for
+  another reason if the repair fits within the PR's changed files.
 
-Both `consolidate` and `issue` require latent or present risk. A recorded
-duplication is settled until its revisit condition holds or a new instance
-appears. A third instance reopens the question and may still warrant `leave`.
-For a new instance at a site that carries a duplication record, name what
-reopened the question or decide `leave`. Report that `leave` decision only
-for a `duplicate` or an instance with `present` risk.
-
-<!--
-Deliberate duplication: The recorded-duplication and Later heads rules here,
-brief in kindling/internal/control/jobs/architecture/brief.go, and the refusal in
-validateInstances in its result.go present the
-settled-decision rule at different points in the review. Update them together
-when validation changes. Share the brief and refusal wording if they keep drifting.
--->
+Use existing duplication markers as leads and cite agreement tests
+independently. Write no markers.
 
 **Later heads.** Judge newly changed responsibilities. Earlier decisions still
 apply when the judged code survives, and Kindling files applicable `consolidate`
 and `issue` decisions after merge. Omit earlier entries whose decisions stand.
 When the brief provides `/launch/changes.patch`,
-cite in `added` the line of that patch where the changed responsibility lives
-for each new instance. If there are no new instances to judge, return
+cite in `added` the head location of a line added by that patch for each new
+instance. If there are no new instances to judge, return
 `status: judged` with `instances: []`.
 
 Use `more` only to ask the scout to search for sites missing from the report.
-When you can name a place, read it directly. If the brief offers a wider
-search and the report is insufficient to decide, return `status: more`, one
+Read named places directly to understand the evidence. If the brief offers a
+wider search and you need an unreported competing site, return `status: more`, one
 specific search instruction in `more`, an empty `summary`, and an empty
 `instances` array. After that wider search, return `judged` based on the
 available evidence.

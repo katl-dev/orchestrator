@@ -9,6 +9,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/review/pathclass"
 )
 
 type result struct {
@@ -62,7 +63,7 @@ const rangeSchema = `{
   "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "lines": {"type": "integer"}}
 }`
 
-func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, candidates []issue.Candidate) (kept []issue.Candidate, problems []string) {
+func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, classify func(string) pathclass.Class, candidates []issue.Candidate) (kept []issue.Candidate, problems []string) {
 	if len(candidates) == 0 {
 		return candidates, nil
 	}
@@ -103,8 +104,9 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 				problems = append(problems, field+".at"+badRange)
 			} else {
 				before := len(siteProblems)
-				if !rangeHasLine(site.At, added[site.At.Path], false) {
-					siteProblems = append(siteProblems, field+".at: the site must include a line the change did not add")
+				class := classify(site.At.Path)
+				if !rangeHasLine(site.At, added[site.At.Path], false) && class != pathclass.Code && class != pathclass.Tests {
+					siteProblems = append(siteProblems, field+".at: a wholly added site must cite a distinct implementation or shared test in the configured code or test paths")
 				}
 				if overlaps(site.At, c.Added) {
 					siteProblems = append(siteProblems, field+".at: the site must not overlap the candidate's added range")

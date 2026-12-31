@@ -25,7 +25,12 @@ var accountProperties = []accountProperty{
 	},
 	{
 		"repairs",
-		json.RawMessage(fmt.Sprintf(`{"type": ["array", "null"], "description": "Every completed and deferred repair in the whole change, empty when there is none, null without an account.", "items": {
+		json.RawMessage(`{"type": ["array", "null"], "description": "Every completed and deferred repair in the whole change, empty when there is none, null without an account.", "items": ` + OwnershipRepairSchema + `}`),
+	},
+}
+
+// OwnershipRepairSchema is the repair object shared by authors and reviewers.
+var OwnershipRepairSchema = fmt.Sprintf(`{
   "type": "object", "additionalProperties": false, "required": ["question", "owner_path", "definition", "retire", "callers", "preserve", "compatibility"],
   "properties": {
     "question": {"type": "string"}, "owner_path": {"type": "string"}, "definition": {"type": "string"},
@@ -33,9 +38,7 @@ var accountProperties = []accountProperty{
     "callers": {"type": "array", "minItems": 1, "maxItems": %d, "items": {"type": "object", "additionalProperties": false, "required": ["path", "name"], "properties": {"path": {"type": "string"}, "name": {"type": "string"}}}},
     "preserve": {"type": "string"}, "compatibility": {"type": "string"}
   }
-}}`, roles.MaxOwnershipRetirements, roles.MaxOwnershipRepairCallers)),
-	},
-}
+}`, roles.MaxOwnershipRetirements, roles.MaxOwnershipRepairCallers)
 
 func withAccount(schema json.RawMessage, properties []accountProperty) (json.RawMessage, error) {
 	for _, p := range properties {

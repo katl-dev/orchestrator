@@ -9,17 +9,18 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/review/pathclass"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Schema is the schema of the architectural review's result.
-var Schema = json.RawMessage(strings.ReplaceAll(`{
+var Schema = json.RawMessage(strings.NewReplacer("LOCATION_ITEM", answers.LocationSchema, "REPAIR_ITEM", answers.OwnershipRepairSchema).Replace(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "more", "summary", "instances", "spread_answers"],
   "properties": {
     "status": {"type": "string", "enum": ["judged", "more"]},
-    "spread_answers": `+roles.SpreadAnswersSchema+`,
+    "spread_answers": ` + roles.SpreadAnswersSchema + `,
     "more": {"type": "string"},
     "summary": {"type": "string"},
     "instances": {
@@ -27,7 +28,7 @@ var Schema = json.RawMessage(strings.ReplaceAll(`{
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["what", "added", "existing", "relation", "risk", "divergence", "cost", "decision", "reason", "revisit"],
+        "required": ["what", "added", "existing", "relation", "risk", "divergence", "cost", "decision", "reason", "revisit", "repair", "agreement"],
         "properties": {
           "what": {"type": "string"},
           "added": LOCATION_ITEM,
@@ -38,12 +39,14 @@ var Schema = json.RawMessage(strings.ReplaceAll(`{
           "cost": {"type": "string"},
           "decision": {"type": "string", "enum": ["leave", "consolidate", "issue"]},
           "reason": {"type": "string"},
-          "revisit": {"type": "string"}
+          "revisit": {"type": "string"},
+          "repair": {"anyOf": [REPAIR_ITEM, {"type": "null"}]},
+          "agreement": {"anyOf": [LOCATION_ITEM, {"type": "null"}]}
         }
       }
     }
   }
-}`, "LOCATION_ITEM", answers.LocationSchema))
+}`))
 
 // Deliberate duplication: archResult in control's builders_test.go encodes the
 // same. Join them if this type is exported.
@@ -63,6 +66,8 @@ type instanceCheck struct {
 	judgedOnHead []ledger.Instance
 	sites        []issue.Range
 	moreAllowed  bool
+	classify     func(string) pathclass.Class
+	contents     map[string][]string
 }
 
 func validateInstances(v instanceCheck, res result) []string {
@@ -73,6 +78,9 @@ func validateInstances(v instanceCheck, res result) []string {
 		}
 		if !answers.SingleLine(res.More) {
 			return []string{"more: give one line naming what the scout should look for"}
+		}
+		if len(res.Instances) > 0 {
+			return []string{"instances: use an empty array when asking for a wider search"}
 		}
 		return nil
 	case "judged":
@@ -109,27 +117,13 @@ func validateInstances(v instanceCheck, res result) []string {
 		if !answers.SingleLine(in.What) || strings.TrimSpace(in.Divergence) == "" || strings.TrimSpace(in.Cost) == "" {
 			problems = append(problems, field+": name the responsibility, the concrete divergence and the cost")
 		}
-		if in.Relation != "duplicate" && in.Relation != "similar" {
-			problems = append(problems, field+".relation: use duplicate or similar")
+		if !answers.SingleLine(in.Reason) {
+			problems = append(problems, field+".reason: explain the decision in one line")
 		}
-		if in.Risk != "none" && in.Risk != "latent" && in.Risk != "present" {
-			problems = append(problems, field+".risk: use none, latent or present")
+		if in.Decision == ledger.DecisionLeave && !answers.SingleLine(in.Revisit) {
+			problems = append(problems, field+".revisit: leave needs a revisit condition")
 		}
-		if in.Reason != "" && !answers.SingleLine(in.Reason) {
-			problems = append(problems, field+".reason: use one line")
-		}
-		switch in.Decision {
-		case ledger.DecisionLeave:
-			if !answers.SingleLine(in.Revisit) || in.Risk == "present" && !answers.SingleLine(in.Reason) {
-				problems = append(problems, field+": leave needs a revisit condition and a reason when the risk is present")
-			}
-		case ledger.DecisionConsolidate, ledger.DecisionIssue:
-			if in.Risk == "none" {
-				problems = append(problems, field+".decision: consolidation requires latent or present risk")
-			}
-		default:
-			problems = append(problems, field+".decision: use leave, consolidate or issue")
-		}
+		problems = append(problems, v.ownershipProblems(field, in)...)
 		if slices.ContainsFunc(v.judgedOnHead, func(old ledger.Instance) bool {
 			return old.Added == in.Added && (old.Decision != ledger.DecisionConsolidate || in.Decision != ledger.DecisionConsolidate)
 		}) {
@@ -137,6 +131,48 @@ func validateInstances(v instanceCheck, res result) []string {
 		}
 		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] && !slices.ContainsFunc(v.earlier, repeatsConsolidation) {
 			problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
+		}
+	}
+	return problems
+}
+
+func (v instanceCheck) ownershipProblems(field string, in ledger.Instance) []string {
+	judgment := roles.ReviewOwnership{
+		Relation: in.Relation,
+		Risk:     in.Risk,
+		Decision: in.Decision,
+		Repair:   in.Repair,
+	}
+	if at := in.Agreement; at != nil {
+		judgment.Agreement = &roles.Location{Path: at.Path, Line: at.Line}
+	}
+	if err := judgment.Validate(issue.DoneWhenName, v.classify); err != nil {
+		var problems []string
+		for _, problem := range answers.Problems(err) {
+			problems = append(problems, field+"."+problem)
+		}
+		return problems
+	}
+
+	if at := in.Agreement; at != nil {
+		if !answers.ValidLocation(*at, v.lines) || v.classify(at.Path) != pathclass.Tests ||
+			strings.TrimSpace(v.contents[at.Path][at.Line-1]) == "" {
+			return []string{field + ".agreement: cite a nonblank line of the shared test in a configured test path at the judged head"}
+		}
+	}
+	var problems []string
+	if repair := in.Repair; repair != nil {
+		for i, retirement := range repair.Retire {
+			if !slices.ContainsFunc(v.contents[retirement.Path], func(line string) bool {
+				return strings.Contains(line, retirement.Literal)
+			}) {
+				problems = append(problems, fmt.Sprintf("%s.repair.retire[%d]: %q does not hold %q at the judged head", field, i, retirement.Path, retirement.Literal))
+			}
+		}
+		for i, caller := range repair.Callers {
+			if _, found := v.contents[caller.Path]; !found {
+				problems = append(problems, fmt.Sprintf("%s.repair.callers[%d]: %q does not exist at the judged head", field, i, caller.Path))
+			}
 		}
 	}
 	return problems

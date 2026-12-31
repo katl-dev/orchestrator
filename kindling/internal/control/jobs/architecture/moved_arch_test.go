@@ -46,6 +46,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/window"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
+	"github.com/katl-dev/orchestrator/review/ownership"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -374,6 +375,19 @@ type archResult struct {
 	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
 }
 
+func repairInstance(in ledger.Instance, literal string) ledger.Instance {
+	in.Repair = &roles.OwnershipRepair{
+		Question:      in.What,
+		OwnerPath:     in.Added.Path,
+		Definition:    "func projectName(",
+		Retire:        []roles.RepairRetirement{{Path: in.Existing[0].Path, Literal: literal}},
+		Callers:       []roles.RepairCaller{{Path: in.Existing[0].Path, Name: "status"}},
+		Preserve:      "Status displays the current name.",
+		Compatibility: "none",
+	}
+	return in
+}
+
 // scouted stores a report as the scout's update does.
 //
 // Deliberate duplication: scouted in jobs/scout and in control's tests store
@@ -405,6 +419,139 @@ func duplicateCandidate() issue.Candidate {
 	}
 }
 
+// A scout that only compares added definitions would miss this recovery
+// route. The architecture judgment must reach correctness without a fix round.
+func TestArchitectureChallengesClaimedRecoveryOwner(t *testing.T) {
+	ctx := context.Background()
+	h := &script{}
+	f := newHeadFixture(t, h)
+	f.cfg.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
+	f.cfg.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low"}}}
+	f.cfg.Models = map[string]config.Model{"two/c": {ID: "review"}}
+	base := f.repo.Commit("main", map[string]string{
+		"select.go": "package fixture\n\nfunc boundDisk() string { return \"bound\" }\n",
+		"resume.go": "package fixture\n\nfunc resume() string { return \"redetected\" }\n",
+	}, "existing install and recovery routes")
+	head := f.repo.Commit(decisionBranch, map[string]string{
+		"dispatch.go": "package fixture\n\nfunc boot() string { return resume() }\n",
+	}, "dispatch boot into the existing recovery route")
+	f.edit(func(st *githubtest.State) {
+		st.PR = githubtest.OpenPR(head, true)
+		st.PR.Head.Ref = decisionBranch
+	})
+
+	change := roles.BehaviourChange
+	planOwners := roles.DecisionOwners{
+		Change: &change,
+		Owners: []roles.OwnerRow{{
+			Question: "Which disk receives the write?",
+			Owner:    "select.go boundDisk",
+			Route:    "install -> boundDisk",
+			Agree:    "retry",
+			Varies:   "device name",
+		}},
+	}
+	planText, err := planOwners.PlanSection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := issue.Plan{Started: decidetest.PlanStarted, Text: planText, Owners: &planOwners}
+	_, err = f.st.Update(7, func(d *issue.Document) bool {
+		issue.AddRecord(&d.Plans, plan, 7, issue.KeyMarker(issue.KindPlan, ledger.TimeKey(plan.Started)), plan.Text)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	author := decidetest.Implemented(head, 0)
+	author.Ownership = &ledger.OwnershipAccount{
+		DecisionOwners: roles.DecisionOwners{
+			Change: &change,
+			Owners: []roles.OwnerRow{{
+				Question: "Which disk receives the write?",
+				Owner:    "select.go boundDisk",
+				Route:    "boot enters recovery",
+				Agree:    "install and boot",
+				Varies:   "device name",
+			}},
+		},
+		Repairs: []ledger.RepairEvidence{{
+			OwnershipRepair: roles.OwnershipRepair{Question: "Which mount operation is retained?"},
+			Observed:        ownership.RepairVerification{SourceRevision: base, Revision: head, Status: ownership.RepairPassed},
+		}},
+	}
+	f.record(author)
+	added := issue.Range{Path: "dispatch.go", Line: 3, Lines: 1}
+	old := issue.Range{Path: "resume.go", Line: 3, Lines: 1}
+	repair := &roles.OwnershipRepair{
+		Question:      "Which disk receives the write?",
+		OwnerPath:     "select.go",
+		Definition:    "func boundDisk(",
+		Retire:        []roles.RepairRetirement{{Path: "resume.go", Literal: "return \"redetected\""}},
+		Callers:       []roles.RepairCaller{{Path: "resume.go", Name: "resume"}},
+		Preserve:      "Recovery writes to the original disk after a device rename.",
+		Compatibility: "Keep resume callable.",
+	}
+	in := ledger.Instance{
+		What:       "Select the bound disk on recovery",
+		Added:      ledger.Location{Path: added.Path, Line: added.Line},
+		Existing:   []ledger.Location{{Path: old.Path, Line: old.Line}},
+		Relation:   "duplicate",
+		Risk:       "present",
+		Divergence: "After a device rename, recovery writes to the redetected disk.",
+		Cost:       "Route resume through boundDisk.",
+		Reason:     "The binding must survive recovery.",
+		Repair:     repair,
+		Decision:   ledger.DecisionIssue,
+	}
+	tooLarge := jobstest.JSON(archResult{Status: "judged", Instances: []ledger.Instance{in}})
+	in.Decision = ledger.DecisionConsolidate
+	report := scoutResult{
+		Searched: []string{"bound disk", "resume"},
+		Candidates: []issue.Candidate{{
+			Added: added,
+			Does:  "dispatch a boot to recovery",
+			Sites: []issue.Site{{At: old, Does: "redetect the disk", Used: "boot recovery", Differs: "ignores the installed binding"}},
+		}},
+	}
+	h.results = []string{
+		jobstest.JSON(report),
+		tooLarge,
+		jobstest.JSON(archResult{Status: "judged", Instances: []ledger.Instance{in}}),
+	}
+	o := f.read()
+	if act := f.derive(o); act.Kind != decide.ActScout {
+		t.Fatalf("first action = %s, want scout", act.Kind)
+	} else if err := f.scout(ctx, act, o); err != nil {
+		t.Fatal(err)
+	}
+	o = f.read()
+	if act := f.derive(o); act.Kind != decide.ActArchReview {
+		t.Fatalf("after scouting: %s, want architecture review", act.Kind)
+	}
+	if err := f.judge(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range h.specs[:2] {
+		for _, want := range []string{"install -> boundDisk", "boot enters recovery", base, "Which mount operation is retained?"} {
+			if !strings.Contains(turn.Text, want) {
+				t.Errorf("brief is missing %q", want)
+			}
+		}
+	}
+	if !strings.Contains(h.specs[1].Text, "func resume() string") ||
+		!strings.Contains(h.specs[2].Text, "production path count requires consolidate") {
+		t.Fatalf("the unchanged route or the size refusal is missing: %+v", h.specs)
+	}
+	if last := f.lastAttempt(config.RoleArchitecture); !last.ArchJudgment() ||
+		len(last.Instances) != 1 || !reflect.DeepEqual(last.Instances[0], in) {
+		t.Fatalf("judgment = %+v, want checked consolidation", last)
+	}
+	if act := f.next(); act.Kind != decide.ActReview {
+		t.Fatalf("after judgment: %s, want correctness review", act.Kind)
+	}
+}
+
 // Reject requiring the architecture reviewer to answer every scout candidate
 // after one answer or none.
 func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
@@ -412,7 +559,7 @@ func TestArchitectureAcceptsOmittedInstances(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			instances := []ledger.Instance{}
 			if name == "one omitted" {
-				instances = append(instances, decidetest.DuplicateInstance())
+				instances = append(instances, repairInstance(decidetest.DuplicateInstance(), "func name("))
 			}
 			const summary = "The review considered both callers."
 			h := &script{results: []string{
@@ -764,9 +911,9 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if tt.found {
 				search.Candidates = []issue.Candidate{second}
 			}
-			decisions := []ledger.Instance{firstDecision}
+			decisions := []ledger.Instance{repairInstance(firstDecision, "func repoName(")}
 			if tt.found {
-				decisions = append(decisions, secondDecision)
+				decisions = append(decisions, repairInstance(secondDecision, "func displayName("))
 			}
 
 			h := &script{results: []string{
@@ -861,6 +1008,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			in := decidetest.DuplicateInstance()
 			in.Decision, in.Revisit = ledger.DecisionLeave, "A third resolver appears."
+			in.Relation, in.Reason = "similar", "The project label and repository name vary independently."
 			h := &script{results: []string{
 				jobstest.JSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []ledger.Instance{in}}),
 				jobstest.JSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []ledger.Instance{}}),
@@ -998,7 +1146,7 @@ func TestSpreadJudgmentWithScout(t *testing.T) {
 					report.Candidates = []issue.Candidate{candidate}
 					instance := decidetest.DuplicateInstance()
 					instance.Existing[0].Path = "existing.go"
-					instances = []ledger.Instance{instance}
+					instances = []ledger.Instance{repairInstance(instance, "var existing =")}
 				}
 				h.results = append(h.results, jobstest.JSON(report))
 				act := f.derive(o)
@@ -1100,6 +1248,7 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 			}
 			instance := decidetest.DuplicateInstance()
 			instance.Existing[0].Path = "existing.go"
+			instance = repairInstance(instance, "var existing =")
 			judgment := jobstest.JSON(archResult{Status: "judged", Instances: []ledger.Instance{instance}})
 			if name == ledger.OutcomeTimeout || name == ledger.OutcomeAbandoned || name == "timeout then refused" {
 				// Recover the failed combined attempt from the ledger, as
@@ -1173,6 +1322,79 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 	}
 }
 
+// Exhausting a wider scout search must neither revive its earlier candidates
+// during spread review nor cause a new scout after spread has been judged.
+func TestScoutExhaustionAllowsIndependentSpreadJudgment(t *testing.T) {
+	ctx := context.Background()
+	h := &script{}
+	f, head, _ := spreadFixture(t, h, false, 1)
+	candidate := duplicateCandidate()
+	candidate.Sites[0].At.Path = "existing.go"
+	bad := duplicateCandidate()
+	bad.Added.Line = 99
+	badReport := jobstest.JSON(scoutResult{Searched: []string{"resolver"}, Candidates: []issue.Candidate{bad}})
+	h.results = []string{
+		jobstest.JSON(scoutResult{Searched: []string{"resolver"}, Candidates: []issue.Candidate{candidate}}),
+		badReport,
+		badReport,
+		badReport,
+		badReport,
+	}
+	o := f.read()
+	scoutNext := func(o observe.Observation) {
+		t.Helper()
+		act := f.derive(o)
+		if act.Kind != decide.ActScout {
+			t.Fatalf("next action = %s, want scout", act.Kind)
+		}
+		if err := f.scout(ctx, act, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scoutNext(o)
+	o = f.read()
+	more := ledger.Attempt{
+		Role:             config.RoleArchitecture,
+		Outcome:          ledger.OutcomeMore,
+		Detail:           "Find recovery callers.",
+		Head:             head,
+		PR:               o.PR.Number,
+		Started:          o.Scout.Started.Add(time.Second),
+		Candidates:       1,
+		SpreadCandidates: o.SpreadHead.Candidates,
+	}
+	f.record(append(f.ledger(), more)...)
+	for range ledger.MaxHarnessFailures {
+		scoutNext(f.read())
+	}
+
+	o = f.read()
+	if act := f.derive(o); act.Kind != decide.ActArchReview {
+		t.Fatalf("after scout refusals: %s, want independent spread review", act.Kind)
+	}
+	if len(o.SpreadHead.Candidates) != 1 {
+		t.Fatalf("spread candidates = %+v, want one", o.SpreadHead.Candidates)
+	}
+	h.results = append(h.results, jobstest.JSON(archResult{
+		Status:        "judged",
+		Instances:     []ledger.Instance{},
+		SpreadAnswers: []roles.SpreadAnswer{jobstest.SpreadAnswer(o.SpreadHead.Candidates[0], "leave")},
+	}))
+	if err := f.judge(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	last := f.lastAttempt(config.RoleArchitecture)
+	if !last.ArchJudgment() || last.Candidates != 0 || len(last.SpreadAnswers) != 1 {
+		t.Fatalf("spread judgment revived the unjudged scout candidate: %+v", last)
+	}
+	if act := f.next(); act.Kind != decide.ActReview {
+		t.Fatalf("after spread judgment: %s, want correctness review", act.Kind)
+	}
+	if last := f.document().Ledger.IncompleteArchitecture(head, o.PlanScope()); last == nil || last.Role != config.RoleScout {
+		t.Fatalf("incomplete scout outcome = %+v, want the scout refusal", last)
+	}
+}
+
 // Reject filing judgments eagerly, filing a removed edit, losing the standing
 // issue on an intake match, or filing a second issue after a repeated merge.
 func TestSpreadFilesAtMerge(t *testing.T) {
@@ -1213,7 +1435,7 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			if name == "duplicate" {
 				in := decidetest.DuplicateInstance()
 				in.Existing[0].Path = "existing.go"
-				instances = []ledger.Instance{in}
+				instances = []ledger.Instance{repairInstance(in, "var existing =")}
 				// A scout supplies the existing site for the joint judgment.
 				candidate := duplicateCandidate()
 				candidate.Sites[0].At.Path = "existing.go"
@@ -2366,7 +2588,7 @@ func TestOptionalConsolidationsOfferOnlySurvivors(t *testing.T) {
 	id := consolidation.Key("b.go\x00"+reusable, in.What)
 	f.repo.Commit("main", map[string]string{"a.go": "package fixture\n\nfunc name() {}\n"}, "existing resolver")
 	const branch = "kindling/issue-7"
-	const retained = "package fixture\n\n" + reusable + "\n// Independent display\n// Large duplicate\n"
+	const retained = "package fixture\n\n" + reusable + "\n// Independent display\n// Large duplicate\n// Needs an unchanged file\n"
 	earlier := f.repo.Commit(branch, map[string]string{"b.go": retained + "// Removed duplicate\n"}, "judged head")
 	head := f.repo.Commit(branch, map[string]string{"b.go": retained, "c.txt": "fixture\n"}, "remove obsolete caller")
 	f.edit(func(st *githubtest.State) {
@@ -2388,7 +2610,8 @@ func TestOptionalConsolidationsOfferOnlySurvivors(t *testing.T) {
 			in,
 			instance(4, "Keep display separate", ledger.DecisionLeave),
 			instance(5, "Share the large duplicate", ledger.DecisionIssue),
-			instance(6, "Join the removed duplicate", ledger.DecisionConsolidate),
+			repairInstance(instance(6, "Needs an unchanged file", ledger.DecisionConsolidate), "func name("),
+			instance(7, "Join the removed duplicate", ledger.DecisionConsolidate),
 		},
 	}, decidetest.Implemented(head, 0))
 	o := f.read()
@@ -2408,7 +2631,7 @@ func TestOptionalConsolidationsOfferOnlySurvivors(t *testing.T) {
 			t.Errorf("optional section lacks %q:\n%s", want, optional)
 		}
 	}
-	for _, unwanted := range []string{"Keep display separate", "Share the large duplicate", "Join the removed duplicate", `- "a.go"`} {
+	for _, unwanted := range []string{"Keep display separate", "Share the large duplicate", "Needs an unchanged file", "Join the removed duplicate", `- "a.go"`} {
 		if strings.Contains(optional, unwanted) {
 			t.Errorf("optional section includes %q:\n%s", unwanted, optional)
 		}

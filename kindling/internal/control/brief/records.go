@@ -86,6 +86,12 @@ func (b *Brief) NitEdits(edits []issue.TemplateLineEdit) {
 // Instances lists a judgment's instances in the current section.
 func (b *Brief) Instances(instances []ledger.Instance) {
 	b.rendered(func(s *strings.Builder) { issue.WriteInstances(s, instances) })
+	for _, in := range instances {
+		if in.Repair != nil {
+			b.Text("**Repair for %s**", issue.Located(in.Added))
+			b.jsonBlock(in.Repair)
+		}
+	}
 }
 
 // SpreadAnswers adds a judgment's answers about repeated edits to the current
@@ -208,12 +214,20 @@ func (b *Brief) AuthorDrafts(o issue.Snapshot) {
 	}
 }
 
-func (b *Brief) inForce(title string, drafts any, note string) {
-	// Drafts hold only strings, numbers, booleans and slices of them.
-	text, _ := json.MarshalIndent(drafts, "", "  ")
+func (b *Brief) inForce(title string, record any, note string) {
 	b.Section(title)
-	b.Text("```json\n%s\n```", text)
+	b.jsonBlock(record)
 	b.Text("%s", note)
+}
+
+func (b *Brief) jsonBlock(record any) {
+	var data strings.Builder
+	enc := json.NewEncoder(&data)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	// Brief records contain only JSON-compatible data and are written to memory.
+	_ = enc.Encode(record)
+	b.Text("```json\n%s```", data.String())
 }
 
 // Ownership shows a later author the account its result replaces.
@@ -223,11 +237,13 @@ func (b *Brief) Ownership(account *ledger.OwnershipAccount) {
 	}
 	b.Section("Decision owners in force")
 	b.Text("This is the current account for the whole pull request. Return the whole account again as it stands after your work, with every completed and deferred repair that still applies. To replace a repair, keep its question unchanged. Kindling keeps and checks omitted repair evidence that still applies.")
-	var data strings.Builder
-	enc := json.NewEncoder(&data)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	// The account holds only strings and slices, written to memory.
-	_ = enc.Encode(account.Reported())
-	b.Text("```json\n%s```", data.String())
+	b.jsonBlock(account.Reported())
+}
+
+// ReviewOwnership shows the author's checked account alongside the plan.
+func (b *Brief) ReviewOwnership(account *ledger.OwnershipAccount) {
+	if account != nil {
+		b.inForce("Author's decision owners and checked repair observations", account,
+			"Compare these routes with the plan and the head. Observations identify the pinned revisions, source citations and literal matches that Kindling checked.")
+	}
 }

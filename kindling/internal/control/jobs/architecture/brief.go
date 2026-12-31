@@ -24,9 +24,10 @@ func (j *Job) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, m
 	b.Task("Judge the supplied architecture candidates for pull request #%d. The read-only head is %s.", o.PR.Number, head)
 	b.File("diff.patch", diff, "shows the change against the merge base.")
 	if changes != nil {
-		b.File("changes.patch", *changes, "contains the `git diff -U0` from the earlier judged head to this head. After a rebase, the diff also includes what the default branch gained.\nFor a new instance, cite in `added` the line of changes.patch where the changed responsibility lives.")
+		b.File("changes.patch", *changes, "contains the `git diff -U0` from the earlier judged head to this head. After a rebase, the diff also includes what the default branch gained.\nFor a new instance, cite in `added` the head location of a line added by this patch.")
 	}
 	b.Plan(o.Plan)
+	b.ReviewOwnership(o.Ledger.Ownership(head))
 	for _, a := range o.Ledger.Attempts {
 		if a.PR == o.PR.Number && len(a.SpreadAnswers) > 0 {
 			b.Section("Earlier spread judgment")
@@ -84,7 +85,7 @@ func (j *Job) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark, m
 			}
 			for _, m := range marks {
 				if m.Path == site.At.Path && m.Line >= site.At.Line-3 && m.Line-site.At.Line < site.At.Lines+3 {
-					b.Text("Duplication record at %s:%d: %s", m.Path, m.Line, m.Text)
+					b.Text("Search lead from a duplication marker at %s:%d: %s", m.Path, m.Line, m.Text)
 				}
 			}
 		}

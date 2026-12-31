@@ -74,9 +74,9 @@ func TestSiteFiltering(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			valid, invalid := candidate(), candidate()
-			invalid.Sites[0].At = issue.Range{Path: "b.go", Line: 5, Lines: 1}
+			invalid.Sites[0].At = invalid.Added
 			otherSite := invalid.Sites[0]
-			otherSite.At = issue.Range{Path: "a.go", Line: 4, Lines: 1}
+			otherSite.At = issue.Range{Path: "a.txt", Line: 1, Lines: 1}
 			invalid.Sites = append(invalid.Sites, otherSite)
 			replies := []json.RawMessage{encode(t, valid, invalid)}
 			if tc.repair {
@@ -87,8 +87,9 @@ func TestSiteFiltering(t *testing.T) {
 			const stable = "var stable = true\n"
 			repo.Commit("main", map[string]string{"a.go": pkg + existing, "b.go": pkg + stable}, "existing code")
 			head := repo.Commit("change", map[string]string{
-				"a.go": pkg + existing + "var anotherAddedSite = true\n",
-				"b.go": pkg + added + stable + "var newlyAddedSite = true\nvar alsoNew = true\n",
+				"a.go":  pkg + existing + "var anotherAddedSite = true\n",
+				"b.go":  pkg + added + stable + "var newlyAddedSite = true\nvar alsoNew = true\n",
+				"a.txt": "another added site\n",
 			}, "add another resolver")
 			repo.Fetch()
 			dir, err := repo.WS.Checkout(t.Context(), 7, head)
@@ -130,7 +131,7 @@ func TestSiteFiltering(t *testing.T) {
 				if len(c.Turns) != 2 || c.Turns[1].Session != "s1" {
 					t.Fatalf("turns = %+v, want one scout turn and one resumed repair", c.Turns)
 				}
-				for _, wanted := range []string{"candidates[0].sites[0].at", "added lines in `a.go`: 4", "added lines in `b.go`: 3, 5-6"} {
+				for _, wanted := range []string{"candidates[0].sites[0].at", "added lines in `a.txt`: 1", "added lines in `b.go`: 3, 5-6"} {
 					if !strings.Contains(c.Turns[1].Text, wanted) {
 						t.Errorf("repair brief lacks %q: %s", wanted, c.Turns[1].Text)
 					}

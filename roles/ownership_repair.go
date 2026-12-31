@@ -42,15 +42,8 @@ type RepairCaller struct {
 // Disposition returns the architecture decision for a validated repair. The
 // caller classifies paths using the target's groups and excludes generated outputs.
 func (r OwnershipRepair) Disposition(classify func(string) pathclass.Class) string {
-	paths := map[string]bool{r.OwnerPath: true}
-	for _, retirement := range r.Retire {
-		paths[retirement.Path] = true
-	}
-	for _, caller := range r.Callers {
-		paths[caller.Path] = true
-	}
 	production := 0
-	for path := range paths {
+	for path := range r.Paths() {
 		if classify(path) == pathclass.Code {
 			production++
 		}
@@ -59,6 +52,18 @@ func (r OwnershipRepair) Disposition(classify func(string) pathclass.Class) stri
 		return consolidateRepair
 	}
 	return deferRepair
+}
+
+// Paths returns the distinct files the repair needs to edit.
+func (r OwnershipRepair) Paths() map[string]bool {
+	paths := map[string]bool{r.OwnerPath: true}
+	for _, retirement := range r.Retire {
+		paths[retirement.Path] = true
+	}
+	for _, caller := range r.Callers {
+		paths[caller.Path] = true
+	}
+	return paths
 }
 
 // Local reports whether the repair fits in the author's change.
