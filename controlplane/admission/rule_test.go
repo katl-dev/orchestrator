@@ -31,8 +31,8 @@ func labelled(id int64, at time.Duration) map[string]github.Attribution {
 
 // Each case names the wrong implementation it rejects.
 func issueAdmitted(issue github.Issue, t trust, readyLabel string) bool {
-	admitted, _ := ordinaryIssueAdmission(issue, t, readyLabel)
-	return admitted
+	authorship, readiness := ordinaryIssueAdmission(issue, t, readyLabel)
+	return authorship || readiness.Name != ""
 }
 
 func TestIssueAdmitted(t *testing.T) {

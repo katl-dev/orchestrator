@@ -77,7 +77,18 @@ func rewriteMaterial(t *testing.T, f *fixture, issue github.Issue, previous *git
 	return admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 }
 
-func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewriteIssueSource) {
+func (g *rewriteIssueSource) applyBody(body string) {
+	g.source.Body = body
+	g.source.BodyEdit = github.Attribution{
+		ID:     "app-write",
+		Actor:  github.Actor{ID: botAccount, Bot: true},
+		At:     g.source.CreatedAt.Add(2 * time.Minute),
+		Edited: true,
+	}
+	g.source.BodyHistory = &github.BodyHistory{Count: 1}
+}
+
+func rewriteFixture(t *testing.T, action string, author int64, maintainers ...int64) (*fixture, *rewriteIssueSource) {
 	t.Helper()
 	f := setup(t)
 	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
@@ -97,7 +108,7 @@ func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewri
 		},
 	}
 	material := rewriteMaterial(t, f, source.source, nil)
-	f.material, f.admitSource = material, material.EvaluateIssue
+	f.material = material
 	input, err := material.IssueMaterial(t.Context(), issueNumber, rewriteReady)
 	if err != nil || !input.Admitted || input.RewriteRevision == "" {
 		t.Fatalf("original source material = %+v, %v", input, err)
@@ -115,6 +126,8 @@ func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewri
 	if err := recordTriageDecision(t.Context(), f.store, issueNumber, d); err != nil {
 		t.Fatal(err)
 	}
+	client := materialClient(t)
+	f.admitSource = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), maintainers).EvaluateIssue
 	f.issues = source
 	return f, source
 }
@@ -127,11 +140,22 @@ func readRewriteDecision(t *testing.T, f *fixture) (controlplane.Resource, itemR
 // A retained intent distinguishes a committed PATCH with a lost response from
 // a write still owed. The retained decision must pass the scope check against
 // its verified output before planning and refuse any other admitted revision.
+// Reusing the real planner dispatch path must admit the confirmed output with
+// the original label application, even if authorship also qualified before the
+// rewrite and the author is now untrusted.
 func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
-	for _, action := range []string{"change", "redo"} {
-		t.Run(action, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		maintainers  []int64
+	}{
+		{"change/outsider", "change", []int64{7}},
+		{"change/trusted author", "change", []int64{7, 8}},
+		{"redo/outsider", "redo", []int64{7}},
+		{"redo/trusted author", "redo", []int64{7, 8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			f, source := rewriteFixture(t, action, 8)
+			f, source := rewriteFixture(t, tc.action, 8, tc.maintainers...)
 			row, item, d := readRewriteDecision(t, f)
 			writes := 0
 			lost := errors.New("response lost")
@@ -147,14 +171,7 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 					t.Fatalf("write without a durable checkpoint: %t, %v", recorded, err)
 				}
 				writes++
-				source.source.Body = body
-				source.source.BodyEdit = github.Attribution{
-					ID:     "app-write",
-					Actor:  github.Actor{ID: botAccount, Bot: true},
-					At:     source.source.CreatedAt.Add(2 * time.Minute),
-					Edited: true,
-				}
-				source.source.BodyHistory = &github.BodyHistory{Count: 1}
+				source.applyBody(body)
 				return lost
 			}
 			if done, err := f.rewriteTriageBody(ctx, &row, item, d, rewriteReady); done || err != nil || writes != 0 {
@@ -232,6 +249,57 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 	}
 }
 
+// Reject refusing a trusted author's rewrite over a changed label, writing
+// before the new evidence is durable, or keeping a removed application.
+func TestTriageRewriteRefreshesReadinessForTrustedAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name, eventID string
+	}{
+		{"reapplied", "ready-reapplied"},
+		{"removed", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f, source := rewriteFixture(t, "redo", 8, 7, 8)
+			row, item, d := readRewriteDecision(t, f)
+			writes := 0
+			f.editSource = func(_ context.Context, n int, body string) error {
+				if n != issueNumber || body != d.Replacement {
+					t.Fatalf("unexpected issue write %d: %q", n, body)
+				}
+				writes++
+				source.applyBody(body)
+				return nil
+			}
+			if done, err := f.rewriteTriageBody(ctx, &row, item, d, rewriteReady); done || err != nil || writes != 0 {
+				t.Fatalf("stage = %t, %v, %d writes", done, err, writes)
+			}
+			row, item, d = readRewriteDecision(t, f)
+			if edit := item.issueRewrite(d.Generation); edit == nil || edit.Readiness.Event.ID != "ready-1" {
+				t.Fatalf("initial intent = %+v", edit)
+			}
+			var want admission.ReadinessApplication
+			if tc.eventID == "" {
+				delete(source.source.Labels, rewriteReady)
+			} else {
+				event := github.Attribution{ID: tc.eventID, Actor: github.Actor{ID: 7}, At: source.source.CreatedAt.Add(90 * time.Second)}
+				source.source.Labels[rewriteReady] = event
+				want = admission.ReadinessApplication{Name: rewriteReady, Event: event}
+			}
+			if done, err := f.rewriteTriageBody(ctx, &row, item, d, rewriteReady); done || err != nil || writes != 0 {
+				t.Fatalf("refresh = %t, %v, %d writes", done, err, writes)
+			}
+			row, item, d = readRewriteDecision(t, f)
+			if edit := item.issueRewrite(d.Generation); edit == nil || edit.Readiness != want || edit.Result != nil {
+				t.Fatalf("refreshed intent = %+v, want readiness %+v", edit, want)
+			}
+			if done, err := f.rewriteTriageBody(ctx, &row, item, d, rewriteReady); !done || err != nil || writes != 1 {
+				t.Fatalf("write = %t, %v, %d writes", done, err, writes)
+			}
+		})
+	}
+}
+
 // Reject a stale trusted source even with restored text, and never confirm a
 // later App edit over an intervening one as the response to this rewrite.
 func TestTriageRewriteRefusesUnexpectedSourceRevisions(t *testing.T) {
@@ -278,7 +346,7 @@ func TestTriageRewriteRefusesUnexpectedSourceRevisions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, source := rewriteFixture(t, "redo", tc.author)
+			f, source := rewriteFixture(t, "redo", tc.author, 7)
 			row, item, d := readRewriteDecision(t, f)
 			if done, err := f.rewriteTriageBody(t.Context(), &row, item, d, rewriteReady); done || err != nil {
 				t.Fatalf("stage = %t, %v", done, err)
