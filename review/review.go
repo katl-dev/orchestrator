@@ -25,6 +25,17 @@ const (
 	Main   Origin = "main"
 )
 
+// Basis identifies what establishes a finding independently of the plan, if anything.
+type Basis string
+
+const (
+	BasisIssue     Basis = "issue"
+	BasisDesign    Basis = "design"
+	BasisGuidance  Basis = "guidance"
+	BasisBehaviour Basis = "behaviour"
+	BasisPlanOnly  Basis = "plan_only"
+)
+
 type Trigger string
 
 const (
@@ -72,6 +83,7 @@ const (
 type Facts struct {
 	Question
 	Origin
+	Basis
 	Trigger
 	Consequence
 	Elsewhere []field.Location
@@ -80,6 +92,7 @@ type Facts struct {
 // Check supplies the verified fields for a finding that holds.
 type Check struct {
 	Origin
+	Basis
 	Trigger
 	Consequence
 	Confirmed []field.Location
@@ -102,7 +115,7 @@ func Decide(f Facts) Decision {
 		return Decision{Disposition: Nit, Rule: 1}
 	case len(f.Elsewhere) > 0:
 		return Decision{Disposition: ArchitectureFollowUp, Rule: 2}
-	case f.Trigger == Operator || f.Trigger == Coinciding:
+	case f.Basis == BasisPlanOnly || f.Trigger == Operator || f.Trigger == Coinciding:
 		return Decision{Disposition: FollowUp, Rule: 3}
 	case f.Consequence == WeakTest || f.Consequence == Diagnostics:
 		return Decision{Disposition: FollowUp, Rule: 4}
@@ -160,6 +173,7 @@ func Verify(finder Facts, c Check) Facts {
 	return Facts{
 		Question:    finder.Question,
 		Origin:      c.Origin,
+		Basis:       c.Basis,
 		Trigger:     c.Trigger,
 		Consequence: c.Consequence,
 		Elsewhere:   c.Confirmed,

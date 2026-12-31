@@ -45,6 +45,21 @@ func TestDecide(t *testing.T) {
 			Decision{Disposition: ArchitectureFollowUp, Rule: 2},
 		},
 		{
+			"structure before plan-only follow-up",
+			Facts{Question: QuestionStructure, Origin: Change, Basis: BasisPlanOnly, Trigger: Ordinary, Consequence: WrongResult},
+			Decision{Disposition: Structure, Rule: 0},
+		},
+		{
+			"nit before plan-only follow-up",
+			Facts{Question: Rule, Origin: Change, Basis: BasisPlanOnly, Trigger: Ordinary, Consequence: Cosmetic},
+			Decision{Disposition: Nit, Rule: 1},
+		},
+		{
+			"confirmed sites before plan-only follow-up",
+			Facts{Question: DoneWhen, Origin: Change, Basis: BasisPlanOnly, Trigger: Ordinary, Consequence: WrongResult, Elsewhere: sites},
+			Decision{Disposition: ArchitectureFollowUp, Rule: 2},
+		},
+		{
 			"operator before Done-when block",
 			Facts{Question: DoneWhen, Origin: Change, Trigger: Operator, Consequence: WrongResult},
 			Decision{Disposition: FollowUp, Rule: 3},
@@ -211,6 +226,16 @@ func TestJudge(t *testing.T) {
 			},
 		},
 		{
+			name:   "verification finds an independent basis for a block",
+			finder: Facts{Question: Defect, Origin: Change, Basis: BasisPlanOnly, Trigger: Ordinary, Consequence: WrongResult},
+			check:  Check{Origin: Change, Basis: BasisBehaviour, Trigger: Ordinary, Consequence: WrongResult},
+			want: Judgement{
+				Verified: Facts{Question: Defect, Origin: Change, Basis: BasisBehaviour, Trigger: Ordinary, Consequence: WrongResult},
+				Reported: Decision{Disposition: FollowUp, Rule: 3},
+				Decided:  block,
+			},
+		},
+		{
 			name:   "unconfirmed sites are dropped",
 			finder: Facts{Question: Defect, Origin: Change, Trigger: Ordinary, Consequence: WrongResult, Elsewhere: sites},
 			check:  Check{Origin: Change, Trigger: Ordinary, Consequence: WrongResult},
@@ -260,6 +285,105 @@ func TestJudge(t *testing.T) {
 			}
 			if overturned := got.Overturned(); overturned != tt.overturned {
 				t.Errorf("Overturned() = %t, want %t", overturned, tt.overturned)
+			}
+		})
+	}
+}
+
+func TestVerifiedPlanOnlyFindingCannotCarryABlock(t *testing.T) {
+	tests := []struct {
+		question Question
+		basis    Basis
+		reported Decision
+	}{
+		{DoneWhen, BasisIssue, Decision{Disposition: Block, Rule: 6}},
+		{Rule, BasisGuidance, Decision{Disposition: Block, Rule: 6}},
+		{Defect, BasisBehaviour, Decision{Disposition: Block, Rule: 7}},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.question), func(t *testing.T) {
+			finder := Facts{Question: tt.question, Origin: Change, Basis: tt.basis, Trigger: Ordinary, Consequence: WrongResult}
+			check := Check{Origin: Change, Basis: BasisPlanOnly, Trigger: Ordinary, Consequence: WrongResult}
+			judgement := Judge(finder, check)
+			want := Decision{Disposition: FollowUp, Rule: 3}
+			if judgement.Verified.Basis != BasisPlanOnly || judgement.Reported != tt.reported || judgement.Decided != want || !judgement.Overturned() {
+				t.Fatalf("Judge() = %+v, want verified plan-only basis and %v overturned by %v", judgement, tt.reported, want)
+			}
+			if got := LaterRound(judgement.Decided, judgement.Verified.Origin, true, OnAddedLine); got != want {
+				t.Fatalf("LaterRound() = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestDispositionReplay1682(t *testing.T) {
+	type finding struct {
+		name        string
+		question    Question
+		basis       Basis
+		consequence Consequence
+	}
+	rounds := []struct {
+		race        string
+		independent []finding
+		nonblocking []Disposition
+	}{
+		{
+			race: "old demand while replacing the queued role",
+			independent: []finding{
+				{"risk ignored at initial dispatch", DoneWhen, BasisIssue, WrongResult},
+				{"obsolete commands alongside corrected workflow", DoneWhen, BasisBehaviour, WrongResult},
+				{"matched proposals prevent a lease", Defect, BasisBehaviour, SpuriousRefusal},
+			},
+		},
+		{
+			race: "old demand during the issue refresh",
+			independent: []finding{
+				{"debugger never dispatched after two failed planners", Defect, BasisBehaviour, WrongResult},
+				{"user-facing mark ignored at dispatch", DoneWhen, BasisIssue, WrongResult},
+				{"matched proposals can still prevent a lease", Defect, BasisBehaviour, SpuriousRefusal},
+			},
+		},
+		{
+			race: "old demand after the webhook and before reconciliation",
+			independent: []finding{
+				{"dispatch on a known closed or held issue", Defect, BasisDesign, WrongResult},
+			},
+			nonblocking: []Disposition{FollowUp, FollowUp, FollowUp, Nit},
+		},
+	}
+	for i, round := range rounds {
+		t.Run(round.race, func(t *testing.T) {
+			finder := Facts{Question: DoneWhen, Origin: Change, Basis: BasisIssue, Trigger: Ordinary, Consequence: WrongResult}
+			check := Check{Origin: Change, Basis: BasisPlanOnly, Trigger: Coinciding, Consequence: WrongResult}
+			judgement := Judge(finder, check)
+			race := judgement.Decided
+			if i > 0 {
+				race = LaterRound(race, judgement.Verified.Origin, true, OnAddedLine)
+			}
+			if race != (Decision{Disposition: FollowUp, Rule: 3}) {
+				t.Fatalf("grant race = %+v, want a rule 3 follow-up", race)
+			}
+			dispositions := []Disposition{race.Disposition}
+			if got := VerdictOf(dispositions, false); got != Approve {
+				t.Errorf("grant race alone = %q, want approve", got)
+			}
+			dispositions = append(dispositions, round.nonblocking...)
+			for _, f := range round.independent {
+				finder := Facts{Question: f.question, Origin: Change, Basis: f.basis, Trigger: Ordinary, Consequence: f.consequence}
+				check := Check{Origin: Change, Basis: f.basis, Trigger: Ordinary, Consequence: f.consequence}
+				judgement := Judge(finder, check)
+				d := judgement.Decided
+				if i > 0 {
+					d = LaterRound(d, judgement.Verified.Origin, false, OnAddedLine)
+				}
+				if d.Disposition != Block {
+					t.Errorf("%s = %+v, want a block", f.name, d)
+				}
+				dispositions = append(dispositions, d.Disposition)
+			}
+			if got := VerdictOf(dispositions, false); got != Changes {
+				t.Errorf("review with the independent failures = %q, want changes", got)
 			}
 		})
 	}
