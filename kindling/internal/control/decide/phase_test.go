@@ -153,34 +153,129 @@ func TestMergeQueueDecision(t *testing.T) {
 	}
 }
 
-// Treating group failures as head CI failures before checking whether the head
-// is behind would rebase it. Ignoring them would queue the failed head again.
+// Reject buying an author turn on a behind head or rebasing again for the
+// same failing job after the first rebase changed the run and job IDs.
 func TestMergeGroupFailureDecision(t *testing.T) {
 	jobs := []github.Job{{ID: 10, Name: "Integration", Conclusion: "failure"}}
+	previous := decidetest.RebasedRow("old", "h1", func(a *ledger.Attempt) {
+		a.GroupFailed = []github.Job{{ID: 9, Name: "Integration", Conclusion: "failure"}}
+	})
+	afterRebase := func(o *Facts) {
+		o.Ledger.Attempts = []ledger.Attempt{
+			decidetest.Implemented("old", 1),
+			previous,
+			decidetest.KindlingRow(ledger.OutcomeReleased),
+		}
+	}
 	for _, tt := range []struct {
-		author string
-		want   ActionKind
+		name string
+		edit func(*Facts)
+		want ActionKind
 	}{
-		{config.RoleImplementer, ActImplement},
-		{config.RoleDesigner, ActFix},
+		{name: "implementer rebases", want: ActRebase},
+		{name: "design goes to fixer", edit: func(o *Facts) { o.Author = config.RoleDesigner }, want: ActFix},
+		{name: "up to date", edit: func(o *Facts) { o.Behind = false }, want: ActImplement},
+		{
+			name: "retry handover",
+			edit: func(o *Facts) {
+				o.Ledger.Attempts = []ledger.Attempt{
+					decidetest.Implemented("h1", 1),
+					decidetest.StoppedRow(config.RoleImplementer, ledger.Need{Kind: ledger.NeedHandover, Suggest: "retry"}, decidetest.WithHead("h1")),
+				}
+			},
+			want: ActRebase,
+		},
+		{name: "same job in another group", edit: afterRebase, want: ActImplement},
+		{
+			name: "same job on head CI",
+			edit: func(o *Facts) {
+				afterRebase(o)
+				o.CI, o.CIFailed = issue.CIFailure, jobs
+				o.RealGroupFailures, o.GroupFailed = nil, nil
+			},
+			want: ActImplement,
+		},
+		{
+			name: "different job",
+			edit: func(o *Facts) {
+				afterRebase(o)
+				o.GroupFailed = []github.Job{{ID: 11, Name: "Unit tests", Conclusion: "failure"}}
+				o.RealGroupFailures = o.GroupFailed
+			},
+			want: ActRebase,
+		},
+		{
+			name: "author delivery after rebase",
+			edit: func(o *Facts) {
+				afterRebase(o)
+				o.PR.Head.SHA, o.Review.Head = "h2", "h2"
+				o.Ledger.Attempts = append(o.Ledger.Attempts, decidetest.Implemented("h2", 1))
+			},
+			want: ActRebase,
+		},
+		{
+			name: "failed push",
+			edit: func(o *Facts) {
+				failed := previous
+				failed.Outcome = ledger.OutcomePushFailed
+				o.Ledger.Attempts = []ledger.Attempt{failed}
+			},
+			want: ActRebase,
+		},
+		{
+			name: "suspended author",
+			edit: func(o *Facts) {
+				o.Suspended = &issue.SuspendedJob{Kind: ActImplement.String(), Expected: "h1"}
+			},
+			want: ActImplement,
+		},
+		{
+			name: "own interruption",
+			edit: func(o *Facts) {
+				o.RealGroupFailures, o.GroupOwnCause = nil, true
+			},
+			want: ActImplement,
+		},
+		{
+			name: "allowance spent",
+			edit: func(o *Facts) {
+				o.Plan = decidetest.InForce
+				o.Ledger.Attempts = []ledger.Attempt{
+					decidetest.Implemented("older", 1),
+					decidetest.Implemented("old", 1),
+					decidetest.Implemented("h1", 1),
+				}
+			},
+			want: ActTriage,
+		},
 	} {
-		t.Run(tt.author, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			o := Facts{
 				Snapshot: issue.Snapshot{
-					Issue:  decidetest.OpenIssue(),
-					PR:     githubtest.OpenPR("h1", false),
-					Author: tt.author,
-					CI:     issue.CISuccess,
-					Review: &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
+					Issue:             decidetest.OpenIssue(),
+					PR:                githubtest.OpenPR("h1", false),
+					CI:                issue.CISuccess,
+					Review:            &issue.Review{Head: "h1", Verdict: ledger.OutcomeApprove},
+					RealGroupFailures: jobs,
 				},
 				Behind:      true,
 				MergeQueue:  github.MergeQueueState{On: true},
 				GroupFailed: jobs,
 			}
-			act := deriveQueued(o, decidetest.Limits)
-			if act.Kind != tt.want || decidetest.FixOf(act.Job) == nil || decidetest.FixOf(act.Job).Head != "h1" || !decidetest.FixOf(act.Job).Group ||
-				decidetest.FixOf(act.Job).Review != nil || !slices.Equal(decidetest.FixOf(act.Job).CI, jobs) {
-				t.Errorf("action = %+v, fix = %+v, want %s on h1 with the merge-group jobs", act, decidetest.FixOf(act.Job), tt.want)
+			if tt.edit != nil {
+				tt.edit(&o)
+			}
+			act := deriveQueued(o, decidetest.TriageLimits)
+			if act.Kind != tt.want {
+				t.Fatalf("action = %s (%s), want %s", act.Kind, act.Reason, tt.want)
+			}
+			if act.Kind == ActImplement || act.Kind == ActFix {
+				fix := decidetest.FixOf(act.Job)
+				group := o.CI != issue.CIFailure
+				if fix == nil || fix.Head != o.PR.Head.SHA || fix.Group != group ||
+					fix.Review != nil || !slices.Equal(fix.CI, jobs) {
+					t.Errorf("fix = %+v, want the failed jobs on %s", fix, o.PR.Head.SHA)
+				}
 			}
 		})
 	}

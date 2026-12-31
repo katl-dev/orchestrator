@@ -29,7 +29,8 @@ const (
 	// Version 8 protects the squash's checked decisions and correction cohorts.
 	// Version 9 protects retired spread names, their successors and unit levels.
 	// Version 10 protects issue completions and pending closes.
-	storeVersion          = 10
+	// Version 11 protects failed merge-group jobs carried by rebases.
+	storeVersion          = 11
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )

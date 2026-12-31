@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
@@ -518,7 +520,9 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 				}
 				st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs,
 					github.Job{ID: 44, Name: "Group integration", Status: "completed", Conclusion: "failure"})
-				st.Behind = 1
+				if role == config.RoleFixer {
+					st.Behind = 1
+				}
 				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 0}
 				st.MainLog = "integration mismatch"
 				st.Annotations = map[int64][]string{42: {"the checks reached their time limit"}}
@@ -549,14 +553,144 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 	}
 }
 
-// Requeueing every failure would skip the fix on a group that tested the
-// current base. Fixing every failure would launch an attempt on the stale one.
+// Rebasing the original head must bring in the merged file before buying an
+// author turn. A repeat with new run and job IDs must use that rebased head.
+func TestReconcileRebasesBehindMergeGroupFailureBeforeAuthor(t *testing.T) {
+	for _, mode := range []string{"head CI", "merge group", "review rejection"} {
+		t.Run(mode, func(t *testing.T) {
+			f, h := mergeGroupFixFixture(t, config.RoleImplementer)
+			original := f.state().PR.Head.SHA
+			if mode != "head CI" {
+				f.record(decidetest.StoppedRow(config.RoleImplementer,
+					ledger.Need{Kind: ledger.NeedHandover, Summary: "The checkout lacks merged work", Suggest: "retry"},
+					decidetest.WithHead(original), decidetest.WithStarted(time.Now())))
+			}
+			mergedBase := f.repo.Commit("main", map[string]string{"merged.txt": "merged work\n"}, "Merge newer work")
+			f.edit(func(st *githubtest.State) {
+				removedWithMergeGroup(st, "failure")
+				st.TrackPR = true
+				st.Behind = 1
+				group := &st.MergeGroupRuns[0]
+				st.BehindHeads = map[string]int{group.HeadSHA: 0}
+				group.Jobs[0].Name = "CI"
+				group.Jobs = append(group.Jobs, github.Job{ID: 43, Name: "Integration", Status: "completed", Conclusion: "failure"})
+				st.MainLog = "integration mismatch"
+			})
+
+			f.replanStep(decide.ActRebase)
+			rebase := f.document().Ledger.Last()
+			if h.calls != 0 || rebase == nil || rebase.Outcome != ledger.OutcomeRebased || rebase.From != original ||
+				rebase.Head == original || len(rebase.GroupFailed) != 2 {
+				t.Fatalf("calls = %d, last attempt = %+v, want a delivered rebase carrying both jobs", h.calls, rebase)
+			}
+			f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", mergedBase, rebase.Head)
+
+			f.repo.Commit("main", map[string]string{"later.txt": "later work\n"}, "Move the base again")
+			f.edit(func(st *githubtest.State) {
+				st.HeadDate = st.QueueAdded.Add(time.Second)
+				switch mode {
+				case "head CI":
+					st.MainSHA = rebase.Head
+					st.MainJobs = []github.Job{{ID: 62, Name: "CI", Status: "completed", Conclusion: "failure"}}
+				case "merge group":
+					run := &st.MergeGroupRuns[0]
+					st.QueueAdded = st.HeadDate.Add(time.Minute)
+					run.ID++
+					run.CreatedAt = st.QueueAdded.Add(time.Minute)
+					run.HeadSHA = "ba9876543210ba9876543210ba9876543210ba98"
+					st.BehindHeads[run.HeadSHA] = 0
+					run.Jobs = []github.Job{{ID: 62, Name: "CI", Status: "completed", Conclusion: "failure"}}
+				}
+			})
+			if mode == "review rejection" {
+				f.seedReview(issue.Review{
+					Head:     rebase.Head,
+					Verdict:  ledger.OutcomeChanges,
+					Findings: []issue.Finding{{Severity: issue.SeverityBlocking, Body: "Answer the review finding."}},
+				})
+			}
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat merged.txt)\" = 'merged work' && test \"$(cat change.md)\" = changed"}
+			f.replanStep(decide.ActImplement)
+			if a := f.document().Ledger.Last(); a == nil || a.Role != config.RoleImplementer || a.Outcome != ledger.OutcomeDone || h.calls != 1 {
+				t.Fatalf("calls = %d, last attempt = %+v, want a checked author repair on the rebased checkout", h.calls, a)
+			}
+			brief := h.readBrief(t, 1)
+			briefHas(t, brief, []string{
+				"## CI failures",
+				"CI: failure",
+				"Integration: failure",
+				"integration mismatch",
+				"failed in the merge group before the rebase",
+			}, nil)
+			if mode == "review rejection" {
+				briefHas(t, brief, []string{"## Review findings", "Answer the review finding."}, nil)
+			}
+			if mode == "merge group" {
+				if n := strings.Count(brief, "with this head merged onto the default branch"); n != 1 {
+					t.Errorf("current merge-group explanation appears %d times in the brief, want once", n)
+				}
+			}
+			if n := strings.Count(brief, "### CI: failure"); n != 1 {
+				t.Errorf("CI appears %d times in the brief, want once", n)
+			}
+		})
+	}
+}
+
+// Once GitHub reports a conflict, it no longer supplies a group observation.
+// The escalated author must still get the failure that started the rebase.
+func TestReconcileMergeGroupFailureSurvivesResolverHandover(t *testing.T) {
+	f, _ := mergeGroupFixFixture(t, config.RoleImplementer)
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	h := &scriptedReviewer{
+		results: []string{
+			marshal(t, author.ImplementerResult{
+				Status: ledger.OutcomeStopped,
+				Need: ledger.Need{
+					Kind:    ledger.NeedDesign,
+					Summary: "Requires judgment",
+					What:    "The edits conflict.",
+					Why:     "The author must reconcile their meaning.",
+				},
+			}),
+			doneResult(t),
+		},
+		scripts: []string{"", "printf 'resolved\n' > change.md"},
+	}
+	f.s.harnesses[h.Name()] = h
+	f.repo.Commit("main", map[string]string{"change.md": "default branch change\n"}, "Merge conflicting work")
+	f.edit(func(st *githubtest.State) {
+		removedWithMergeGroup(st, "failure")
+		st.Behind, st.MainLog = 1, "integration mismatch"
+		st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 0}
+	})
+
+	f.replanStep(decide.ActRebase)
+	if a := f.document().Ledger.Last(); a == nil || a.Role != config.RoleResolver || a.Outcome != ledger.OutcomeNotMechanical || len(a.GroupFailed) != 1 {
+		t.Fatalf("last attempt = %+v, want the resolver handover carrying the failed job", a)
+	}
+	f.edit(func(st *githubtest.State) {
+		st.PR.Mergeable, st.PR.MergeableState = new(false), "dirty"
+		st.MergeGroupRuns = nil
+	})
+	f.replanStep(decide.ActRebase)
+	if a := f.document().Ledger.Last(); a == nil || a.Role != config.RoleImplementer || a.Outcome != ledger.OutcomeDone || len(h.specs) != 2 {
+		t.Fatalf("calls = %d, last attempt = %+v, want a delivered author resolution", len(h.specs), a)
+	}
+	briefHas(t, h.specs[0].Brief, nil, []string{"## CI failures", "Group integration"})
+	briefHas(t, h.specs[1].Brief, []string{"## CI failures", "Group integration: failure", "integration mismatch"}, nil)
+}
+
+// Only the stale group is requeued. A failure against the current base starts
+// repair, including a rebase first when the implementer's head is behind.
 func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
 		t.Run(role, func(t *testing.T) {
 			f, h := mergeGroupFixFixture(t, role)
+			base := f.repo.Commit("main", map[string]string{"merged.txt": "merged work\n"}, "Move the default branch")
 			f.edit(func(st *githubtest.State) {
 				removedWithMergeGroup(st, "failure")
+				st.Behind = 1
 				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 1}
 			})
 			attempts := len(f.ledger())
@@ -589,6 +723,15 @@ func TestReconcileRequeuesMergeGroupFailureOnMovedBase(t *testing.T) {
 
 			if st := f.state(); st.Enqueued != 1 || st.Queued {
 				t.Errorf("writes = %q, want no second requeue", st.Writes)
+			}
+			if role == config.RoleImplementer {
+				a := f.document().Ledger.Last()
+				if h.calls != 0 || len(f.ledger()) != attempts+1 || a == nil || a.Outcome != ledger.OutcomeRebased ||
+					len(a.GroupFailed) != 1 || a.GroupFailed[0].Name != "Current group integration" {
+					t.Fatalf("harness calls = %d, last attempt = %+v, want a rebase carrying the current group's failure", h.calls, a)
+				}
+				f.repo.Run(f.repo.Origin, "merge-base", "--is-ancestor", base, a.Head)
+				return
 			}
 			if h.calls != 1 || len(f.ledger()) != attempts+1 {
 				t.Fatalf("harness calls = %d, ledger = %+v, want one fix attempt", h.calls, f.ledger())
