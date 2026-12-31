@@ -375,11 +375,6 @@ func (r reconciler) checkTriageDecision(ctx context.Context, key controlplane.Ke
 		if role == "" {
 			return "", triageRefusal("Retry could not identify the stop it must resume.")
 		}
-		if f.Spike {
-			role = investigator
-		} else if role == investigator {
-			role = implementer
-		}
 		return role, nil
 	case "maintainer":
 		s := choice.Statement
@@ -416,7 +411,7 @@ func (r reconciler) triageRetryRole(ctx context.Context, key controlplane.Key, d
 }
 
 // retryTriage reports whether to preserve the demand and its session wait.
-func (r reconciler) retryTriage(ctx context.Context, key controlplane.Key, item itemRecord, d triageDecision, cfg target.Config, role string) (bool, error) {
+func (r reconciler) retryTriage(ctx context.Context, key controlplane.Key, item itemRecord, d triageDecision, cfg target.Config, stopped string) (bool, error) {
 	// Reconstruct the delivery facts past the stop without saving the copy.
 	item.TriageDecisions = slices.Clone(item.TriageDecisions)
 	for i := range item.TriageDecisions {
@@ -463,6 +458,13 @@ func (r reconciler) retryTriage(ctx context.Context, key controlplane.Key, item 
 	var runs []github.MergeCheckRun
 	if checks != nil {
 		runs = checks.runs
+	}
+	// Use the same issue observation for role selection, phase and brief.
+	role := stopped
+	if f.Spike {
+		role = investigator
+	} else if stopped == investigator {
+		role = implementer
 	}
 	// The lease generation fence rejects stale demand. The next pass finds
 	// the attempt in the store even if it has already ended or expired.

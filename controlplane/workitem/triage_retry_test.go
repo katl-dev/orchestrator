@@ -178,6 +178,51 @@ func TestWorkItemTriageRetryObservesSpikeMerge(t *testing.T) {
 	}
 }
 
+// Reject choosing the retry role from the pass's first issue observation.
+func TestWorkItemTriageRetryUsesDispatchKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop string
+		want string
+	}{
+		{name: "becomes a spike", stop: implementer, want: investigator},
+		{name: "ceases to be a spike", stop: investigator, want: implementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupSpike(t)
+			spikeLabels := f.repo.liveLabels
+			var triage controlplane.LeaseGrant
+			if tc.stop == implementer {
+				f.repo.liveLabels = nil
+				triage = f.triageWorkStop()
+			} else {
+				f.pass()
+				stop := f.grant(investigator, 1)
+				f.sync(reportStop(t, stop, "prerequisite", ""))
+				f.pass()
+				f.pass()
+				triage = f.grant(triager, 2)
+			}
+			f.reportTriage(triage, retryDecision)
+			f.pass() // Post the retry demand under the original issue kind.
+
+			row, item := f.phase(ToTriage)
+			facts := f.ciFacts(item)
+			if tc.want == investigator {
+				f.repo.liveLabels = spikeLabels
+			} else {
+				f.repo.liveLabels = nil
+			}
+			cfg, commit, _ := f.store.Target()
+			if _, err := f.advance(t.Context(), f.key, row, item, facts, cfg, commit, nil); err != nil {
+				t.Fatal(err)
+			}
+			retry := f.grant(tc.want, triage.Generation+1)
+			requireRetryBrief(t, retry.Brief)
+		})
+	}
+}
+
 // Reject acknowledging an ended retry without applying its result, completing
 // triage before settling it, offering a second retry once the first is no
 // longer busy, and applying the result again after a restart.
