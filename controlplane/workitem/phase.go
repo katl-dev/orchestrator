@@ -83,6 +83,7 @@ type Facts struct {
 	IssueClosed, ReopenedAfterMerge bool
 	P0                              bool
 	IssueUserFacing                 bool
+	issueNumber                     int
 	issue                           issueFacts
 	confirmedIssue                  *github.Issue
 	priorityLabels                  priorityLabelChanges
@@ -100,6 +101,7 @@ type Facts struct {
 	Reviews                  []Review // Direct reviews, used for review history and round limits.
 	reviewRows               []Review // Includes carries so the same snapshot can resolve the replaced head.
 	triageDecisions          []triageDecision
+	prerequisites            *prerequisiteRound
 	filingOrigin             filing.IssueOrigin
 	triageLimit              int
 	priorMergedPRs           []int
@@ -116,6 +118,7 @@ type Facts struct {
 
 	UnackedResult, ReplanPending, SplitBlocked bool
 	DependencyWaiting                          bool
+	prerequisiteWaiting                        bool
 	dependencyPendingOnly                      bool
 	Replan                                     Replan
 	Queued                                     bool
@@ -144,6 +147,7 @@ func Compute(f Facts) (Phase, int) {
 	}
 	latest := f.latestAuthor()
 	stop := f.stoppedWork(latest)
+	waiting := f.DependencyWaiting || f.prerequisiteWaiting
 	switch {
 	case f.IssueClosed:
 		return Done, 1
@@ -154,12 +158,12 @@ func Compute(f Facts) (Phase, int) {
 	case f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge && !f.Spike:
 		return Done, 3
 	case f.PR != nil && f.PR.Merged && stop.phase == "":
-		if f.DependencyWaiting {
+		if waiting {
 			return WaitBlockers, 3
 		}
 		return Ready, 3
 	case f.PR != nil && f.PR.Closed && stop.phase == "":
-		if f.DependencyWaiting {
+		if waiting {
 			return WaitBlockers, 4
 		}
 		return Ready, 4
@@ -171,7 +175,9 @@ func Compute(f Facts) (Phase, int) {
 		return WaitAnswer, 6
 	case f.ReplanPending:
 		return ApplyReplan, 7
-	case f.SplitBlocked || f.DependencyWaiting:
+	case len(stop.linkPrerequisites) != 0:
+		return ToTriage, 7
+	case f.SplitBlocked || waiting:
 		return WaitBlockers, 8
 	case stop.phase != "":
 		return stop.phase, 9
@@ -214,14 +220,20 @@ func Compute(f Facts) (Phase, int) {
 	}
 }
 
-// triagedStopNeedsFix resumes the author under rule 15 once triage has dealt
-// with the stop. A retry counts when completed. An existing decision also
+// triagedStopNeedsFix resumes the author under rule 15 once linking or triage
+// has settled the stop. A retry counts when completed. An existing decision also
 // counts when a refusal superseded it, because work then resumes without the
 // links. It must name the design review in force or, on an open pull request
 // with no approval, the latest applied author stop, so a newer author attempt
 // ends the condition.
 func (f Facts) triagedStopNeedsFix(rv Review, latest controlplane.AttemptRecord) bool {
 	reviewCause := (workStop{review: rv}).cause()
+	openPR := f.PR != nil && !f.PR.Closed && !f.PR.Merged
+	fixAuthor := openPR && rv.Verdict != review.Approve && latest.ID != "" && latest.Role != planner
+	if round := f.prerequisites; fixAuthor && round.matches(latest.ID) &&
+		(round.Linked || round.Refusal != "" && f.prerequisiteHoldReleased(latest.ID)) {
+		return true
+	}
 	return slices.ContainsFunc(f.triageDecisions, func(d triageDecision) bool {
 		if d.Input == nil || d.JourneyRequestGeneration != 0 {
 			return false
@@ -235,8 +247,7 @@ func (f Facts) triagedStopNeedsFix(rv Review, latest controlplane.AttemptRecord)
 		case "retry":
 			return d.Progress.Completed && !d.Progress.Superseded && designStop
 		case "existing":
-			openPR := f.PR != nil && !f.PR.Closed && !f.PR.Merged
-			matchesAuthor := openPR && rv.Verdict != review.Approve && latest.ID != "" && latest.Role != planner && d.Input.Stop == latest.ID
+			matchesAuthor := fixAuthor && d.Input.Stop == latest.ID
 			return (d.Progress.Completed || d.Progress.Superseded && d.Progress.Refusal != "") && (designStop || matchesAuthor)
 		}
 		return false

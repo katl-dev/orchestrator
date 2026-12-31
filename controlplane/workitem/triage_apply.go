@@ -473,11 +473,11 @@ func (r reconciler) retryTriage(ctx context.Context, key controlplane.Key, item 
 }
 
 func (f Facts) triageGuidance() string {
-	applied := f.latestAuthor().Generation
+	author := f.latestAuthor()
 	var latest int64
 	var guidance string
 	for _, d := range f.triageDecisions {
-		if d.Progress.Superseded || d.JourneyRequestGeneration != 0 || d.Generation < applied || d.Generation <= latest {
+		if d.Progress.Superseded || d.JourneyRequestGeneration != 0 || d.Generation < author.Generation || d.Generation <= latest {
 			continue
 		}
 		choice, err := d.choice()
@@ -485,6 +485,9 @@ func (f Facts) triageGuidance() string {
 			latest = d.Generation
 			guidance = fmt.Sprintf("\n## Triage guidance\n\n%s\n\n%s\n", field.Neutralise(choice.Reason), field.Neutralise(choice.Guidance))
 		}
+	}
+	if round := f.prerequisites; round.matches(author.ID) && round.Refusal != "" && f.prerequisiteHoldReleased(author.ID) {
+		guidance += fmt.Sprintf("\n## Named prerequisites\n\n%s\n", field.Neutralise(round.Refusal))
 	}
 	return guidance
 }

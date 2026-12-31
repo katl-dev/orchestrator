@@ -403,8 +403,10 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	var observed itemObservation
 	f := &observed.Facts
 	*f = Facts{
+		issueNumber:     item.Issue,
 		Plans:           item.Plans,
 		triageDecisions: item.TriageDecisions,
+		prerequisites:   item.Prerequisites,
 		ReviewRounds:    cfg.Work.ReviewRounds,
 		headRisk:        item.HeadRisk,
 		triageLimit:     cfg.Work.Triages,
@@ -592,6 +594,13 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	f.P0 = controlplane.EffectiveTop(order, item.Issue)
 	if err := r.readSteering(ctx, item.Issue, f); err != nil {
 		return itemObservation{}, err
+	}
+	if !f.Hold && (!f.DependencyWaiting || f.dependencyPendingOnly) {
+		f.prerequisiteWaiting, err = r.refusedPrerequisiteWaiting(ctx, item.Issue, item.Prerequisites)
+		if err != nil {
+			return itemObservation{}, err
+		}
+		f.dependencyPendingOnly = f.dependencyPendingOnly && !f.prerequisiteWaiting
 	}
 	if f.Spike && f.PR != nil && f.PR.Merged && !f.ReopenedAfterMerge {
 		f.investigation, err = r.mergedInvestigation(ctx, *f)
@@ -921,9 +930,11 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			return r.settleAttempt(ctx, key, item.Issue, f, attempt)
 		}
 	}
-	if phase == Grooming || phase == WaitMaintainer && f.Spike && f.PR != nil && f.PR.Merged &&
+	stop := f.currentStop()
+	linking := phase == ToTriage && len(stop.linkPrerequisites) != 0
+	if linking || phase == Grooming || phase == WaitMaintainer && f.Spike && f.PR != nil && f.PR.Merged &&
 		!f.otherHold && len(f.groomHolds) != 0 {
-		// Phase publication can advance the revision. Grooming checkpoints from
+		// Phase publication can advance the revision. Effects checkpoint from
 		// the current row rather than the snapshot used to compute the phase.
 		row, err := r.store.Get(ctx, key)
 		if err != nil {
@@ -932,6 +943,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		item = itemRecord{}
 		if err := json.Unmarshal(row.Data, &item); err != nil {
 			return 0, err
+		}
+		if linking {
+			return r.stepPrerequisites(ctx, key, &row, item, f.lastRelease, stop)
 		}
 		return r.groom(ctx, key, row, item, f, cfg)
 	}

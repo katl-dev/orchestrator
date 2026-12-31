@@ -169,6 +169,9 @@ type workStop struct {
 	grantTriager bool
 	holdReason   string
 	triageBound  *controlplane.TriageLimits
+
+	linkPrerequisites   []int
+	prerequisiteRefusal string
 }
 
 func (s workStop) cause() string {
@@ -356,7 +359,7 @@ func (f Facts) plannedSinceRelease(before int64) bool {
 }
 
 func (f Facts) stopRoute(a controlplane.AttemptRecord) workStop {
-	if !authorStop(a) || slices.Contains(f.releasedStops, a.ID) {
+	if !authorStop(a) {
 		return workStop{}
 	}
 	need, err := validateStop(a)
@@ -400,9 +403,11 @@ func (f Facts) plannerFirstStop(before int64) workStop {
 		if !appliedAuthor(a) {
 			continue
 		}
+		if slices.Contains(f.releasedStops, a.ID) {
+			break
+		}
 		stop := f.stopRoute(a)
-		if a.Role == planner && a.Outcome == measures.OutcomeStopped && stop.phase == "" &&
-			!slices.Contains(f.releasedStops, a.ID) {
+		if a.Role == planner && a.Outcome == measures.OutcomeStopped && stop.phase == "" {
 			continue
 		}
 		if stop.phase == ToPlan {
@@ -417,8 +422,22 @@ func (f Facts) plannerFirstStop(before int64) workStop {
 // triager, later hold releases must not change that stop's route to planning.
 func (f Facts) stoppedWork(latest controlplane.AttemptRecord) workStop {
 	stop := f.stopRoute(latest)
-	if stop.phase == "" && latest.Role == planner && latest.Outcome == measures.OutcomeStopped &&
-		!slices.Contains(f.releasedStops, latest.ID) {
+	if names := f.namedPrerequisites(stop); len(names) != 0 {
+		round := f.prerequisites
+		switch {
+		case round.due(latest.ID, f.lastRelease), !round.Linked && round.Refusal == "":
+			stop.linkPrerequisites = names
+			return stop
+		case round.Linked:
+			return workStop{}
+		default:
+			stop.prerequisiteRefusal = round.Refusal
+		}
+	}
+	if slices.Contains(f.releasedStops, latest.ID) {
+		return workStop{}
+	}
+	if stop.phase == "" && latest.Role == planner && latest.Outcome == measures.OutcomeStopped {
 		stop = f.plannerFirstStop(latest.Generation)
 	}
 	return f.resolveStop(stop, latest.Generation)
@@ -669,6 +688,9 @@ func (s workStop) holdRequest(issue int) decisions.HoldRequest {
 	if s.triageBound != nil {
 		req.Why += " " + describeTriageLimits(*s.triageBound)
 		req.Steps = "Link any open prerequisites that resolve the stop, or leave guidance on the issue before releasing the hold."
+	}
+	if s.prerequisiteRefusal != "" {
+		req.Why += "\n\n" + field.Neutralise(s.prerequisiteRefusal)
 	}
 	if s.review.Generation != 0 {
 		req.Heading = "A review stopped the work"

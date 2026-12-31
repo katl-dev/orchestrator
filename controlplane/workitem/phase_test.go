@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/measures"
@@ -48,6 +49,16 @@ func TestCompute(t *testing.T) {
 	authorExisting.Input = &controlplane.TriageInput{Stop: stop[0].ID}
 	refusedExisting := authorExisting
 	refusedExisting.Progress = triageProgress{Superseded: true, Refusal: "The scope changed."}
+	named := stop[0]
+	named.Need = "prerequisite"
+	named.Result = namedStopReport(t, controlplane.LeaseGrant{Role: implementer}).Result.Body
+	namedStops := []controlplane.AttemptRecord{named}
+	linked := &prerequisiteRound{Stop: named.ID, Linked: true}
+	refused := &prerequisiteRound{Stop: named.ID, Refusal: "The dependency endpoint is missing."}
+	maintainerDecision := authorExisting
+	maintainerDecision.Result = []byte(`{"action":"maintainer"}`)
+	journeyStop := named
+	journeyStop.JourneyRequestGeneration = 3
 	newerAuthor := append([]controlplane.AttemptRecord{stop[0]}, controlplane.AttemptRecord{
 		Grant:      controlplane.Grant{Role: implementer},
 		ID:         "later",
@@ -77,6 +88,17 @@ func TestCompute(t *testing.T) {
 		{"unacknowledged", Facts{UnackedResult: true}, AtWork, 5},
 		{"answer before replan", Facts{Unanswered: true, ReplanPending: true}, WaitAnswer, 6},
 		{"replan before blockers", Facts{ReplanPending: true, SplitBlocked: true}, ApplyReplan, 7},
+		{"named prerequisites before blockers", Facts{Attempts: namedStops, DependencyWaiting: true}, ToTriage, 7},
+		{"unfinished prerequisites before blockers", Facts{Attempts: namedStops, DependencyWaiting: true, prerequisites: &prerequisiteRound{Stop: named.ID}}, ToTriage, 7},
+		{"released stop rechecks refused prerequisites", Facts{Attempts: namedStops, prerequisites: refused, releasedStops: []string{named.ID}, lastRelease: time.Unix(1, 0)}, ToTriage, 7},
+		{"completed triage leaves the normal wait", Facts{Attempts: namedStops, DependencyWaiting: true, triageDecisions: []triageDecision{authorExisting}}, WaitBlockers, 8},
+		{"superseded triage leaves the normal wait", Facts{Attempts: namedStops, DependencyWaiting: true, triageDecisions: []triageDecision{refusedExisting}}, WaitBlockers, 8},
+		{"released maintainer decision rechecks prerequisites", Facts{Attempts: namedStops, prerequisites: refused, triageDecisions: []triageDecision{maintainerDecision}, releasedStops: []string{maintainerDecision.holdCause()}, lastRelease: time.Unix(1, 0)}, ToTriage, 7},
+		{"linked prerequisites wait for closure", Facts{Attempts: namedStops, DependencyWaiting: true, prerequisites: linked}, WaitBlockers, 8},
+		{"linked prerequisites resume the author", Facts{Attempts: namedStops, PR: pr, prerequisites: linked}, ToFix, 15},
+		{"released refusal resumes the author", Facts{Attempts: namedStops, PR: pr, prerequisites: refused, releasedStops: []string{named.ID}}, ToFix, 15},
+		{"linked prerequisites preserve approval", Facts{Attempts: namedStops, PR: pr, Reviews: approve, ChecksPassed: true, prerequisites: linked}, ReadyToMerge, 16},
+		{"journey request does not link prerequisites", Facts{Attempts: []controlplane.AttemptRecord{journeyStop}, journeyRequestGeneration: 3}, ToTriage, 9},
 		{"blockers before queue", Facts{PR: pr, SplitBlocked: true, Queued: true}, WaitBlockers, 8},
 		{"dependencies before queue", Facts{PR: pr, DependencyWaiting: true, Queued: true}, WaitBlockers, 8},
 		{"dependencies before removal", Facts{PR: pr, DependencyWaiting: true, Removal: Removal{Unsettled: true}}, WaitBlockers, 8},

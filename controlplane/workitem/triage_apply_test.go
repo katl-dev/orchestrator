@@ -31,6 +31,8 @@ type triageGitHub struct {
 	blockers        map[int][]int
 	issueSnapshots  map[int]github.Issue
 	missing         map[int]bool
+	issueErrors     map[int]error
+	linkErrors      map[int]error
 	writes          []string
 	allowRelease    bool
 	staleSuccessor  bool
@@ -48,6 +50,9 @@ func (g *triageGitHub) RefreshIssue(ctx context.Context, n int) (github.Issue, e
 	}
 	if g.missing[n] {
 		return github.Issue{}, github.ErrNotFound
+	}
+	if err := g.issueErrors[n]; err != nil {
+		return github.Issue{}, err
 	}
 	issue, ok := g.issueSnapshots[n]
 	if !ok {
@@ -89,6 +94,10 @@ func (g *triageGitHub) wrote(action string) error {
 }
 
 func (g *triageGitHub) AddBlockedBy(_ context.Context, n, b int) error {
+	if err := g.linkErrors[b]; err != nil {
+		g.writes = append(g.writes, "refused add")
+		return err
+	}
 	if slices.Contains(g.blockers[n], b) {
 		return errors.New("repeated add")
 	}
