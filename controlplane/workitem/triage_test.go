@@ -79,6 +79,7 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 		doc["commit"], doc["cause"], doc["ruled_out"] = nil, nil, nil
 	case investigator:
 		delete(doc, "workflow")
+		doc["answer"], doc["report"], doc["summary"], doc["commit"], doc["followups"] = nil, nil, nil, nil, nil
 	}
 	body, err := json.Marshal(doc)
 	if err != nil {
