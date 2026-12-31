@@ -1,11 +1,15 @@
 package review
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -47,6 +51,145 @@ func TestCarriedReviewKeepsItsCappedFollowUp(t *testing.T) {
 	if got.Verdict != ledger.OutcomeApprove || fd.Carries != 1 || fd.Disposition != reviewpolicy.FollowUp || !fd.Capped ||
 		fd.Draft == nil || fd.Draft.Key != approval.Findings[0].Draft.Key {
 		t.Errorf("finding = %+v, want the capped follow-up and its draft", fd)
+	}
+}
+
+const originalFile = "package delivery\n\nensurePR()\n"
+
+// movedTree removes delivery.go:3 relative to the original review. The
+// approval's carried head has no usable evidence at that location.
+type movedTree struct {
+	*reviewRun
+	lineErr error
+}
+
+func (m movedTree) LineChanges(_ context.Context, from, head string, paths []string) (gitws.LineChanges, error) {
+	if m.lineErr != nil || from != "earlier" || head != "head" || len(paths) != 1 || paths[0] != "delivery.go" {
+		return nil, m.lineErr
+	}
+	return gitws.LineChanges{"delivery.go": {{Old: gitdiff.Range{Path: "delivery.go", Line: 1, Lines: 3}}}}, nil
+}
+
+func (m movedTree) BlobLines(ctx context.Context, rev, path string) ([]string, bool, error) {
+	if path != "delivery.go" {
+		return m.reviewRun.BlobLines(ctx, rev, path)
+	}
+	if rev != "earlier" {
+		return nil, false, nil
+	}
+	lines := strings.SplitAfter(originalFile, "\n")
+	return lines[:len(lines)-1], true, nil
+}
+
+func movedRound(t *testing.T, f templateFinding, answers ...string) (*reviewRun, issue.Snapshot) {
+	t.Helper()
+	prior := recorded(3, issue.SeverityFollowUp)
+	prior.Path, prior.Disposition, prior.Capped = "delivery.go", reviewpolicy.FollowUp, true
+	r, o := laterRound(t, []issue.Finding{prior}, append([]string{reported(t, f)}, answers...)...)
+	o.Review.Verdict = ledger.OutcomeApprove
+	return r, o
+}
+
+func movedReply(checks, comparisons string) string {
+	return strings.TrimSuffix(checks, "}") + `,"moved_failures":` + comparisons + `}`
+}
+
+const sameMove = `[{"finding":"1","comparison":"same"}]`
+
+// Reject using the carried head for either the cited file or line survival.
+func TestMovedFindingUsesOriginalReviewRevision(t *testing.T) {
+	f := carrying(5, 1)
+	r, o := movedRound(t, f, movedReply(checked(t, confirming(f)...), sameMove))
+	var doc issue.Document
+	doc.CarryReview(issue.PushReview{PR: 70, Source: *o.Review, Note: "rebased"}, "carried", "carried")
+	o.Review = &doc.PullRequests[70].Reviews[0].Value
+
+	got, _ := r.runWithTree(t, o, movedTree{reviewRun: r})
+
+	if got == nil || got.Verdict != ledger.OutcomeApprove || len(got.Findings) != 1 {
+		t.Fatalf("review = %+v, want the capped move", got)
+	}
+	fd := got.Findings[0]
+	if fd.CappedMovedFrom == nil || *fd.CappedMovedFrom != (ledger.Location{Path: "delivery.go", Line: 3}) {
+		t.Errorf("moved from = %v, want delivery.go:3", fd.CappedMovedFrom)
+	}
+	if old := r.asked[1].turn.Files["moved-1.txt"]; old != originalFile {
+		t.Errorf("old file = %q, want %q", old, originalFile)
+	}
+}
+
+// Reject asking the checker to establish a move when Git or the prior cap
+// does not support it.
+func TestMovedFindingRequiresGitEvidenceAndPriorCap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lineErr error
+		capped  bool
+	}{
+		{name: "uncapped follow-up"},
+		{name: "failed line comparison", lineErr: errors.New("missing original commit"), capped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := carrying(5, 1)
+			r, o := movedRound(t, f, checked(t, confirming(f)...))
+			o.Review.Findings[0].Capped = tc.capped
+
+			got, _ := r.runWithTree(t, o, movedTree{reviewRun: r, lineErr: tc.lineErr})
+
+			if got == nil || got.Verdict != ledger.OutcomeChanges || got.Findings[0].Disposition != reviewpolicy.Block {
+				t.Errorf("review = %+v, want the block", got)
+			}
+			if turn := r.asked[1].turn; turn.Schema != nil || strings.Contains(turn.Text, "moved_failures") {
+				t.Error("checker was asked to compare a failure without move evidence")
+			}
+		})
+	}
+}
+
+// Reject accepting a missing, repeated, unknown or invalid comparison, or
+// dropping the schema and old file during the normal repair turn.
+func TestMovedFindingRepairsInvalidComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name, comparisons, problem string
+	}{
+		{"omitted", "", "give a comparison for finding 1"},
+		{"repeated", `[{"finding":"1","comparison":"same"},{"finding":"1","comparison":"worse"}]`, "give only one entry per candidate"},
+		{"unknown", `[{"finding":"2","comparison":"same"}]`, "cite a finding listed for move comparison"},
+		{"invalid", `[{"finding":"1","comparison":"probably"}]`, "comparison set to same, worse or unclear"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := carrying(5, 1)
+			checks := checked(t, confirming(f)...)
+			refused := checks
+			if tc.comparisons != "" {
+				refused = movedReply(checks, tc.comparisons)
+			}
+			r, o := movedRound(t, f, refused, movedReply(checks, sameMove))
+
+			got, _ := r.runWithTree(t, o, movedTree{reviewRun: r})
+
+			if len(r.asked) != 3 || got == nil || got.Verdict != ledger.OutcomeApprove {
+				t.Fatalf("review = %+v after %d turns, want approval after one repair", got, len(r.asked))
+			}
+			repair := r.asked[2].turn
+			contains(t, repair.Text, movedFailuresField, tc.problem)
+			if repair.Session != "s1" || string(repair.Schema) != string(r.asked[1].turn.Schema) || repair.Files["moved-1.txt"] != originalFile {
+				t.Error("repair lost the checker session, schema or earlier file")
+			}
+		})
+	}
+}
+
+// Reject turning a refuted finding into a follow-up because the comparison
+// would have preserved its cap.
+func TestMovedFindingCanBeRefuted(t *testing.T) {
+	f := carrying(5, 1)
+	r, o := movedRound(t, f, movedReply(refutation, sameMove))
+
+	got, _ := r.runWithTree(t, o, movedTree{reviewRun: r})
+
+	if got == nil || got.Verdict != ledger.OutcomeApprove || len(got.Refuted) != 1 || len(got.Findings) != 0 {
+		t.Errorf("review = %+v, want approval with the finding refuted", got)
 	}
 }
 

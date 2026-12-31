@@ -44,6 +44,7 @@ type tree interface {
 	Diff(ctx context.Context, dir, base string) (string, error)
 	ChangesSince(ctx context.Context, dir, prev string) (string, error)
 	ChangeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error)
+	LineChanges(ctx context.Context, from, head string, paths []string) (gitws.LineChanges, error)
 }
 
 // issueText is what the briefs take from the loop's view of the issue and the
@@ -257,11 +258,23 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		Started:     time.Now(),
 		PlanStarted: o.PlanScope(),
 	}
-	var review issue.Review
-	checkBrief, checkFiles, err := r.checkerBrief(ctx, o, result.Findings, r.haveChanges)
+	moves, err := r.moveCandidates(ctx, result.Findings)
 	if err != nil {
 		return nil, err
 	}
+	checkBrief, checkFiles, err := r.checkerBrief(ctx, o, result.Findings, r.haveChanges, moves)
+	if err != nil {
+		return nil, err
+	}
+	template := r.cfg().Templates[config.RoleChecker]
+	turn := jobs.Turn{Text: checkBrief, Files: checkFiles}
+	if len(moves) > 0 {
+		turn.Schema, err = withMovedFailures(template.Schema())
+		if err != nil {
+			return nil, err
+		}
+	}
+	var review issue.Review
 	c := reviewContext(o.Review)
 	for _, f := range result.Findings {
 		c.Elsewhere = append(c.Elsewhere, f.Facts.Elsewhere)
@@ -274,8 +287,20 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		if run.Outcome != "" {
 			return nil, nil
 		}
-		checks, problems := decodeChecker(r.cfg().Templates[config.RoleChecker], run.Result, c)
+		raw := run.Result
+		var moved []map[string]string
+		if len(moves) > 0 {
+			var problems []string
+			raw, problems = answers.SplitProperty(raw, movedFailuresField, &moved)
+			if len(problems) > 0 {
+				return problems, nil
+			}
+		}
+		checks, problems := decodeChecker(template, raw, c)
 		if len(problems) > 0 {
+			return problems, nil
+		}
+		if problems := verifyMovedFailures(moves, moved, checks); len(problems) > 0 {
 			return problems, nil
 		}
 		review = judgeReview(result, checks, o.Review, r.added, r.own, r.fileFollowUps, o.HeadFollowUps)
@@ -287,7 +312,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		return problems, nil
 	}
 	err = r.c.WithSlot(ctx, func(slot jobs.Slot) error {
-		return jobs.AskChecked(ctx, slot, r.work, &r.checker, jobs.Turn{Text: checkBrief, Files: checkFiles}, readChecks)
+		return jobs.AskChecked(ctx, slot, r.work, &r.checker, turn, readChecks)
 	})
 	if err != nil || r.checker.Outcome != "" {
 		if jobs.Stopping(ctx, err) {

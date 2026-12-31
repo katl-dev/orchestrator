@@ -131,7 +131,8 @@ func VerdictOf(ds []Disposition, openDecision bool) Verdict {
 }
 
 // Added reports whether the diff since the earlier review added the finding's
-// line, and whether that line is outside the change's own diff.
+// line, whether it is outside the change's own diff, or whether the failure
+// survived a move unchanged.
 type Added int
 
 const (
@@ -139,13 +140,15 @@ const (
 	OffAddedLines
 	DiffUnreadable
 	OutsideChange
+	Relocated // added line with the same verified failure as an earlier capped follow-up
 )
 
-// LaterRound caps an uncarried block at follow-up if the line is unchanged
-// since the earlier review, or is outside the change's own diff and verified
-// to originate on main. An unreadable diff leaves the disposition unchanged.
+// LaterRound caps a finding that carries no earlier block at follow-up if the
+// line is unchanged, the verified failure survived a move unchanged, or the
+// line is outside the change's own diff and verified to originate on main.
+// An unreadable diff leaves the disposition unchanged.
 func LaterRound(d Decision, origin Origin, carriesBlock bool, added Added) Decision {
-	if d.Disposition == Block && !carriesBlock && (added == OffAddedLines || added == OutsideChange && origin == Main) {
+	if d.Disposition == Block && !carriesBlock && (added == OffAddedLines || added == Relocated || added == OutsideChange && origin == Main) {
 		d.Disposition = FollowUp
 		d.Capped = true
 	}

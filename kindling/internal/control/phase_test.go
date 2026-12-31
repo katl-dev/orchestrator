@@ -340,6 +340,177 @@ func TestDiagnosedReviewRecoveryCapsMainFinding(t *testing.T) {
 	}
 }
 
+// Reject blocking an unchanged failure because its code moved, and reject
+// capping every carry to a new path without evidence and a comparison.
+func TestDiagnosedReviewRecoveryCapsMovedFinding(t *testing.T) {
+	const oldPath, newPath = "delivery/delivery.go", "delivery/push/push.go"
+	const title = "Restore updates to existing pull requests"
+	const doneWhen = "The existing pull request is updated with the current head."
+	const oldFile = `package delivery
+
+func (d *delivery) push() error {
+	if d.skipUpdate() {
+		return nil
+	}
+	return d.ensurePR()
+}
+`
+	const newFile = `package push
+
+func (p *publisher) deliver(existing bool) error {
+	if existing && p.skipUpdate() {
+		return nil
+	}
+	return p.ensurePR(p.head)
+}
+`
+	for _, tc := range []struct {
+		name, comparison      string
+		keepOld, earlierBlock bool
+	}{
+		{name: "same failure with narrower impact", comparison: "same"},
+		{name: "new trigger", comparison: "worse"},
+		{name: "unclear comparison", comparison: "unclear"},
+		{name: "earlier block", earlierBlock: true},
+		{name: "old line survives", keepOld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := jobstest.BlockingAt(newPath, 7, issue.GroundDoneWhen, 1)
+			block.Disposition = reviewpolicy.Block
+			block.Body = "The pull request's skip setting leaves an existing PR without its update."
+			raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, block)
+			raw = strings.Replace(raw, "Address the finding", title, 1)
+			raw = strings.Replace(raw, "The cited case works.", doneWhen, 1)
+			checks := jobstest.CheckResultJSON(jobstest.ReviewChecks(raw)...)
+			if tc.comparison != "" {
+				checks = strings.TrimSuffix(checks, "}") + `,"moved_failures":[{"finding":"1","comparison":"` + tc.comparison + `"}]}`
+			}
+			h := &scriptedReviewer{results: []string{raw, checks}}
+			f, _ := reviewFixture(t, h, false, "")
+			r, branch := f.repo, issue.BranchName(7)
+			base := r.Commit("main", map[string]string{oldPath: oldFile, "settings.txt": "skip_update=false\n"}, "add delivery")
+			r.Run(r.Origin, "checkout", "-q", branch)
+			r.Run(r.Origin, "rebase", "-q", "main")
+			r.Run(r.Origin, "checkout", "-q", "main")
+			earlier := r.Commit(branch, map[string]string{"settings.txt": "skip_update=true\n"}, "turn on skipping updates")
+			r.Fetch() // keep the reviewed head in the mirror across the rebase
+			ported := newFile
+			if tc.comparison == "worse" {
+				ported = strings.Replace(ported, "existing && p.skipUpdate()", "existing && p.skipUpdate() || p.head == \"\"", 1)
+			}
+			if !tc.keepOld {
+				r.Run(r.Origin, "rm", "--", oldPath)
+			}
+			r.Commit("main", map[string]string{newPath: ported}, "split delivery package")
+			installed := r.Commit("main", map[string]string{"kindling/fix.go": "package main\n"}, "correct the later-round cap")
+			r.Run(r.Origin, "checkout", "-q", branch)
+			r.Run(r.Origin, "rebase", "-q", "main")
+			head := r.Run(r.Origin, "rev-parse", "HEAD")
+			r.Run(r.Origin, "checkout", "-q", "main")
+			f.edit(func(st *githubtest.State) {
+				st.PR.Head.SHA = head
+				fix := githubtest.OpenPR(installed, false)
+				fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
+				fix.Merged, fix.MergeCommitSHA = true, installed
+				st.OtherPRs = []github.PR{*fix}
+			})
+			f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+			f.s.config().Self.Sources = []string{"kindling/"}
+			f.s.setBuildCommit(base)
+
+			prior := jobstest.FollowUpAt(oldPath, 7, issue.Draft{
+				Key:   "review-finding-1",
+				Title: title,
+				Body:  issue.DoneWhenHeading + "\n- " + doneWhen + " (Sites: " + oldPath + ":7)",
+				Kind:  issue.DraftTask,
+			})
+			prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
+			prior.Body = block.Body
+			prior.Verified = &issue.VerifiedFinding{
+				Question:    reviewpolicy.DoneWhen,
+				Origin:      reviewpolicy.Change,
+				Trigger:     reviewpolicy.Ordinary,
+				Consequence: reviewpolicy.WrongResult,
+				Title:       title,
+				DoneWhen:    doneWhen,
+			}
+			earlierVerdict := ledger.OutcomeApprove
+			if tc.earlierBlock {
+				prior = jobstest.BlockingAt(oldPath, 7, issue.GroundDoneWhen, 0)
+				prior.Disposition, earlierVerdict = reviewpolicy.Block, ledger.OutcomeChanges
+			}
+			f.seedReview(issue.Review{Head: earlier, Verdict: earlierVerdict, Profile: "two/c/low", Summary: "Before the package split.", Findings: []issue.Finding{prior}})
+			f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low", Summary: "Rejected after the package split.", Findings: []issue.Finding{block}})
+			f.record(
+				decidetest.Impl(ledger.OutcomeDone, earlier, 1),
+				ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRebased, From: earlier, Head: head},
+				ledger.Attempt{Role: config.RoleRechecker, Outcome: ledger.OutcomeStale, Head: head},
+				ledger.Attempt{Role: config.RoleReviewer, Outcome: ledger.OutcomeChanges, Head: head},
+				ledger.Attempt{Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Triage: &ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{41}}},
+				ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41}},
+			)
+			if next := f.next(); next.Kind != decide.ActWait || next.WaitStage != "Waiting for build" {
+				t.Fatalf("before installation = %s (%s), want to wait for the corrected build", next.Kind, next.Reason)
+			}
+			f.s.setBuildCommit(installed)
+			if next := f.next(); next.Kind != decide.ActReview {
+				t.Fatalf("after installation = %s (%s), want the recovery review", next.Kind, next.Reason)
+			}
+			before, history := f.ledger(), f.postedReviews()
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 2 {
+				t.Fatalf("got %d launches, want the reviewer and checker", len(h.specs))
+			}
+			briefHas(t, h.specs[0].Brief, []string{"Before the package split."}, []string{"Rejected after the package split."})
+			if tc.comparison != "" {
+				briefHas(t, h.specs[1].Brief, []string{"`moved_failures`", oldPath + ":7", newPath + ":7", "/launch/moved-1.txt"}, nil)
+			} else {
+				briefHas(t, h.specs[1].Brief, nil, []string{"`moved_failures`", "/launch/moved-1.txt"})
+			}
+			if asked := strings.Contains(string(h.specs[1].ResultSchema), `"moved_failures"`); asked != (tc.comparison != "") {
+				t.Errorf("checker schema asks for a move comparison = %t, want %t", asked, tc.comparison != "")
+			}
+			reviews := f.postedReviews()
+			if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head || len(reviews[2].Findings) != 1 {
+				t.Fatalf("after recovery = %+v, want the history and a new verdict on the unchanged head", reviews)
+			}
+			got, fd := reviews[2], reviews[2].Findings[0]
+			if tc.comparison != "same" {
+				if got.Verdict != ledger.OutcomeChanges || fd.Disposition != reviewpolicy.Block || fd.Capped || fd.CappedMovedFrom != nil || fd.Draft != nil {
+					t.Errorf("recovery verdict = %s, finding = %+v, want a block", got.Verdict, fd)
+				}
+				return
+			}
+			old := ledger.Location{Path: oldPath, Line: 7}
+			if got.Verdict != ledger.OutcomeApprove || fd.Disposition != reviewpolicy.FollowUp || !fd.Capped || fd.CappedOutsideChange || fd.Carries != 1 ||
+				fd.CappedMovedFrom == nil || *fd.CappedMovedFrom != old || fd.Draft == nil {
+				t.Fatalf("recovery verdict = %s, finding = %+v, want a capped follow-up with its draft and earlier location", got.Verdict, fd)
+			}
+			if fd.Draft.Key != prior.Draft.Key || fd.Draft.Title != title || !strings.Contains(fd.Draft.Body, doneWhen+" (Sites: "+newPath+":7)") {
+				t.Errorf("draft = %+v, want the same follow-up with the new site", fd.Draft)
+			}
+			notes := f.commentsOn(70, "its code moved here from")
+			if len(notes) != 1 {
+				t.Fatalf("posted move explanations = %q, want one", notes)
+			}
+			briefHas(t, notes[0], []string{"earlier follow-up 1", oldPath + ":7", "checker verified the same failure", "Files the issue"}, nil)
+			attempts := f.ledger()
+			if len(attempts) != len(before)+2 || !reflect.DeepEqual(attempts[:len(before)], before) ||
+				attempts[len(before)].Role != config.RoleReviewer || attempts[len(before)+1].Role != config.RoleChecker {
+				t.Errorf("ledger after recovery = %+v, want only the reviewer and checker added", attempts)
+			}
+			if next := f.next(); next.Kind != decide.ActMerge {
+				t.Errorf("after recovery = %s (%s), want merge without author action", next.Kind, next.Reason)
+			}
+			if st := f.state(); st.Issue.HasLabel(issue.LabelActionNeeded) || st.PR.HasLabel(issue.LabelActionNeeded) || len(f.statements()) != 0 {
+				t.Error("recovery required a maintainer release")
+			}
+		})
+	}
+}
+
 // Reject filing through the generic delivery close, losing the author on a
 // rebase, grooming a released report, and closing an inconclusive spike.
 func TestMergedSpikeObservation(t *testing.T) {

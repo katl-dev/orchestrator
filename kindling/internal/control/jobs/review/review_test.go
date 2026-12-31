@@ -130,8 +130,13 @@ func (r *reviewRun) CheckDraftCount(count int) error {
 // there is none, and the attempts.
 func (r *reviewRun) run(t *testing.T, o issue.Snapshot) (*issue.Review, []ledger.Attempt) {
 	t.Helper()
+	return r.runWithTree(t, o, r)
+}
+
+func (r *reviewRun) runWithTree(t *testing.T, o issue.Snapshot, git tree) (*issue.Review, []ledger.Attempt) {
+	t.Helper()
 	get := func() *config.Config { return r.cfg }
-	job := New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), r, r, r, r, r)
+	job := New(get, func() string { return "main" }, slog.New(slog.DiscardHandler), judges.New(get), git, r, r, r, r)
 	update, err := job.Run(t.Context(), r.Context, o)
 	if err != nil {
 		t.Fatal(err)

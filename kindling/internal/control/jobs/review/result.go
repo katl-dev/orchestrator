@@ -133,6 +133,7 @@ type findingCheck struct {
 	Reason    string
 	Duplicate string
 	Group     string
+	MovedFrom *ledger.Location // the checker verified the same failure at this earlier location
 }
 
 // decodeChecker returns the validated checks in finder order.

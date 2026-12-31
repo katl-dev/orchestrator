@@ -140,10 +140,13 @@ still apply, including earlier follow-ups. For each finding you repeat, set
 A finding that would block and carries no earlier block becomes a follow-up
 if its line is outside the diff since the earlier head, or if its line is in
 that diff but outside the head's own diff from its merge base with the default
-branch and the checker verified its origin as `main`. A would-be block with
-verified origin `change` still blocks on any line in the diff since the earlier
-head. If either diff cannot be read, nothing is capped. A replacement plan
-starts a fresh review cycle, even if the head stays the same.
+branch and the checker verified its origin as `main`. In Kindling, an added
+line can also carry an earlier capped follow-up if its old cited line
+disappeared from a different path and the checker verifies the same failure
+after the move. Otherwise a would-be block with verified origin `change`
+still blocks on an added line. If either diff cannot be read, nothing is
+capped. A replacement plan starts a fresh review cycle, even if the head
+stays the same.
 
 ## Cosmetic edits
 
