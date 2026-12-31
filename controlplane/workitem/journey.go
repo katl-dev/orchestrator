@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,7 +149,7 @@ func (item itemRecord) latestJourneyResult(pr int, head string) *journeyRun {
 
 // journeyCanProgress includes a rerun waiting for its environment fault issue.
 // The caller supplies a selected spec and the head it can run on.
-func (item itemRecord) journeyCanProgress(pr int, head string, merged bool) bool {
+func (item itemRecord) journeyCanProgress(pr int, head string, merged bool, reset int64) bool {
 	if merged {
 		// A new spec cannot invalidate the merged head's pass or blocking defect.
 		run := item.latestJourneyResult(pr, head)
@@ -156,7 +157,7 @@ func (item itemRecord) journeyCanProgress(pr int, head string, merged bool) bool
 			return false
 		}
 	}
-	if item.journeyFailuresOnHead(head) >= 3 {
+	if item.journeyFailuresOnHead(head, reset) >= 3 {
 		return false
 	}
 	run := item.currentJourney(pr, head)
@@ -175,10 +176,11 @@ func (item itemRecord) journeyCanProgress(pr int, head string, merged bool) bool
 	}
 }
 
-func (item itemRecord) journeyFailuresOnHead(head string) int {
+func (item itemRecord) journeyFailuresOnHead(head string, reset int64) int {
 	failures := 0
 	for _, run := range item.JourneyRuns {
-		if run.Head == head && (run.State == journeyError || slices.ContainsFunc(run.Judgements, journeyJudgement.environment)) {
+		if run.Generation > reset && run.Head == head &&
+			(run.State == journeyError || slices.ContainsFunc(run.Judgements, journeyJudgement.environment)) {
 			failures++
 		}
 	}
@@ -224,7 +226,7 @@ func (r reconciler) stepJourney(ctx context.Context, key controlplane.Key, item 
 		r.store.Requeue(key)
 		return nil
 	}
-	if !item.journeyCanProgress(f.PR.Number, f.PR.Head, f.PR.Merged) {
+	if !item.journeyCanProgress(f.PR.Number, f.PR.Head, f.PR.Merged, f.resetThrough(math.MaxInt64)) {
 		return nil
 	}
 	run := item.currentJourney(f.PR.Number, f.PR.Head)

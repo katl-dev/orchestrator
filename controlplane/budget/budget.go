@@ -208,7 +208,9 @@ func (b *Budget) ReadingsDue(_ string, labels []string) []string {
 type itemSpend struct {
 	row    controlplane.Resource
 	record itemRecord
+	reset  int64
 	total  float64
+	spent  float64
 	cap    float64
 	atCap  bool
 	capErr error
@@ -285,14 +287,24 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	return after, errors.Join(failures...)
 }
 
-// Deliberate duplication: spendSection.collect in controlplane/washup/sections.go
-// totals charges in a reporting window. Budget totals all attempts and compares
-// spend since the last hold release with the cap. Share the sum if budget adds
-// an attempt inclusion rule or a third per-item total needs it.
+// itemSpends counts each issue's shares by grant order and applies any hold
+// release baseline measured from the same reset.
 func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.AttemptRecord) (map[int]itemSpend, error) {
 	keys, err := b.store.List(ctx, controlplane.Budget)
 	if err != nil {
 		return nil, err
+	}
+	resets, err := b.store.LatestCounterResetSequences(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var grants map[string]int64
+	if len(resets) > 0 {
+		first := slices.Min(slices.Collect(maps.Values(resets)))
+		grants, err = b.store.AttemptGrantSequencesAfter(ctx, first)
+		if err != nil {
+			return nil, err
+		}
 	}
 	totals := make(map[int]float64)
 	for _, key := range keys {
@@ -305,26 +317,36 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 		}
 	}
 	for _, record := range attempts {
+		// The turn views share the attempt's attribution and grant.
+		var share float64
 		for _, view := range record.SpendRecords() {
-			share := ChargedShare(view)
-			for _, issue := range view.Charged {
-				totals[issue] += share
+			share += ChargedShare(view)
+		}
+		for _, issue := range record.Charged {
+			total := totals[issue]
+			if reset := resets[issue]; reset == 0 || grants[record.ID] > reset {
+				total += share
 			}
+			// An issue with prior charges still has a cap at zero spend.
+			totals[issue] = total
 		}
 	}
 
 	items := make(map[int]itemSpend, len(totals))
 	for issue, total := range totals {
-		item := itemSpend{total: total}
+		item := itemSpend{reset: resets[issue], total: total, spent: total}
 		row, err := b.readRecord(ctx, itemKey(issue), &item.record)
 		if err != nil {
 			return nil, err
 		}
 		item.row = row
+		if item.record.Reset == item.reset {
+			item.spent -= item.record.Baseline
+		}
 		if b.cfg.Cap != nil {
 			cap, ok, err := b.cfg.Cap(ctx, issue)
 			item.capErr = err
-			item.cap, item.atCap = cap, err == nil && ok && total-item.record.Baseline >= cap
+			item.cap, item.atCap = cap, err == nil && ok && item.spent >= cap
 		}
 		items[issue] = item
 	}
@@ -364,12 +386,12 @@ func (b *Budget) stepHold(ctx context.Context, issue int, item itemSpend) (time.
 		Number:   issue,
 		Category: decisions.HoldSpend,
 		Cause:    strconv.Itoa(record.Seq),
-		What:     fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.total-record.Baseline, item.cap),
+		What:     fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.spent, item.cap),
 	})
 	if err != nil || state != decisions.Released {
 		return after, err
 	}
-	record = itemRecord{Seq: record.Seq + 1, Baseline: item.total}
+	record = itemRecord{Seq: record.Seq + 1, Baseline: item.total, Reset: item.reset}
 	if err := b.writeRecord(ctx, key, item.row, record); err != nil {
 		return 0, err
 	}

@@ -492,3 +492,162 @@ func assertStatement(t *testing.T, body, key, amount string) {
 		}
 	}
 }
+
+// Reject counting late spend by reporting time, filtering pool usage, and
+// forgetting a post-reset rebase turn whose ID differs from its grant's ID.
+func TestSpendCapResetUsesGrantOrder(t *testing.T) {
+	store := testStore(t)
+	ctx := t.Context()
+	if _, err := store.Write(ctx, controlplane.IssueKey(1), controlplane.Change{Phase: "admitted", Cause: "admitted"}); err != nil {
+		t.Fatal(err)
+	}
+	now := weekStart.Add(time.Hour)
+	b := testBudget(t, store, agentConfig(t), nil, Config{Now: func() time.Time { return now }})
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	local := grantAttempt(t, store, testGrant("1", "claude/sonnet/medium", 1))
+	shared := grantAttempt(t, store, testGrant("99", "claude/sonnet/medium", 1, 2))
+	report(t, b, "claude", now, agent.LimitRow{Window: "weekly", Used: 20, ResetsAt: weekStart.Add(168 * time.Hour)})
+	upload(t, leases, local.ID, local.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 4_000_000}})
+	pass(t, b)
+	if got := b.last.pools["claude"].limits[0].used; got != 24 {
+		t.Fatalf("pool usage before reset = %v, want 24", got)
+	}
+	if _, err := store.ResetCounters(ctx, 1, "reset-1"); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, b)
+	if got := b.last.pools["claude"].limits[0].used; got != 24 {
+		t.Fatalf("pool usage after reset = %v, want 24", got)
+	}
+	attempts, err := store.Attempts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := b.itemSpends(ctx, attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item, ok := items[1]; !ok || item.spent != 0 {
+		t.Fatalf("spend immediately after reset = $%.2f, counted = %t, want a zero total", item.spent, ok)
+	}
+
+	upload(t, leases, local.ID, local.Generation, 2, map[string]agent.Tokens{sonnet: {Input: 8_000_000}})
+	upload(t, leases, shared.ID, shared.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 6_000_000}})
+	fresh := grantAttempt(t, store, testGrant("1", "claude/sonnet/medium", 1))
+	upload(t, leases, fresh.ID, fresh.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 2_000_000}})
+	rebased := grantAttempt(t, store, controlplane.Grant{
+		WorkItem:  "99",
+		Runner:    "runner",
+		Role:      controlplane.RebaseRole,
+		Charged:   []int{1, 2},
+		Branch:    "wi-99",
+		StartHead: "head",
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{
+			Onto: "onto",
+			Turns: []controlplane.TurnGrant{{
+				Role:    "resolver",
+				Profile: "claude/sonnet/medium",
+				Rates:   map[string]agent.Price{sonnet: {Input: 1}},
+			}},
+		}},
+	})
+	if err := leases.RecordTurnUsage(ctx, "runner", rebased.ID, rebased.Generation, controlplane.TurnUsage{
+		Role:  "resolver",
+		Usage: controlplane.UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{sonnet: {Input: 4_000_000}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts, err = store.Attempts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err = b.itemSpends(ctx, attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[1].spent != 4 || items[2].spent != 5 {
+		t.Fatalf("spend for reset and unreset items = $%.2f and $%.2f, want $4 and $5", items[1].spent, items[2].spent)
+	}
+	pass(t, b)
+	if got := b.last.pools["claude"].limits[0].used; got != 40 {
+		t.Fatalf("pool usage with late usage and rebase = %v, want 40", got)
+	}
+}
+
+// Reject subtracting a release baseline from the wrong reset and treating a
+// reset as the release of a still-open spend hold.
+func TestSpendCapResetAndHoldRelease(t *testing.T) {
+	for _, resetFirst := range []bool{true, false} {
+		name := "release then reset"
+		if resetFirst {
+			name = "reset then release"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := testStore(t)
+			ctx := t.Context()
+			if _, err := store.Write(ctx, controlplane.IssueKey(1), controlplane.Change{Phase: "admitted", Cause: "admitted"}); err != nil {
+				t.Fatal(err)
+			}
+			now := weekStart.Add(time.Hour)
+			gh := holdtest.NewGitHub()
+			gates, err := decisions.New(store, gh, unusedAsker{}, decisions.Config{Prefix: "seter", Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := testBudget(t, store, agentConfig(t), gates, Config{
+				Now: func() time.Time { return now },
+				Cap: func(context.Context, int) (float64, bool, error) { return 5, true, nil },
+			})
+			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+			grant := testGrant("1", "claude/sonnet/medium", 1)
+			spend := func(tokens int64) {
+				a := grantAttempt(t, store, grant)
+				upload(t, leases, a.ID, a.Generation, 1, map[string]agent.Tokens{sonnet: {Input: tokens}})
+			}
+			reset := func() {
+				if _, err := store.ResetCounters(ctx, 1, "reset-1"); err != nil {
+					t.Fatal(err)
+				}
+				pass(t, b)
+			}
+
+			spend(6_000_000)
+			for range 4 {
+				pass(t, b)
+			}
+			if b.Admits(grant) || len(gh.IssueLabels[1]) != 1 || len(gh.Posted[1]) != 1 {
+				t.Fatal("initial spend did not open a hold")
+			}
+			if resetFirst {
+				reset()
+				if b.Admits(grant) || len(gh.IssueLabels[1]) != 1 || len(gh.Posted[1]) != 1 {
+					t.Fatal("reset released or replaced the open hold")
+				}
+				spend(3_000_000)
+			}
+
+			delete(gh.IssueLabels, 1)
+			pass(t, b)
+			if !b.Admits(grant) {
+				t.Fatal("removing the hold label did not restore admission")
+			}
+			if !resetFirst {
+				reset()
+			}
+			spend(4_000_000)
+			pass(t, b)
+			if !b.Admits(grant) || len(gh.Posted[1]) != 1 {
+				t.Fatal("four dollars since the final reset or release reached the cap")
+			}
+			spend(1_000_000)
+			for range 4 {
+				pass(t, b)
+			}
+			if b.Admits(grant) || len(gh.Posted[1]) != 2 {
+				t.Fatal("five dollars since the final reset or release did not open a second hold")
+			}
+			assertStatement(t, gh.Posted[1][1].Body, "hold/1/spend/1", "$5.00 against its cap of $5.00")
+		})
+	}
+}

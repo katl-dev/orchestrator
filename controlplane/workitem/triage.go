@@ -362,12 +362,23 @@ func (s workStop) atBound(limits controlplane.TriageLimits, reason string) workS
 	return s
 }
 
+// resetThrough returns the last generation covered by a reset that precedes
+// the attempt at before.
+func (f Facts) resetThrough(before int64) int64 {
+	for _, reset := range slices.Backward(f.counterResets) {
+		if reset.Generation < before {
+			return reset.Generation
+		}
+	}
+	return 0
+}
+
 // plannedSinceRelease decides planner-first routing: a misclassified issue
 // gets one plan before triage. Callers set the exclusive upper bound.
 func (f Facts) plannedSinceRelease(before int64) bool {
-	releasedThrough := f.releasedThrough()
+	through := max(f.releasedThrough(), f.resetThrough(before))
 	return slices.ContainsFunc(f.Plans, func(plan Plan) bool {
-		return releasedThrough < plan.Generation && plan.Generation < before
+		return through < plan.Generation && plan.Generation < before
 	})
 }
 
@@ -501,9 +512,10 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 	switch stop.phase {
 	case ToPlan:
 		count := 0
+		through := max(plannerAfter, f.resetThrough(math.MaxInt64))
 		for i := len(f.Attempts) - 1; i >= 0; i-- {
 			a := f.Attempts[i]
-			if a.Generation <= plannerAfter {
+			if a.Generation <= through {
 				break
 			}
 			if a.JourneyRequestGeneration != f.journeyRequestGeneration || a.Role != planner || a.EnvironmentError != "" {
@@ -590,6 +602,9 @@ func (f Facts) activeStop() workStop {
 // before reconstructs the records that preceded a generation without
 // modifying the slices in the current snapshot.
 func (f Facts) before(generation int64) Facts {
+	f.counterResets = slices.DeleteFunc(slices.Clone(f.counterResets), func(reset controlplane.CounterReset) bool {
+		return reset.Generation >= generation
+	})
 	f.Attempts = slices.DeleteFunc(slices.Clone(f.Attempts), func(a controlplane.AttemptRecord) bool {
 		return a.Generation >= generation
 	})

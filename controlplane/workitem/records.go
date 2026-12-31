@@ -112,13 +112,14 @@ type triageProgress struct {
 
 type itemRecord struct {
 	admission.IssueRewriteHistory
-	Groom           *groomRecord     `json:"groom,omitempty"`
-	Issue           int              `json:"issue"`
-	Plans           []Plan           `json:"plans,omitempty"`
-	TriageDecisions []triageDecision `json:"triage_decisions,omitempty"`
-	NextRole        string           `json:"next_role,omitempty"`
-	HeadRisk        *headRisk        `json:"head_risk,omitempty"`
-	ClosedObserved  bool             `json:"closed_observed,omitempty"`
+	Groom           *groomRecord                 `json:"groom,omitempty"`
+	Issue           int                          `json:"issue"`
+	Plans           []Plan                       `json:"plans,omitempty"`
+	ResetPosts      map[int64]github.KeyedCreate `json:"reset_posts,omitempty"`
+	TriageDecisions []triageDecision             `json:"triage_decisions,omitempty"`
+	NextRole        string                       `json:"next_role,omitempty"`
+	HeadRisk        *headRisk                    `json:"head_risk,omitempty"`
+	ClosedObserved  bool                         `json:"closed_observed,omitempty"`
 	// ClosedMergedPR is the merged PR observed at issue closure, or zero
 	// when none was observed. Nil means the observation has not been recorded.
 	ClosedMergedPR   *int                          `json:"closed_merged_pr,omitempty"`
@@ -179,7 +180,7 @@ func (item *itemRecord) selectJourney(generation int64, head string, spec *roles
 	}
 }
 
-func (item itemRecord) journeyOutstandingAtClose(cfg target.Journeys) bool {
+func (item itemRecord) journeyOutstandingAtClose(cfg target.Journeys, reset int64) bool {
 	if !item.JourneyRequired || item.ClosedMergedPR != nil && *item.ClosedMergedPR == 0 {
 		return false
 	}
@@ -193,7 +194,7 @@ func (item itemRecord) journeyOutstandingAtClose(cfg target.Journeys) bool {
 	}) {
 		return true
 	}
-	return len(cfg.Up) != 0 && item.journeyCanProgress(pr, head, true)
+	return len(cfg.Up) != 0 && item.journeyCanProgress(pr, head, true, reset)
 }
 
 func (item itemRecord) needsJourneySpec(pr *PRFact) bool {

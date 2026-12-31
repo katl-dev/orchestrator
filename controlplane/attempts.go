@@ -20,6 +20,8 @@ import (
 // ErrUnknownAttempt means the store holds no lease with that attempt ID.
 var ErrUnknownAttempt = errors.New("unknown attempt")
 
+const attemptGrantedCause = "granted"
+
 // Grant holds the facts fixed when the control plane grants a lease.
 type Grant struct {
 	Runner         string        `json:"runner"`
@@ -518,7 +520,7 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, pre
 		id, record.State, string(data)); err != nil {
 		return AttemptRecord{}, err
 	}
-	if err := appendPhaseEvent(ctx, tx, Key{Kind: Attempt, ID: id}, "", string(record.State), "granted"); err != nil {
+	if err := appendPhaseEvent(ctx, tx, Key{Kind: Attempt, ID: id}, "", string(record.State), attemptGrantedCause); err != nil {
 		return AttemptRecord{}, err
 	}
 	committed, err := s.commitIfAdmitted(tx, admit)

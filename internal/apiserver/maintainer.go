@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -21,7 +22,7 @@ import (
 
 func storeStatus(err error) error {
 	switch {
-	case errors.Is(err, decisions.ErrNotFound), errors.Is(err, controlplane.ErrUnknownAttempt):
+	case errors.Is(err, decisions.ErrNotFound), errors.Is(err, controlplane.ErrUnknownAttempt), errors.Is(err, controlplane.ErrUnknownWorkItem):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, decisions.ErrNotOpen):
 		return status.Error(codes.FailedPrecondition, err.Error())
@@ -231,6 +232,27 @@ func (service) ListEvents(ctx context.Context, req *apiv1.ListEventsRequest) (*a
 		response.NextAfter = event.Sequence
 	}
 	return response, nil
+}
+
+func (service) ResetCounters(ctx context.Context, req *apiv1.ResetCountersRequest) (*apiv1.ResetCountersResponse, error) {
+	number, key := req.GetNumber(), req.GetKey()
+	if number <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "issue number must be positive")
+	}
+	if len(key) > 128 || strings.TrimSpace(key) == "" {
+		return nil, status.Error(codes.InvalidArgument, "reset key must be nonblank and at most 128 bytes")
+	}
+	store := storeFromContext(ctx)
+	reset, err := store.ResetCounters(ctx, int(number), key)
+	if err != nil {
+		return nil, storeStatus(err)
+	}
+	return &apiv1.ResetCountersResponse{
+		Number:   number,
+		Url:      issues.URL(store.Identity().Repository, int(number)),
+		Sequence: reset.Sequence,
+		ResetAt:  timestamppb.New(reset.At),
+	}, nil
 }
 
 func (service) ListWorkItems(ctx context.Context, req *apiv1.ListWorkItemsRequest) (*apiv1.ListWorkItemsResponse, error) {

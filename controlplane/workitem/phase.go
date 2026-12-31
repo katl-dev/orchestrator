@@ -3,6 +3,7 @@ package workitem
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"time"
 
@@ -97,6 +98,7 @@ type Facts struct {
 	PR                       *PRFact
 	Hold, Unanswered         bool
 	Attempts                 []controlplane.AttemptRecord
+	counterResets            []controlplane.CounterReset
 	Plans                    []Plan
 	Reviews                  []Review // Direct reviews, used for review history and round limits.
 	reviewRows               []Review // Includes carries so the same snapshot can resolve the replaced head.
@@ -297,7 +299,7 @@ func busy(a controlplane.AttemptRecord) bool {
 }
 
 func (f Facts) reviewLimitReached(planGeneration int64) (Review, bool) {
-	count, last := rejectionCount(f.Reviews, f.Attempts, planGeneration, f.Spike)
+	count, last := rejectionCount(f.Reviews, f.Attempts, max(planGeneration, f.resetThrough(math.MaxInt64)), f.Spike)
 	return last, count > 0 && count >= f.ReviewRounds
 }
 
