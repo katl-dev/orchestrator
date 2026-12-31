@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
@@ -326,6 +327,20 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 			completed.Purpose = ledger.PurposeCeilingTriage
 		}
 		completed.Replan = &ledger.ReplanCompletion{TriageStarted: last.Started, Blockers: blockers, SplitPart: splitPart}
+		if last.SpendAtGrant != nil && *last.SpendAtGrant == issues.BelowLimits && !o.Ledger.NarrowingUsed() {
+			evidence, verdict := o.NarrowingEvidence(last)
+			if evidence != nil {
+				applied, err := u.GitHub.Issue(ctx, n)
+				if err != nil {
+					return err
+				}
+				if issue.HoldsReplacement(applied, last) {
+					evidence.VerifiedRewrite = true
+					completed.Replan.Narrowed = true
+					completed.NarrowingEvidence, completed.NarrowingVerdict = evidence, verdict
+				}
+			}
+		}
 	} else {
 		completed.Blockers = blockers
 	}
@@ -400,6 +415,10 @@ func (u *Unblocker) checkReplanTarget(ctx context.Context, o decide.Facts, a *le
 		} else if !issue.HoldsReplacement(o.Issue, a) {
 			return filing.Refusal("The source scope changed after ceiling triage.")
 		}
+	}
+	if target.NarrowingOffered && t.Narrowing != nil &&
+		issue.ClosureScope(o.Issue) != target.SourceScope && !issue.HoldsReplacement(o.Issue, a) {
+		return filing.Refusal("The source scope changed after triage.")
 	}
 	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || issue.ReplacementScope(t.ReplacementBody) == "" {
 		return filing.Refusal("Replanning requires a reason, guidance and a complete replacement issue body.")

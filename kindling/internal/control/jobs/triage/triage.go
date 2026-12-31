@@ -77,6 +77,12 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 		return nil, err
 	}
 	rec := ledger.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.EnvID(), Started: started, Final: order.Final}
+	if !order.Restricted && !order.Final {
+		rec.TriageTarget = o.NarrowingTarget()
+		if target := rec.TriageTarget; target != nil {
+			rec.SpendAtGrant = &o.Spend.Outcome
+		}
+	}
 	if order.Restricted {
 		rec.Purpose = ledger.PurposeCeilingTriage
 		rec.TriageTarget = &ledger.TriageTarget{SourceScope: issue.ClosureScope(o.Issue), Stop: order.Reason, AllowFiling: order.AllowFiling}
@@ -132,7 +138,13 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 			case !order.Final && t.Action == ledger.TriageClose && order.FollowClosure:
 				rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
 			case !order.Final && (t.Replans() || t.Action == ledger.TriageClose):
-				rec.TriageTarget = &ledger.TriageTarget{}
+				if rec.TriageTarget == nil || t.Action != ledger.TriageChange || t.PRDisposition != ledger.PrKeep {
+					rec.TriageTarget = &ledger.TriageTarget{}
+				} else {
+					replacement := o.Issue
+					replacement.Body = issue.ReplacementBody(o.Issue, t.ReplacementBody)
+					rec.TriageTarget.ReplacementScope = issue.ClosureScope(replacement)
+				}
 				if t.Action == ledger.TriageClose {
 					rec.TriageTarget.SourceScope = issue.ClosureScope(o.Issue)
 					rec.TriageTarget.Stop = order.Reason

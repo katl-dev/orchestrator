@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt/attempttest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws/gitwstest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 )
@@ -110,7 +111,7 @@ type launches struct{}
 
 func (launches) Admit(time.Time, config.Limits, bool) error { return nil }
 
-func (launches) Grant(ledger.Attempt, config.Limits, bool) error { return nil }
+func (launches) Grant(ledger.Attempt, config.Limits, jobs.GrantFacts) error { return nil }
 
 func (launches) Holds(time.Time) bool { return false }
 

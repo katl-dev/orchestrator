@@ -96,13 +96,21 @@ func Observe(docs documents, n int, doc issue.Document, limits config.Limits, ri
 
 // Launches keeps the launches of one issue in its document.
 type Launches struct {
-	docs documents
-	n    int
+	docs     documents
+	n        int
+	delivery *issue.Snapshot
 }
 
 // For is the launch ledger of issue n.
 func For(docs documents, n int) Launches {
 	return Launches{docs: docs, n: n}
+}
+
+// WithDelivery supplies the observed inputs for independently admitting each
+// new grant in a job, including its checker or rebase repair.
+func (l Launches) WithDelivery(o issue.Snapshot) Launches {
+	l.delivery = &o
+	return l
 }
 
 // Admit refuses with jobs.ErrSpendCap a launch that may not be made.
@@ -120,12 +128,36 @@ func (l Launches) Admit(started time.Time, limits config.Limits, risky bool) err
 // Grant binds the first Grant and its checkpoint in one store write. Later
 // launches of this identity are part of the existing bounded attempt. A
 // different attempt in the same job must pass admission again.
-func (l Launches) Grant(a ledger.Attempt, limits config.Limits, risky bool) error {
+func (l Launches) Grant(a ledger.Attempt, limits config.Limits, facts jobs.GrantFacts) error {
+	risky := facts.Risky
 	var denied error
 	_, err := l.docs.Update(l.n, func(d *issue.Document) bool {
+		bindCeiling(d, limits, risky)
+		if a.DeliveryGrant != nil {
+			if slices.ContainsFunc(d.Ledger.Attempts, func(prior ledger.Attempt) bool { return prior.Started.Equal(a.Started) }) {
+				denied = issue.ErrDeliveryReobserve
+				return false
+			}
+			for _, prior := range d.Running {
+				if prior.Started.Equal(a.Started) && (prior.DeliveryGrant == nil || *prior.DeliveryGrant != *a.DeliveryGrant) {
+					denied = issue.ErrDeliveryReobserve
+					return false
+				}
+			}
+		}
 		if !admitsAttempt(*d, a.Started, limits, risky) {
 			denied = jobs.ErrSpendCap
 			return false
+		}
+		if !d.HasRunning(a.Started) && l.delivery != nil {
+			current := Of(*d, limits, risky)
+			if facts.Blocked && a.DeliveryGrant != nil && current.Outcome == issues.AtCeiling {
+				denied = issue.ErrDeliveryReobserve
+				return false
+			}
+			if denied = l.checkDelivery(*d, a, current); denied != nil {
+				return false
+			}
 		}
 		if a.Role == config.RoleDiagnoser && !d.HasRunning(a.Started) &&
 			(d.Ledger.DiagnosisSpent() || slices.ContainsFunc(d.Running, func(prior ledger.Attempt) bool { return prior.Role == config.RoleDiagnoser }) ||
@@ -147,7 +179,6 @@ func (l Launches) Grant(a ledger.Attempt, limits config.Limits, risky bool) erro
 				return false
 			}
 		}
-		bindCeiling(d, limits, risky)
 		d.Checkpoint(a)
 		return true
 	})

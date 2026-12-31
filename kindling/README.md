@@ -324,9 +324,18 @@ way and preserves the ceiling through later marks or cleared marks.
 before a pull request and the current head's risk marks thereafter. The label
 `risk.label` marks an allowance as risky and selects the risky spend cap for
 every issue, including designs and spikes. Design changes always use the
-design reviewer. Other marked heads use the risky-change reviewer. The lower
-crossing is available for scope resolution. When the next step needs a model, Kindling
-first uses the issue's diagnosis allowance. A scope diagnosis grants one
+design reviewer. Other marked heads use the risky-change reviewer. At the
+lower crossing, Kindling can finish the first review of a delivered pull
+request, including its scout, risk judgment and checker where due. After a
+rejecting review, ordinary triage below the ceiling can record a verified
+narrowing that keeps the pull request. Kindling can finish the remaining
+plan, implementation and review for that narrowing after crossing the lower
+limit. Each sequence can include one necessary rebase and its mechanical
+repair. All these attempts share the same spend cap. An existing hold or
+recorded resolution takes precedence.
+
+When no allowance covers the next model attempt, Kindling uses the issue's
+diagnosis allowance. A scope diagnosis grants one
 restricted triage. It may split off an independently testable outcome while
 ordinary filing allowance remains, seek independently assessed closure, or
 raise Action needed. The open PR stays intact during diagnosis and triage.

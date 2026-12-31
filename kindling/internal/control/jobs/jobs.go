@@ -18,13 +18,25 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-// ErrSpendCap refuses a launch that the issue's spend limits do not admit.
-var ErrSpendCap = errors.New("issue spend cap reached")
+var (
+	// ErrSpendCap refuses a launch that the issue's spend limits do not admit.
+	ErrSpendCap = errors.New("issue spend cap reached")
+	// ErrGrantObservation delays a grant when its live inputs could not be read.
+	ErrGrantObservation = errors.New("could not observe grant inputs")
+)
 
 // Stopping reports whether err ends a job without a verdict on its work:
 // kindling is stopping or the spend cap refused a launch.
 func Stopping(ctx context.Context, err error) bool {
-	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve))
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrSpendCap) ||
+		errors.Is(err, issue.ErrDiagnosisReobserve) || errors.Is(err, issue.ErrDeliveryReobserve) ||
+		errors.Is(err, ErrGrantObservation))
+}
+
+// GrantFacts carries live facts to the transaction that compares spend.
+type GrantFacts struct {
+	Risky   bool
+	Blocked bool
 }
 
 // Job is one bounded piece of work on an issue that needs a model. It

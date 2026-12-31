@@ -6,6 +6,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 )
@@ -28,11 +29,11 @@ func TestIssueSpendRiskMarkCannotLowerCeiling(t *testing.T) {
 	limits := config.Limits{RescopeAt: policy.RescopeAt, SpendCap: policy.SpendCap}
 
 	a := ledger.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary"}
-	if err := For(s, 7).Grant(a, limits, false); err != nil {
+	if err := For(s, 7).Grant(a, limits, jobs.GrantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	limits.RescopeAt.Risky = 4
-	if err := For(s, 7).Grant(a, limits, true); err != nil {
+	if err := For(s, 7).Grant(a, limits, jobs.GrantFacts{Risky: true}); err != nil {
 		t.Fatal(err)
 	}
 

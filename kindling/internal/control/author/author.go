@@ -420,6 +420,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 		EnvID:             work.EnvID(),
 		Started:           started,
 		PlanStarted:       o.PlanScope(),
+		DeliveryScope:     issue.ClosureScope(o.Issue),
 		Resumed:           d.Resume != "",
 		ContinuesCodeHead: o.PR != nil && !o.Spike() && !o.DesignReview(),
 	}, st.Brief, d.Resume)
@@ -556,6 +557,9 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 	// updated, so reconcile can finish that write without running the author
 	// again.
 	rec.Head = head
+	if o.PR != nil {
+		rec.PR = o.PR.Number
+	}
 	if rec.Role == config.RoleImplementer {
 		rec.Decisions = res.Result.Decisions
 		rec.Consolidated = res.Result.Consolidated

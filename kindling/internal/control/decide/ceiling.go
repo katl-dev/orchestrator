@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 )
 
@@ -231,6 +232,7 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 		return ceilingRecoveryHold(o, fault, "The diagnosed fault does not explain the next step: "+act.Reason)
 	}
 	if d == nil && o.continuesSuspended(act) {
+		act.Delivery = deliveryStep(o, act)
 		return act
 	}
 	if ceilingNeedsModel(act) && len(o.BlockedBy) > 0 {
@@ -248,6 +250,10 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 	if d != nil {
 		return CeilingHold(o, "The diagnosis allowance is spent. "+d.Detail+" "+refused)
 	}
+	if step := deliveryStep(o, act); step != nil && spend.DeliveryException(o.Snapshot, *step) {
+		act.Delivery = step
+		return act
+	}
 	st := CeilingHold(o, "The next step would be "+act.Reason)
 	return Action{
 		Kind:      ActDiagnose,
@@ -256,6 +262,42 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 		AtCeiling: true,
 		Job:       c.Jobs.Diagnose.With(diagnose.Order{Stop: *st.Statement, Diagnosis: ceilingStop(o, act), AtCeiling: true}),
 	}
+}
+
+func deliveryStep(o Facts, act Action) *issues.SpendStep {
+	var member issues.SpendMember
+	switch act.Kind {
+	case ActPlan:
+		member.Stage = issues.SpendPlanner
+	case ActImplement:
+		member.Stage = issues.SpendAuthor
+	case ActReview:
+		member = issues.SpendMember{Stage: issues.SpendReviewer, Member: o.ReviewRole()}
+	case ActJudgeRisk:
+		member.Stage = issues.SpendRisk
+	case ActScout:
+		member = spend.ScoutMember(act.ScoutTrigger)
+	case ActArchReview:
+		var scout time.Time
+		if o.ScoutReport != nil && len(o.ScoutReport.Candidates) > 0 && o.Scout != nil {
+			scout = o.Scout.Started
+		}
+		member = spend.ArchitectureMember(scout)
+	case ActRebase:
+		if act.Escalated {
+			return nil
+		}
+		member.Stage = issues.SpendRebase
+	default:
+		return nil
+	}
+	step := spend.Delivery(o.Snapshot, member)
+	if step != nil && member.Stage == issues.SpendRebase {
+		// The job pins the actual base commit before replay. Here only the
+		// due rebase and its source are known.
+		step.BaseTarget = o.DiffBase("origin/HEAD")
+	}
+	return step
 }
 
 func (c Cascade) restrictedScope(o Facts, limits config.Limits, d *ledger.CeilingDiagnosis, reason string) Action {

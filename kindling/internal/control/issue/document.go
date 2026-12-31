@@ -106,6 +106,21 @@ func (d Document) LatestPlan(identity ...time.Time) *Plan {
 	return nil
 }
 
+// DeliveryPlan selects the saved plan and the decision it applies, if any.
+func (d Document) DeliveryPlan() (plan *Plan, decision *ledger.Attempt) {
+	decision, planned := d.Ledger.Replan()
+	switch {
+	case decision == nil:
+		plan = d.LatestPlan()
+	case planned != nil:
+		plan = d.LatestPlan(planned.Started)
+	}
+	if plan != nil && d.Ledger.SupersededPlan(plan.Started) {
+		plan = nil
+	}
+	return plan, decision
+}
+
 // PendingHead returns the commit the pending push sent to the branch. The
 // linked ledger row owns that head and can precede the last row of the push's
 // span or the ledger.

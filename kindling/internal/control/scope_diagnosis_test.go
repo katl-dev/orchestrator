@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
@@ -287,7 +288,7 @@ func TestEarlyReviewedScopeRestartDuringDiagnosis(t *testing.T) {
 		Cost:             0.5,
 		CeilingDiagnosis: &ledger.CeilingDiagnosis{Early: true, Scope: o.EarlyScope},
 	}
-	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, false); err != nil {
+	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, jobs.GrantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.store.Update(7, func(d *issue.Document) bool {

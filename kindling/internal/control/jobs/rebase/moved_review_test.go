@@ -24,10 +24,13 @@ type cleanGit struct {
 }
 
 func (*cleanGit) Rebase(context.Context, string, string) (bool, error) { return true, nil }
-func (*cleanGit) Head(context.Context, string) (string, error)         { return "rebased", nil }
-func (*cleanGit) Uncommit(context.Context, string, string) error       { return nil }
-func (g *cleanGit) Amend(context.Context, string) (string, error)      { return g.amended, nil }
-func (*cleanGit) Discard(context.Context, string) error                { return nil }
+func (*cleanGit) Git(context.Context, string, []byte, ...string) (string, error) {
+	return "base", nil
+}
+func (*cleanGit) Head(context.Context, string) (string, error)    { return "rebased", nil }
+func (*cleanGit) Uncommit(context.Context, string, string) error  { return nil }
+func (g *cleanGit) Amend(context.Context, string) (string, error) { return g.amended, nil }
+func (*cleanGit) Discard(context.Context, string) error           { return nil }
 
 func (g *cleanGit) WorktreeTree(context.Context, string) (string, error) {
 	got := g.trees[0]

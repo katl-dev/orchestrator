@@ -331,7 +331,7 @@ func TestSpendAdmissionReviewGrants(t *testing.T) {
 		{"refused scout", SpendScout, SpendException},
 		{"exhausted architecture", SpendArchitecture, SpendException},
 		{"failed required risk judgment", SpendRisk, SpendCeilingPath},
-		{"failed required wider search", SpendWiderSearch, SpendCeilingPath},
+		{"failed wider scout search", SpendWiderSearch, SpendException},
 		{"failed correctness review", SpendReviewer, SpendCeilingPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

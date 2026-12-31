@@ -24,7 +24,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	limits := decidetest.SpendLimits()
 	start := time.Now()
 	a := ledger.Attempt{Started: start, Role: config.RolePlanner, Purpose: "ordinary", Cost: 3}
-	if err := spend.For(s, 7).Grant(a, limits, false); err != nil {
+	if err := spend.For(s, 7).Grant(a, limits, jobs.GrantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	check := func(total, ceiling float64, risky bool) {
@@ -54,7 +54,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	check(3, 5, false)
 	a.Cost = 7
 	limits.RescopeAt.Ordinary = 100
-	if err := spend.For(s, 7).Grant(a, limits, true); err != nil {
+	if err := spend.For(s, 7).Grant(a, limits, jobs.GrantFacts{Risky: true}); err != nil {
 		t.Fatal(err)
 	}
 	check(7, 10, true)
@@ -66,7 +66,7 @@ func TestIssueSpendCheckpoints(t *testing.T) {
 	}
 	check(7, 10, true)
 	b := ledger.Attempt{Started: start.Add(time.Second), Role: config.RoleChecker, Purpose: "ordinary", Cost: 2}
-	if err := spend.For(s, 7).Grant(b, limits, true); err != nil {
+	if err := spend.For(s, 7).Grant(b, limits, jobs.GrantFacts{Risky: true}); err != nil {
 		t.Fatal(err)
 	}
 	check(9, 10, true)
@@ -108,10 +108,10 @@ func TestIssueSpendLegacyBindingAndRisk(t *testing.T) {
 	if got := observed(true); got.Outcome != issues.BelowLimits || got.Cap != 40 || got.Ceiling != 200 || got.Total != 21 {
 		t.Fatalf("changed risk spend = %+v", got)
 	}
-	if err := spend.For(s, 7).Grant(ledger.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, limits, true); err != nil {
+	if err := spend.For(s, 7).Grant(ledger.Attempt{Started: time.Now(), Role: config.RoleDiagnoser, Purpose: "diagnosis"}, limits, jobs.GrantFacts{Risky: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := spend.For(s, 7).Grant(ledger.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, limits, false); !errors.Is(err, jobs.ErrSpendCap) {
+	if err := spend.For(s, 7).Grant(ledger.Attempt{Started: time.Now().Add(time.Second), Role: config.RoleChecker}, limits, jobs.GrantFacts{}); !errors.Is(err, jobs.ErrSpendCap) {
 		t.Fatalf("grant above ordinary cap = %v", err)
 	}
 }

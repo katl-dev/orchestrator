@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -202,7 +203,14 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 	cfg := s.Config()
 	n := j.Issue
 	record := s.ledgerOf(j)
-	if err := record.Admit(rec.Started, cfg.Limits, j.Risky); err != nil {
+	pending := *rec
+	j.StampPurpose(&pending)
+	rec.Purpose = pending.Purpose
+	facts, err := s.grantFacts(ctx, j, record, &pending)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := record.Admit(rec.Started, cfg.Limits, facts.Risky); err != nil {
 		return Result{}, err
 	}
 	p, model := cfg.Profile(profile)
@@ -333,23 +341,15 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 		return Result{}, err
 	}
 	rec.EnvID = env.ID
-	j.StampPurpose(rec)
-	// A replacement can reach disk before reporting a sync error. The job
-	// owns this identity even if that write returns an error.
-	j.NoteAttempt(rec)
-	checkpoint := *rec
+	checkpoint := pending
+	checkpoint.EnvID = rec.EnvID
 	// Keep the pending launch's evidence on disk across a crash. The next
 	// checkpoint replaces it with the evidence and usage from observed runs.
 	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
 	checkpoint.CostIncomplete = true
-	if err := record.Grant(checkpoint, s.Config().Limits, j.Risky); err != nil {
+	if err := s.grantRunning(j, record, rec, checkpoint, facts); err != nil {
 		s.Slots.EndTurn(n)
 		j.NoteAttempt(nil)
-		// A write that reports an error may still have reached the disk. A
-		// launch that cannot be ruled out counts as recorded.
-		if record.Holds(rec.Started) {
-			j.noteRecorded(rec.Started)
-		}
 		if !errors.Is(err, jobs.ErrSpendCap) {
 			s.Log.Error("record attempt start", "issue", n, "role", role, "err", err)
 		}
@@ -458,6 +458,52 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 	}
 	s.Log.Info("attempt ended", "issue", n, "role", role, "profile", profile, "outcome", run.Outcome, "cost", fmt.Sprintf("%.4f", run.Cost))
 	return run, nil
+}
+
+func (s *Runner) grantFacts(ctx context.Context, j *Job, record Ledger, pending *ledger.Attempt) (jobs.GrantFacts, error) {
+	facts := jobs.GrantFacts{Risky: j.Risky}
+	if j.VerifyGrant == nil || pending.DeliveryGrant == nil && pending.SpendAtGrant == nil || record.Holds(pending.Started) {
+		return facts, nil
+	}
+	for delay := 100 * time.Millisecond; ; delay *= 2 {
+		live, err := j.VerifyGrant(ctx, pending)
+		live.Risky = live.Risky || facts.Risky
+		// The next reconcile can retry a first grant. Give a checker or
+		// rebase repair a chance to keep the grants it already ran with.
+		if !errors.Is(err, jobs.ErrGrantObservation) || len(j.Checkpoints()) == 0 || delay > 400*time.Millisecond {
+			return live, err
+		}
+		select {
+		case <-ctx.Done():
+			return live, ctx.Err()
+		case <-time.After(delay - rand.N(delay/2)):
+		}
+	}
+}
+
+func (s *Runner) grantRunning(j *Job, record Ledger, rec *ledger.Attempt, checkpoint ledger.Attempt, facts jobs.GrantFacts) error {
+	j.NoteAttempt(&checkpoint)
+	err := record.Grant(checkpoint, s.Config().Limits, facts)
+	// A write that reports an error may already be durable. An identity
+	// that cannot be ruled out belongs to the job and keeps its grant.
+	if err == nil || record.Holds(rec.Started) {
+		rec.DeliveryGrant = checkpoint.DeliveryGrant
+		j.noteRecorded(rec.Started)
+	}
+	return err
+}
+
+// GrantCleanRebase records a model-free job before its checked head is staged
+// for push. The same identity is removed from Running by that staging write.
+func (s *Runner) GrantCleanRebase(ctx context.Context, j *Job, rec *ledger.Attempt) error {
+	record := s.ledgerOf(j)
+	facts, err := s.grantFacts(ctx, j, record, rec)
+	if err != nil {
+		return err
+	}
+	err = s.grantRunning(j, record, rec, *rec, facts)
+	j.NoteAttempt(nil)
+	return err
 }
 
 // decodeRun reduces and prices the stream from one launch. It returns

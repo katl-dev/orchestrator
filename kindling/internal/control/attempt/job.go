@@ -1,6 +1,7 @@
 package attempt
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -8,7 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -17,16 +21,18 @@ import (
 // it; the job function and the attempt runner write it.
 type Job struct {
 	// Fixed before the job is visible to anything but its creator.
-	Issue     int  // a number no issue has for the window review
-	Slotted   bool // admitted holding a slot, which it keeps to its end
-	Remainder bool
-	AtCeiling bool
-	Recovery  bool   // the grant is the ceiling's recovery
-	Risky     bool   // risk class observed when this job was admitted
-	Stage     string // shared PR stage for the running job
-	Record    Ledger // nil for the issue's own document
-	Kind      string
-	Started   time.Time
+	Issue       int  // a number no issue has for the window review
+	Slotted     bool // admitted holding a slot, which it keeps to its end
+	Remainder   bool
+	AtCeiling   bool
+	Recovery    bool // the grant is the ceiling's recovery
+	Risky       bool // risk class observed when this job was admitted
+	Delivery    *issues.SpendStep
+	VerifyGrant func(context.Context, *ledger.Attempt) (jobs.GrantFacts, error)
+	Stage       string // shared PR stage for the running job
+	Record      Ledger // nil for the issue's own document
+	Kind        string
+	Started     time.Time
 
 	// mu guards the fields below. It is taken after the loop's own lock, never
 	// before: no method of Job calls back into the loop. It is never held across
@@ -115,6 +121,27 @@ func (j *Job) Checkpoints() []time.Time {
 // StampPurpose records the job's replacement even if preparation fails before
 // a model turn. An explicit purpose belongs to the attempt itself.
 func (j *Job) StampPurpose(rec *ledger.Attempt) {
+	if j.bindsDelivery(rec) {
+		step := *j.Delivery
+		rec.DeliveryGrant = &step
+		if !rec.ChecksReview.IsZero() {
+			step.Member = issues.SpendMember{Stage: issues.SpendChecker, Member: j.Delivery.Member.Member}
+			step.Predecessor = ledger.TimeKey(rec.ChecksReview)
+		}
+		if r := rec.RebaseJob; r != nil {
+			r.Predecessor = j.Delivery.Predecessor
+			step.BaseTarget = r.Base
+			switch rec.Role {
+			case config.RoleResolver:
+				step.Member.Stage = issues.SpendResolver
+			case config.RoleFixer:
+				step.Member.Stage = issues.SpendRebaseFixer
+			}
+			if step.Member.Stage != issues.SpendRebase {
+				step.Predecessor = ledger.TimeKey(r.Started)
+			}
+		}
+	}
 	if rec.Purpose != "" {
 		return
 	}
@@ -126,6 +153,14 @@ func (j *Job) StampPurpose(rec *ledger.Attempt) {
 	default:
 		rec.Purpose = ledger.GrantPurpose(*rec)
 	}
+}
+
+// bindsDelivery reports whether rec is a new grant of the job's delivery. A
+// recorded attempt keeps the binding of its first grant, including none. A
+// resumed rebase without a pinned base has no binding to extend.
+func (j *Job) bindsDelivery(rec *ledger.Attempt) bool {
+	return j.Delivery != nil && rec.DeliveryGrant == nil && !rec.FailedPreparation() && !j.recorded(rec.Started) &&
+		(j.Delivery.Member.Stage != issues.SpendRebase || rec.RebaseJob != nil)
 }
 
 func (j *Job) noteWork(work string) {
@@ -158,7 +193,16 @@ func (j *Job) noteRun(started time.Time, run *issue.StoredRun) {
 func (j *Job) Continues(sj *issue.SuspendedJob) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return sj.Kind == j.Kind && sj.Expected == j.Suspension.Expected && sj.Work != ""
+	if sj.Kind != j.Kind || sj.Expected != j.Suspension.Expected || sj.Work == "" {
+		return false
+	}
+	for _, entry := range sj.Attempts {
+		if prior := entry.Attempt.DeliveryGrant; prior != nil &&
+			(j.Delivery == nil || j.Delivery.Sequence != prior.Sequence || j.Delivery.Binding != prior.Binding) {
+			return false
+		}
+	}
+	return true
 }
 
 // Adopt makes the job the owner of what a suspended predecessor left.

@@ -40,6 +40,10 @@ func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges boo
 	if err := r.writeReviewSource(ctx, b, o, reviewDraftsNote); err != nil {
 		return "", nil, err
 	}
+	if a := o.Ledger.IncompleteArchitecture(o.PR.Head.SHA, o.PlanScope()); a != nil {
+		b.Section("Incomplete architectural review")
+		b.Text("%s", issue.RenderArchitecture(*a))
+	}
 	if len(o.Judged) > 0 || o.LatestJudged != nil {
 		b.Section("Architectural review")
 		b.Text("The decisions about similar or duplicate code are settled. Do not weigh duplication again.")
