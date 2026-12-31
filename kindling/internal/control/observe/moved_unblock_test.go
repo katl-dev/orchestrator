@@ -47,7 +47,11 @@ func newUnblockReader(t *testing.T) *unblockReader {
 	cfg := &config.Config{Limits: config.Limits{Triages: 2}}
 	configured := func() *config.Config { return cfg }
 	rd := &Reader{
-		Config: configured, Log: log, GitHub: gh, Store: st, Git: repo.WS,
+		Config:        configured,
+		Log:           log,
+		GitHub:        gh,
+		Store:         st,
+		Git:           repo.WS,
 		Consolidation: consolidation.New(configured, func() string { return "origin/main" }, log, repo.WS, gh, nil, func(string) bool { return true }),
 		Filer:         filing.New(filing.Deps{Config: configured, Log: log, GitHub: gh, Repo: func() string { return gh.Repo }, Trusts: func(login string) bool { return login == "me" }, Store: st}),
 		Trusts:        func(login string) bool { return login == "me" },
@@ -59,7 +63,8 @@ func newUnblockReader(t *testing.T) *unblockReader {
 			}
 			return i, err
 		},
-		DefaultBranch: func() string { return "main" }, DefaultRef: func() string { return "origin/main" },
+		DefaultBranch: func() string { return "main" },
+		DefaultRef:    func() string { return "origin/main" },
 	}
 	return &unblockReader{t: t, repo: repo, g: g, store: st, rd: rd}
 }

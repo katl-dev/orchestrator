@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
+
 	"github.com/katl-dev/orchestrator/internal/githubrepo"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -25,7 +26,10 @@ func Read(ctx context.Context, repository string, at time.Time, labels issues.La
 		return issues.GraphSnapshot{}, fmt.Errorf("GitHub repository %q must be in owner/name form", repository)
 	}
 	client, err := api.NewGraphQLClient(api.ClientOptions{
-		Host: githubrepo.Host, Timeout: 30 * time.Second, LogIgnoreEnv: true, Transport: transport,
+		Host:         githubrepo.Host,
+		Timeout:      30 * time.Second,
+		LogIgnoreEnv: true,
+		Transport:    transport,
 	})
 	if err != nil {
 		return issues.GraphSnapshot{}, fmt.Errorf("create GitHub client (run gh auth login): %w", err)
@@ -106,8 +110,13 @@ type subIssue struct {
 
 func readIssue(ctx context.Context, client *api.GraphQLClient, repository string, node issueNode) (issues.GraphIssue, error) {
 	issue := issues.GraphIssue{
-		Number: node.Number, Title: node.Title, Body: node.Body, Closed: node.State == "CLOSED",
-		Type: node.IssueType.Name, Milestone: node.Milestone.Title, CreatedAt: node.CreatedAt,
+		Number:    node.Number,
+		Title:     node.Title,
+		Body:      node.Body,
+		Closed:    node.State == "CLOSED",
+		Type:      node.IssueType.Name,
+		Milestone: node.Milestone.Title,
+		CreatedAt: node.CreatedAt,
 	}
 	for _, label := range node.Labels.Nodes {
 		issue.Labels = append(issue.Labels, label.Name)

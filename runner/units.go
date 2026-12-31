@@ -184,10 +184,17 @@ var _ units = systemdUnits{}
 
 func systemdRunArgs(u unitSpec) []string {
 	args := []string{
-		"--user", "--quiet", "--unit=" + u.Name, "--slice=" + u.Slice, "--working-directory=" + u.Dir,
-		"-p", "CPUQuota=" + u.Limits.CPUQuota,
-		"-p", "MemoryMax=" + u.Limits.MemoryMax,
-		"-p", "TasksMax=" + strconv.Itoa(u.Limits.TasksMax),
+		"--user",
+		"--quiet",
+		"--unit=" + u.Name,
+		"--slice=" + u.Slice,
+		"--working-directory=" + u.Dir,
+		"-p",
+		"CPUQuota=" + u.Limits.CPUQuota,
+		"-p",
+		"MemoryMax=" + u.Limits.MemoryMax,
+		"-p",
+		"TasksMax=" + strconv.Itoa(u.Limits.TasksMax),
 	}
 	if u.Remain {
 		args = append(args, "--remain-after-exit")

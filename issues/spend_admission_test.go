@@ -54,10 +54,15 @@ func narrowedReplanFixture() admissionFixture {
 			Verdicts: []SpendVerdict{
 				{ID: "first rejection", Verdict: review.Changes},
 				{ID: "second rejection", Verdict: review.Changes},
-				{ID: "third rejection", Binding: old, Verdict: review.Changes, Findings: []SpendCheckedFinding{{
-					ScopeFinding: ScopeFinding{ID: "stale facts", Disposition: review.Block},
-					Text:         "The grant uses stale risk facts.",
-				}}},
+				{
+					ID:      "third rejection",
+					Binding: old,
+					Verdict: review.Changes,
+					Findings: []SpendCheckedFinding{{
+						ScopeFinding: ScopeFinding{ID: "stale facts", Disposition: review.Block},
+						Text:         "The grant uses stale risk facts.",
+					}},
+				},
 			},
 		},
 		sequence: SpendSequence{Route: NarrowedReplan, Anchor: "triage"},
@@ -71,15 +76,21 @@ func (f *admissionFixture) request(stage SpendStage) SpendRequest {
 		Spend: AtCeiling,
 		Slots: 1,
 		Step: SpendStep{
-			Sequence: f.sequence, Binding: f.binding, Member: SpendMember{Stage: stage},
-			Slot: 1, Predecessor: f.prior,
+			Sequence:    f.sequence,
+			Binding:     f.binding,
+			Member:      SpendMember{Stage: stage},
+			Slot:        1,
+			Predecessor: f.prior,
 		},
 	}
 }
 
 func (f *admissionFixture) grant(id string, request SpendRequest, state SpendGrantState) *SpendGrant {
 	f.history.Grants = append(f.history.Grants, SpendGrant{
-		ID: id, Step: request.Step, AtGrant: &request.Spend, State: state,
+		ID:      id,
+		Step:    request.Step,
+		AtGrant: &request.Spend,
+		State:   state,
 	})
 	return &f.history.Grants[len(f.history.Grants)-1]
 }
@@ -138,7 +149,10 @@ func TestSpendAdmissionCrossings(t *testing.T) {
 				id    string
 				stage SpendStage
 			}{
-				{"plan", SpendPlanner}, {"author", SpendAuthor}, {"reviewer", SpendReviewer}, {"checker", SpendChecker},
+				{"plan", SpendPlanner},
+				{"author", SpendAuthor},
+				{"reviewer", SpendReviewer},
+				{"checker", SpendChecker},
 			} {
 				request := f.request(next.stage)
 				if next.stage == crossing.stage {
@@ -192,15 +206,21 @@ func TestSpendAdmissionNarrowingEvidence(t *testing.T) {
 		{"recorded old plan", func(_ *SpendGrant, v *SpendVerdict, _ *SpendRequest) { v.Binding.Plan = "other plan" }},
 		{"recorded review", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Step.Predecessor = "second rejection" }},
 		{"missing obligation", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.ObligationQuote = " " }},
-		{"different obligation", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) {
-			g.Narrowing.ObligationQuote = "Catch risk labels."
-		}},
+		{
+			"different obligation",
+			func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) {
+				g.Narrowing.ObligationQuote = "Catch risk labels."
+			},
+		},
 		{"missing finding", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.FindingQuote = "" }},
 		{"different finding", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.FindingQuote = "Stale facts." }},
 		{"missing exclusion", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.ExclusionQuote = "" }},
-		{"different exclusion", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) {
-			g.Narrowing.AppliedBody = "Catch the same race."
-		}},
+		{
+			"different exclusion",
+			func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) {
+				g.Narrowing.AppliedBody = "Catch the same race."
+			},
+		},
 		{"missing explanation", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.Explanation = "" }},
 		{"missing remaining work", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.RemainingWork = "" }},
 		{"unauthorized requirement change", func(g *SpendGrant, _ *SpendVerdict, _ *SpendRequest) { g.Narrowing.RequirementChanged = true }},
@@ -226,29 +246,49 @@ func TestSpendAdmissionPrecedenceAndReset(t *testing.T) {
 		change func(*admissionFixture, *SpendRequest)
 		want   SpendPath
 	}{
-		{"cap precedes resolution", func(_ *admissionFixture, r *SpendRequest) {
-			r.Spend, r.ResolutionPending = AtCap, true
-		}, SpendCapPath},
+		{
+			"cap precedes resolution",
+			func(_ *admissionFixture, r *SpendRequest) {
+				r.Spend, r.ResolutionPending = AtCap, true
+			},
+			SpendCapPath,
+		},
 		{"risk raise", func(_ *admissionFixture, r *SpendRequest) { r.Spend = AssessSpend(6, 10, 40) }, SpendOrdinary},
 		{"recorded resolution", func(_ *admissionFixture, r *SpendRequest) { r.ResolutionPending = true }, SpendCeilingPath},
-		{"recorded resolution after risk raise", func(_ *admissionFixture, r *SpendRequest) {
-			r.ResolutionPending, r.Spend = true, BelowLimits
-		}, SpendCeilingPath},
+		{
+			"recorded resolution after risk raise",
+			func(_ *admissionFixture, r *SpendRequest) {
+				r.ResolutionPending, r.Spend = true, BelowLimits
+			},
+			SpendCeilingPath,
+		},
 		{"approved continuation", func(_ *admissionFixture, r *SpendRequest) { r.Step.Sequence.Route = ApprovedDelivery }, SpendCeilingPath},
-		{"delivery credited to approved continuation", func(f *admissionFixture, _ *SpendRequest) {
-			f.history.Grants[1].Step.Sequence.Route = ApprovedDelivery
-		}, SpendCeilingPath},
+		{
+			"delivery credited to approved continuation",
+			func(f *admissionFixture, _ *SpendRequest) {
+				f.history.Grants[1].Step.Sequence.Route = ApprovedDelivery
+			},
+			SpendCeilingPath,
+		},
 		{"stale scope", func(_ *admissionFixture, r *SpendRequest) { r.Step.Binding.Scope = "rewritten" }, SpendCeilingPath},
 		{"stale plan", func(_ *admissionFixture, r *SpendRequest) { r.Step.Binding.Plan = "replanned" }, SpendCeilingPath},
 		{"stale author", func(_ *admissionFixture, r *SpendRequest) { r.Step.Sequence.Anchor = "lost" }, SpendCeilingPath},
 		{"review fix", func(_ *admissionFixture, r *SpendRequest) { r.Step.Member.Stage = SpendOther }, SpendCeilingPath},
-		{"prior rejection hidden by replan and PR change", func(f *admissionFixture, _ *SpendRequest) {
-			f.history.Verdicts = []SpendVerdict{{Binding: SpendBinding{Scope: "old", Plan: "old", PR: 10, Head: "old head"}, Verdict: review.Changes}}
-		}, SpendCeilingPath},
-		{"reset retains verdict", func(f *admissionFixture, _ *SpendRequest) {
-			f.history.Verdicts = []SpendVerdict{{Verdict: review.Approve}}
-			f.history.ResetAt = len(f.history.Grants)
-		}, SpendCeilingPath},
+		{
+			"prior rejection hidden by replan and PR change",
+			func(f *admissionFixture, _ *SpendRequest) {
+				f.history.Verdicts = []SpendVerdict{{Binding: SpendBinding{Scope: "old", Plan: "old", PR: 10, Head: "old head"}, Verdict: review.Changes}}
+			},
+			SpendCeilingPath,
+		},
+		{
+			"reset retains verdict",
+			func(f *admissionFixture, _ *SpendRequest) {
+				f.history.Verdicts = []SpendVerdict{{Verdict: review.Approve}}
+				f.history.ResetAt = len(f.history.Grants)
+			},
+			SpendCeilingPath,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := firstReviewFixture(1681)
@@ -403,7 +443,10 @@ func (f *admissionFixture) startRebase() SpendRequest {
 
 func verifiedSpendPush(r SpendRequest) SpendRebasePush {
 	return SpendRebasePush{
-		PR: r.Step.Binding.PR, SourceHead: r.Step.Binding.Head, BaseTarget: r.Step.BaseTarget, Head: "rebased head",
+		PR:         r.Step.Binding.PR,
+		SourceHead: r.Step.Binding.Head,
+		BaseTarget: r.Step.BaseTarget,
+		Head:       "rebased head",
 	}
 }
 
@@ -536,7 +579,10 @@ func TestSpendAdmissionRebaseReviewSuccessor(t *testing.T) {
 
 		for _, verdict := range []review.Verdict{review.Approve, review.Changes} {
 			f.history.Verdicts = append(f.history.Verdicts, SpendVerdict{
-				ID: "verdict", Binding: f.binding, Delivery: f.prior, Verdict: verdict,
+				ID:       "verdict",
+				Binding:  f.binding,
+				Delivery: f.prior,
+				Verdict:  verdict,
 			})
 			f.requirePath(t, checker, SpendCeilingPath)
 			f.history.Verdicts = f.history.Verdicts[:len(f.history.Verdicts)-1]

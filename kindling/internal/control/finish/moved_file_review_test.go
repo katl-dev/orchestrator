@@ -186,7 +186,9 @@ func TestMergedReviewFilingReplacesStaleProvenance(t *testing.T) {
 						d.ReviewFilings[70] = map[string]issue.ReviewFiling{}
 					}
 					d.ReviewFilings[70][key] = issue.ReviewFiling{
-						Origin: stale, Matched: tc.matched, Revision: filing.Revision("Earlier title", "Earlier body"),
+						Origin:   stale,
+						Matched:  tc.matched,
+						Revision: filing.Revision("Earlier title", "Earlier body"),
 					}
 				}); err != nil {
 					t.Fatal(err)

@@ -33,25 +33,32 @@ func TestObserveChangeCostsJoinsMergeCommitAndWorkBranch(t *testing.T) {
 	store := fixtureStore(t)
 	ctx := t.Context()
 	record, err := store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: "7", Role: "reviewer", Charged: []int{7},
-		Rates: map[string]agent.Price{"model": {Input: 3}},
+		WorkItem: "7",
+		Role:     "reviewer",
+		Charged:  []int{7},
+		Rates:    map[string]agent.Price{"model": {Input: 3}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, apply, err := store.EndAttempt(ctx, record.ID, controlplane.AttemptResult{
-		Outcome: measures.OutcomeDone, UsageSequence: 1, UsageFinal: true,
-		Usage: map[string]agent.Tokens{"model": {Input: 1_000_000}},
+		Outcome:       measures.OutcomeDone,
+		UsageSequence: 1,
+		UsageFinal:    true,
+		Usage:         map[string]agent.Tokens{"model": {Input: 1_000_000}},
 	}); err != nil || !apply {
 		t.Fatalf("end: %t %v", apply, err)
 	}
 	when := record.Granted.Add(time.Minute)
-	history := costHistory{t: t, prs: []github.PR{
-		{Number: 40, HeadRef: Branch(7), BaseRef: "release", MergeOID: "old", Merged: true, MergedAt: record.Granted.Add(-time.Hour)},
-		{Number: 41, HeadRef: Branch(7), BaseRef: "trunk", MergeOID: "squash", HeadOID: "head", Merged: true, MergedAt: when},
-		{Number: 42, HeadRef: Branch(7), BaseRef: "trunk", MergeOID: "fork", IsCrossRepository: true, Merged: true, MergedAt: record.Granted.Add(time.Second)},
-		{Number: 43, HeadRef: "human", BaseRef: "trunk", MergeOID: "manual", Merged: true, MergedAt: when},
-	}}
+	history := costHistory{
+		t: t,
+		prs: []github.PR{
+			{Number: 40, HeadRef: Branch(7), BaseRef: "release", MergeOID: "old", Merged: true, MergedAt: record.Granted.Add(-time.Hour)},
+			{Number: 41, HeadRef: Branch(7), BaseRef: "trunk", MergeOID: "squash", HeadOID: "head", Merged: true, MergedAt: when},
+			{Number: 42, HeadRef: Branch(7), BaseRef: "trunk", MergeOID: "fork", IsCrossRepository: true, Merged: true, MergedAt: record.Granted.Add(time.Second)},
+			{Number: 43, HeadRef: "human", BaseRef: "trunk", MergeOID: "manual", Merged: true, MergedAt: when},
+		},
+	}
 	changes := []spread.Change{{Commit: "squash"}, {Commit: "direct"}, {Commit: "fork"}, {Commit: "manual"}, {Commit: "head"}}
 	if err := ObserveChangeCosts(ctx, store, history, "trunk", changes); err != nil {
 		t.Fatal(err)

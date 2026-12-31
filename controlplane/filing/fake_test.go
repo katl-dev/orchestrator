@@ -56,8 +56,11 @@ func setup(t *testing.T, cap int) *fixture {
 	api, client := githubtest.New(t)
 	api.Parents[home] = github.IssueRef{Number: epic, Repository: testRepo}
 	f := &fixture{
-		t: t, api: api, client: client, path: filepath.Join(t.TempDir(), "state.db"),
-		now: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC),
+		t:      t,
+		api:    api,
+		client: client,
+		path:   filepath.Join(t.TempDir(), "state.db"),
+		now:    time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC),
 	}
 	f.cache = github.NewCache(client, nil, nil)
 	if _, err := controlplane.Init(t.Context(), f.path, testRepo, false); err != nil {
@@ -162,7 +165,10 @@ func (f *fixture) seed(n int, draft Draft, author int, closedAt time.Time) {
 	defer f.api.Mu.Unlock()
 	i := testIssue{
 		PostedIssue: postedIssue{Number: n, Title: draft.Title.Markdown(), Body: draft.Body.Markdown()},
-		AuthorID:    author, State: "OPEN", Updated: f.now.Add(-time.Hour), ClosedAt: closedAt,
+		AuthorID:    author,
+		State:       "OPEN",
+		Updated:     f.now.Add(-time.Hour),
+		ClosedAt:    closedAt,
 	}
 	if !closedAt.IsZero() {
 		i.State = "CLOSED"

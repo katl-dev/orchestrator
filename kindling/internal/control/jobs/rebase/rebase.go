@@ -231,7 +231,10 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	var rec ledger.Attempt
 	err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 		rec, _, err = r.mechanic.Attempt(ctx, slot, r.o, work, author.Task{
-			Role: config.RoleResolver, From: from, Brief: r.st.Brief, Files: r.st.Files,
+			Role:  config.RoleResolver,
+			From:  from,
+			Brief: r.st.Brief,
+			Files: r.st.Files,
 			Check: func() (bool, string, error) {
 				markers, err := gitws.ConflictMarkers(work.Dir(), conflicted)
 				if err != nil || len(markers) == 0 {
@@ -315,7 +318,10 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 		var fixerChanged bool
 		err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 			rec, followUps, err = r.mechanic.Attempt(ctx, slot, o, work, author.Task{
-				Role: config.RoleFixer, From: r.rebased, Brief: st.FixerBrief, Purpose: st.purpose(o),
+				Role:    config.RoleFixer,
+				From:    r.rebased,
+				Brief:   st.FixerBrief,
+				Purpose: st.purpose(o),
 				Check: func() (bool, string, error) {
 					// Only changes between the model's start and end count as
 					// its work. Either check can also change the worktree.

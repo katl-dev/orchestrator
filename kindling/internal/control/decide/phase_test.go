@@ -43,8 +43,11 @@ func TestPendingKeptUpdateWithLegacyRecord(t *testing.T) {
 			Plan:   decidetest.InForce,
 			Replan: &ledger.Attempt{TriageTarget: &ledger.TriageTarget{PR: pr.Number}},
 			Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-				Role: config.RoleImplementer, Outcome: ledger.OutcomeDone, Head: pr.Head.SHA,
-				PlanStarted: decidetest.InForce.Started, KeptPRSummary: &summary,
+				Role:          config.RoleImplementer,
+				Outcome:       ledger.OutcomeDone,
+				Head:          pr.Head.SHA,
+				PlanStarted:   decidetest.InForce.Started,
+				KeptPRSummary: &summary,
 			}}},
 		},
 	}
@@ -88,23 +91,43 @@ func TestMergeQueueDecision(t *testing.T) {
 		{"maintainer already asked", func(o *Facts) { o.Own, o.Ready = []string{"kindling/README.md"}, true }, ActWait},
 		{"queued with a change request", func(o *Facts) { o.MergeQueue.Queued, o.Asked = true, true }, ActWait},
 		// Below the ceiling, queue membership does not take precedence over head CI repair.
-		{"queued with failed CI", func(o *Facts) {
-			o.MergeQueue.Queued, o.CI = true, issue.CIFailure
-		}, ActImplement},
-		{"queued and behind with failed CI", func(o *Facts) {
-			o.MergeQueue.Queued, o.Behind, o.CI = true, true, issue.CIFailure
-		}, ActRebase},
-		{"maintainer approved", func(o *Facts) {
-			o.Own, o.Ready, o.MaintainerApproved = []string{"kindling/README.md"}, true, true
-		}, ActQueue},
-		{"maintainer approved, queue off", func(o *Facts) {
-			o.Own, o.Ready, o.MaintainerApproved = []string{"kindling/README.md"}, true, true
-			o.MergeQueue = github.MergeQueueState{}
-		}, ActMerge},
+		{
+			"queued with failed CI",
+			func(o *Facts) {
+				o.MergeQueue.Queued, o.CI = true, issue.CIFailure
+			},
+			ActImplement,
+		},
+		{
+			"queued and behind with failed CI",
+			func(o *Facts) {
+				o.MergeQueue.Queued, o.Behind, o.CI = true, true, issue.CIFailure
+			},
+			ActRebase,
+		},
+		{
+			"maintainer approved",
+			func(o *Facts) {
+				o.Own, o.Ready, o.MaintainerApproved = []string{"kindling/README.md"}, true, true
+			},
+			ActQueue,
+		},
+		{
+			"maintainer approved, queue off",
+			func(o *Facts) {
+				o.Own, o.Ready, o.MaintainerApproved = []string{"kindling/README.md"}, true, true
+				o.MergeQueue = github.MergeQueueState{}
+			},
+			ActMerge,
+		},
 		// The maintainer's approval does not stand in for the reviewer's.
-		{"maintainer approved, not reviewed", func(o *Facts) {
-			o.Own, o.Ready, o.MaintainerApproved, o.Review = []string{"kindling/README.md"}, true, true, nil
-		}, ActReview},
+		{
+			"maintainer approved, not reviewed",
+			func(o *Facts) {
+				o.Own, o.Ready, o.MaintainerApproved, o.Review = []string{"kindling/README.md"}, true, true, nil
+			},
+			ActReview,
+		},
 		{"maintainer asked for changes", func(o *Facts) { o.Own, o.Ready, o.Asked = []string{"kindling/README.md"}, true, true }, ActImplement},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,12 +189,18 @@ func TestMergeGroupFailureDecision(t *testing.T) {
 func TestDerive(t *testing.T) {
 	stuck := decidetest.KindlingRow(ledger.OutcomeStuck)
 	unresolvedAtLimit := ledger.Ledger{Attempts: []ledger.Attempt{
-		decidetest.Implemented("h0", 1), decidetest.Implemented("h0b", 1), decidetest.Implemented("h1", 1),
+		decidetest.Implemented("h0", 1),
+		decidetest.Implemented("h0b", 1),
+		decidetest.Implemented("h1", 1),
 		decidetest.EndedRow(config.RoleResolver, ledger.OutcomeNotMechanical, decidetest.WithFrom("h1")),
 	}}
-	rejection := &issue.Review{Head: "h1", Verdict: ledger.OutcomeChanges, Findings: []issue.Finding{
-		{Severity: issue.SeverityBlocking, Body: "Handle the empty input."},
-	}}
+	rejection := &issue.Review{
+		Head:    "h1",
+		Verdict: ledger.OutcomeChanges,
+		Findings: []issue.Finding{
+			{Severity: issue.SeverityBlocking, Body: "Handle the empty input."},
+		},
+	}
 	tests := []struct {
 		name          string
 		o             Facts
@@ -349,7 +378,10 @@ func TestDerive(t *testing.T) {
 					Issue: decidetest.OpenIssue(),
 					Plan:  decidetest.InForce,
 					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-						decidetest.Impl(ledger.OutcomeChecksFailed, "", 1), decidetest.Impl(ledger.OutcomeChecksFailed, "", 1), decidetest.Impl(ledger.OutcomeChecksFailed, "", 1), stuck,
+						decidetest.Impl(ledger.OutcomeChecksFailed, "", 1),
+						decidetest.Impl(ledger.OutcomeChecksFailed, "", 1),
+						decidetest.Impl(ledger.OutcomeChecksFailed, "", 1),
+						stuck,
 					}},
 				},
 			},
@@ -411,7 +443,8 @@ func TestDerive(t *testing.T) {
 				},
 				Conflict: true,
 			},
-			want: ActImplement, wantReviewFix: true,
+			want:          ActImplement,
+			wantReviewFix: true,
 		},
 		{
 			name: "a behind rejected head with failing CI goes to the author with both findings",
@@ -426,7 +459,8 @@ func TestDerive(t *testing.T) {
 				},
 				Behind: true,
 			},
-			want: ActImplement, wantReviewFix: true,
+			want:          ActImplement,
+			wantReviewFix: true,
 		},
 		{
 			name: "a conflict after the author answers the review goes to rebase",
@@ -765,32 +799,49 @@ func TestDeriveRebaseRejectedHeadAfterFailedCheck(t *testing.T) {
 		{name: "timeout after failed check", rows: []ledger.Attempt{review, decidetest.EndedRow(role, ledger.OutcomeTimeout, withFixes(1))}, want: ActRebase},
 		{name: "retry handover", rows: []ledger.Attempt{review, decidetest.StoppedRow(role, handover, withFixes(1))}, want: ActRebase},
 		{name: "head CI failed", edit: func(o *Facts, _ *config.Limits) { o.CI = issue.CIFailure }, want: ActRebase},
-		{name: "merge group failed", edit: func(o *Facts, _ *config.Limits) {
-			o.GroupFailed = []github.Job{{Name: "checks", Conclusion: "failure"}}
-		}, want: ActRebase},
+		{
+			name: "merge group failed",
+			edit: func(o *Facts, _ *config.Limits) {
+				o.GroupFailed = []github.Job{{Name: "checks", Conclusion: "failure"}}
+			},
+			want: ActRebase,
+		},
 		{name: "maintainer asked", edit: func(o *Facts, _ *config.Limits) { o.Asked = true }, want: ActRebase},
 		{name: "hold released", rows: []ledger.Attempt{review, failure, decidetest.KindlingRow(ledger.OutcomeReleased)}, want: ActRebase},
 		{name: "up to date", edit: func(o *Facts, _ *config.Limits) { o.Behind = false }, want: ActImplement},
 		{
-			name: "spike", rows: []ledger.Attempt{review, decidetest.EndedRow(config.RoleInvestigator, ledger.OutcomeChecksFailed, withFixes(1))},
-			edit: func(o *Facts, _ *config.Limits) { o.Author = config.RoleInvestigator }, want: ActImplement,
+			name: "spike",
+			rows: []ledger.Attempt{review, decidetest.EndedRow(config.RoleInvestigator, ledger.OutcomeChecksFailed, withFixes(1))},
+			edit: func(o *Facts, _ *config.Limits) { o.Author = config.RoleInvestigator },
+			want: ActImplement,
 		},
 		{name: "first answer", rows: []ledger.Attempt{review}, want: ActImplement},
 		{name: "failed before the rejection", rows: []ledger.Attempt{failure, review}, want: ActImplement},
 		{
-			name: "handover without a failed check", rows: []ledger.Attempt{review, failure, decidetest.StoppedRow(role, handover, withFixes(0))},
-			edit: func(_ *Facts, limits *config.Limits) { limits.Attempts++ }, want: ActImplement,
+			name: "handover without a failed check",
+			rows: []ledger.Attempt{review, failure, decidetest.StoppedRow(role, handover, withFixes(0))},
+			edit: func(_ *Facts, limits *config.Limits) { limits.Attempts++ },
+			want: ActImplement,
 		},
 		{name: "refusal at round limit", rows: []ledger.Attempt{review, decidetest.EndedRow(role, ledger.OutcomeChecksFailed, withFixes(0), refused)}, want: ActImplement},
 		{name: "no progress on refusals", rows: []ledger.Attempt{review, decidetest.EndedRow(role, ledger.OutcomeNoProgress, withFixes(0))}, want: ActImplement},
 		{name: "already rebased", rows: rebased, edit: afterRebase, want: ActImplement},
-		{name: "maintainer still asks after rebase", rows: rebased, edit: func(o *Facts, limits *config.Limits) {
-			afterRebase(o, limits)
-			o.Asked = true
-		}, want: ActImplement},
-		{name: "suspended author", edit: func(o *Facts, _ *config.Limits) {
-			o.Suspended = &issue.SuspendedJob{Kind: ActImplement.String(), Expected: "h1"}
-		}, want: ActImplement},
+		{
+			name: "maintainer still asks after rebase",
+			rows: rebased,
+			edit: func(o *Facts, limits *config.Limits) {
+				afterRebase(o, limits)
+				o.Asked = true
+			},
+			want: ActImplement,
+		},
+		{
+			name: "suspended author",
+			edit: func(o *Facts, _ *config.Limits) {
+				o.Suspended = &issue.SuspendedJob{Kind: ActImplement.String(), Expected: "h1"}
+			},
+			want: ActImplement,
+		},
 		{name: "operator-stopped author row", rows: []ledger.Attempt{review, failure, decidetest.OperatorStoppedRow(role)}, want: ActRebase},
 		{name: "replacement available", rows: []ledger.Attempt{review, failure, fault}, want: ActRebase},
 		{name: "replacement started", rows: []ledger.Attempt{review, failure, fault, started}, want: ActEscalate},
@@ -1099,9 +1150,13 @@ func TestStopRouting(t *testing.T) {
 	} {
 		t.Run(tc.kind+"/"+tc.suggest+fmt.Sprint(tc.attempts), func(t *testing.T) {
 			n := ledger.Need{
-				Kind: tc.kind, Suggest: tc.suggest, Summary: "Request access",
-				What: "The data needs access", Why: "The author has read-only access",
-				Do: "Grant read access", Category: "access",
+				Kind:     tc.kind,
+				Suggest:  tc.suggest,
+				Summary:  "Request access",
+				What:     "The data needs access",
+				Why:      "The author has read-only access",
+				Do:       "Grant read access",
+				Category: "access",
 			}
 			o := Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Plan: decidetest.InForce}}
 			for range tc.attempts {
@@ -1132,7 +1187,9 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 	scout.Trigger = issue.ScoutAdded
 	more := decidetest.ReviewRow(config.RoleArchitecture, ledger.OutcomeMore, head, decidetest.WithStarted(decidetest.PlanStarted.Add(time.Minute)), decidetest.WithDetail("search for callers"))
 	restructure := ledger.Attempt{
-		Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeRestructure,
+		Role:      config.RoleArchitecture,
+		Head:      head,
+		Outcome:   ledger.OutcomeRestructure,
 		Instances: []ledger.Instance{decidetest.DuplicateInstance()},
 	}
 	storedReview := issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Findings: []issue.Finding{{Severity: "structure", Body: "a second name resolver"}}}
@@ -1143,40 +1200,75 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 		trigger string
 	}{
 		{"empty report", func(o *Facts) { o.Scout = &scout }, ActReview, ""},
-		{"no code added since scout", func(o *Facts) {
-			o.Scout = &scout
-			o.PR.Head.SHA = "fix"
-		}, ActReview, ""},
-		{"rerun for more", func(o *Facts) {
-			o.Scout, o.Arch = &scout, &more
-			o.Ledger.Attempts = []ledger.Attempt{scout, more}
-		}, ActScout, issue.ScoutMore},
-		{"stored structure finding keeps approval", func(o *Facts) {
-			o.Scout = &scout
-			o.ScoutReport = &issue.ScoutReport{Head: head, Started: scout.Started}
-			o.Review = &storedReview
-		}, ActMerge, ""},
-		{"no third scout for more", func(o *Facts) {
-			wider := scout
-			wider.Trigger, wider.Started = issue.ScoutMore, more.Started.Add(time.Minute)
-			again := more
-			again.Started = wider.Started.Add(time.Minute)
-			o.Scout, o.Arch = &wider, &again
-			o.Ledger.Attempts = []ledger.Attempt{scout, more, wider, again}
-		}, ActReview, ""},
-		{"legacy consolidation proceeds to correctness review", func(o *Facts) {
-			o.Arch = &restructure
-			o.Ledger.Attempts = []ledger.Attempt{restructure}
-		}, ActReview, ""},
-		{"leave with no marks proceeds to correctness review", func(o *Facts) {
-			in := decidetest.DuplicateInstance()
-			in.Decision = ledger.DecisionLeave
-			o.Arch = &ledger.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{in}}
-		}, ActReview, ""},
-		{"two restructuring decisions proceed to correctness review", func(o *Facts) {
-			o.Arch = &restructure
-			o.Ledger.Attempts = []ledger.Attempt{restructure, restructure}
-		}, ActReview, ""},
+		{
+			"no code added since scout",
+			func(o *Facts) {
+				o.Scout = &scout
+				o.PR.Head.SHA = "fix"
+			},
+			ActReview,
+			"",
+		},
+		{
+			"rerun for more",
+			func(o *Facts) {
+				o.Scout, o.Arch = &scout, &more
+				o.Ledger.Attempts = []ledger.Attempt{scout, more}
+			},
+			ActScout,
+			issue.ScoutMore,
+		},
+		{
+			"stored structure finding keeps approval",
+			func(o *Facts) {
+				o.Scout = &scout
+				o.ScoutReport = &issue.ScoutReport{Head: head, Started: scout.Started}
+				o.Review = &storedReview
+			},
+			ActMerge,
+			"",
+		},
+		{
+			"no third scout for more",
+			func(o *Facts) {
+				wider := scout
+				wider.Trigger, wider.Started = issue.ScoutMore, more.Started.Add(time.Minute)
+				again := more
+				again.Started = wider.Started.Add(time.Minute)
+				o.Scout, o.Arch = &wider, &again
+				o.Ledger.Attempts = []ledger.Attempt{scout, more, wider, again}
+			},
+			ActReview,
+			"",
+		},
+		{
+			"legacy consolidation proceeds to correctness review",
+			func(o *Facts) {
+				o.Arch = &restructure
+				o.Ledger.Attempts = []ledger.Attempt{restructure}
+			},
+			ActReview,
+			"",
+		},
+		{
+			"leave with no marks proceeds to correctness review",
+			func(o *Facts) {
+				in := decidetest.DuplicateInstance()
+				in.Decision = ledger.DecisionLeave
+				o.Arch = &ledger.Attempt{Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{in}}
+			},
+			ActReview,
+			"",
+		},
+		{
+			"two restructuring decisions proceed to correctness review",
+			func(o *Facts) {
+				o.Arch = &restructure
+				o.Ledger.Attempts = []ledger.Attempt{restructure, restructure}
+			},
+			ActReview,
+			"",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR(head, true), CI: issue.CISuccess}}

@@ -336,8 +336,12 @@ func resolveGate(cfg target.Config, commit, name string) (*GateRun, error) {
 
 func leaseGate(name string, gate target.Gate) LeaseGate {
 	return LeaseGate{
-		Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
-		Request: gate.Request, Requires: gate.Requires,
+		Name:     name,
+		Command:  gate.Command,
+		Host:     gate.Host,
+		Timeout:  gate.Timeout.Duration,
+		Request:  gate.Request,
+		Requires: gate.Requires,
 	}
 }
 

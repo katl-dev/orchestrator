@@ -20,9 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
-	"golang.org/x/sys/unix"
 )
 
 func hostBox(t *testing.T, profile Profile) (Box, string) {
@@ -250,8 +251,10 @@ func isolationFixture(t *testing.T) []string {
 	t.Helper()
 	root := t.TempDir()
 	hidden := []string{
-		filepath.Join(root, "state", "runner.db"), filepath.Join(root, "work", "wi-other", "marker"),
-		filepath.Join(root, "github-token"), filepath.Join(root, "run", "user", strconv.Itoa(os.Getuid()), "bus"),
+		filepath.Join(root, "state", "runner.db"),
+		filepath.Join(root, "work", "wi-other", "marker"),
+		filepath.Join(root, "github-token"),
+		filepath.Join(root, "run", "user", strconv.Itoa(os.Getuid()), "bus"),
 	}
 	for _, path := range hidden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

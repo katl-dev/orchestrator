@@ -75,7 +75,9 @@ func TestFilingReleasePermitsAtMostOneMoreCreate(t *testing.T) {
 			if outcome == "found on release" {
 				f.api.Mu.Lock()
 				f.api.Issues = append(f.api.Issues, testIssue{
-					PostedIssue: f.api.Created[0], AuthorID: appID, State: "CLOSED",
+					PostedIssue: f.api.Created[0],
+					AuthorID:    appID,
+					State:       "CLOSED",
 				})
 				f.api.Mu.Unlock()
 			}

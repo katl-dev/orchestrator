@@ -30,23 +30,27 @@ func TestChooseImplementer(t *testing.T) {
 		{
 			"a fix after success resumes the session past the review",
 			[]ledger.Attempt{impl(ledger.OutcomeChecksFailed, "", 1), withSession(implemented("h1", 1), "s1"), review},
-			profiles[0], "s1",
+			profiles[0],
+			"s1",
 		},
 		{
 			"a stop after success leaves the profile and prevents resume",
 			[]ledger.Attempt{withSession(implemented("h1", 1), "s1"), stoppedImpl("", 1)},
-			profiles[0], "",
+			profiles[0],
+			"",
 		},
 		{
 			"a stop after abandonment leaves the escalation in force",
 			[]ledger.Attempt{impl(ledger.OutcomeAbandoned, "", 0), stoppedImpl("", 1)},
-			profiles[1], "",
+			profiles[1],
+			"",
 		},
 		{
 			// A failed session is not worth continuing.
 			"a failed session is not resumed",
 			[]ledger.Attempt{withSession(implemented("h1", 1), "s1"), withSession(impl(ledger.OutcomeNoProgress, "", 1), "s2")},
-			profiles[1], "",
+			profiles[1],
+			"",
 		},
 	}
 	for _, tt := range tests {
@@ -70,8 +74,11 @@ func TestChooseImplementer(t *testing.T) {
 func TestChooseAuthorAfterHandover(t *testing.T) {
 	profiles := []string{"one/a/low", "two/c/low"}
 	timeout := ledger.Attempt{
-		Role: config.RoleImplementer, Profile: profiles[0], Outcome: ledger.OutcomeTimeout, Session: "old",
-		Need: &ledger.Need{Kind: ledger.NeedHandover, Suggest: "retry"},
+		Role:    config.RoleImplementer,
+		Profile: profiles[0],
+		Outcome: ledger.OutcomeTimeout,
+		Session: "old",
+		Need:    &ledger.Need{Kind: ledger.NeedHandover, Suggest: "retry"},
 	}
 	retry := stoppedRow(timeout.Role, *timeout.Need)
 	retry.Profile = timeout.Profile

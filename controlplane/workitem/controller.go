@@ -122,8 +122,15 @@ func NewController(store *controlplane.Store, leases *controlplane.Leases, pacin
 
 func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource, holds *decisions.Decisions) reconciler {
 	r := reconciler{
-		store: store, leases: leases, budget: pacing, repo: repo, issues: issues, material: material, decisions: holds,
-		now: time.Now, ciReports: make(map[string]ciReport),
+		store:     store,
+		leases:    leases,
+		budget:    pacing,
+		repo:      repo,
+		issues:    issues,
+		material:  material,
+		decisions: holds,
+		now:       time.Now,
+		ciReports: make(map[string]ciReport),
 	}
 	r.moveBranch = controlplane.NewBranchStep(store, repo, r.labelBeforeMove)
 	return r
@@ -325,7 +332,10 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	var observed itemObservation
 	f := &observed.Facts
 	*f = Facts{
-		Plans: item.Plans, triageDecisions: item.TriageDecisions, ReviewRounds: cfg.Work.ReviewRounds, headRisk: item.HeadRisk,
+		Plans:           item.Plans,
+		triageDecisions: item.TriageDecisions,
+		ReviewRounds:    cfg.Work.ReviewRounds,
+		headRisk:        item.HeadRisk,
 	}
 	f.DependencyWaiting, f.dependencyPendingOnly = r.store.DependencyWait(item.Issue)
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
@@ -380,9 +390,15 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	}
 	if pr.Number != 0 {
 		f.PR = &PRFact{
-			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
-			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
-			MergedAt: pr.MergedAt, UserFacing: cfg.Labels.Read(pr.Labels, "").UserFacing,
+			Number:     pr.Number,
+			Base:       pr.BaseRef,
+			BaseOID:    pr.BaseOID,
+			Head:       pr.HeadOID,
+			AuthorID:   pr.Author.ID,
+			Merged:     pr.Merged || pr.State == "MERGED",
+			Closed:     pr.State == "CLOSED",
+			MergedAt:   pr.MergedAt,
+			UserFacing: cfg.Labels.Read(pr.Labels, "").UserFacing,
 		}
 		if merge.PR == pr.Number {
 			f.Queued = row.Phase == MergeQueued
@@ -846,7 +862,10 @@ func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row con
 		return err
 	}
 	_, err = r.store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: phase, Data: data, Cause: cause,
+		ExpectedRevision: row.Revision,
+		Phase:            phase,
+		Data:             data,
+		Cause:            cause,
 	})
 	return err
 }
@@ -1027,8 +1046,13 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 		return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "replacement.md", Message: fmt.Sprintf("replacement needs a nonempty %q section", name)}}}
 	}
 	decision := triageDecision{
-		Generation: attempt.Generation, Result: attempt.Result, Replacement: string(files["replacement.md"]),
-		Input: attempt.Triage, PR: attempt.BriefPR, Head: attempt.BriefPRHead, JourneyRequestGeneration: attempt.JourneyRequestGeneration,
+		Generation:               attempt.Generation,
+		Result:                   attempt.Result,
+		Replacement:              string(files["replacement.md"]),
+		Input:                    attempt.Triage,
+		PR:                       attempt.BriefPR,
+		Head:                     attempt.BriefPRHead,
+		JourneyRequestGeneration: attempt.JourneyRequestGeneration,
 	}
 	for _, part := range result.Parts {
 		decision.SplitParts = append(decision.SplitParts, part.checkedPart())
@@ -1056,8 +1080,13 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 	// The planner runs before a pull request exists. Head names the PR head
 	// a plan covers, so the default branch checkout does not belong here.
 	return Plan{
-		Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]),
-		Risk: result.Risk, Journey: result.Journey, Workflow: result.Workflow, WorkflowBase: attempt.StartHead,
+		Generation:   attempt.Generation,
+		Attempt:      attempt.ID,
+		Text:         string(files["plan.md"]),
+		Risk:         result.Risk,
+		Journey:      result.Journey,
+		Workflow:     result.Workflow,
+		WorkflowBase: attempt.StartHead,
 	}, nil
 }
 
@@ -1167,8 +1196,12 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	}
 	cfg, defaultHead, _ := r.store.Target()
 	grant := controlplane.Grant{
-		WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead,
-		Profile: profile.String(), Rates: r.budget.Rates(profile),
+		WorkItem:  key.ID,
+		Role:      role,
+		Charged:   []int{item.Issue},
+		StartHead: defaultHead,
+		Profile:   profile.String(),
+		Rates:     r.budget.Rates(profile),
 	}
 	if role == triager && f.PR != nil && !f.PR.Closed && !f.PR.Merged {
 		grant.BriefPR, grant.BriefPRHead = f.PR.Number, f.PR.Head
@@ -1212,8 +1245,11 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		return false, err
 	}
 	job := controlplane.Job{
-		Grant: grant, Slots: map[string]int{"agent": 1},
-		Brief: brief, Generation: generation, P0: f.P0,
+		Grant:      grant,
+		Slots:      map[string]int{"agent": 1},
+		Brief:      brief,
+		Generation: generation,
+		P0:         f.P0,
 	}
 	var journeyBrief string
 	if author && f.JourneyFix {
@@ -1233,7 +1269,9 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	case investigator:
 		c := resultContext(grant, cfg.Intake.RequiredSection)
 		job.ResultContext = &controlplane.ResultContext{
-			SpikeDependants: c.SpikeDependants, SpikeFiledByLoop: c.SpikeFiledByLoop, RequiredSection: c.RequiredSection,
+			SpikeDependants:  c.SpikeDependants,
+			SpikeFiledByLoop: c.SpikeFiledByLoop,
+			RequiredSection:  c.RequiredSection,
 		}
 	case triager:
 		job.ResultContext = &controlplane.ResultContext{RequiredSection: cfg.Intake.RequiredSection}

@@ -115,8 +115,11 @@ func blockMoves(byPath map[string]gitdiff.Change, hunks []*residualHunk, exclude
 		}
 		slices.Sort(dirs)
 		splits = append(splits, Split{
-			Source: source, SourceDir: path.Dir(source), Retained: c.Status != "D",
-			Destinations: dests, ExtractionDirs: slices.Compact(dirs),
+			Source:         source,
+			SourceDir:      path.Dir(source),
+			Retained:       c.Status != "D",
+			Destinations:   dests,
+			ExtractionDirs: slices.Compact(dirs),
 		})
 	}
 	for _, b := range blocks {

@@ -44,7 +44,10 @@ func TestWorkItemPostsEachPlanOnce(t *testing.T) {
 	// Start a second planner round directly. Replan policy is independent
 	// of settling and posting the planner's result.
 	second, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-		Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: planner,
+		Runner:   "worker",
+		Grace:    time.Hour,
+		WorkItem: f.key.ID,
+		Role:     planner,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +182,9 @@ func TestWorkItemDoesNotPostPlansWhenDone(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
-					ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+					ExpectedRevision: row.Revision,
+					Phase:            row.Phase,
+					Data:             data,
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -223,7 +228,10 @@ func TestWorkItemRecoversPlanComment(t *testing.T) {
 						t.Fatal(err)
 					}
 					if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
-						ExpectedRevision: row.Revision, Phase: row.Phase, Data: row.Data, Step: "concurrent change",
+						ExpectedRevision: row.Revision,
+						Phase:            row.Phase,
+						Data:             row.Data,
+						Step:             "concurrent change",
 					}); err != nil {
 						t.Fatal(err)
 					}
@@ -269,8 +277,9 @@ func TestWorkItemIgnoresForgedPlanComment(t *testing.T) {
 	grant := f.grant(planner, 1)
 	reportPlan(f, grant, planText)
 	f.repo.comments = []github.Comment{{
-		ID: 1, Author: github.Actor{ID: botAccount + 1},
-		Body: issues.Marker(issues.ToolPrefix, "plan", fmt.Sprintf("%d/%s", issueNumber, grant.ID)),
+		ID:     1,
+		Author: github.Actor{ID: botAccount + 1},
+		Body:   issues.Marker(issues.ToolPrefix, "plan", fmt.Sprintf("%d/%s", issueNumber, grant.ID)),
 	}}
 	f.repo.createCommentErr = context.DeadlineExceeded
 	f.pass()

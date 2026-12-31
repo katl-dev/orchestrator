@@ -8,9 +8,16 @@ import (
 // Reject an unstable encoding or a digest that ignores a fact or the host-tool search order.
 func TestRecordDigestIncludesEveryFact(t *testing.T) {
 	original := Record{
-		Runner: "a", Version: "build-1", NixVersion: "2.34", NixSystem: "x86_64-linux",
-		Kernel: "6.12", CPU: "CPU A", Cores: 8, KVM: "usable", CacheFilesystem: "0x9123683e",
-		HostPath: []string{"/usr/local/bin", "/usr/bin"},
+		Runner:          "a",
+		Version:         "build-1",
+		NixVersion:      "2.34",
+		NixSystem:       "x86_64-linux",
+		Kernel:          "6.12",
+		CPU:             "CPU A",
+		Cores:           8,
+		KVM:             "usable",
+		CacheFilesystem: "0x9123683e",
+		HostPath:        []string{"/usr/local/bin", "/usr/bin"},
 	}
 	encoded := original.Encode()
 	if !bytes.Equal(encoded, original.Encode()) {

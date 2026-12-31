@@ -31,19 +31,28 @@ func rewriteFixture(t *testing.T, action string, author int64) (*fixture, *rewri
 	t.Helper()
 	f := setup(t)
 	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
-	source := &rewriteIssueSource{fakeRepository: f.repo, source: github.Issue{
-		Number: issueNumber, State: "OPEN", Title: "Original title", Body: "Original scope",
-		Author: github.Actor{ID: author}, CreatedAt: at, BodyHistory: &github.BodyHistory{},
-		Labels: map[string]github.Attribution{
-			rewriteReady: {ID: "ready-1", Actor: github.Actor{ID: 7}, At: at.Add(time.Minute)},
+	source := &rewriteIssueSource{
+		fakeRepository: f.repo,
+		source: github.Issue{
+			Number:      issueNumber,
+			State:       "OPEN",
+			Title:       "Original title",
+			Body:        "Original scope",
+			Author:      github.Actor{ID: author},
+			CreatedAt:   at,
+			BodyHistory: &github.BodyHistory{},
+			Labels: map[string]github.Attribution{
+				rewriteReady: {ID: "ready-1", Actor: github.Actor{ID: 7}, At: at.Add(time.Minute)},
+			},
 		},
-	}}
+	}
 	rev, ok := admission.RewriteRevision(source.source)
 	if !ok {
 		t.Fatal("fixture has no source revision")
 	}
 	d := triageDecision{
-		Generation: 2, Result: json.RawMessage(fmt.Sprintf(`{"action":%q}`, action)),
+		Generation:  2,
+		Result:      json.RawMessage(fmt.Sprintf(`{"action":%q}`, action)),
 		Input:       &controlplane.TriageInput{RewriteRevision: rev.Key(), Stop: "stopped"},
 		Replacement: "New scope\n\n**Done when:** New behaviour works.",
 	}
@@ -86,8 +95,10 @@ func TestTriageRewriteRecoversAndAdmitsPlanner(t *testing.T) {
 				writes++
 				source.source.Body = body
 				source.source.BodyEdit = github.Attribution{
-					ID: "app-write", Actor: github.Actor{ID: botAccount, Bot: true},
-					At: source.source.CreatedAt.Add(2 * time.Minute), Edited: true,
+					ID:     "app-write",
+					Actor:  github.Actor{ID: botAccount, Bot: true},
+					At:     source.source.CreatedAt.Add(2 * time.Minute),
+					Edited: true,
 				}
 				source.source.BodyHistory = &github.BodyHistory{Count: 1}
 				return lost
@@ -151,25 +162,41 @@ func TestTriageRewriteRefusesUnexpectedSourceRevisions(t *testing.T) {
 		change func(*github.Issue, string)
 	}{
 		{"closed", 7, func(issue *github.Issue, _ string) { issue.State = "CLOSED" }},
-		{"changed readiness", 8, func(issue *github.Issue, _ string) {
-			label := issue.Labels[rewriteReady]
-			label.ID = "ready-reapplied"
-			issue.Labels[rewriteReady] = label
-		}},
-		{"restored text", 7, func(issue *github.Issue, _ string) {
-			issue.BodyEdit = github.Attribution{ID: "restored", Actor: issue.Author, At: issue.CreatedAt, Edited: true}
-			issue.BodyHistory = &github.BodyHistory{Count: 2, PreviousID: "unrelated"}
-		}},
-		{"matching output after unrelated edit", 7, func(issue *github.Issue, output string) {
-			issue.Body = output
-			issue.BodyEdit = github.Attribution{ID: "app", Actor: github.Actor{ID: botAccount}, At: issue.CreatedAt, Edited: true}
-			issue.BodyHistory = &github.BodyHistory{Count: 2, PreviousID: "unrelated"}
-		}},
-		{"matching output with no writer", 7, func(issue *github.Issue, output string) {
-			issue.Body = output
-			issue.BodyEdit = github.Attribution{ID: "unknown", At: issue.CreatedAt, Edited: true}
-			issue.BodyHistory = &github.BodyHistory{Count: 1}
-		}},
+		{
+			"changed readiness",
+			8,
+			func(issue *github.Issue, _ string) {
+				label := issue.Labels[rewriteReady]
+				label.ID = "ready-reapplied"
+				issue.Labels[rewriteReady] = label
+			},
+		},
+		{
+			"restored text",
+			7,
+			func(issue *github.Issue, _ string) {
+				issue.BodyEdit = github.Attribution{ID: "restored", Actor: issue.Author, At: issue.CreatedAt, Edited: true}
+				issue.BodyHistory = &github.BodyHistory{Count: 2, PreviousID: "unrelated"}
+			},
+		},
+		{
+			"matching output after unrelated edit",
+			7,
+			func(issue *github.Issue, output string) {
+				issue.Body = output
+				issue.BodyEdit = github.Attribution{ID: "app", Actor: github.Actor{ID: botAccount}, At: issue.CreatedAt, Edited: true}
+				issue.BodyHistory = &github.BodyHistory{Count: 2, PreviousID: "unrelated"}
+			},
+		},
+		{
+			"matching output with no writer",
+			7,
+			func(issue *github.Issue, output string) {
+				issue.Body = output
+				issue.BodyEdit = github.Attribution{ID: "unknown", At: issue.CreatedAt, Edited: true}
+				issue.BodyHistory = &github.BodyHistory{Count: 1}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, source := rewriteFixture(t, "redo", tc.author)

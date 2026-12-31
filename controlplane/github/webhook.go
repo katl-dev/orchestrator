@@ -42,9 +42,12 @@ func NewWebhook(cache *Cache, secret string, callbacks WebhookCallbacks) http.Ha
 
 func newWebhook(cache *Cache, secret string, callbacks WebhookCallbacks, deadline time.Duration, slots int) http.Handler {
 	hook := &webhook{
-		cache: cache, secret: []byte(secret), callbacks: callbacks,
-		bodyDeadline: deadline, unverified: make(chan struct{}, slots),
-		seen: make(map[string]struct{}),
+		cache:        cache,
+		secret:       []byte(secret),
+		callbacks:    callbacks,
+		bodyDeadline: deadline,
+		unverified:   make(chan struct{}, slots),
+		seen:         make(map[string]struct{}),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhook", hook.receive)

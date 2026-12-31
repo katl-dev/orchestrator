@@ -15,6 +15,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
@@ -23,9 +27,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -96,10 +97,17 @@ func (s *trackerThreads) issue(number int) graphNode {
 		return nil
 	}
 	n := graphNode{
-		"__typename": "Issue", "number": number, "state": state, "issueState": state,
-		"title": title, "body": "tracker material", "updatedAt": s.stamp, "createdAt": s.stamp.Add(-time.Hour),
-		"author": actor(author), "issueFieldValues": graphPage(),
-		"milestone": graphNode{"title": "private-milestone"},
+		"__typename":       "Issue",
+		"number":           number,
+		"state":            state,
+		"issueState":       state,
+		"title":            title,
+		"body":             "tracker material",
+		"updatedAt":        s.stamp,
+		"createdAt":        s.stamp.Add(-time.Hour),
+		"author":           actor(author),
+		"issueFieldValues": graphPage(),
+		"milestone":        graphNode{"title": "private-milestone"},
 	}
 	if number == 3 && s.editedIssue.Load() {
 		n["titleHistory"] = graphPage(graphNode{"actor": actor(outsider), "createdAt": s.stamp})
@@ -125,9 +133,16 @@ func (s *trackerThreads) pr(number int) graphNode {
 		return nil
 	}
 	return graphNode{
-		"__typename": "PullRequest", "number": number, "state": state, "prState": state,
-		"title": title, "body": "recorded change", "author": actor(app), "updatedAt": s.stamp,
-		"headRefName": branch, "labels": graphPage(graphNode{"name": "private-pr-label"}),
+		"__typename":  "PullRequest",
+		"number":      number,
+		"state":       state,
+		"prState":     state,
+		"title":       title,
+		"body":        "recorded change",
+		"author":      actor(app),
+		"updatedAt":   s.stamp,
+		"headRefName": branch,
+		"labels":      graphPage(graphNode{"name": "private-pr-label"}),
 	}
 }
 
@@ -628,7 +643,8 @@ func TestTrackerValidatesSearchAndIssue(t *testing.T) {
 	record := f.grant(t)
 	ctx := as(t.Context(), "holder-token")
 	for _, req := range []*apiv1.SearchIssuesRequest{
-		searchRequest(record, " ", "all"), searchRequest(record, "tracker", "merged"),
+		searchRequest(record, " ", "all"),
+		searchRequest(record, "tracker", "merged"),
 	} {
 		if _, err := f.api.SearchIssues(ctx, req); status.Code(err) != codes.InvalidArgument {
 			t.Errorf("invalid search = %v", err)

@@ -13,13 +13,18 @@ func splitIssue(number int) IssueRef {
 func splitFixture() (SplitSnapshot, []SplitGroup) {
 	epic := splitIssue(1)
 	snapshot := SplitSnapshot{
-		EpicPath: []IssueRef{epic},
-		Home:     100, PendingChild: splitIssue(102),
-		RequiredSection: "Outcome", BatchCap: 20,
+		EpicPath:        []IssueRef{epic},
+		Home:            100,
+		PendingChild:    splitIssue(102),
+		RequiredSection: "Outcome",
+		BatchCap:        20,
 	}
 	for n := 2; n <= 101; n++ {
 		snapshot.Members = append(snapshot.Members, SplitMember{
-			Issue: splitIssue(n), Parent: epic, Closed: n%2 == 0, Movable: true,
+			Issue:   splitIssue(n),
+			Parent:  epic,
+			Closed:  n%2 == 0,
+			Movable: true,
 		})
 	}
 	groups := []SplitGroup{
@@ -105,19 +110,27 @@ func TestValidateEpicSplitRefuses(t *testing.T) {
 		{"empty outcome", func(_ *SplitSnapshot, g []SplitGroup) { g[0].Body = "**Outcome:**" }, "section"},
 		{"wrong outcome", func(_ *SplitSnapshot, g []SplitGroup) { g[0].Body = "**Done when:** It works." }, "section"},
 		{"deep subtree", func(s *SplitSnapshot, _ []SplitGroup) { s.Members[0].SubtreeDepth = NestingLimit - 1 }, "nesting"},
-		{"deep epic", func(s *SplitSnapshot, _ []SplitGroup) {
-			for n := 200; n < 200+NestingLimit-1; n++ {
-				s.EpicPath = append([]IssueRef{splitIssue(n)}, s.EpicPath...)
-			}
-		}, "nesting"},
+		{
+			"deep epic",
+			func(s *SplitSnapshot, _ []SplitGroup) {
+				for n := 200; n < 200+NestingLimit-1; n++ {
+					s.EpicPath = append([]IssueRef{splitIssue(n)}, s.EpicPath...)
+				}
+			},
+			"nesting",
+		},
 		{"ancestry cycle", func(s *SplitSnapshot, _ []SplitGroup) { s.EpicPath = append([]IssueRef{splitIssue(2)}, s.EpicPath...) }, "cycle"},
 		{"cyclic ancestors", func(s *SplitSnapshot, _ []SplitGroup) { s.EpicPath = append([]IssueRef{splitIssue(1)}, s.EpicPath...) }, "cyclic"},
 		{"pending cycle", func(s *SplitSnapshot, _ []SplitGroup) { s.EpicPath = append([]IssueRef{s.PendingChild}, s.EpicPath...) }, "cyclic"},
 		{"batch cap", func(s *SplitSnapshot, _ []SplitGroup) { s.BatchCap = 1 }, "split groups"},
-		{"no freed place", func(_ *SplitSnapshot, g []SplitGroup) {
-			g[0].Members = []int{2}
-			g[1].Members = []int{8}
-		}, "between 2"}, // One-member groups would occupy as many places as they free.
+		{
+			"no freed place",
+			func(_ *SplitSnapshot, g []SplitGroup) {
+				g[0].Members = []int{2}
+				g[1].Members = []int{8}
+			},
+			"between 2",
+		}, // One-member groups would occupy as many places as they free.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot, groups := splitFixture()

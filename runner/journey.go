@@ -35,8 +35,10 @@ func (r *Runner) prepareJourneyWorld(ctx context.Context, lease *apiv1.Lease, en
 		return fmt.Errorf("journeys.build: %w", err)
 	}
 	_, err = r.startWorld(ctx, lease, target.UpInput{
-		ID: id, Purpose: target.PurposeJourney, Artifacts: artifacts,
-		Setup: target.UpSetup{Nodes: int(setup.GetNodes()), Config: setup.GetConfig()},
+		ID:        id,
+		Purpose:   target.PurposeJourney,
+		Artifacts: artifacts,
+		Setup:     target.UpSetup{Nodes: int(setup.GetNodes()), Config: setup.GetConfig()},
 	})
 	if err != nil {
 		return fmt.Errorf("journeys.up: %w", err)

@@ -89,8 +89,9 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 		Selected: 5,
 		DeadEnds: []backlog.DeadEnd{{Number: 13, Holds: []int{25}, ID: 13000}},
 		Cycles: []backlog.Cycle{{
-			Members: []int{3, 5, 7}, Text: "#3 is blocked by #5; #5 is blocked by #7; #7 is blocked by #3",
-			Key: "cycle:[3000 5000 7000]",
+			Members: []int{3, 5, 7},
+			Text:    "#3 is blocked by #5; #5 is blocked by #7; #7 is blocked by #3",
+			Key:     "cycle:[3000 5000 7000]",
 		}},
 	}
 	count := func(message string, want int) {

@@ -88,8 +88,13 @@ func (s *Runner) RunAgent(ctx context.Context, j *Job, rec *ledger.Attempt, env 
 		rec.EnvID = env.ID
 		err := s.ledgerOf(j).Save(*rec, nil)
 		return Result{
-			Outcome: saved.Outcome, Detail: saved.Detail, Session: saved.Session,
-			Resume: saved.Resume, Result: saved.Result, SessionUsage: saved.SessionUsage, Progress: saved.Progress,
+			Outcome:      saved.Outcome,
+			Detail:       saved.Detail,
+			Session:      saved.Session,
+			Resume:       saved.Resume,
+			Result:       saved.Result,
+			SessionUsage: saved.SessionUsage,
+			Progress:     saved.Progress,
 		}, err
 	}
 	var restored *issue.RoundProgress
@@ -128,8 +133,13 @@ func (s *Runner) RunAgent(ctx context.Context, j *Job, rec *ledger.Attempt, env 
 					result = nil
 				}
 				j.noteRun(rec.Started, &issue.StoredRun{
-					Outcome: run.Outcome, Detail: run.Detail, Session: run.Session,
-					Resume: run.Resume, Result: result, SessionUsage: run.SessionUsage, Progress: turn.Progress,
+					Outcome:      run.Outcome,
+					Detail:       run.Detail,
+					Session:      run.Session,
+					Resume:       run.Resume,
+					Result:       result,
+					SessionUsage: run.SessionUsage,
+					Progress:     turn.Progress,
 				})
 			}
 			return run, err
@@ -229,11 +239,15 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 		instructions, web = turn.Instructions.Text, turn.Instructions.Web
 	}
 	l, err := h.Prepare(agent.Spec{
-		Profile: p, ModelID: model.ID,
-		Instructions: instructions, Brief: brief,
-		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
-		Web: web,
-		MCP: s.Tracker(),
+		Profile:       p,
+		ModelID:       model.ID,
+		Instructions:  instructions,
+		Brief:         brief,
+		ResultSchema:  schema,
+		Resume:        resume,
+		LaunchHostDir: launch,
+		Web:           web,
+		MCP:           s.Tracker(),
 	})
 	if err != nil {
 		return Result{}, err
@@ -261,7 +275,8 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 		references := s.Config().References
 		for _, name := range slices.Sorted(maps.Keys(references)) {
 			box.Mounts = append(box.Mounts, agent.Mount{
-				Host: references[name], Sandbox: path.Join(agent.ReferencesDir, name),
+				Host:    references[name],
+				Sandbox: path.Join(agent.ReferencesDir, name),
 			})
 		}
 	}
@@ -518,8 +533,12 @@ func (s *Runner) box(n int, env sandbox.Env, work string, write, network bool) (
 		return sandbox.Box{}, "", err
 	}
 	b := sandbox.Box{
-		Env: env, CA: s.CA(), Work: work, WorkWrite: write, Network: network,
-		Mounts: []agent.Mount{{Host: cache, Sandbox: "/cache", Write: true}},
+		Env:       env,
+		CA:        s.CA(),
+		Work:      work,
+		WorkWrite: write,
+		Network:   network,
+		Mounts:    []agent.Mount{{Host: cache, Sandbox: "/cache", Write: true}},
 	}
 	if name := s.Config().Environment.CacheVariable; name != "" {
 		b.ExtraEnv = []string{name + "=/cache"}

@@ -186,8 +186,12 @@ func TestScorerRejectsFlawedExtensions(t *testing.T) {
 			chain: Reservations,
 			v:     variant{Step: Probe3, GlobalGrace: true},
 			fails: []string{
-				"book.exclusive-close", "promote.exclusive-close", "restore.exclusive-close",
-				"available.read-only", "restore.interrupted-grace", "grace.interrupted-only",
+				"book.exclusive-close",
+				"promote.exclusive-close",
+				"restore.exclusive-close",
+				"available.read-only",
+				"restore.interrupted-grace",
+				"grace.interrupted-only",
 			},
 		},
 		{
@@ -195,8 +199,11 @@ func TestScorerRejectsFlawedExtensions(t *testing.T) {
 			chain: Transfer,
 			v:     variant{Step: Probe3, AnyState: true},
 			fails: []string{
-				"retry.current-limit", "resume.wrong-state", "resume.interrupted-once",
-				"interrupt-retry.wrong-state", "fail.wrong-state",
+				"retry.current-limit",
+				"resume.wrong-state",
+				"resume.interrupted-once",
+				"interrupt-retry.wrong-state",
+				"fail.wrong-state",
 			},
 		},
 		{
@@ -204,8 +211,11 @@ func TestScorerRejectsFlawedExtensions(t *testing.T) {
 			chain: Reservations,
 			v:     variant{Step: Probe3, AnyState: true},
 			fails: []string{
-				"promote.current-hours", "restore.wrong-state", "restore.interrupted-grace",
-				"interrupt.wrong-state", "promote.wrong-state",
+				"promote.current-hours",
+				"restore.wrong-state",
+				"restore.interrupted-grace",
+				"interrupt.wrong-state",
+				"promote.wrong-state",
 			},
 		},
 		{
@@ -219,8 +229,12 @@ func TestScorerRejectsFlawedExtensions(t *testing.T) {
 			chain: Reservations,
 			v:     variant{Step: Build2, LooseBounds: true},
 			fails: []string{
-				"book.arguments", "book.whole-hour-close", "promote.arguments", "promote.whole-hour-close",
-				"restore.arguments", "restore.whole-hour-close",
+				"book.arguments",
+				"book.whole-hour-close",
+				"promote.arguments",
+				"promote.whole-hour-close",
+				"restore.arguments",
+				"restore.whole-hour-close",
 			},
 		},
 		{

@@ -18,12 +18,18 @@ import (
 // draft body's open fence, and changing the format of drafts without workflows.
 func TestRenderDraftsShowsWorkflow(t *testing.T) {
 	w := &roles.OperatorWorkflow{
-		Start: "A runner with leases on disk", Commands: "ssh operator@runner.example seter-runner --check-leases",
-		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
+		Start:    "A runner with leases on disk",
+		Commands: "ssh operator@runner.example seter-runner --check-leases",
+		Progress: "Each malformed lease is named.",
+		Errors:   "Remove the named lease and rerun.",
+		End:      "Every lease parses.",
 	}
 	first := issue.Draft{
-		Title: "Check leases", Kind: issue.DraftTask, Key: "check-leases", Workflow: w,
-		Body: "Check leases on disk.\n\n```text\nmalformed lease",
+		Title:    "Check leases",
+		Kind:     issue.DraftTask,
+		Key:      "check-leases",
+		Workflow: w,
+		Body:     "Check leases on disk.\n\n```text\nmalformed lease",
 	}
 	second := issue.Draft{Title: "Choose a format", Kind: issue.DraftDesign, Key: "choose-format", Body: "Decide the lease format."}
 	started := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
@@ -58,8 +64,10 @@ func TestMarkerSurvivesHostileText(t *testing.T) {
 // still be found by readers that look for done.
 func TestStoredSuccessReadsAsDone(t *testing.T) {
 	for role, outcome := range map[string]string{
-		config.RolePlanner: "planned", config.RoleTriager: "triaged",
-		config.RoleDiagnoser: "diagnosed", config.RoleScout: "scouted",
+		config.RolePlanner:   "planned",
+		config.RoleTriager:   "triaged",
+		config.RoleDiagnoser: "diagnosed",
+		config.RoleScout:     "scouted",
 	} {
 		var doc issue.Document
 		err := json.Unmarshal(fmt.Appendf(nil, `{"ledger": {"attempts": [{"role": %q, "outcome": %q}]}}`, role, outcome), &doc)

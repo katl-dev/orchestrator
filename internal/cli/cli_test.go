@@ -15,6 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -28,9 +32,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/cli"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -116,11 +117,14 @@ func setup(t *testing.T, opts ...grpc.DialOption) *fixture {
 	t.Cleanup(func() { _ = store.Close() })
 
 	f := &fixture{
-		t: t, store: store, now: time.Now(),
+		t:      t,
+		store:  store,
+		now:    time.Now(),
 		github: &fakeGitHub{comments: make(map[int][]decisions.Comment), labels: make(map[int][]string)},
 	}
 	f.decisions, err = decisions.New(store, f.github, &fakeAsker{}, decisions.Config{
-		Prefix: "kindling", Now: func() time.Time { return f.now },
+		Prefix: "kindling",
+		Now:    func() time.Time { return f.now },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -128,11 +132,14 @@ func setup(t *testing.T, opts ...grpc.DialOption) *fixture {
 
 	f.anchor = f.now.UTC().Truncate(time.Hour).Add(-time.Hour)
 	f.pacing, err = budget.New(store, &agent.Config{Pools: map[string]agent.Pool{
-		"fixture-pool": {Harness: "fixture", Limits: []agent.Limit{
-			{Window: "weekly", Length: 7 * 24 * time.Hour, Anchor: f.anchor, Target: 90, Paced: true, Dollars: 100},
-			{Window: "session", Scope: "Model", Models: []string{"model"}, Length: 5 * time.Hour, Anchor: f.anchor, Target: 90},
-			{Window: "other", Length: 24 * time.Hour, Anchor: f.anchor, Target: 90, Paced: true},
-		}},
+		"fixture-pool": {
+			Harness: "fixture",
+			Limits: []agent.Limit{
+				{Window: "weekly", Length: 7 * 24 * time.Hour, Anchor: f.anchor, Target: 90, Paced: true, Dollars: 100},
+				{Window: "session", Scope: "Model", Models: []string{"model"}, Length: 5 * time.Hour, Anchor: f.anchor, Target: 90},
+				{Window: "other", Length: 24 * time.Hour, Anchor: f.anchor, Target: 90, Paced: true},
+			},
+		},
 	}}, nil, budget.Config{Now: func() time.Time { return f.now }})
 	if err != nil {
 		t.Fatal(err)
@@ -150,9 +157,14 @@ func setup(t *testing.T, opts ...grpc.DialOption) *fixture {
 
 func question(target int) decisions.Question {
 	return decisions.Question{
-		Target: target, Rule: "classify", Cause: "head", Kind: "classification",
-		Text: "What should happen next?", Options: []string{"stop", "continue"},
-		Default: "stop", Deadline: time.Hour,
+		Target:   target,
+		Rule:     "classify",
+		Cause:    "head",
+		Kind:     "classification",
+		Text:     "What should happen next?",
+		Options:  []string{"stop", "continue"},
+		Default:  "stop",
+		Deadline: time.Hour,
 	}
 }
 
@@ -299,8 +311,11 @@ func TestDecideRejectsExpiredUnsettledQuestion(t *testing.T) {
 func TestApproveShowsEvidence(t *testing.T) {
 	f := setup(t)
 	r := decisions.ApprovalRequest{
-		Action: decisions.ActionMergeProtectedSection, Number: 41, Head: "abc123",
-		Requester: "merge controller", Quote: "Changed the goal.\n\x1b[2JNew line.",
+		Action:    decisions.ActionMergeProtectedSection,
+		Number:    41,
+		Head:      "abc123",
+		Requester: "merge controller",
+		Quote:     "Changed the goal.\n\x1b[2JNew line.",
 	}
 	for range 3 {
 		if _, _, err := f.decisions.Approve(t.Context(), r); err != nil {
@@ -412,7 +427,8 @@ func TestMaintainerVerbsRequireMaintainerToken(t *testing.T) {
 func (f *fixture) seedWorkItem(issue int, phase string) {
 	f.t.Helper()
 	if _, err := f.store.Write(f.t.Context(), controlplane.IssueKey(issue), controlplane.Change{
-		Phase: phase, Cause: "seed WorkItem",
+		Phase: phase,
+		Cause: "seed WorkItem",
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -426,7 +442,9 @@ func (f *fixture) seedRelease(phase release.Phase, issue int64, plan []int) {
 		f.t.Fatal(err)
 	}
 	if _, err := f.store.Write(f.t.Context(), controlplane.Key{Kind: controlplane.Release, ID: record.Key}, controlplane.Change{
-		Phase: string(phase), Data: data, Cause: "seed release",
+		Phase: string(phase),
+		Data:  data,
+		Cause: "seed release",
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -535,15 +553,19 @@ func TestBudgetShowsPacingAndWindowedSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: "one", Role: "planner", Profile: "fixture/model/high",
-		Rates: map[string]agent.Price{"model": {Input: 2.50}},
+		WorkItem: "one",
+		Role:     "planner",
+		Profile:  "fixture/model/high",
+		Rates:    map[string]agent.Price{"model": {Input: 2.50}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, apply, err := f.store.EndAttempt(ctx, attempt.ID, controlplane.AttemptResult{
-		Outcome: measures.OutcomeDone, Usage: map[string]agent.Tokens{"model": {Input: 500_000}},
-		UsageSequence: 1, UsageFinal: true,
+		Outcome:       measures.OutcomeDone,
+		Usage:         map[string]agent.Tokens{"model": {Input: 500_000}},
+		UsageSequence: 1,
+		UsageFinal:    true,
 	}); err != nil || !apply {
 		t.Fatalf("end attempt = %t, %v, want applied result", apply, err)
 	}

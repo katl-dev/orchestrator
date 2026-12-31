@@ -126,8 +126,10 @@ func (b *Budget) RecordReading(ctx context.Context, name string, observedAt time
 					continue
 				}
 				record.Reading = &readingRecord{
-					ObservedAt: observedAt, Used: value.Used, ResetsAt: value.ResetsAt,
-					Mark: limitSpend(limit, priced, nil),
+					ObservedAt: observedAt,
+					Used:       value.Used,
+					ResetsAt:   value.ResetsAt,
+					Mark:       limitSpend(limit, priced, nil),
 				}
 				record.Anchor, record.Measured = admit(record.Anchor, record.Measured, *record.Reading)
 				records[id] = record

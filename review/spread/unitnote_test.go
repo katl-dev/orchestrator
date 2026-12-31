@@ -19,8 +19,13 @@ func TestUnitNote(t *testing.T) {
 		head.Paths = append(head.Paths, ChangedPath{p, testClass(p)})
 	}
 	units := []Signal{
-		unit(UnitShare, "z", ""), unit(UnitGrowth, "z", ""), unit(UnitShare, "m", ""),
-		unit(CoupledUnits, "b", "z"), unit(CoupledUnits, "a", "z"), unit(UnitShare, "a", ""), unit(SeparateGroups, "z", ""),
+		unit(UnitShare, "z", ""),
+		unit(UnitGrowth, "z", ""),
+		unit(UnitShare, "m", ""),
+		unit(CoupledUnits, "b", "z"),
+		unit(CoupledUnits, "a", "z"),
+		unit(UnitShare, "a", ""),
+		unit(SeparateGroups, "z", ""),
 	}
 	issue := func(k Key) int { return len(k.Path) }
 	note, ok := NewUnitNote("end", units, head, issue, 0, 0)
@@ -29,8 +34,11 @@ func TestUnitNote(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s %s %v", r.Unit, r.Companion, r.Measure, r.NewPaths))
 	}
 	want := []string{
-		"a z coupled_units [a/new.go z/new.go]", "a  unit_share [a/new.go]", "b z coupled_units [z/new.go]",
-		"z  separate_groups [z/new.go]", "z  unit_growth [z/new.go]",
+		"a z coupled_units [a/new.go z/new.go]",
+		"a  unit_share [a/new.go]",
+		"b z coupled_units [z/new.go]",
+		"z  separate_groups [z/new.go]",
+		"z  unit_growth [z/new.go]",
 	}
 	if !ok || !slices.Equal(got, want) || note.OmittedRows != 1 || note.End != "end" || note.Rows[0].Issue != 1 {
 		t.Fatalf("note = %+v", note)

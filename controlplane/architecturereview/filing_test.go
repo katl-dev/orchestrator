@@ -67,7 +67,8 @@ strong_floor = 1.0
 	api.Milestones = []githubtest.TestMilestone{{Number: 9, Title: "next"}}
 	api.Issues = []githubtest.TestIssue{{
 		PostedIssue: githubtest.PostedIssue{Number: source, Title: "Control", Labels: []string{"area/core"}, Milestone: 9},
-		State:       "OPEN", AuthorID: githubtest.AppID,
+		State:       "OPEN",
+		AuthorID:    githubtest.AppID,
 	}}
 	api.Mu.Unlock()
 	holds, err := decisions.New(store, decisions.NewAppGitHub(client, func(int) string { return "" }), nil, decisions.Config{Prefix: issues.ToolPrefix})
@@ -82,13 +83,19 @@ strong_floor = 1.0
 	answer := func(word string) roles.SpreadAnswer {
 		return roles.SpreadAnswer{
 			Candidates: []roles.SpreadCitation{{Candidate: candidate.ID, Evidence: []string{"a", "b"}}},
-			Decision:   "issue", Reason: word, Obligation: word, NextEdit: word, Cost: word,
+			Decision:   "issue",
+			Reason:     word,
+			Obligation: word,
+			NextEdit:   word,
+			Cost:       word,
 			Correction: &roles.SpreadCorrection{Title: word, Kind: "design", Change: word, Acceptance: word},
 		}
 	}
 	review := filing.SpreadReview{
-		ID: "first-window", Evidence: &roles.ArchitectureContext{Window: true, Candidates: []roles.SpreadEvidence{candidate}},
-		RequiredSection: "Acceptance", Answers: []roles.SpreadAnswer{answer("astronomy")},
+		ID:              "first-window",
+		Evidence:        &roles.ArchitectureContext{Window: true, Candidates: []roles.SpreadEvidence{candidate}},
+		RequiredSection: "Acceptance",
+		Answers:         []roles.SpreadAnswer{answer("astronomy")},
 	}
 	if _, _, err := FileWindow(ctx, store, filer, review); err == nil {
 		t.Fatal("window accepted without a checkpoint")

@@ -266,7 +266,9 @@ func (st *State) AddComment(n int, author, body string) github.Comment {
 	st.NextComment++
 	id := st.NextComment
 	c := github.Comment{
-		ID: int64(id), User: github.User{Login: author}, Body: body,
+		ID:        int64(id),
+		User:      github.User{Login: author},
+		Body:      body,
 		HTMLURL:   "https://gh.test/c/" + strconv.Itoa(id),
 		CreatedAt: st.eventTime(),
 	}
@@ -301,7 +303,11 @@ func (st *State) DropLabel(n int, labels []github.Label, name, login string) []g
 
 func (st *State) labelEvent(n int, event string, label github.Label, login string) {
 	st.appendEvent(n, github.IssueEvent{
-		ID: int64(len(st.Timeline[n]) + 1), Event: event, Actor: github.User{Login: login}, Label: label, CreatedAt: st.eventTime(),
+		ID:        int64(len(st.Timeline[n]) + 1),
+		Event:     event,
+		Actor:     github.User{Login: login},
+		Label:     label,
+		CreatedAt: st.eventTime(),
 	})
 }
 
@@ -529,7 +535,9 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				nodes = append(nodes, map[string]any{
-					"fullDatabaseId": strconv.FormatInt(PriorityID, 10), "name": "Priority", "options": options,
+					"fullDatabaseId": strconv.FormatInt(PriorityID, 10),
+					"name":           "Priority",
+					"options":        options,
 				})
 			}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issueFields": map[string]any{"nodes": nodes}}}})
@@ -635,8 +643,12 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 				n++
 			}
 			i := github.Issue{
-				ID: int64(n) * 1000, Number: n, State: "open", User: github.User{Login: "me"},
-				Title: body["title"].(string), Body: body["body"].(string),
+				ID:     int64(n) * 1000,
+				Number: n,
+				State:  "open",
+				User:   github.User{Login: "me"},
+				Title:  body["title"].(string),
+				Body:   body["body"].(string),
 			}
 			for _, l := range body["labels"].([]any) {
 				i.Labels = append(i.Labels, github.Label{Name: l.(string)})
@@ -1103,7 +1115,9 @@ var fakePriorityOptions = []string{"p0", "p1", "p2", "p3"}
 
 func PriorityValue(option string) []github.IssueFieldValue {
 	return []github.IssueFieldValue{{
-		FieldID: PriorityID, FieldName: "Priority", Option: &github.SingleSelectOption{Name: option},
+		FieldID:   PriorityID,
+		FieldName: "Priority",
+		Option:    &github.SingleSelectOption{Name: option},
 	}}
 }
 
@@ -1139,10 +1153,16 @@ func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.
 		}
 	}
 	return map[string]any{
-		"issueType":      typeNode,
-		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
-		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
-		"subIssuesSummary": map[string]any{"total": i.SubIssues.Total}, "parent": parentNode, "updatedAt": i.UpdatedAt,
+		"issueType":                typeNode,
+		"fullDatabaseId":           strconv.FormatInt(i.ID, 10),
+		"number":                   i.Number,
+		"title":                    i.Title,
+		"body":                     i.Body,
+		"state":                    strings.ToUpper(i.State),
+		"stateReason":              strings.ToUpper(i.StateReason),
+		"subIssuesSummary":         map[string]any{"total": i.SubIssues.Total},
+		"parent":                   parentNode,
+		"updatedAt":                i.UpdatedAt,
 		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
 		"labels":                   map[string]any{"nodes": i.Labels},
 		"issueFieldValues":         map[string]any{"nodes": values},

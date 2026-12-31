@@ -102,31 +102,36 @@ func TestRecheckerLease(t *testing.T) {
 			}
 			const item = "1"
 			if err := sys.leases.Want(controlplane.Job{
-				Grant: controlplane.Grant{WorkItem: item, Role: tc.role, Profile: testProfile, StartHead: current, ReviewedHead: reviewed},
-				Slots: map[string]int{"agent": 1}, Files: tc.files, Rounds: tc.rounds,
+				Grant:  controlplane.Grant{WorkItem: item, Role: tc.role, Profile: testProfile, StartHead: current, ReviewedHead: reviewed},
+				Slots:  map[string]int{"agent": 1},
+				Files:  tc.files,
+				Rounds: tc.rounds,
 			}); err != nil {
 				t.Fatal(err)
 			}
 			starts := 0
-			r.units = &attemptStartObserver{units: r.units, beforeStart: func(id string) {
-				starts++
-				out := r.layout.outDir(item, id)
-				inputs := make(map[string][]byte)
-				entries, err := os.ReadDir(out)
-				if err != nil {
-					t.Errorf("read output at launch: %v", err)
-					return
-				}
-				for _, entry := range entries {
-					data, err := os.ReadFile(filepath.Join(out, entry.Name()))
+			r.units = &attemptStartObserver{
+				units: r.units,
+				beforeStart: func(id string) {
+					starts++
+					out := r.layout.outDir(item, id)
+					inputs := make(map[string][]byte)
+					entries, err := os.ReadDir(out)
 					if err != nil {
-						t.Errorf("read %s at launch: %v", entry.Name(), err)
-						continue
+						t.Errorf("read output at launch: %v", err)
+						return
 					}
-					inputs[entry.Name()] = data
-				}
-				assertRecheckPatches(t, inputs, line, interdiff)
-			}}
+					for _, entry := range entries {
+						data, err := os.ReadFile(filepath.Join(out, entry.Name()))
+						if err != nil {
+							t.Errorf("read %s at launch: %v", entry.Name(), err)
+							continue
+						}
+						inputs[entry.Name()] = data
+					}
+					assertRecheckPatches(t, inputs, line, interdiff)
+				},
+			}
 			syncOnce(t, r)
 			waitForAttempts(t, r)
 			if starts != tc.starts {

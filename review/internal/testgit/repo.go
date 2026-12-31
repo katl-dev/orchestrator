@@ -52,5 +52,5 @@ func New(t *testing.T) (write func(string, string), remove func(string), commit 
 		cmd.Dir = filepath.Dir(dir)
 		return cmd.Output()
 	}
-	return
+	return write, remove, commit, git
 }

@@ -75,8 +75,11 @@ func TestResyncAndSettingsCadence(t *testing.T) {
 			}
 		})
 		client := &Client{
-			baseURL: "https://github.test", owner: "o", repo: "r",
-			http: &http.Client{Transport: transport}, auth: &appTransport{repositoryPath: "o/r"},
+			baseURL: "https://github.test",
+			owner:   "o",
+			repo:    "r",
+			http:    &http.Client{Transport: transport},
+			auth:    &appTransport{repositoryPath: "o/r"},
 		}
 		cache := NewCache(client, nil, nil)
 		settings := NewSettings(client, &RunnerTokens{appID: 73})
@@ -188,8 +191,11 @@ func TestFullResyncLeavesMergedPRUpdateForIncrementalPass(t *testing.T) {
 	prs = []graphPR{
 		{Number: 6, State: "OPEN", UpdatedAt: now.Add(2 * time.Minute)},
 		{
-			Number: 5, State: "MERGED", Merged: true, UpdatedAt: now.Add(time.Minute),
-			Labels: connection[graphLabel]{Nodes: []graphLabel{{Name: "user-facing"}}},
+			Number:    5,
+			State:     "MERGED",
+			Merged:    true,
+			UpdatedAt: now.Add(time.Minute),
+			Labels:    connection[graphLabel]{Nodes: []graphLabel{{Name: "user-facing"}}},
 		},
 	}
 	if err := cache.resync(ctx, true); err != nil {
@@ -235,10 +241,7 @@ func fakePRResync(t *testing.T, prs *[]graphPR) (*Cache, *int) {
 			t.Fatalf("unexpected GraphQL query: %s", query.Query)
 		}
 	})
-	client := &Client{
-		baseURL: "https://github.test", owner: "o", repo: "r",
-		http: &http.Client{Transport: transport},
-	}
+	client := &Client{baseURL: "https://github.test", owner: "o", repo: "r", http: &http.Client{Transport: transport}}
 	return NewCache(client, nil, nil), &individualReads
 }
 
@@ -326,7 +329,9 @@ milestone = %q
 		var file any
 		if tc.text != "" {
 			file = map[string]any{"object": map[string]any{
-				"text": tc.text, "isBinary": tc.binary, "isTruncated": tc.truncated,
+				"text":        tc.text,
+				"isBinary":    tc.binary,
+				"isTruncated": tc.truncated,
 			}}
 		}
 		branches <- map[string]any{"target": map[string]any{"oid": tc.commit, "file": file}}

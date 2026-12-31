@@ -112,8 +112,13 @@ func (c Cascade) resumeRequirement(o Facts, limits config.Limits) (Action, bool)
 		return c.withFreshAuthor(c.implement(o, limits, nil, reason), nil), true
 	}
 	fix := &issue.Fix{
-		Head: o.PR.Head.SHA, Review: o.LatestReview, Asked: o.Asked, Requested: o.Requested,
-		CI: o.CIFailed, Interrupted: o.GroupInterrupted, Repair: o.Ledger.FailedRebaseRepair(o.PR.Head.SHA),
+		Head:        o.PR.Head.SHA,
+		Review:      o.LatestReview,
+		Asked:       o.Asked,
+		Requested:   o.Requested,
+		CI:          o.CIFailed,
+		Interrupted: o.GroupInterrupted,
+		Repair:      o.Ledger.FailedRebaseRepair(o.PR.Head.SHA),
 	}
 	if len(o.GroupFailed) > 0 || o.GroupOwnCause {
 		fix.CI, fix.Group = o.GroupFailed, true

@@ -58,13 +58,19 @@ func TestWindowEvidenceBounds(t *testing.T) {
 	}
 	for i := range 7 {
 		w.Changes = append(w.Changes, Change{
-			Commit: fmt.Sprintf("commit%d", i), Parent: fmt.Sprintf("parent%d", i), PR: i + 1, Paths: paths,
+			Commit: fmt.Sprintf("commit%d", i),
+			Parent: fmt.Sprintf("parent%d", i),
+			PR:     i + 1,
+			Paths:  paths,
 		})
 	}
 	var selected []Signal
 	for range 5 {
 		selected = append(selected, Signal{
-			Key: Key{Measure: Wide, Class: Code}, Count: 7, Threshold: 4, Support: []int{0, 1, 2, 3, 4, 5, 6},
+			Key:       Key{Measure: Wide, Class: Code},
+			Count:     7,
+			Threshold: 4,
+			Support:   []int{0, 1, 2, 3, 4, 5, 6},
 		})
 	}
 	hunk := "@@ -1,15 +1,15 @@\n" + strings.Repeat("-old\n", 15) + strings.Repeat("+new\n", 15)

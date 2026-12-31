@@ -45,9 +45,15 @@ func setupGroom(t *testing.T, result string, cap int) *groomFixture {
 	t.Helper()
 	api, client := githubtest.New(t)
 	g := &groomFixture{
-		t: t, api: api, client: client, holds: holdtest.NewGitHub(),
-		key: controlplane.IssueKey(issueNumber), now: time.Now(), path: filepath.Join(t.TempDir(), "groom.db"), cap: cap,
-		pr: PRFact{Number: 42, Head: deliveryHead, Merged: true},
+		t:      t,
+		api:    api,
+		client: client,
+		holds:  holdtest.NewGitHub(),
+		key:    controlplane.IssueKey(issueNumber),
+		now:    time.Now(),
+		path:   filepath.Join(t.TempDir(), "groom.db"),
+		cap:    cap,
+		pr:     PRFact{Number: 42, Head: deliveryHead, Merged: true},
 	}
 	if _, err := controlplane.Init(t.Context(), g.path, "o/r", false); err != nil {
 		t.Fatal(err)
@@ -588,7 +594,12 @@ func TestGroomSpikeReleaseBeforeMerge(t *testing.T) {
 func TestGroomSpikeWaitsForSettlement(t *testing.T) {
 	g := setupGroom(t, "", 0)
 	attempt, err := g.store.GrantAttempt(t.Context(), controlplane.Grant{
-		WorkItem: g.key.ID, Runner: "worker", Grace: time.Hour, Role: investigator, WritesBranch: true, Branch: Branch(issueNumber),
+		WorkItem:        g.key.ID,
+		Runner:          "worker",
+		Grace:           time.Hour,
+		Role:            investigator,
+		WritesBranch:    true,
+		Branch:          Branch(issueNumber),
 		SpikeDependants: []controlplane.SpikeDependant{{Number: 12}},
 	})
 	if err != nil {
@@ -631,8 +642,13 @@ func TestGroomSpikeReleaseOfLaterFailure(t *testing.T) {
 			}
 			id := g.writer(controlplane.Grant{Role: investigator}, strings.Repeat("4", 40), controlplane.AttemptResult{Outcome: measures.OutcomeFailed})
 			request := decisions.HoldRequest{
-				Number: issueNumber, Category: decisions.HoldStop, Cause: id,
-				Heading: "Investigation stopped", What: "The investigation failed.", Why: "More guidance is required.", Steps: "Provide guidance.",
+				Number:   issueNumber,
+				Category: decisions.HoldStop,
+				Cause:    id,
+				Heading:  "Investigation stopped",
+				What:     "The investigation failed.",
+				Why:      "More guidance is required.",
+				Steps:    "Provide guidance.",
 			}
 			g.requestHold(request)
 			if !g.facts().StaleReport {

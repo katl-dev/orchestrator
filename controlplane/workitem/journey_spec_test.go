@@ -80,7 +80,10 @@ func TestJourneySpecSelection(t *testing.T) {
 
 	// A new null plan clears the cycle, even if the delivery still has a head.
 	replan, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-		Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: planner,
+		Runner:   "worker",
+		Grace:    time.Hour,
+		WorkItem: f.key.ID,
+		Role:     planner,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +155,8 @@ func (f *fixture) markedHead(merged bool) {
 
 func reportJourney(f *fixture, grant controlplane.LeaseGrant) {
 	f.sync(controlplane.AttemptReport{
-		ID: grant.ID, Generation: grant.Generation,
+		ID:         grant.ID,
+		Generation: grant.Generation,
 		Result: harnessResult(f.t, rolestest.Planner(map[string]any{
 			"status":  "journey",
 			"steps":   nil,
@@ -171,12 +175,15 @@ func TestJourneySpecRecoversAcceptedPlan(t *testing.T) {
 	grant := f.grant(planner, 1)
 	f.uploadPlan(grant, planText)
 	f.sync(controlplane.AttemptReport{
-		ID: grant.ID, Generation: grant.Generation,
-		Result: harnessResult(t, withJourney(planResult, plannedJourney)),
+		ID:         grant.ID,
+		Generation: grant.Generation,
+		Result:     harnessResult(t, withJourney(planResult, plannedJourney)),
 	})
 	// Persist the plan and accepted attempt as the older controller did.
 	if err := RecordPlan(t.Context(), f.store, issueNumber, Plan{
-		Generation: grant.Generation, Attempt: grant.ID, Text: planText,
+		Generation: grant.Generation,
+		Attempt:    grant.ID,
+		Text:       planText,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +227,12 @@ func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
 			accepted(withJourney(result, deliveredJourney), controlplane.PushMoved)
 			accepted(result, controlplane.PushMoved)
 			noPush, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-				Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: implementer,
-				WritesBranch: true, Branch: Branch(issueNumber),
+				Runner:       "worker",
+				Grace:        time.Hour,
+				WorkItem:     f.key.ID,
+				Role:         implementer,
+				WritesBranch: true,
+				Branch:       Branch(issueNumber),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -238,7 +249,10 @@ func TestJourneySpecRecoversAcceptedDeliveries(t *testing.T) {
 			}
 			if replan {
 				grant, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-					Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: planner,
+					Runner:   "worker",
+					Grace:    time.Hour,
+					WorkItem: f.key.ID,
+					Role:     planner,
 				})
 				if err != nil {
 					t.Fatal(err)

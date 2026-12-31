@@ -62,10 +62,11 @@ func (r reconciler) stepRebaseRemoval(ctx context.Context, key controlplane.Key,
 	// attempt identifies this removal even across a controller restart.
 	return r.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: key.ID, Branch: Branch(issue), StartHead: removal.Head, Charged: []int{issue},
-			Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{
-				Onto: onto, Turns: turns,
-			}},
+			WorkItem:  key.ID,
+			Branch:    Branch(issue),
+			StartHead: removal.Head,
+			Charged:   []int{issue},
+			Inputs:    controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: onto, Turns: turns}},
 		},
 		Generation: generation,
 	})

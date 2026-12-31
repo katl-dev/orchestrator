@@ -221,7 +221,8 @@ func TestResyncBudgetAndAttribution(t *testing.T) {
 				t.Errorf("unexpected history request: %+v", req.Variables)
 			}
 			repositoryReply(t, w, "issue", map[string]any{"timelineItems": map[string]any{
-				"nodes": []any{labeled("old", user(7), base)}, "totalCount": 101,
+				"nodes":      []any{labeled("old", user(7), base)},
+				"totalCount": 101,
 			}})
 			return
 		}
@@ -393,8 +394,9 @@ func TestDuplicateWebhook(t *testing.T) {
 func TestWebhookSignatures(t *testing.T) {
 	// A forged delivery must neither trigger a requeue nor reserve the GUID.
 	for name, signature := range map[string]string{
-		"missing": "", "sha1-in-sha256-header": "sha1=legacy",
-		"wrong secret": webhookSignature("other", issueDelivery),
+		"missing":               "",
+		"sha1-in-sha256-header": "sha1=legacy",
+		"wrong secret":          webhookSignature("other", issueDelivery),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var queued []int
@@ -640,7 +642,9 @@ func TestPRSnapshotCarriesAuthorAndText(t *testing.T) {
 			}
 		}
 		repositoryReply(t, w, "pullRequest", map[string]any{
-			"number": 1, "title": "Add it", "body": "Closes #1",
+			"number":      1,
+			"title":       "Add it",
+			"body":        "Closes #1",
 			"author":      map[string]any{"__typename": "Bot", "databaseId": 99},
 			"mergeCommit": map[string]any{"oid": "squash"},
 		})
@@ -661,7 +665,10 @@ func TestRefreshLeavesTheChangeForResync(t *testing.T) {
 	body := "ready"
 	node := func() map[string]any {
 		return map[string]any{
-			"number": 1, "state": "OPEN", "body": body, "updatedAt": time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC),
+			"number":           1,
+			"state":            "OPEN",
+			"body":             body,
+			"updatedAt":        time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC),
 			"issueFieldValues": map[string]any{"nodes": []any{}},
 		}
 	}
@@ -706,10 +713,13 @@ func TestIssueSnapshotKeepsCloseReasonAndAllBlockers(t *testing.T) {
 				t.Error("issue query omits stateReason")
 			}
 			repositoryReply(t, w, "issue", map[string]any{
-				"number": 1, "state": "CLOSED", "stateReason": "NOT_PLANNED",
+				"number":           1,
+				"state":            "CLOSED",
+				"stateReason":      "NOT_PLANNED",
 				"issueFieldValues": map[string]any{"nodes": []any{}},
 				"blockedBy": map[string]any{
-					"nodes": []any{blocker(2)}, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "next"},
+					"nodes":    []any{blocker(2)},
+					"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "next"},
 				},
 			})
 		case strings.HasPrefix(req.Query, "query Blockers("):

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -23,7 +25,6 @@ import (
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 type shortRequestWait struct{ agent.Harness }
@@ -77,9 +78,14 @@ func newRequestFixture(t *testing.T, runtime, requestTime time.Duration, setup f
 		return u.startCount(unitPrefix+lease.GetAttemptId()) == 1
 	})
 	return requestFixture{
-		r: r, lease: lease, units: u, release: release, cancel: cancel,
+		r:        r,
+		lease:    lease,
+		units:    u,
+		release:  release,
+		cancel:   cancel,
 		socket:   boundSocket(t, u, lease.GetAttemptId()),
-		worktree: r.layout.worktree(lease.GetWorkItem()), reports: r.layout.requestsDir(lease),
+		worktree: r.layout.worktree(lease.GetWorkItem()),
+		reports:  r.layout.requestsDir(lease),
 	}
 }
 
@@ -89,8 +95,10 @@ func requestShell(script string) *apiv1.Command {
 
 func requestGate(name, script string) *apiv1.Gate {
 	return &apiv1.Gate{
-		Name: name, Command: requestShell(script), TimeoutMillis: 10_000,
-		Request: &apiv1.GateRequest{Select: "^Test[A-Za-z0-9_]+$", Max: 1},
+		Name:          name,
+		Command:       requestShell(script),
+		TimeoutMillis: 10_000,
+		Request:       &apiv1.GateRequest{Select: "^Test[A-Za-z0-9_]+$", Max: 1},
 	}
 }
 

@@ -110,8 +110,11 @@ func NewCache(client *Client, requeue func(int), recordTarget func(data []byte, 
 		requeue = func(int) {}
 	}
 	return &Cache{
-		client: client, requeue: requeue, recordTarget: recordTarget,
-		issues: make(map[int]cached[Issue]), prs: make(map[int]cached[PR]),
+		client:       client,
+		requeue:      requeue,
+		recordTarget: recordTarget,
+		issues:       make(map[int]cached[Issue]),
+		prs:          make(map[int]cached[PR]),
 	}
 }
 

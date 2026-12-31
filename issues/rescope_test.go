@@ -50,12 +50,19 @@ func TestValidateCeilingSplit(t *testing.T) {
 			"Acceptance criteria heading",
 			"## Acceptance criteria\n- " + moved + "\n- " + remaining,
 			"## Acceptance criteria\n- " + moved,
-			"### acceptance criteria ###\n- " + remaining, moved, "Acceptance criteria", "",
+			"### acceptance criteria ###\n- " + remaining,
+			moved,
+			"Acceptance criteria",
+			"",
 		},
 		{
 			"configured custom section",
 			"**Verify:**\n- " + moved + "\n- " + remaining,
-			"**Verify:** " + moved, "## Verify\n" + remaining, moved, "Verify", "",
+			"**Verify:** " + moved,
+			"## Verify\n" + remaining,
+			moved,
+			"Verify",
+			"",
 		},
 		{"metadata-only rewrite after caller strips metadata", source, part, "\n" + source + "\n", moved, "Done when", "unchanged"},
 		{"empty quote", source, part, remainder, "", "Done when", "nonempty"},
@@ -77,14 +84,22 @@ func TestValidateCeilingSplit(t *testing.T) {
 			"source hard wraps outcome",
 			"## Acceptance criteria\n- A user can export\n  a report.\n- " + remaining,
 			"## Acceptance criteria\n- " + moved,
-			"## Acceptance criteria\n- " + remaining, moved, "Acceptance criteria", "",
+			"## Acceptance criteria\n- " + remaining,
+			moved,
+			"Acceptance criteria",
+			"",
 		},
 		{"part hard wraps outcome", source, "**Done when:**\n1. A user can export\n   a report.", remainder, moved, "Done when", ""},
 		{"quote itself wraps", source, part, remainder, "A user can export\n  a report.", "Done when", ""},
 		{"distinct remaining outcome contains quote", source, part, "**Done when:** The log contains the message \"" + moved + "\"", moved, "Done when", ""},
 		{
-			"distinct remaining outcome starts with quote", source, part,
-			"**Done when:** A user can export a report template.", "A user can export a report", "Done when", "",
+			"distinct remaining outcome starts with quote",
+			source,
+			part,
+			"**Done when:** A user can export a report template.",
+			"A user can export a report",
+			"Done when",
+			"",
 		},
 		{"remainder retains wrapped outcome", source, part, "**Done when:**\n* " + remaining + "\n* A user can export\n  a report.", moved, "Done when", "omit"},
 		{"remainder retains checklist outcome", source, part, "**Done when:**\n- [ ] " + moved + "\n- [x] " + remaining, moved, "Done when", "omit"},
@@ -115,8 +130,10 @@ const (
 
 func replacementPart(key, body, outcome string) ReplacementPart {
 	return ReplacementPart{
-		Key: key, Draft: Draft{Kind: "task", Text: Text{Title: key, Body: body}},
-		Outcome: outcome, Design: replaceDesign,
+		Key:     key,
+		Draft:   Draft{Kind: "task", Text: Text{Title: key, Body: body}},
+		Outcome: outcome,
+		Design:  replaceDesign,
 	}
 }
 
@@ -195,26 +212,46 @@ func TestValidateIssueSplit(t *testing.T) {
 				{"repeated span", "reconstruct", false, func(a *IssueSplitAccount) { a.Criteria = append(a.Criteria, a.Criteria[2]) }},
 				{"span copied to both parts", "both contain", false, func(a *IssueSplitAccount) { a.Parts[0].Body += " " + replacePrint }},
 				{"missing blocker case", "missing a regression case", true, func(a *IssueSplitAccount) { a.Findings = nil }},
-				{"invented finding without review", "not an unassigned current checked blocker", false, func(a *IssueSplitAccount) {
-					a.Findings = []ReplacementRegression{regression}
-				}},
-				{"refuted finding", "not an unassigned current checked blocker", true, func(a *IssueSplitAccount) {
-					a.Findings[0].FindingID = "review/2"
-				}},
-				{"duplicate dependant", "distinct open direct dependant", false, func(a *IssueSplitAccount) {
-					a.FirstOnly = append(a.FirstOnly, a.FirstOnly[0])
-				}},
+				{
+					"invented finding without review",
+					"not an unassigned current checked blocker",
+					false,
+					func(a *IssueSplitAccount) {
+						a.Findings = []ReplacementRegression{regression}
+					},
+				},
+				{
+					"refuted finding",
+					"not an unassigned current checked blocker",
+					true,
+					func(a *IssueSplitAccount) {
+						a.Findings[0].FindingID = "review/2"
+					},
+				},
+				{
+					"duplicate dependant",
+					"distinct open direct dependant",
+					false,
+					func(a *IssueSplitAccount) {
+						a.FirstOnly = append(a.FirstOnly, a.FirstOnly[0])
+					},
+				},
 				{"unknown dependant", "distinct open direct dependant", false, func(a *IssueSplitAccount) { a.FirstOnly[0].Number = 80 }},
 				{"negative dependant", "distinct open direct dependant", false, func(a *IssueSplitAccount) { a.FirstOnly[0].Number = -1 }},
 				{"missing reason", "needs a valid reason", false, func(a *IssueSplitAccount) { a.FirstOnly[0].Reason = " \n" }},
 				{"whole-delivery dependant", "must wait for the whole delivery", false, func(a *IssueSplitAccount) { a.FirstOnly[0].Number = 32 }},
 				{"direct task", "must be a planned task", false, func(a *IssueSplitAccount) { a.Parts[1].NoPlan = true }},
 				{"one task", "exactly two planned tasks", false, func(a *IssueSplitAccount) { a.Parts = a.Parts[:1] }},
-				{"third task", "exactly two planned tasks", false, func(a *IssueSplitAccount) {
-					a.Parts[1].Body = section.heading + replacePrint
-					a.Parts = append(a.Parts, replacementPart("archive", section.heading+replaceArchive, replaceArchive))
-					a.Criteria[2].PartKey = "archive"
-				}},
+				{
+					"third task",
+					"exactly two planned tasks",
+					false,
+					func(a *IssueSplitAccount) {
+						a.Parts[1].Body = section.heading + replacePrint
+						a.Parts = append(a.Parts, replacementPart("archive", section.heading+replaceArchive, replaceArchive))
+						a.Criteria[2].PartKey = "archive"
+					},
+				},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					account := IssueSplitAccount{
@@ -381,97 +418,217 @@ func TestValidateReplacementRefusals(t *testing.T) {
 		change        func(*ReplacementAccount)
 	}{
 		{"valid", "", func(a *ReplacementAccount) {}},
-		{"missing text", "reconstruct", func(a *ReplacementAccount) {
-			a.Criteria = a.Criteria[:1]
-		}},
-		{"missing qualification", "reconstruct", func(a *ReplacementAccount) {
-			a.Criteria[0].Quote = "The user can export"
-		}},
-		{"changed punctuation", "reconstruct", func(a *ReplacementAccount) {
-			a.Criteria[0].Quote = "The user can export a report!"
-			a.Parts[0].Body = strings.Replace(a.Parts[0].Body, replaceExport, a.Criteria[0].Quote, 1)
-		}},
-		{"out of order", "source order", func(a *ReplacementAccount) {
-			a.Criteria[0], a.Criteria[1] = a.Criteria[1], a.Criteria[0]
-		}},
-		{"unknown item", "unexpected", func(a *ReplacementAccount) {
-			a.Criteria = append(a.Criteria, ReplacementSpan{2, replaceExport, "export"})
-		}},
-		{"unknown part", "unknown part", func(a *ReplacementAccount) {
-			a.Criteria[0].PartKey = "other"
-		}},
-		{"outside acceptance section", "does not contain", func(a *ReplacementAccount) {
-			a.Parts[0].Body = replaceExport + "\n\n**Done when:** Request history is available."
-		}},
-		{"duplicate owner", "both contain", func(a *ReplacementAccount) {
-			a.Parts[1].Body += "\n- " + replaceExport
-		}},
-		{"whole-scope copy", "both contain", func(a *ReplacementAccount) {
-			a.Parts[0].Body = body
-		}},
-		{"missing outcome", "substantive outcome", func(a *ReplacementAccount) {
-			a.Parts[0].Outcome = " - "
-		}},
-		{"part with no assigned criterion", "own an acceptance outcome", func(a *ReplacementAccount) {
-			a.Parts = append(a.Parts, replacementPart("archive", "**Done when:** "+replaceArchive, replaceArchive))
-		}},
-		{"missing design", "design reference", func(a *ReplacementAccount) {
-			a.Parts[0].Design = " "
-		}},
-		{"invented source requirement", "quote the source", func(a *ReplacementAccount) {
-			a.Requirements[0].Quote = "Record all operations in the audit log."
-		}},
-		{"weakened destination requirement", "destination containing", func(a *ReplacementAccount) {
-			a.Parts[0].Body = strings.Replace(a.Parts[0].Body, wrappedConstraint, "Some operations record who requested them.", 1)
-		}},
-		{"requirement only in a fenced example", "destination containing", func(a *ReplacementAccount) {
-			a.Parts[0].Body = strings.Replace(a.Parts[0].Body, wrappedConstraint, "```\n"+replaceConstraint+"\n```", 1)
-		}},
-		{"missing destination", "needs a destination", func(a *ReplacementAccount) {
-			a.Requirements[0].PartKeys = nil
-		}},
-		{"unknown destination", "destination containing", func(a *ReplacementAccount) {
-			a.Requirements[0].PartKeys[0] = "unfiled"
-		}},
-		{"duplicate destination", "distinct destination", func(a *ReplacementAccount) {
-			a.Requirements[0].PartKeys = []string{"export", "export"}
-		}},
-		{"unassigned blocker", "missing a regression case", func(a *ReplacementAccount) {
-			a.Findings = a.Findings[:1]
-		}},
-		{"blank regression", "owning part and a regression case", func(a *ReplacementAccount) {
-			a.Findings[0].Case = "\n "
-		}},
-		{"regression against an unknown part", "owning part and a regression case", func(a *ReplacementAccount) {
-			a.Findings[0].PartKey = "archive"
-		}},
-		{"refuted finding", "not an unassigned current checked blocker", func(a *ReplacementAccount) {
-			a.Findings[0].FindingID = "review-a/2"
-		}},
-		{"follow-up finding", "not an unassigned current checked blocker", func(a *ReplacementAccount) {
-			a.Findings[0].FindingID = "review-a/3"
-		}},
-		{"invented finding", "not an unassigned current checked blocker", func(a *ReplacementAccount) {
-			a.Findings[0].FindingID = "review-a/5"
-		}},
-		{"duplicate regression", "not an unassigned current checked blocker", func(a *ReplacementAccount) {
-			a.Findings = append(a.Findings, a.Findings[0])
-		}},
-		{"direct task", "planned task", func(a *ReplacementAccount) {
-			a.Parts[0].NoPlan = true
-		}},
-		{"non-task", "planned task", func(a *ReplacementAccount) {
-			a.Parts[0].Kind = "design"
-		}},
-		{"supplied predecessor", "placement or dependencies", func(a *ReplacementAccount) {
-			a.Parts[1].After = []string{"export"}
-		}},
-		{"external prerequisite", "placement or dependencies", func(a *ReplacementAccount) {
-			a.Parts[0].BlockedBy = []int{25}
-		}},
-		{"duplicate key", "repeated replacement part key", func(a *ReplacementAccount) {
-			a.Parts[1].Key = "export"
-		}},
+		{
+			"missing text",
+			"reconstruct",
+			func(a *ReplacementAccount) {
+				a.Criteria = a.Criteria[:1]
+			},
+		},
+		{
+			"missing qualification",
+			"reconstruct",
+			func(a *ReplacementAccount) {
+				a.Criteria[0].Quote = "The user can export"
+			},
+		},
+		{
+			"changed punctuation",
+			"reconstruct",
+			func(a *ReplacementAccount) {
+				a.Criteria[0].Quote = "The user can export a report!"
+				a.Parts[0].Body = strings.Replace(a.Parts[0].Body, replaceExport, a.Criteria[0].Quote, 1)
+			},
+		},
+		{
+			"out of order",
+			"source order",
+			func(a *ReplacementAccount) {
+				a.Criteria[0], a.Criteria[1] = a.Criteria[1], a.Criteria[0]
+			},
+		},
+		{
+			"unknown item",
+			"unexpected",
+			func(a *ReplacementAccount) {
+				a.Criteria = append(a.Criteria, ReplacementSpan{2, replaceExport, "export"})
+			},
+		},
+		{
+			"unknown part",
+			"unknown part",
+			func(a *ReplacementAccount) {
+				a.Criteria[0].PartKey = "other"
+			},
+		},
+		{
+			"outside acceptance section",
+			"does not contain",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Body = replaceExport + "\n\n**Done when:** Request history is available."
+			},
+		},
+		{
+			"duplicate owner",
+			"both contain",
+			func(a *ReplacementAccount) {
+				a.Parts[1].Body += "\n- " + replaceExport
+			},
+		},
+		{
+			"whole-scope copy",
+			"both contain",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Body = body
+			},
+		},
+		{
+			"missing outcome",
+			"substantive outcome",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Outcome = " - "
+			},
+		},
+		{
+			"part with no assigned criterion",
+			"own an acceptance outcome",
+			func(a *ReplacementAccount) {
+				a.Parts = append(a.Parts, replacementPart("archive", "**Done when:** "+replaceArchive, replaceArchive))
+			},
+		},
+		{
+			"missing design",
+			"design reference",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Design = " "
+			},
+		},
+		{
+			"invented source requirement",
+			"quote the source",
+			func(a *ReplacementAccount) {
+				a.Requirements[0].Quote = "Record all operations in the audit log."
+			},
+		},
+		{
+			"weakened destination requirement",
+			"destination containing",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Body = strings.Replace(a.Parts[0].Body, wrappedConstraint, "Some operations record who requested them.", 1)
+			},
+		},
+		{
+			"requirement only in a fenced example",
+			"destination containing",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Body = strings.Replace(a.Parts[0].Body, wrappedConstraint, "```\n"+replaceConstraint+"\n```", 1)
+			},
+		},
+		{
+			"missing destination",
+			"needs a destination",
+			func(a *ReplacementAccount) {
+				a.Requirements[0].PartKeys = nil
+			},
+		},
+		{
+			"unknown destination",
+			"destination containing",
+			func(a *ReplacementAccount) {
+				a.Requirements[0].PartKeys[0] = "unfiled"
+			},
+		},
+		{
+			"duplicate destination",
+			"distinct destination",
+			func(a *ReplacementAccount) {
+				a.Requirements[0].PartKeys = []string{"export", "export"}
+			},
+		},
+		{
+			"unassigned blocker",
+			"missing a regression case",
+			func(a *ReplacementAccount) {
+				a.Findings = a.Findings[:1]
+			},
+		},
+		{
+			"blank regression",
+			"owning part and a regression case",
+			func(a *ReplacementAccount) {
+				a.Findings[0].Case = "\n "
+			},
+		},
+		{
+			"regression against an unknown part",
+			"owning part and a regression case",
+			func(a *ReplacementAccount) {
+				a.Findings[0].PartKey = "archive"
+			},
+		},
+		{
+			"refuted finding",
+			"not an unassigned current checked blocker",
+			func(a *ReplacementAccount) {
+				a.Findings[0].FindingID = "review-a/2"
+			},
+		},
+		{
+			"follow-up finding",
+			"not an unassigned current checked blocker",
+			func(a *ReplacementAccount) {
+				a.Findings[0].FindingID = "review-a/3"
+			},
+		},
+		{
+			"invented finding",
+			"not an unassigned current checked blocker",
+			func(a *ReplacementAccount) {
+				a.Findings[0].FindingID = "review-a/5"
+			},
+		},
+		{
+			"duplicate regression",
+			"not an unassigned current checked blocker",
+			func(a *ReplacementAccount) {
+				a.Findings = append(a.Findings, a.Findings[0])
+			},
+		},
+		{
+			"direct task",
+			"planned task",
+			func(a *ReplacementAccount) {
+				a.Parts[0].NoPlan = true
+			},
+		},
+		{
+			"non-task",
+			"planned task",
+			func(a *ReplacementAccount) {
+				a.Parts[0].Kind = "design"
+			},
+		},
+		{
+			"supplied predecessor",
+			"placement or dependencies",
+			func(a *ReplacementAccount) {
+				a.Parts[1].After = []string{"export"}
+			},
+		},
+		{
+			"external prerequisite",
+			"placement or dependencies",
+			func(a *ReplacementAccount) {
+				a.Parts[0].BlockedBy = []int{25}
+			},
+		},
+		{
+			"duplicate key",
+			"repeated replacement part key",
+			func(a *ReplacementAccount) {
+				a.Parts[1].Key = "export"
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			account := ReplacementAccount{

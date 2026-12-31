@@ -52,8 +52,12 @@ func existingTriageFixture(t *testing.T, stop string) (triageFixture, controlpla
 		f.planFirst()
 		author := f.grant(implementer, 2)
 		f.repo.prs = []github.PR{{
-			Number: disposedPR, State: "OPEN", HeadRef: Branch(issueNumber),
-			HeadOID: "head", BaseRef: "main", Author: github.Actor{ID: botAccount},
+			Number:  disposedPR,
+			State:   "OPEN",
+			HeadRef: Branch(issueNumber),
+			HeadOID: "head",
+			BaseRef: "main",
+			Author:  github.Actor{ID: botAccount},
 		}}
 		f.sync(reportStop(t, author, "prerequisite", ""))
 		f.pass()
@@ -63,8 +67,11 @@ func existingTriageFixture(t *testing.T, stop string) (triageFixture, controlpla
 		grant = f.triageWorkStop()
 	}
 	gh := &triageGitHub{
-		fakeRepository: f.repo, blockers: make(map[int][]int), allowRelease: true,
-		issueSnapshots: make(map[int]github.Issue), missing: make(map[int]bool),
+		fakeRepository: f.repo,
+		blockers:       make(map[int][]int),
+		allowRelease:   true,
+		issueSnapshots: make(map[int]github.Issue),
+		missing:        make(map[int]bool),
 	}
 	if len(f.repo.prs) != 0 {
 		gh.branch = f.repo.prs[0].HeadOID
@@ -95,10 +102,14 @@ func TestWorkItemTriageExistingWaitsAndResumes(t *testing.T) {
 			f.gh.blockers[closedIssue] = []int{issueNumber}
 			f.gh.blockers[noWait] = []int{unrelated}
 			f.gh.issueSnapshots[closedIssue] = github.Issue{
-				Number: closedIssue, State: "CLOSED", Labels: map[string]github.Attribution{issues.ActionNeededLabel: {}},
+				Number: closedIssue,
+				State:  "CLOSED",
+				Labels: map[string]github.Attribution{issues.ActionNeededLabel: {}},
 			}
 			f.gh.issueSnapshots[noWait] = github.Issue{
-				Number: noWait, State: "OPEN", BlockedBy: []github.IssueRef{{Number: issueNumber, Repository: "other/repo"}},
+				Number:    noWait,
+				State:     "OPEN",
+				BlockedBy: []github.IssueRef{{Number: issueNumber, Repository: "other/repo"}},
 			}
 			f.reportTriage(triage, existingTriageResult(t, []int{closedIssue, successor, secondBlocker, successor}, []int{waiter, closedIssue, noWait, issueNumber, waiter}))
 			f.pass()
@@ -220,12 +231,22 @@ func TestWorkItemTriageExistingRefusals(t *testing.T) {
 		{"missing blocker", "endpoint #52 is missing", successor, func(f triageFixture) { f.gh.missing[successor] = true }},
 		{"missing dependant", "endpoint #51 is missing", successor, func(f triageFixture) { f.gh.missing[waiter] = true }},
 		{"self blocker", "cannot block itself", issueNumber, func(triageFixture) {}},
-		{"none open", "None of the named blockers is open", successor, func(f triageFixture) {
-			f.gh.issueSnapshots[successor] = github.Issue{Number: successor, State: "CLOSED"}
-		}},
-		{"changed scope", "admitted source scope changed", successor, func(f triageFixture) {
-			f.material = changedTriageMaterial{fakeMaterial: true}
-		}},
+		{
+			"none open",
+			"None of the named blockers is open",
+			successor,
+			func(f triageFixture) {
+				f.gh.issueSnapshots[successor] = github.Issue{Number: successor, State: "CLOSED"}
+			},
+		},
+		{
+			"changed scope",
+			"admitted source scope changed",
+			successor,
+			func(f triageFixture) {
+				f.material = changedTriageMaterial{fakeMaterial: true}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, triage := existingTriageFixture(t, "author")
@@ -358,7 +379,9 @@ func TestWorkItemTriageExistingHoldReleaseWaitsForEndpoint(t *testing.T) {
 	f.requireExistingHold(triage.Generation, hold, "endpoint #52 is missing")
 	delete(f.gh.missing, successor)
 	f.gh.issueSnapshots[successor] = github.Issue{
-		Number: successor, State: "OPEN", Labels: map[string]github.Attribution{issues.ActionNeededLabel: {}},
+		Number: successor,
+		State:  "OPEN",
+		Labels: map[string]github.Attribution{issues.ActionNeededLabel: {}},
 	}
 	hold.labels = nil
 	for range 3 {

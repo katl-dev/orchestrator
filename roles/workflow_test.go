@@ -35,21 +35,33 @@ func checkDraftWorkflow(t *testing.T, role *Template, base []byte, ctx Context, 
 		{"trailing blank command", func(_, spec document) { spec["commands"] = "seter logs\n" }, path + ".commands"},
 		{"comment opener", func(_, spec document) { spec["commands"] = "printf '<!-- marker -->'" }, path + ".commands"},
 		{"individual Prose cap", func(_, spec document) { spec["end"] = strings.Repeat("a", field.ProseCap+1) }, path + ".end"},
-		{"maximum Prose fields", func(_, spec document) {
-			for key := range spec {
-				spec[key] = strings.Repeat("é", field.ProseCap)
-			}
-		}, path},
-		{"UTF-8 bytes", func(_, spec document) {
-			for key := range spec {
-				spec[key] = strings.Repeat("é", 3000)
-			}
-		}, path},
-		{"rendered bytes", func(_, spec document) {
-			for _, key := range []string{"start", "progress", "errors", "end"} {
-				spec[key] = strings.Repeat("a\n", 1999) + "a"
-			}
-		}, path},
+		{
+			"maximum Prose fields",
+			func(_, spec document) {
+				for key := range spec {
+					spec[key] = strings.Repeat("é", field.ProseCap)
+				}
+			},
+			path,
+		},
+		{
+			"UTF-8 bytes",
+			func(_, spec document) {
+				for key := range spec {
+					spec[key] = strings.Repeat("é", 3000)
+				}
+			},
+			path,
+		},
+		{
+			"rendered bytes",
+			func(_, spec document) {
+				for _, key := range []string{"start", "progress", "errors", "end"} {
+					spec[key] = strings.Repeat("a\n", 1999) + "a"
+				}
+			},
+			path,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := decodeDocument(base)

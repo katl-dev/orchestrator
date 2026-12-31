@@ -46,10 +46,18 @@ func ReadStatus(store Store) *Status {
 	}
 	w := doc.Summaries[doc.Cursor]
 	status := &Status{
-		End: doc.Cursor, Changes: w.Settings.Window, Deferred: w.Deferred, Gap: w.Gap,
-		Files: w.Files, Coverage: w.Coverage, Qualifying: w.Qualifying,
-		Measurements: w.Measurements, Omissions: w.Omissions, Answers: w.Answers, Movement: w.Movement,
-		Review: "no findings",
+		End:          doc.Cursor,
+		Changes:      w.Settings.Window,
+		Deferred:     w.Deferred,
+		Gap:          w.Gap,
+		Files:        w.Files,
+		Coverage:     w.Coverage,
+		Qualifying:   w.Qualifying,
+		Measurements: w.Measurements,
+		Omissions:    w.Omissions,
+		Answers:      w.Answers,
+		Movement:     w.Movement,
+		Review:       "no findings",
 	}
 	if len(status.Measurements) == 0 {
 		for _, signal := range w.Selected {

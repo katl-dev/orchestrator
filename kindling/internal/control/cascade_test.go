@@ -29,9 +29,22 @@ import (
 // them if decide offers a cascade without jobs.
 func testCascade() decide.Cascade {
 	return decide.Cascade{Jobs: decide.Jobs{
-		Implement: &implement.Job{}, Fix: &fix.Job{}, Rebase: &rebase.Job{}, Nits: &nits.Job{}, RestoreNits: &nits.RestoreJob{},
-		Plan: &plan.Job{}, Scout: &scout.Job{}, ArchReview: &architecture.Job{}, Risk: &risk.Job{}, Review: &reviewjob.Job{}, Recheck: &recheck.Job{},
-		Triage: &triage.Job{}, Diagnose: &diagnose.Job{}, Requirement: &requirement.Job{}, Grouping: &epicsplit.Job{}, Closure: &closure.Job{},
+		Implement:   &implement.Job{},
+		Fix:         &fix.Job{},
+		Rebase:      &rebase.Job{},
+		Nits:        &nits.Job{},
+		RestoreNits: &nits.RestoreJob{},
+		Plan:        &plan.Job{},
+		Scout:       &scout.Job{},
+		ArchReview:  &architecture.Job{},
+		Risk:        &risk.Job{},
+		Review:      &reviewjob.Job{},
+		Recheck:     &recheck.Job{},
+		Triage:      &triage.Job{},
+		Diagnose:    &diagnose.Job{},
+		Requirement: &requirement.Job{},
+		Grouping:    &epicsplit.Job{},
+		Closure:     &closure.Job{},
 	}}
 }
 

@@ -21,8 +21,11 @@ import (
 func (c *Completer) mergedFilingRefusal(ctx context.Context, o observe.Observation, r filing.Refusal) (*ledger.Statement, error) {
 	if o.Ledger.ReleasedFilingHold(o.PR.Head.SHA) {
 		return nil, c.Append(ctx, o.Issue.Number, ledger.Attempt{
-			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Head: o.PR.Head.SHA,
-			Started: time.Now(), Detail: r.Error(),
+			Role:    ledger.RoleKindling,
+			Outcome: ledger.OutcomeFilingRefused,
+			Head:    o.PR.Head.SHA,
+			Started: time.Now(),
+			Detail:  r.Error(),
 		})
 	}
 	st := decide.FixedStatement(ledger.CauseDrafts, r.Error())

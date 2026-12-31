@@ -27,8 +27,16 @@ var Template = sync.OnceValue(func() *roles.Template {
 // the template's nulls.
 func Render(r author.ImplementerResult) (string, error) {
 	out := map[string]any{
-		"status": r.Status, "summary": nil, "commit": nil, "risks": nil,
-		"decisions": nil, "follow_ups": nil, "need": nil, "met": nil, "journey": nil, "workflow": nil,
+		"status":     r.Status,
+		"summary":    nil,
+		"commit":     nil,
+		"risks":      nil,
+		"decisions":  nil,
+		"follow_ups": nil,
+		"need":       nil,
+		"met":        nil,
+		"journey":    nil,
+		"workflow":   nil,
 	}
 	switch r.Status {
 	case ledger.OutcomeDone:
@@ -54,8 +62,19 @@ func Render(r author.ImplementerResult) (string, error) {
 
 func templateNeedOf(n ledger.Need) map[string]any {
 	out := map[string]any{
-		"kind": n.Kind, "missing": n.Summary, "blocks": nil, "why": nil, "issue": nil, "commands": nil,
-		"tried": nil, "state": nil, "concluded": nil, "suggest": nil, "category": nil, "scope": nil, "steps": nil,
+		"kind":      n.Kind,
+		"missing":   n.Summary,
+		"blocks":    nil,
+		"why":       nil,
+		"issue":     nil,
+		"commands":  nil,
+		"tried":     nil,
+		"state":     nil,
+		"concluded": nil,
+		"suggest":   nil,
+		"category":  nil,
+		"scope":     nil,
+		"steps":     nil,
 	}
 	if n.Issue != 0 {
 		out["issue"] = n.Issue

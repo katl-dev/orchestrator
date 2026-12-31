@@ -388,8 +388,13 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 
 	now := l.cfg.Now()
 	if err := l.register(ctx, runnerRecord{
-		Name: runner, Build: report.Build, Labels: report.Labels,
-		FreeSlots: report.FreeSlots, TotalSlots: report.TotalSlots, BuildQueued: report.BuildQueued, LastSync: now.UTC(),
+		Name:                       runner,
+		Build:                      report.Build,
+		Labels:                     report.Labels,
+		FreeSlots:                  report.FreeSlots,
+		TotalSlots:                 report.TotalSlots,
+		BuildQueued:                report.BuildQueued,
+		LastSync:                   now.UTC(),
 		SupportsScreenedWorldCalls: report.SupportsScreenedWorldCalls,
 		EnvironmentError:           report.EnvironmentError,
 		RemovalFailures:            report.RemovalFailures,
@@ -664,9 +669,15 @@ func (job Job) leaseGrace(cfg target.Config) time.Duration {
 func (l *Leases) assembleLease(job Job, cfg target.Config, commit string, resume bool) LeaseGrant {
 	job.Rounds = cmp.Or(job.Rounds, 3)
 	lease := LeaseGrant{
-		WorkItem: job.WorkItem, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
-		Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Timeout: cfg.Commands.Timeout.Duration,
-		Environment: cfg.Environment, ConfigCommit: commit,
+		WorkItem:     job.WorkItem,
+		Slots:        maps.Clone(job.Slots),
+		TimeLeft:     job.Grace,
+		StartHead:    job.StartHead,
+		Prepare:      cfg.Commands.Prepare,
+		Refresh:      cfg.Commands.Refresh,
+		Timeout:      cfg.Commands.Timeout.Duration,
+		Environment:  cfg.Environment,
+		ConfigCommit: commit,
 	}
 	leaseKinds[job.Kind()].lease(l, &lease, job, cfg, resume)
 	return lease

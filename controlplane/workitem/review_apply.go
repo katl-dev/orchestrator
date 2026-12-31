@@ -157,8 +157,13 @@ func (r reviewController) applyRecheck(ctx context.Context, issue int, f Facts, 
 		}
 		if source.Verdict == review.Approve && source.Generation > latestPlan(f.before(a.Generation).Plans).Generation {
 			if err := RecordReview(ctx, r.store, issue, Review{
-				Generation: a.Generation, PR: a.BriefPR, Head: a.StartHead,
-				Verdict: review.Approve, Risky: source.Risky, Spike: source.Spike, CarriedFrom: source.Generation,
+				Generation:  a.Generation,
+				PR:          a.BriefPR,
+				Head:        a.StartHead,
+				Verdict:     review.Approve,
+				Risky:       source.Risky,
+				Spike:       source.Spike,
+				CarriedFrom: source.Generation,
 			}); err != nil {
 				return false, err
 			}
@@ -190,8 +195,10 @@ func validateStoredReview(a controlplane.AttemptRecord, c *controlplane.ResultCo
 		return err
 	}
 	return template.ValidateStoredUnder(a.Result, roles.Context{
-		LaterRound: c.LaterRound, EarlierFindings: c.EarlierFindings, Elsewhere: c.Elsewhere,
-		FollowUpKeys: c.FollowUpKeys,
+		LaterRound:      c.LaterRound,
+		EarlierFindings: c.EarlierFindings,
+		Elsewhere:       c.Elsewhere,
+		FollowUpKeys:    c.FollowUpKeys,
 	})
 }
 
@@ -210,8 +217,12 @@ func (r reviewController) failReview(ctx context.Context, a controlplane.Attempt
 
 func (r reviewController) judgeReview(ctx context.Context, finder controlplane.AttemptRecord, earlier Review, previous []findingResult, found reviewerResult, checks []checkedFinding) (Review, error) {
 	rv := Review{
-		Generation: finder.Generation, PR: finder.BriefPR, Head: finder.BriefPRHead,
-		Reviewer: finder.ID, Risky: finder.Role == riskyReviewer, Spike: finder.Role == spikeReviewer,
+		Generation:   finder.Generation,
+		PR:           finder.BriefPR,
+		Head:         finder.BriefPRHead,
+		Reviewer:     finder.ID,
+		Risky:        finder.Role == riskyReviewer,
+		Spike:        finder.Role == spikeReviewer,
 		Dispositions: make([]review.Disposition, len(found.Findings)),
 		Findings:     make([]recordedFinding, len(found.Findings)),
 	}
@@ -220,21 +231,29 @@ func (r reviewController) judgeReview(ctx context.Context, finder controlplane.A
 		facts := f.facts()
 		entry := &rv.Findings[i]
 		entry.Reported = reportedFindingFacts{
-			Question: facts.Question, Origin: facts.Origin, Trigger: facts.Trigger,
-			Consequence: facts.Consequence, HasEdit: len(f.Edit) > 0, Elsewhere: f.Elsewhere,
+			Question:    facts.Question,
+			Origin:      facts.Origin,
+			Trigger:     facts.Trigger,
+			Consequence: facts.Consequence,
+			HasEdit:     len(f.Edit) > 0,
+			Elsewhere:   f.Elsewhere,
 		}
 		if check.Holds == "no" {
 			entry.ReportedDisposition = review.Decide(facts).Disposition
 			continue
 		}
 		judgement := review.Judge(facts, review.Check{
-			Origin: review.Origin(check.Origin), Trigger: review.Trigger(check.Trigger),
-			Consequence: review.Consequence(check.Consequence), Confirmed: siteLocations(check.Confirmed),
+			Origin:      review.Origin(check.Origin),
+			Trigger:     review.Trigger(check.Trigger),
+			Consequence: review.Consequence(check.Consequence),
+			Confirmed:   siteLocations(check.Confirmed),
 		})
 		entry.Holds = true
 		entry.Checked = &checkedFindingFacts{
-			Origin: judgement.Verified.Origin, Trigger: judgement.Verified.Trigger,
-			Consequence: judgement.Verified.Consequence, Confirmed: check.Confirmed,
+			Origin:      judgement.Verified.Origin,
+			Trigger:     judgement.Verified.Trigger,
+			Consequence: judgement.Verified.Consequence,
+			Confirmed:   check.Confirmed,
 		}
 		entry.ReportedDisposition = judgement.Reported.Disposition
 		entry.CheckedDisposition = judgement.Decided.Disposition

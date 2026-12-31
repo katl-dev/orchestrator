@@ -34,7 +34,8 @@ func TestCeilingFixWhoseUpdateKeepsFailing(t *testing.T) {
 	fix.Head.Ref, fix.State = issue.BranchName(41), "closed"
 	fix.Merged, fix.MergeCommitSHA = true, merged
 	_, gh := controltest.NewGitHub(t, &githubtest.State{
-		Issue: github.Issue{Number: 41, State: "closed", StateReason: "completed"}, OtherPRs: []github.PR{*fix},
+		Issue:    github.Issue{Number: 41, State: "closed", StateReason: "completed"},
+		OtherPRs: []github.PR{*fix},
 	})
 	log := slog.New(slog.DiscardHandler)
 	cfg := &config.Config{Self: config.Self{Sources: []string{"kindling/"}, Update: true}}
@@ -44,7 +45,9 @@ func TestCeilingFixWhoseUpdateKeepsFailing(t *testing.T) {
 	updates.Identify(built, "")
 	reader := &Reader{Config: current, Log: log, GitHub: gh, Git: repo.WS, Updates: updates, DefaultRef: defaultRef}
 	o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41},
+		Role:             ledger.RoleKindling,
+		Outcome:          ledger.OutcomeDeferred,
+		Blockers:         []int{41},
 		CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner},
 	}}}}}}
 	if err := repo.WS.Sync(t.Context()); err != nil {
@@ -100,8 +103,10 @@ func TestCeilingRemainderPartObservation(t *testing.T) {
 			_, gh := controltest.NewGitHub(t, &githubtest.State{Issue: github.Issue{Number: 7, State: "open"}})
 			st := controltest.OpenStore(t, t.TempDir())
 			controltest.Record(t, st, 7, ledger.Attempt{
-				Role: ledger.RoleKindling, Outcome: ledger.OutcomeReplanned, Purpose: ledger.PurposeCeilingTriage,
-				Replan: &ledger.ReplanCompletion{SplitPart: part.Number},
+				Role:    ledger.RoleKindling,
+				Outcome: ledger.OutcomeReplanned,
+				Purpose: ledger.PurposeCeilingTriage,
+				Replan:  &ledger.ReplanCompletion{SplitPart: part.Number},
 			})
 			log := slog.New(slog.DiscardHandler)
 			cfg := &config.Config{Limits: config.Limits{Triages: tc.triages}}
@@ -109,12 +114,18 @@ func TestCeilingRemainderPartObservation(t *testing.T) {
 			defaultRef := func() string { return "origin/main" }
 			reads := 0
 			reader := &Reader{
-				Config: current, Log: log, GitHub: gh, Store: st, Git: repo.WS, DefaultRef: defaultRef,
+				Config:        current,
+				Log:           log,
+				GitHub:        gh,
+				Store:         st,
+				Git:           repo.WS,
+				DefaultRef:    defaultRef,
 				DefaultBranch: func() string { return "main" },
 				Updates:       selfupdate.New(current, log, repo.WS, defaultRef),
 				Filer:         filing.New(filing.Deps{Config: current, Log: log, GitHub: gh, Store: st}),
-				Trusts:        func(string) bool { return false }, TrustedLogins: func() []string { return nil },
-				Self: func() string { return "me" },
+				Trusts:        func(string) bool { return false },
+				TrustedLogins: func() []string { return nil },
+				Self:          func() string { return "me" },
 				Recorded: func(context.Context, int) (github.Issue, error) {
 					reads++
 					if reads > 1 {
@@ -162,7 +173,9 @@ func TestCeilingFixInAnotherPullRequest(t *testing.T) {
 				rendered["closedByPullRequestsReferences"] = map[string]any{"nodes": []any{ref}}
 			}
 			_, gh := controltest.NewGitHub(t, &githubtest.State{
-				Issue: github.Issue{Number: 41, State: "closed", StateReason: "completed"}, OtherPRs: []github.PR{*fix}, RenderedWork: rendered,
+				Issue:        github.Issue{Number: 41, State: "closed", StateReason: "completed"},
+				OtherPRs:     []github.PR{*fix},
+				RenderedWork: rendered,
 			})
 			log := slog.New(slog.DiscardHandler)
 			cfg := &config.Config{Self: config.Self{Sources: []string{"kindling/"}, Update: true}}
@@ -172,7 +185,9 @@ func TestCeilingFixInAnotherPullRequest(t *testing.T) {
 			updates.Identify(built, "")
 			reader := &Reader{Config: current, Log: log, GitHub: gh, Git: repo.WS, Updates: updates, DefaultRef: defaultRef}
 			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{
-				Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41},
+				Role:             ledger.RoleKindling,
+				Outcome:          ledger.OutcomeDeferred,
+				Blockers:         []int{41},
 				CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner},
 			}}}}}}
 			if err := repo.WS.Sync(t.Context()); err != nil {

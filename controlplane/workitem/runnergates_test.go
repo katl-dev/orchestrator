@@ -161,7 +161,9 @@ func setupRunnerGate(t *testing.T, cfg string, environments ...string) *runnerGa
 	f.configure(cfg)
 	ctx := t.Context()
 	if _, err := f.store.Write(ctx, f.key, controlplane.Change{
-		Phase: "admitted", Data: json.RawMessage(`{"issue":7}`), Cause: "admitted",
+		Phase: "admitted",
+		Data:  json.RawMessage(`{"issue":7}`),
+		Cause: "admitted",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +172,11 @@ func setupRunnerGate(t *testing.T, cfg string, environments ...string) *runnerGa
 			continue
 		}
 		push := controlplane.Push{
-			AttemptID: f.attempt, Number: int64(i + 1), Commit: heads[i],
-			Kind: controlplane.PushPassing, Environment: env,
+			AttemptID:   f.attempt,
+			Number:      int64(i + 1),
+			Commit:      heads[i],
+			Kind:        controlplane.PushPassing,
+			Environment: env,
 		}
 		if _, move, err := f.store.RecordPush(ctx, push); err != nil || !move {
 			t.Fatalf("record passing push: (%t, %v)", move, err)
@@ -215,7 +220,9 @@ func (f *runnerGateFixture) pass() time.Duration {
 func (f *runnerGateFixture) sync(reports ...controlplane.AttemptReport) []controlplane.LeaseGrant {
 	f.t.Helper()
 	reply, err := f.leases.Sync(f.t.Context(), "worker", controlplane.SyncReport{
-		FreeSlots: map[string]int{"build": 1}, Attempts: reports, SupportsGateBase: true,
+		FreeSlots:        map[string]int{"build": 1},
+		Attempts:         reports,
+		SupportsGateBase: true,
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -250,8 +257,9 @@ func (f *runnerGateFixture) finish(lease controlplane.LeaseGrant, status string)
 		result.Gate = &controlplane.GateResult{Status: status, Error: "environment unavailable"}
 	default:
 		result.Gate = &controlplane.GateResult{
-			Status: status, Environment: "gate-shell-on-a-different-system",
-			Report: fmt.Appendf(nil, `{"status":%q,"summary":"gate report","failures":[]}`, status),
+			Status:      status,
+			Environment: "gate-shell-on-a-different-system",
+			Report:      fmt.Appendf(nil, `{"status":%q,"summary":"gate report","failures":[]}`, status),
 		}
 	}
 	if leases := f.sync(controlplane.AttemptReport{ID: lease.ID, Generation: lease.Generation, Result: result}); len(leases) != 0 {
@@ -333,7 +341,8 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 			if status != "pass" {
 				phase(ToFix)
 				answer, err := f.leases.Sync(t.Context(), "worker", controlplane.SyncReport{
-					Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+					Labels:    []string{"fixture"},
+					FreeSlots: map[string]int{"agent": 1},
 				})
 				if err != nil || len(answer.Granted) != 1 {
 					t.Fatalf("fix grants = %+v, error %v", answer.Granted, err)
@@ -354,7 +363,8 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 				f.pass()
 				f.pass()
 				answer, err = f.leases.Sync(t.Context(), "worker", controlplane.SyncReport{
-					Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+					Labels:    []string{"fixture"},
+					FreeSlots: map[string]int{"agent": 1},
 				})
 				if err != nil || len(answer.Granted) != 0 {
 					t.Fatalf("duplicate fix = %+v, error %v", answer.Granted, err)
@@ -381,7 +391,8 @@ func TestRunnerGateRepeatedErrorRoutesToDebugger(t *testing.T) {
 	grantAuthor := func(role, head string) controlplane.LeaseGrant {
 		t.Helper()
 		answer, err := f.leases.Sync(ctx, "worker", controlplane.SyncReport{
-			Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+			Labels:    []string{"fixture"},
+			FreeSlots: map[string]int{"agent": 1},
 		})
 		if err != nil || len(answer.Granted) != 1 || answer.Granted[0].Role != role || answer.Granted[0].StartHead != head {
 			t.Fatalf("grants = %+v, error %v, want %s on %s", answer.Granted, err, role, head)
@@ -392,8 +403,12 @@ func TestRunnerGateRepeatedErrorRoutesToDebugger(t *testing.T) {
 	f.pass()
 	fix := grantAuthor(implementer, initialGateHead)
 	push := controlplane.Push{
-		AttemptID: fix.ID, Number: 1, Commit: firstGateHead, Replaces: initialGateHead,
-		Kind: controlplane.PushPassing, Environment: "shell",
+		AttemptID:   fix.ID,
+		Number:      1,
+		Commit:      firstGateHead,
+		Replaces:    initialGateHead,
+		Kind:        controlplane.PushPassing,
+		Environment: "shell",
 	}
 	if _, move, err := f.store.RecordPush(ctx, push); err != nil || !move {
 		t.Fatalf("record passing push: (%t, %v)", move, err)
@@ -425,14 +440,18 @@ func TestRunnerGateRepeatedErrorRoutesToDebugger(t *testing.T) {
 func TestRunnerGateErrorRepeatRule(t *testing.T) {
 	definition := target.Gate{Command: []string{"vm"}}
 	first := controlplane.RecordedGateResult{
-		Generation: 2, GateRun: controlplane.GateRun{Name: "vm", Definition: definition},
+		Generation: 2,
+		GateRun:    controlplane.GateRun{Name: "vm", Definition: definition},
 		GateResult: controlplane.GateResult{Status: "error", Error: "environment unavailable"},
 	}
 	current := first
 	current.Generation = 5
 	done := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: implementer}, Generation: 3,
-		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
+		Grant:      controlplane.Grant{Role: implementer},
+		Generation: 3,
+		State:      measures.StateSettled,
+		Settlement: measures.SettlementApplied,
+		Outcome:    measures.OutcomeDone,
 	}
 	rebase, failed, discovery, debug := done, done, done, done
 	rebase.Role = controlplane.RebaseRole
@@ -651,27 +670,56 @@ func TestRunnerGateRequirements(t *testing.T) {
 		reconfigure                  bool
 		wantRun                      bool
 	}{
-		{name: "unrelated head", oldEnv: "shell", newEnv: "shell", edit: func(api *runnerGateAPI) {
-			api.diffs[firstGateHead] = []string{"README.md"}
-		}},
+		{
+			name:   "unrelated head",
+			oldEnv: "shell",
+			newEnv: "shell",
+			edit: func(api *runnerGateAPI) {
+				api.diffs[firstGateHead] = []string{"README.md"}
+			},
+		},
 		{name: "changed definition", oldEnv: "shell", newEnv: "shell", reconfigure: true, wantRun: true},
 		{name: "changed environment", oldEnv: "shell", newEnv: "changed", wantRun: true},
 		{name: "unknown current environment", oldEnv: "shell", wantRun: true},
 		{name: "unknown earlier environment", newEnv: "shell", wantRun: true},
 		{name: "both environments unknown", wantRun: true},
 		{name: "unconditional", config: runnerGateTarget, oldEnv: "shell", newEnv: "shell", wantRun: true},
-		{name: "truncated merge-base diff", oldEnv: "shell", newEnv: "shell", wantRun: true, edit: func(api *runnerGateAPI) {
-			api.diffs[firstGateHead] = slices.Repeat([]string{"README.md"}, 300)
-		}},
-		{name: "truncated tree", oldEnv: "shell", newEnv: "shell", wantRun: true, edit: func(api *runnerGateAPI) {
-			api.trees[firstGateHead] = `{"tree":[],"truncated":true}`
-		}},
-		{name: "unavailable tree", oldEnv: "shell", newEnv: "shell", wantRun: true, edit: func(api *runnerGateAPI) {
-			api.treeFailure = http.StatusNotFound
-		}},
-		{name: "replacement PR", oldEnv: "shell", newEnv: "shell", wantRun: true, edit: func(api *runnerGateAPI) {
-			api.pr++
-		}},
+		{
+			name:    "truncated merge-base diff",
+			oldEnv:  "shell",
+			newEnv:  "shell",
+			wantRun: true,
+			edit: func(api *runnerGateAPI) {
+				api.diffs[firstGateHead] = slices.Repeat([]string{"README.md"}, 300)
+			},
+		},
+		{
+			name:    "truncated tree",
+			oldEnv:  "shell",
+			newEnv:  "shell",
+			wantRun: true,
+			edit: func(api *runnerGateAPI) {
+				api.trees[firstGateHead] = `{"tree":[],"truncated":true}`
+			},
+		},
+		{
+			name:    "unavailable tree",
+			oldEnv:  "shell",
+			newEnv:  "shell",
+			wantRun: true,
+			edit: func(api *runnerGateAPI) {
+				api.treeFailure = http.StatusNotFound
+			},
+		},
+		{
+			name:    "replacement PR",
+			oldEnv:  "shell",
+			newEnv:  "shell",
+			wantRun: true,
+			edit: func(api *runnerGateAPI) {
+				api.pr++
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.config
@@ -725,8 +773,10 @@ func TestRunnerGateLatestFailureRequiresRun(t *testing.T) {
 		t.Fatalf("two failed gates changed the wanted role to %q", role)
 	}
 	roleFail := controlplane.AttemptRecord{
-		Grant: controlplane.Grant{Role: implementer},
-		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeFailed,
+		Grant:      controlplane.Grant{Role: implementer},
+		State:      measures.StateSettled,
+		Settlement: measures.SettlementApplied,
+		Outcome:    measures.OutcomeFailed,
 	}
 	if role := nextRole(ToFix, Facts{Attempts: []controlplane.AttemptRecord{roleFail, attempts[1], roleFail}}); role != debugger {
 		t.Fatalf("a passing gate reset role failures, wanted %q", role)
@@ -901,7 +951,9 @@ func TestRunnerGateSharesPublicationAcrossItems(t *testing.T) {
 	f.run(initialGateHead, "vm", "pass")
 	other := controlplane.IssueKey(issueNumber + 1)
 	if _, err := f.store.Write(t.Context(), other, controlplane.Change{
-		Phase: "admitted", Data: json.RawMessage(`{"issue":8}`), Cause: "admitted",
+		Phase: "admitted",
+		Data:  json.RawMessage(`{"issue":8}`),
+		Cause: "admitted",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -934,7 +986,9 @@ func TestRunnerGateSharedPassKeepsDirectAndCarriedEvidence(t *testing.T) {
 			f := setupRunnerGate(t, runnerGatePaths, "shell", "shell")
 			other := controlplane.IssueKey(issueNumber + 1)
 			if _, err := f.store.Write(t.Context(), other, controlplane.Change{
-				Phase: "admitted", Data: json.RawMessage(`{"issue":8}`), Cause: "admitted",
+				Phase: "admitted",
+				Data:  json.RawMessage(`{"issue":8}`),
+				Cause: "admitted",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -953,8 +1007,9 @@ func TestRunnerGateSharedPassKeepsDirectAndCarriedEvidence(t *testing.T) {
 				result := &controlplane.AttemptResult{
 					Outcome: measures.OutcomeDone,
 					Gate: &controlplane.GateResult{
-						Status: "pass", Environment: "gate-shell-on-a-different-system",
-						Report: json.RawMessage(`{"status":"pass","summary":"direct report","failures":[]}`),
+						Status:      "pass",
+						Environment: "gate-shell-on-a-different-system",
+						Report:      json.RawMessage(`{"status":"pass","summary":"direct report","failures":[]}`),
 					},
 				}
 				if leases := f.sync(controlplane.AttemptReport{ID: lease.ID, Generation: lease.Generation, Result: result}); len(leases) != 0 {

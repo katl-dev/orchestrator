@@ -107,43 +107,42 @@ func TestGitHubPublicationReportsAndRestoresActivity(t *testing.T) {
 		seedReview bool
 		publish    func(context.Context, *Kindling, *attempt.Job, observe.Observation) error
 	}{
+		{name: "create PR", request: "POST /repos/o/r/pulls", createPR: true, publish: openPR},
+		{name: "edit PR", request: "PATCH /repos/o/r/pulls/70", publish: openPR},
 		{
-			name: "create PR", request: "POST /repos/o/r/pulls", createPR: true,
-			publish: openPR,
-		},
-		{
-			name: "edit PR", request: "PATCH /repos/o/r/pulls/70",
-			publish: openPR,
-		},
-		{
-			name: "record review", request: reviewPost,
+			name:    "record review",
+			request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeApprove, o.PR.Head.SHA, decidetest.WithStarted(time.Now()))
 				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, publishedReview{pr: o.PR.Number, review: *o.Review, rec: rec})
 			},
 		},
 		{
-			name: "carry review", request: reviewPost,
+			name:    "carry review",
+			request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.ReviewRow(config.RoleRechecker, ledger.OutcomeHolds, "rebased", decidetest.WithStarted(time.Now()))
 				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, carried{pr: o.PR.Number, source: *o.Review, head: "rebased", note: "Review still applies.", rec: rec})
 			},
 		},
 		{
-			name: "record scout", request: reviewPost,
+			name:    "record scout",
+			request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				rec := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(o.PR.Head.SHA), decidetest.WithStarted(time.Now()))
 				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, scouted{pr: o.PR.Number, report: issue.ScoutReport{Started: rec.Started, Head: rec.Head}, rec: rec})
 			},
 		},
 		{
-			name: "record architecture", request: reviewPost,
+			name:    "record architecture",
+			request: reviewPost,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				return s.delivery.Apply(ctx, j.Issue, j.ShowStep, recordedJudgment{pr: o.PR.Number, rec: ledger.Attempt{Started: time.Now(), Head: o.PR.Head.SHA}, show: true})
 			},
 		},
 		{
-			name: "drop nits", seedReview: true,
+			name:       "drop nits",
+			seedReview: true,
 			publish: func(ctx context.Context, s *Kindling, j *attempt.Job, o observe.Observation) error {
 				// An interrupted attempt drops the nits before the job asks for anything.
 				o.Ledger.Attempts = append(o.Ledger.Attempts, ledger.Attempt{Nit: true, From: o.PR.Head.SHA, Outcome: ledger.OutcomeAbandoned})
@@ -227,8 +226,10 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 			f := newFixture(t)
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
 			n := ledger.Need{
-				Kind: ledger.NeedPrerequisite, Summary: "A dependency must land",
-				What: "The upstream API is missing", Why: "It belongs to another change",
+				Kind:    ledger.NeedPrerequisite,
+				Summary: "A dependency must land",
+				What:    "The upstream API is missing",
+				Why:     "It belongs to another change",
 			}
 			stop := mustTemplated(author.ImplementerResult{Status: "stopped", Need: n})
 			h := &scriptedReviewer{results: []string{stop, stop}}
@@ -332,8 +333,12 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		write(t, "flake.lock")(dir)
 	})
 	n := ledger.Need{
-		Kind: ledger.NeedHandover, Summary: "Partial implementation", What: "Wrote the first part",
-		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
+		Kind:    ledger.NeedHandover,
+		Summary: "Partial implementation",
+		What:    "Wrote the first part",
+		Why:     "More work remains",
+		State:   "partial.txt exists",
+		Suggest: "retry",
 	}
 	h := &scriptedReviewer{
 		results: []string{mustTemplated(author.ImplementerResult{Status: "stopped", Need: n}), replanDelivery},

@@ -25,8 +25,10 @@ var testNow = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 func markedIssue(n int) github.Issue {
 	return github.Issue{
-		Number: n, State: "OPEN", Author: github.Actor{ID: appID, Bot: true},
-		Body: issues.Marker(prefix, control.IssueKind, control.IssueMarkerKey),
+		Number: n,
+		State:  "OPEN",
+		Author: github.Actor{ID: appID, Bot: true},
+		Body:   issues.Marker(prefix, control.IssueKind, control.IssueMarkerKey),
 	}
 }
 
@@ -114,8 +116,11 @@ func freshScope(t *testing.T, now *time.Time) (reconciler, *fakeControlGitHub) {
 	source.fields, source.fieldsRead = completeFields(), true
 	api := &fakeControlGitHub{source: source}
 	return reconciler{
-		store: configuredStore(t, ""), github: api, source: source, admitter: &fakeAdmitter{},
-		now: func() time.Time { return *now },
+		store:    configuredStore(t, ""),
+		github:   api,
+		source:   source,
+		admitter: &fakeAdmitter{},
+		now:      func() time.Time { return *now },
 	}, api
 }
 

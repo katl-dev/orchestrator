@@ -25,8 +25,10 @@ func loadTemplate(t *testing.T, name string) *roles.Template {
 func trialFinding() (finderFinding, findingCheck) {
 	f := finderFinding{
 		templateFinding: templateFinding{
-			At: ledger.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
-			Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
+			At:       ledger.Location{Path: "lease.go", Line: 7},
+			Title:    "Refresh the expired runner lease",
+			Effect:   "The runner stops polling after expiry.",
+			Evidence: "The expired branch exits the poll loop.",
 			DoneWhen: "The runner polls again after an expired lease.",
 		},
 		Facts: reviewpolicy.Facts{Question: reviewpolicy.Defect},

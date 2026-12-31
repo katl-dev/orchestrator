@@ -15,12 +15,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -63,8 +64,10 @@ func (r *Runner) prepareRebase(ctx context.Context, lease *apiv1.Lease, input pr
 			case "checks":
 				if input.rebased != lease.GetRebaseOnto() && r.cfg.Slots["agent"] > 0 && rebaseRoleLease(lease, fixerRole) != nil {
 					return r.prepareFixer(ctx, lease, rebaseTurn{
-						rebaseTurnKey: fixerTurnKey(lease), conflicted: input.rebased,
-						status: rebaseRunning, report: step.result.GetReport(),
+						rebaseTurnKey: fixerTurnKey(lease),
+						conflicted:    input.rebased,
+						status:        rebaseRunning,
+						report:        step.result.GetReport(),
 					}, timeout)
 				}
 			}

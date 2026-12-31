@@ -32,9 +32,11 @@ func headCorrections(st records) (map[string]Correction, error) {
 				}
 				for _, identity := range cohort {
 					id := fmt.Sprintf("head:%d:%s:%s", pr, key, identity.ID)
-					head[id] = Correction{Issue: number, SourcePR: pr, Finding: spread.Finding{
-						Revision: merge.Revision, Key: identity.Key, Head: identity.Kind,
-					}}
+					head[id] = Correction{
+						Issue:    number,
+						SourcePR: pr,
+						Finding:  spread.Finding{Revision: merge.Revision, Key: identity.Key, Head: identity.Kind},
+					}
 				}
 			}
 		}

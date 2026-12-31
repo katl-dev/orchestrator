@@ -42,21 +42,38 @@ func newFiledFixture(t *testing.T, h *scripted) *filedFixture {
 	trusts := func(string) bool { return true }
 	publisher := &publish.Publisher{Store: f.records, GitHub: f.gh, Log: log, Trusts: trusts}
 	f.real = filing.New(filing.Deps{
-		Config: func() *config.Config { return f.cfg }, Log: log, GitHub: f.gh, Repo: func() string { return f.gh.Repo },
-		Store: f.records, Repository: Repository{Store: f.row}, Self: func() string { return "me" }, Trusts: trusts,
-		Selects: func(github.Issue) bool { return false }, Render: func(_, text string) (string, bool) { return text, true },
-		Recorded: f.gh.Issue, Display: publisher.Record, Wake: func(int) {},
-		ChildLimit: func() int { return 0 }, LinkWrites: new(atomic.Uint64),
+		Config:     func() *config.Config { return f.cfg },
+		Log:        log,
+		GitHub:     f.gh,
+		Repo:       func() string { return f.gh.Repo },
+		Store:      f.records,
+		Repository: Repository{Store: f.row},
+		Self:       func() string { return "me" },
+		Trusts:     trusts,
+		Selects:    func(github.Issue) bool { return false },
+		Render:     func(_, text string) (string, bool) { return text, true },
+		Recorded:   f.gh.Issue,
+		Display:    publisher.Record,
+		Wake:       func(int) {},
+		ChildLimit: func() int { return 0 },
+		LinkWrites: new(atomic.Uint64),
 	})
 	return f
 }
 
 func (f *filedFixture) controller() *Controller {
 	return New(Deps{
-		Config: func() *config.Config { return f.cfg }, Base: func() string { return "main" },
-		Branch: func() string { return "main" }, Repo: "o/r",
-		Log: slog.New(slog.DiscardHandler), Mirror: f.mirror, Store: f.row, Records: f.records,
-		Tracker: f.gh, Trusts: func(string) bool { return true }, Filing: f.real,
+		Config:  func() *config.Config { return f.cfg },
+		Base:    func() string { return "main" },
+		Branch:  func() string { return "main" },
+		Repo:    "o/r",
+		Log:     slog.New(slog.DiscardHandler),
+		Mirror:  f.mirror,
+		Store:   f.row,
+		Records: f.records,
+		Tracker: f.gh,
+		Trusts:  func(string) bool { return true },
+		Filing:  f.real,
 		Borrow: func() (jobs.Context, func(string) func(), func()) {
 			return f.agent, func(string) func() { return func() {} }, func() {}
 		},

@@ -77,7 +77,11 @@ func (a *Attributor) admitted(ctx context.Context, branch, head string, trusted 
 			continue
 		}
 		entries = append(entries, controlplane.ActivityEntry{
-			ID: entry.ID, ActorID: entry.ActorID, Ref: entry.Ref, After: entry.After, Type: entry.Type,
+			ID:      entry.ID,
+			ActorID: entry.ActorID,
+			Ref:     entry.Ref,
+			After:   entry.After,
+			Type:    entry.Type,
 		})
 	}
 	if err := a.store.RecordBranchActivity(ctx, entries); err != nil {

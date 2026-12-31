@@ -34,11 +34,20 @@ func tokens(input, output, read, short, long int64) agent.Tokens {
 // settled is an applied, successful attempt on one issue with final usage.
 func settled(id string, issue int, generation int64, role, profile, model string, granted, ended time.Time, usage agent.Tokens) measures.Attempt {
 	return measures.Attempt{
-		Issues: []int{issue}, ID: id, Generation: generation, Role: role, Profile: profile,
-		Rates: examplePrices(),
-		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
-		Granted: granted, Ended: ended,
-		Usage: map[string]agent.Tokens{model: usage}, UsageSequence: 1, UsageFinal: true,
+		Issues:        []int{issue},
+		ID:            id,
+		Generation:    generation,
+		Role:          role,
+		Profile:       profile,
+		Rates:         examplePrices(),
+		State:         measures.StateSettled,
+		Settlement:    measures.SettlementApplied,
+		Outcome:       measures.OutcomeDone,
+		Granted:       granted,
+		Ended:         ended,
+		Usage:         map[string]agent.Tokens{model: usage},
+		UsageSequence: 1,
+		UsageFinal:    true,
 	}
 }
 

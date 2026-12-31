@@ -132,8 +132,13 @@ func (c graphComment) comment(kind string) (Comment, error) {
 		return Comment{}, fmt.Errorf("GitHub %s has no usable ID", kind)
 	}
 	return Comment{
-		ID: id, Kind: kind, Body: c.Body, URL: c.URL, Author: c.Author.actor(), CreatedAt: c.CreatedAt,
-		Edit: Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt, Edited: c.Editor.present() || !c.LastEditedAt.IsZero()},
+		ID:        id,
+		Kind:      kind,
+		Body:      c.Body,
+		URL:       c.URL,
+		Author:    c.Author.actor(),
+		CreatedAt: c.CreatedAt,
+		Edit:      Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt, Edited: c.Editor.present() || !c.LastEditedAt.IsZero()},
 	}, nil
 }
 

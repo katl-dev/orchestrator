@@ -96,8 +96,11 @@ func TestTakeVersionMatchesCalendarNames(t *testing.T) {
 		{
 			name: "near misses and invalid patches",
 			refs: []string{
-				"refs/tags/v2026.12.7x", "refs/tags/v2026.12.09", "refs/tags/v2026.12.999999999999999999999",
-				"refs/heads/release/2026.12.9-fix", "refs/heads/release/2026.12.9/x",
+				"refs/tags/v2026.12.7x",
+				"refs/tags/v2026.12.09",
+				"refs/tags/v2026.12.999999999999999999999",
+				"refs/heads/release/2026.12.9-fix",
+				"refs/heads/release/2026.12.9/x",
 			},
 			title: "v2026.12.8-rc.1",
 			want:  "2026.12.0",

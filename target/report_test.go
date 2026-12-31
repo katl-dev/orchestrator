@@ -14,13 +14,17 @@ func TestCheckReportSortsAndCaps(t *testing.T) {
 	var failures []map[string]any
 	for i := 54; i >= 0; i-- {
 		failures = append(failures, map[string]any{
-			"name": fmt.Sprintf("test%02d", i), "message": strings.Repeat("diagnostic\n", 9) + "last line",
+			"name":    fmt.Sprintf("test%02d", i),
+			"message": strings.Repeat("diagnostic\n", 9) + "last line",
 		})
 	}
 	makeReport := func(omitted int) CheckReport {
 		t.Helper()
 		data, err := json.Marshal(map[string]any{
-			"status": "fail", "summary": "some tests failed", "failures": failures, "omitted": omitted,
+			"status":   "fail",
+			"summary":  "some tests failed",
+			"failures": failures,
+			"omitted":  omitted,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +80,9 @@ func TestCheckReportBoundsDisplayButKeepsFailureIdentity(t *testing.T) {
 	parse := func(name string) CheckReport {
 		t.Helper()
 		data, err := json.Marshal(map[string]any{
-			"status": "fail", "summary": "red", "failures": []map[string]string{{"name": name, "message": "failed"}},
+			"status":   "fail",
+			"summary":  "red",
+			"failures": []map[string]string{{"name": name, "message": "failed"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -219,7 +225,8 @@ func TestFailedCheckReportBoundsTextAndKeepsEveryLogPath(t *testing.T) {
 		failures = append(failures, CheckFailure{
 			Name:    fmt.Sprintf("job %02d\x00 %s", i, strings.Repeat("é", 150)),
 			Message: strings.Repeat("diagnostic\tline\n", 9) + "tenth line\nOmit this line",
-			Path:    "src.go", Line: 4,
+			Path:    "src.go",
+			Line:    4,
 		})
 		if i < MaxCheckFailures {
 			logs = append(logs, fmt.Sprintf("/out/ci-%d-job.log", i))

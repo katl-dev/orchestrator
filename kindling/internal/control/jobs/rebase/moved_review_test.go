@@ -54,13 +54,16 @@ func rebaseHead(t *testing.T, git *cleanGit, work jobs.Work) issue.Delivery {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleFixer: {Profiles: []string{"two/d/low"}}}}
 	get := func() *config.Config { return cfg }
 	mechanic := &author.Mechanic{
-		Config: get, CanResume: func(string) bool { return true }, Halt: func() error { return nil },
-		Drafts: noDrafts{},
+		Config:    get,
+		CanResume: func(string) bool { return true },
+		Halt:      func() error { return nil },
+		Drafts:    noDrafts{},
 	}
 	pr := &github.PR{Number: 70}
 	pr.Head.SHA = "from"
 	o := issue.Snapshot{
-		Issue: github.Issue{Number: 7}, PR: pr,
+		Issue:  github.Issue{Number: 7},
+		PR:     pr,
 		Review: &issue.Review{Head: "from", Verdict: ledger.OutcomeApprove},
 		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{Role: config.RoleImplementer, Profile: "two/c/low", Head: "from", Outcome: ledger.OutcomeDone}}},
 	}

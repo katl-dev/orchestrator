@@ -117,7 +117,8 @@ func (r reconciler) fileRemovalCause(ctx context.Context, key controlplane.Key, 
 	// ID to fit intake's slug and length constraints.
 	digest := sha256.Sum256([]byte(removal.ID))
 	result, after, err := r.filer.File(ctx, filing.Batch{
-		Source: removal.PR, Home: issue,
+		Source: removal.PR,
+		Home:   issue,
 		Drafts: []filing.Draft{{Key: fmt.Sprintf("merge-cause-%x", digest[:24]), Title: title, Body: body, Kind: "task", Defect: true}},
 	})
 	if err != nil {

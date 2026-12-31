@@ -59,8 +59,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{
-		repo: repo, harness: &harness{},
-		slots: sched.New(sched.Options{Slots: 1, Order: byNumber{}}),
+		repo:    repo,
+		harness: &harness{},
+		slots:   sched.New(sched.Options{Slots: 1, Order: byNumber{}}),
 		cfg: &config.Config{
 			StateDir: repo.State,
 			Models:   map[string]config.Model{"two/c": {ID: "c"}},

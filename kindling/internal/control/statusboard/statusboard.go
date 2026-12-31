@@ -74,9 +74,18 @@ func (b *Board) Record(o observe.Observation, act decide.Action) bool {
 		blockedBy = slices.Clone(o.BlockedBy)
 	}
 	b.issues[o.Issue.Number] = status.IssueState{
-		Number: o.Issue.Number, Title: o.Issue.Title, Action: act.Kind.String(), Reason: act.Reason,
-		Started: o.PR != nil || len(o.Ledger.Attempts) > 0, PR: prNumber(o.PR), BlockedBy: blockedBy,
-		Architecture: o.ArchitectureStats, Spend: o.Ledger.TotalSpend(), Updated: time.Now(), Last: last, LastAt: lastAt,
+		Number:       o.Issue.Number,
+		Title:        o.Issue.Title,
+		Action:       act.Kind.String(),
+		Reason:       act.Reason,
+		Started:      o.PR != nil || len(o.Ledger.Attempts) > 0,
+		PR:           prNumber(o.PR),
+		BlockedBy:    blockedBy,
+		Architecture: o.ArchitectureStats,
+		Spend:        o.Ledger.TotalSpend(),
+		Updated:      time.Now(),
+		Last:         last,
+		LastAt:       lastAt,
 	}
 	return changed
 }
@@ -89,10 +98,15 @@ func (b *Board) Block(log *slog.Logger, i github.Issue, blockers []int, reason s
 		log.Debug("blocked", "issue", i.Number, "reason", reason)
 	}
 	b.issues[i.Number] = status.IssueState{
-		Number: i.Number, Title: i.Title, Action: decide.ActWait.String(),
-		Started: prev.Started, PR: prev.PR,
-		Reason: reason, BlockedBy: blockers,
-		Spend: prev.Spend, Updated: time.Now(),
+		Number:    i.Number,
+		Title:     i.Title,
+		Action:    decide.ActWait.String(),
+		Started:   prev.Started,
+		PR:        prev.PR,
+		Reason:    reason,
+		BlockedBy: blockers,
+		Spend:     prev.Spend,
+		Updated:   time.Now(),
 	}
 }
 

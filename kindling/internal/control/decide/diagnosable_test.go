@@ -29,16 +29,26 @@ func TestDiagnosable(t *testing.T) {
 		{"drafts without an author", ledger.CauseUnassignedDrafts, nil, false},
 		{"a spend cap", ledger.CauseSpend, nil, false},
 		{"a ceiling hold", ledger.CauseCeiling, nil, false},
-		{"a second stop", ledger.CauseBudget, func(o *Facts) {
-			o.Ledger.Attempts = []ledger.Attempt{diagnosis, decidetest.EndedRow("", ledger.OutcomeDeferred)}
-		}, false},
+		{
+			"a second stop",
+			ledger.CauseBudget,
+			func(o *Facts) {
+				o.Ledger.Attempts = []ledger.Attempt{diagnosis, decidetest.EndedRow("", ledger.OutcomeDeferred)}
+			},
+			false,
+		},
 		{"a stop after a release", ledger.CauseBudget, func(o *Facts) { o.Ledger.Attempts = []ledger.Attempt{diagnosis, released} }, true},
 		{"a diagnosis the operator stopped", ledger.CauseBudget, func(o *Facts) { o.Ledger.Attempts = []ledger.Attempt{stopped} }, true},
 		{"the end of a chain of filings", ledger.CauseBudget, func(o *Facts) { o.Generation = MaxTriageGeneration }, false},
 		{"a closed issue", ledger.CauseDrafts, func(o *Facts) { o.Issue.State = "closed" }, false},
-		{"a closure under way", ledger.CauseTriage, func(o *Facts) {
-			o.Ledger.Attempts = []ledger.Attempt{decidetest.TriageRow(ledger.Triage{Action: ledger.TriageClose})}
-		}, false},
+		{
+			"a closure under way",
+			ledger.CauseTriage,
+			func(o *Facts) {
+				o.Ledger.Attempts = []ledger.Attempt{decidetest.TriageRow(ledger.Triage{Action: ledger.TriageClose})}
+			},
+			false,
+		},
 	} {
 		o := Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue()}}
 		if tt.edit != nil {

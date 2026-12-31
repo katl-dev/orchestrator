@@ -43,7 +43,9 @@ func TestApprovalFollowsTheChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, gh := controltest.NewGitHub(t, &githubtest.State{PRReviews: []github.Review{githubtest.Review("a", tt.state, approved, 1)}})
 			rd := &Reader{
-				Git: repo.WS, GitHub: gh, Log: slog.New(slog.DiscardHandler),
+				Git:           repo.WS,
+				GitHub:        gh,
+				Log:           slog.New(slog.DiscardHandler),
 				TrustedLogins: func() []string { return []string{"a"} },
 				Self:          func() string { return "me" },
 			}
@@ -78,7 +80,8 @@ func TestReplyToAnEarlierReadyRequestIsAsked(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rd := &Reader{Facts: &facts.Facts{
-				Trusts: func(string) bool { return true }, Published: func(int64) bool { return false },
+				Trusts:    func(string) bool { return true },
+				Published: func(int64) bool { return false },
 			}}
 			o := Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{PR: githubtest.OpenPR("h1", false), Author: config.RoleImplementer}}}
 			o.Change = "now"

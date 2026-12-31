@@ -78,8 +78,11 @@ func TestDraftWorkflowIsPublished(t *testing.T) {
 	d := filingtest.LeaseDraft()
 	d.Body = "Read leases from disk.\n\n**Done when:** The command rejects a malformed lease."
 	d.Workflow = &roles.OperatorWorkflow{
-		Start: "A runner with leases on disk", Commands: "seter-runner --check-leases",
-		Progress: "Each malformed lease is named.", Errors: "Remove the named lease and rerun.", End: "Every lease parses.",
+		Start:    "A runner with leases on disk",
+		Commands: "seter-runner --check-leases",
+		Progress: "Each malformed lease is named.",
+		Errors:   "Remove the named lease and rerun.",
+		End:      "Every lease parses.",
 	}
 	workflow := d.Workflow.Markdown()
 	t.Run("matching open issue", func(t *testing.T) {

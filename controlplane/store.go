@@ -18,8 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/katl-dev/orchestrator/target"
 	_ "modernc.org/sqlite"
+
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // Kind identifies a resource table.
@@ -236,10 +237,7 @@ func Init(ctx context.Context, path, repository string, replace bool) (InitResul
 		return result, fmt.Errorf("generate store ID: %w", err)
 	}
 	now := time.Now().UTC()
-	result.Identity = Identity{
-		StoreID: id, Repository: repository,
-		CreatedAt: now, LatestRecordedAt: now,
-	}
+	result.Identity = Identity{StoreID: id, Repository: repository, CreatedAt: now, LatestRecordedAt: now}
 	db, err := openDatabase(path, "rwc")
 	if err != nil {
 		return result, err

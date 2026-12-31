@@ -120,8 +120,11 @@ func findStalls(r Rules, chosen []github.Issue, local map[int]github.Issue, bloc
 // only way to recognise a design.
 func TestStallsClassifiesDeadEnds(t *testing.T) {
 	s := rules(config.Issues{
-		Exclude: []string{"kindling/skip"}, Labels: []string{issue.LabelTask},
-		DesignKind: "kind/design", DesignLabel: "kindling/design", SpikeLabel: "kind/spike",
+		Exclude:     []string{"kindling/skip"},
+		Labels:      []string{issue.LabelTask},
+		DesignKind:  "kind/design",
+		DesignLabel: "kindling/design",
+		SpikeLabel:  "kind/spike",
 	})
 	root, worked := stallIssue(30, issue.LabelTask), stallIssue(25, issue.LabelTask)
 	otherRoot := stallIssue(31, issue.LabelTask)

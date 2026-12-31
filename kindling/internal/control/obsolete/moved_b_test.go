@@ -46,7 +46,8 @@ const (
 
 func moveQueueRequirements() issue.ClosureResult {
 	return issue.ClosureResult{
-		Verdict: issue.ClosureClose, Reason: "The shared queue superseded this issue.",
+		Verdict: issue.ClosureClose,
+		Reason:  "The shared queue superseded this issue.",
 		Account: []issue.RequirementDisposition{
 			{Quote: "Keep the queue observable.", Disposition: "met", Evidence: "The shared queue publishes health on the default branch."},
 			{Quote: "Reports start time.", Disposition: "moved", Issue: 30},
@@ -78,7 +79,8 @@ func newMovedCloser(t *testing.T) *movedCloser {
 	g := githubtest.GitHub{File: filepath.Join(t.TempDir(), "state.json"), Origin: repo.Origin}
 	(&githubtest.State{
 		Issue:    github.Issue{Number: 7, ID: 7000, State: "open", Body: closureSource, User: github.User{Login: "me"}, Labels: []github.Label{{Name: "kindling"}}},
-		Comments: map[int][]github.Comment{}, TrackPR: true,
+		Comments: map[int][]github.Comment{},
+		TrackPR:  true,
 	}).Save(g.File)
 	controltest.GuardActionNeeded(t, g)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -90,24 +92,41 @@ func newMovedCloser(t *testing.T) *movedCloser {
 	dir := filepath.Join(t.TempDir(), "store")
 	st := controltest.OpenStore(t, dir)
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: dir, Limits: config.Limits{FiledDrafts: 20},
-		Issues: config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
+		Repo:     "o/r",
+		StateDir: dir,
+		Limits:   config.Limits{FiledDrafts: 20},
+		Issues:   config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
 	}
 	trusts := func(login string) bool { return login == "me" }
 	render := func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) }
 	publisher := &publish.Publisher{Store: st, GitHub: gh, Log: log, Trusts: trusts, Repo: func() string { return "o/r" }, DefaultBranch: func() string { return "main" }}
 	filer := filing.New(filing.Deps{
-		Config: func() *config.Config { return cfg }, Log: log, GitHub: gh, Repo: func() string { return gh.Repo },
-		Store: st, Repository: noRepository{}, Self: func() string { return "me" }, Trusts: trusts,
-		Selects: func(i github.Issue) bool { return trusts(i.User.Login) }, Render: render,
-		Recorded: func(ctx context.Context, n int) (github.Issue, error) { return gh.Issue(ctx, n) },
-		OpenPRs:  func(context.Context) (map[int]*github.PR, error) { return nil, nil },
-		Display:  publisher.Record, Wake: func(int) {}, ChildLimit: func() int { return 0 }, LinkWrites: new(atomic.Uint64),
+		Config:     func() *config.Config { return cfg },
+		Log:        log,
+		GitHub:     gh,
+		Repo:       func() string { return gh.Repo },
+		Store:      st,
+		Repository: noRepository{},
+		Self:       func() string { return "me" },
+		Trusts:     trusts,
+		Selects:    func(i github.Issue) bool { return trusts(i.User.Login) },
+		Render:     render,
+		Recorded:   func(ctx context.Context, n int) (github.Issue, error) { return gh.Issue(ctx, n) },
+		OpenPRs:    func(context.Context) (map[int]*github.PR, error) { return nil, nil },
+		Display:    publisher.Record,
+		Wake:       func(int) {},
+		ChildLimit: func() int { return 0 },
+		LinkWrites: new(atomic.Uint64),
 	})
 	h := &movedCloser{t: t, repo: repo, g: g, gh: gh, store: st}
 	h.closer = &obsolete.Closer{
-		GitHub: gh, Store: st, Filer: filer, PullRequests: &triagepr.Guard{GitHub: gh, Git: repo.WS, Publisher: publisher},
-		Publisher: publisher, Repo: func() string { return gh.Repo }, Render: render,
+		GitHub:       gh,
+		Store:        st,
+		Filer:        filer,
+		PullRequests: &triagepr.Guard{GitHub: gh, Git: repo.WS, Publisher: publisher},
+		Publisher:    publisher,
+		Repo:         func() string { return gh.Repo },
+		Render:       render,
 	}
 	g.Add(github.Issue{Number: 30, Body: closureDestination})
 	return h
@@ -168,8 +187,11 @@ func (h *movedCloser) branchExists() bool {
 // transfer and one close, with the remaining work still gating the dependant.
 func TestClosureRecoversAfterEachTransferWrite(t *testing.T) {
 	for _, failure := range []string{
-		"PATCH issues/30", "POST issues", "POST issues/40/dependencies/blocked_by",
-		"PATCH pulls/70", "close issues/7",
+		"PATCH issues/30",
+		"POST issues",
+		"POST issues/40/dependencies/blocked_by",
+		"PATCH pulls/70",
+		"close issues/7",
 	} {
 		t.Run(failure, func(t *testing.T) {
 			h := newMovedCloser(t)

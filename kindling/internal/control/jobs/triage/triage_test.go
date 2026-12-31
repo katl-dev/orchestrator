@@ -30,8 +30,12 @@ func TestCeilingRefusesUnavailableDecisions(t *testing.T) {
 	const moved = "malformed leases are rejected."
 	source := "Read leases and expire them.\n\n**Done when:** " + moved + " the queue expires leases.\n\n**Design:** docs/design/issues.md\n"
 	split := ledger.Triage{
-		Action: ledger.TriageSplit, Reason: "Two independent outcomes", Guidance: "The scope changed.",
-		PRDisposition: ledger.PrClose, MovedOutcome: moved, Defect: issue.DefectNone,
+		Action:          ledger.TriageSplit,
+		Reason:          "Two independent outcomes",
+		Guidance:        "The scope changed.",
+		PRDisposition:   ledger.PrClose,
+		MovedOutcome:    moved,
+		Defect:          issue.DefectNone,
 		Title:           "Extract the lease parser",
 		Body:            "Read lease files.\n\n**Done when:** " + moved + "\n\n**Design:** docs/design/issues.md\n",
 		ReplacementBody: "The issue now covers the queue.\n\n**Done when:** the queue expires leases.\n\n**Design:** docs/design/issues.md\n",

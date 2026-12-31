@@ -8,16 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -50,15 +49,21 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 	prior := jobstest.FollowUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := issue.Review{
-		Head: head, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
-		Summary: "Carried approval with a capped follow-up.", Findings: []issue.Finding{prior},
-		Carried: &issue.CarriedReview{From: "earlier", Origin: "earlier"},
+		Head:     head,
+		Verdict:  ledger.OutcomeApprove,
+		Profile:  "two/c/low",
+		Summary:  "Carried approval with a capped follow-up.",
+		Findings: []issue.Finding{prior},
+		Carried:  &issue.CarriedReview{From: "earlier", Origin: "earlier"},
 	}
 	block := jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1)
 	block.Disposition = reviewpolicy.Block
 	rejection := issue.Review{
-		Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low",
-		Summary: "Erroneous promotion.", Findings: []issue.Finding{block},
+		Head:     head,
+		Verdict:  ledger.OutcomeChanges,
+		Profile:  "two/c/low",
+		Summary:  "Erroneous promotion.",
+		Findings: []issue.Finding{block},
 	}
 	f.seedReview(approval)
 	f.seedReview(rejection)
@@ -73,8 +78,9 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 		t.Fatalf("fixture has %d rejections, want exhausted review rounds", count)
 	}
 	diagnosis := ledger.Attempt{
-		Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone,
-		Triage: &ledger.Triage{Action: ledger.TriageExisting, Reason: "The cap rule promotes a follow-up.", BlockedBy: []int{41}},
+		Role:    config.RoleDiagnoser,
+		Outcome: ledger.OutcomeDone,
+		Triage:  &ledger.Triage{Action: ledger.TriageExisting, Reason: "The cap rule promotes a follow-up.", BlockedBy: []int{41}},
 	}
 	grant := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41}}
 	deferred := append(slices.Clone(exhausted), diagnosis, grant)
@@ -101,10 +107,13 @@ func TestDiagnosedReviewRejectionResumesWithEarlierApproval(t *testing.T) {
 		{"timeout", []ledger.Attempt{{Role: config.RoleReviewer, Head: head, Outcome: ledger.OutcomeTimeout}}},
 		{"abandoned", []ledger.Attempt{{Role: config.RoleReviewer, Head: head, Outcome: ledger.OutcomeAbandoned}}},
 		{"low-risk handoff", []ledger.Attempt{{Role: config.RoleRiskyReviewer, Head: head, Outcome: ledger.OutcomeLowRisk}}},
-		{"checker failure", []ledger.Attempt{
-			{Role: config.RoleReviewer, Head: head, Outcome: ledger.OutcomeFailed, Detail: ledger.CheckerFailedDetail},
-			{Role: config.RoleChecker, Head: head, Outcome: ledger.OutcomeFailed},
-		}},
+		{
+			"checker failure",
+			[]ledger.Attempt{
+				{Role: config.RoleReviewer, Head: head, Outcome: ledger.OutcomeFailed, Detail: ledger.CheckerFailedDetail},
+				{Role: config.RoleChecker, Head: head, Outcome: ledger.OutcomeFailed},
+			},
+		},
 	} {
 		f.record(append(slices.Clone(deferred), tc.attempts...)...)
 		if next := f.next(); next.Kind != decide.ActReview {
@@ -207,8 +216,11 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	prior := jobstest.FollowUpAt("a.go", 9, filingtest.TableDraft())
 	prior.Disposition, prior.Capped = reviewpolicy.FollowUp, true
 	approval := issue.Review{
-		Head: earlier, Verdict: ledger.OutcomeApprove, Profile: "two/c/low",
-		Summary: "Earlier capped follow-up.", Findings: []issue.Finding{prior},
+		Head:     earlier,
+		Verdict:  ledger.OutcomeApprove,
+		Profile:  "two/c/low",
+		Summary:  "Earlier capped follow-up.",
+		Findings: []issue.Finding{prior},
 	}
 	block := jobstest.BlockingAt("a.go", 9, issue.GroundRule, 1)
 	block.Disposition = reviewpolicy.Block

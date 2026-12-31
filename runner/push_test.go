@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 )
 
 const pushTestAttempt = "0123456789abcdef0123456789abcdef"
@@ -483,8 +483,11 @@ func serveGit(t *testing.T, repo string, authorize func(user, password string) b
 	handler := &cgi.Handler{
 		Path: filepath.Join(execPath, "git-http-backend"),
 		Env: []string{
-			"GIT_PROJECT_ROOT=" + filepath.Dir(repo), "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=runner",
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_PROJECT_ROOT=" + filepath.Dir(repo),
+			"GIT_HTTP_EXPORT_ALL=1",
+			"REMOTE_USER=runner",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
 		},
 		InheritEnv: []string{"PATH"},
 	}

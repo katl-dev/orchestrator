@@ -66,7 +66,11 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 			CanResume: func(string) bool { return true },
 			Attempt: func(a *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 				run, err := s.attempts.RunAgent(ctx, j, a, env, work, jobs.Turn{
-					Text: turn.Text, Session: turn.Session, Fresh: turn.Fresh, Progress: turn.Progress, Baseline: baseline,
+					Text:     turn.Text,
+					Session:  turn.Session,
+					Fresh:    turn.Fresh,
+					Progress: turn.Progress,
+					Baseline: baseline,
 				})
 				baseline = run.SessionUsage
 				return jobs.Reply{Outcome: run.Outcome, Detail: run.Detail, Session: cmp.Or(run.Session, run.Resume), Result: run.Result, Progress: run.Progress}, err
@@ -108,10 +112,14 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 	f.add(github.Issue{Number: 9})
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	running := ledger.Attempt{
-		Role: config.RoleDesigner, Profile: interruptedProfile, Started: start,
-		Session: "lost", SessionUsage: []agent.Usage{{Model: "c", Input: 4}},
-		Turns: []ledger.ExecutionEvidence{{Commit: "c1"}},
-		Usage: []ledger.ModelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}}, Cost: 4,
+		Role:         config.RoleDesigner,
+		Profile:      interruptedProfile,
+		Started:      start,
+		Session:      "lost",
+		SessionUsage: []agent.Usage{{Model: "c", Input: 4}},
+		Turns:        []ledger.ExecutionEvidence{{Commit: "c1"}},
+		Usage:        []ledger.ModelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}},
+		Cost:         4,
 	}
 	f.seed(func(d *issue.Document) {
 		d.Ledger.Attempts = []ledger.Attempt{decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeTimeout, decidetest.WithStarted(start.Add(-time.Minute)), decidetest.WithCost(1))}

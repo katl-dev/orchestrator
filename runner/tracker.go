@@ -51,8 +51,11 @@ func (r *Runner) readTracker(ctx context.Context, caller Caller, call runnerclie
 			return "", status.Errorf(codes.InvalidArgument, "decode search arguments: %v", err)
 		}
 		reply, err := r.cfg.Client.SearchIssues(ctx, &apiv1.SearchIssuesRequest{
-			AttemptId: caller.Attempt, Generation: caller.Generation,
-			Query: args.Query, State: args.State, Limit: args.Limit,
+			AttemptId:  caller.Attempt,
+			Generation: caller.Generation,
+			Query:      args.Query,
+			State:      args.State,
+			Limit:      args.Limit,
 		})
 		return reply.GetText(), err
 	case runnerclient.ReadIssue:
@@ -61,8 +64,11 @@ func (r *Runner) readTracker(ctx context.Context, caller Caller, call runnerclie
 			return "", status.Errorf(codes.InvalidArgument, "decode issue arguments: %v", err)
 		}
 		reply, err := r.cfg.Client.ReadIssue(ctx, &apiv1.ReadIssueRequest{
-			AttemptId: caller.Attempt, Generation: caller.Generation,
-			Number: args.Number, AllComments: args.AllComments, Reviews: args.Reviews,
+			AttemptId:   caller.Attempt,
+			Generation:  caller.Generation,
+			Number:      args.Number,
+			AllComments: args.AllComments,
+			Reviews:     args.Reviews,
 		})
 		return reply.GetText(), err
 	case runnerclient.ReadDiff:
@@ -71,8 +77,11 @@ func (r *Runner) readTracker(ctx context.Context, caller Caller, call runnerclie
 			return "", status.Errorf(codes.InvalidArgument, "decode diff arguments: %v", err)
 		}
 		reply, err := r.cfg.Client.ReadDiff(ctx, &apiv1.ReadDiffRequest{
-			AttemptId: caller.Attempt, Generation: caller.Generation,
-			Number: args.Number, Paths: args.Paths, Content: args.Content,
+			AttemptId:  caller.Attempt,
+			Generation: caller.Generation,
+			Number:     args.Number,
+			Paths:      args.Paths,
+			Content:    args.Content,
 		})
 		return reply.GetText(), err
 	default:

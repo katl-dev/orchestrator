@@ -247,11 +247,19 @@ func (r reconciler) wantRunJudge(ctx context.Context, rec *storedRelease, index 
 	}
 	job := controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: rec.leaseItem(), Role: judge.Role, Charged: []int{int(rec.Issue.ObjectID)},
-			StartHead: d.head(), Profile: profile.String(), Rates: r.budget.Rates(profile),
+			WorkItem:  rec.leaseItem(),
+			Role:      judge.Role,
+			Charged:   []int{int(rec.Issue.ObjectID)},
+			StartHead: d.head(),
+			Profile:   profile.String(),
+			Rates:     r.budget.Rates(profile),
 		},
-		Owner: controlplane.Release, Generation: generation, Slots: map[string]int{"agent": 1},
-		Brief: brief, Files: files, TrimFileTails: true,
+		Owner:         controlplane.Release,
+		Generation:    generation,
+		Slots:         map[string]int{"agent": 1},
+		Brief:         brief,
+		Files:         files,
+		TrimFileTails: true,
 		ResultContext: &controlplane.ResultContext{Refusal: d.Judgement.Refusal},
 	}
 	*r.prepared = preparedJudgement{job: job}

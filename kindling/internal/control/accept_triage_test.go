@@ -87,7 +87,10 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, h := replanFixture(t, []string{
-				triageResult(t, ledger.TriageRedo, tc.disposition), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
+				triageResult(t, ledger.TriageRedo, tc.disposition),
+				planResult(t),
+				replanDelivery,
+				jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", tc.authorScript)
 			f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
 
@@ -143,7 +146,9 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			const backoffRequirement = "Reports retry backoff."
 			result := moveQueueRequirements()
 			result.Account = append(result.Account, issue.RequirementDisposition{
-				Quote: backoffRequirement, Disposition: "dropped", Evidence: tc.evidence,
+				Quote:       backoffRequirement,
+				Disposition: "dropped",
+				Evidence:    tc.evidence,
 			})
 			var again []string
 			if tc.evidence == "" {

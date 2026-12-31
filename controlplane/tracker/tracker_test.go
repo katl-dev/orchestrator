@@ -17,6 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -26,10 +31,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -121,7 +122,11 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				move.actor = 99
 			}
 			entries = append(entries, map[string]any{
-				"id": i + 1, "after": move.head, "ref": ref, "activity_type": "push", "actor": map[string]int{"id": move.actor},
+				"id":            i + 1,
+				"after":         move.head,
+				"ref":           ref,
+				"activity_type": "push",
+				"actor":         map[string]int{"id": move.actor},
 			})
 		}
 		f.reply(w, entries)
@@ -174,9 +179,13 @@ func (f *fakeGitHub) graph(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		f.graphReply(w, "pullRequest", map[string]any{
-			"number": call.Variables.Number, "baseRefOID": baseHead, "baseRefName": "private-base",
-			"headRefOID": head, "headRefName": ref, "title": "private-title",
-			"labels": map[string]any{"nodes": []map[string]string{{"name": "private-label"}}},
+			"number":      call.Variables.Number,
+			"baseRefOID":  baseHead,
+			"baseRefName": "private-base",
+			"headRefOID":  head,
+			"headRefName": ref,
+			"title":       "private-title",
+			"labels":      map[string]any{"nodes": []map[string]string{{"name": "private-label"}}},
 		})
 	case strings.HasPrefix(call.Query, "query FileAt(") && f.object != nil:
 		f.fileReads.Add(1)
@@ -248,8 +257,13 @@ func setup(t *testing.T, fake *fakeGitHub, maintainers ...int64) *fixture {
 func (f *fixture) grant(t *testing.T) controlplane.AttemptRecord {
 	t.Helper()
 	record, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
-		Runner: "holder", WorkItem: "7", Role: "triager", Grace: time.Minute,
-		BriefPR: 7, BriefPRHead: briefHead, StartHead: baseHead,
+		Runner:      "holder",
+		WorkItem:    "7",
+		Role:        "triager",
+		Grace:       time.Minute,
+		BriefPR:     7,
+		BriefPRHead: briefHead,
+		StartHead:   baseHead,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -442,18 +456,27 @@ func TestReadDiffRequiresLiveHolder(t *testing.T) {
 		name string
 		call func(context.Context, controlplane.AttemptRecord) error
 	}{
-		{"ReadDiff", func(ctx context.Context, record controlplane.AttemptRecord) error {
-			_, err := f.api.ReadDiff(ctx, request(record, 7, false))
-			return err
-		}},
-		{"SearchIssues", func(ctx context.Context, record controlplane.AttemptRecord) error {
-			_, err := f.api.SearchIssues(ctx, searchRequest(record, "tracker", "all"))
-			return err
-		}},
-		{"ReadIssue", func(ctx context.Context, record controlplane.AttemptRecord) error {
-			_, err := f.api.ReadIssue(ctx, issueRequest(record, 3, false, false))
-			return err
-		}},
+		{
+			"ReadDiff",
+			func(ctx context.Context, record controlplane.AttemptRecord) error {
+				_, err := f.api.ReadDiff(ctx, request(record, 7, false))
+				return err
+			},
+		},
+		{
+			"SearchIssues",
+			func(ctx context.Context, record controlplane.AttemptRecord) error {
+				_, err := f.api.SearchIssues(ctx, searchRequest(record, "tracker", "all"))
+				return err
+			},
+		},
+		{
+			"ReadIssue",
+			func(ctx context.Context, record controlplane.AttemptRecord) error {
+				_, err := f.api.ReadIssue(ctx, issueRequest(record, 3, false, false))
+				return err
+			},
+		},
 	}
 	for _, method := range methods {
 		for _, test := range []struct {
@@ -538,7 +561,7 @@ func TestReadDiffHidesActivityError(t *testing.T) {
 // Reject spending the response budget on unnamed errors or continuing to
 // fetch files after an oversized first block spends the budget.
 func TestReadDiffContentLimits(t *testing.T) {
-	fake := &fakeGitHub{object: func(_ context.Context, _ string, name string) any {
+	fake := &fakeGitHub{object: func(_ context.Context, _, name string) any {
 		switch name {
 		case "missing":
 			return nil
@@ -570,7 +593,7 @@ func TestReadDiffContentLimits(t *testing.T) {
 // Reject discarding already read content when a later file would use the
 // time reserved for the reply, and returning success before any file was read.
 func TestReadDiffContentDeadline(t *testing.T) {
-	fake := &fakeGitHub{object: func(ctx context.Context, _ string, name string) any {
+	fake := &fakeGitHub{object: func(ctx context.Context, _, name string) any {
 		switch name {
 		case "first":
 			return blob("received file")

@@ -21,9 +21,7 @@ type graphTransport func(*http.Request) (*http.Response, error)
 func (f graphTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func graphResponse(req *http.Request, status int, body string) *http.Response {
-	return &http.Response{
-		StatusCode: status, Request: req, Body: io.NopCloser(strings.NewReader(body)),
-	}
+	return &http.Response{StatusCode: status, Request: req, Body: io.NopCloser(strings.NewReader(body))}
 }
 
 // A transient failure can recover, a persistent one exhausts the attempt

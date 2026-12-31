@@ -297,7 +297,8 @@ func recurrenceDraft() Draft {
 			Title: "bootstrap: resolve GitHub repository identity once",
 			Body:  "Bootstrap resolves repository identity independently. A fixed repository and a remote lookup disagree outside the checkout. Bind one repository once and reuse the selection for every request." + criteria,
 		},
-		Kind: "task", Defect: true,
+		Kind:   "task",
+		Defect: true,
 	}
 }
 

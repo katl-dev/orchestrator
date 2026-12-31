@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -29,7 +31,6 @@ import (
 	"github.com/katl-dev/orchestrator/roles/rolestest"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -54,7 +55,8 @@ func workerScript(body, report string, passed bool, session string, input int) [
 	enc := json.NewEncoder(&script)
 	write := func(path, contents string) {
 		_ = enc.Encode(map[string]any{
-			"Kind": "file", "File": map[string]any{"Dir": 0, "Path": path, "Contents": contents},
+			"Kind": "file",
+			"File": map[string]any{"Dir": 0, "Path": path, "Contents": contents},
 		})
 	}
 	write("check-data", report)
@@ -62,11 +64,21 @@ func workerScript(body, report string, passed bool, session string, input int) [
 		write("passed", "yes\n")
 	}
 	_ = enc.Encode(map[string]any{"Kind": "usage", "UsageDelta": map[string]int{"Input": input}})
-	_ = enc.Encode(map[string]any{"Kind": "result", "Result": map[string]any{
-		"status": "done", "summary": "Update the tested file.",
-		"commit": map[string]string{"subject": deliveryCommit, "body": body},
-		"risks":  []string{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "workflow": nil, "journey": nil,
-	}})
+	_ = enc.Encode(map[string]any{
+		"Kind": "result",
+		"Result": map[string]any{
+			"status":     "done",
+			"summary":    "Update the tested file.",
+			"commit":     map[string]string{"subject": deliveryCommit, "body": body},
+			"risks":      []string{},
+			"decisions":  []any{},
+			"follow_ups": []any{},
+			"need":       nil,
+			"met":        nil,
+			"workflow":   nil,
+			"journey":    nil,
+		},
+	})
 	end := map[string]any{"Kind": "end", "End": "done"}
 	if session != "" {
 		end["Resume"] = session
@@ -249,9 +261,15 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 		waitFor(t, done)
 	})
 	if err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: "1", Role: settings.role, Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
-		Slots: map[string]int{"agent": 1}, Brief: settings.brief, P0: true, Rounds: rounds, Files: settings.files,
-		Resume: settings.resume, ResumeBrief: settings.resumeBrief, Holder: "a",
+		Grant:         controlplane.Grant{WorkItem: "1", Role: settings.role, Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
+		Slots:         map[string]int{"agent": 1},
+		Brief:         settings.brief,
+		P0:            true,
+		Rounds:        rounds,
+		Files:         settings.files,
+		Resume:        settings.resume,
+		ResumeBrief:   settings.resumeBrief,
+		Holder:        "a",
 		ResultContext: settings.resultContext,
 	}); err != nil {
 		t.Fatal(err)
@@ -363,7 +381,8 @@ documentation = ["docs/**/*.md"]
 			}
 			f := startDelivery(t, fake.New(bin, script), 1, "", "",
 				deliveryTestOptions{
-					role: "investigator", baseFiles: map[string]string{"source.go": "package source\n"},
+					role:         "investigator",
+					baseFiles:    map[string]string{"source.go": "package source\n"},
 					targetConfig: fmt.Sprintf(config, check, fix),
 				})
 			f.round(t)
@@ -577,9 +596,19 @@ printf 'mutated by the check\n' > passed`
 
 func environmentStopScript(commands []string, session string, edits map[string]string) []byte {
 	need := map[string]any{
-		"kind": "environment", "missing": "The shell needs development tools", "commands": commands,
-		"blocks": nil, "why": nil, "issue": nil, "tried": nil, "state": nil,
-		"concluded": nil, "suggest": nil, "category": nil, "scope": nil, "steps": nil,
+		"kind":      "environment",
+		"missing":   "The shell needs development tools",
+		"commands":  commands,
+		"blocks":    nil,
+		"why":       nil,
+		"issue":     nil,
+		"tried":     nil,
+		"state":     nil,
+		"concluded": nil,
+		"suggest":   nil,
+		"category":  nil,
+		"scope":     nil,
+		"steps":     nil,
 	}
 	return deliveryStopScript(need, session, edits)
 }
@@ -591,10 +620,21 @@ func deliveryStopScript(need map[string]any, session string, edits map[string]st
 		_ = enc.Encode(map[string]any{"Kind": "file", "File": map[string]any{"Dir": 0, "Path": path, "Contents": contents}})
 	}
 	_ = enc.Encode(map[string]any{"Kind": "usage", "UsageDelta": map[string]int{"Input": 7}})
-	_ = enc.Encode(map[string]any{"Kind": "result", "Result": map[string]any{
-		"status": "stopped", "need": need, "summary": nil, "commit": nil, "risks": nil,
-		"decisions": nil, "follow_ups": nil, "met": nil, "workflow": nil, "journey": nil,
-	}})
+	_ = enc.Encode(map[string]any{
+		"Kind": "result",
+		"Result": map[string]any{
+			"status":     "stopped",
+			"need":       need,
+			"summary":    nil,
+			"commit":     nil,
+			"risks":      nil,
+			"decisions":  nil,
+			"follow_ups": nil,
+			"met":        nil,
+			"workflow":   nil,
+			"journey":    nil,
+		},
+	})
 	end := map[string]any{"Kind": "end", "End": "done"}
 	if session != "" {
 		end["Resume"] = session
@@ -970,7 +1010,9 @@ func TestDeliveryReloadFreshFixTurnReceivesMechanicalHandover(t *testing.T) {
 	fix := environmentStopScript([]string{"bash"}, "", nil)
 	after := workerScript(deliveryBody, passingCheck, true, "", 11)
 	harness := reloadFallbackHarness{
-		Harness: fake.New(bin, first).WithResume("fix", fix), reloaded: fake.New(bin, after), canResume: true,
+		Harness:   fake.New(bin, first).WithResume("fix", fix),
+		reloaded:  fake.New(bin, after),
+		canResume: true,
 	}
 	nix := newFakeNix(t)
 	f := startDelivery(t, harness, 2, checkEditedFile, "", deliveryTestOptions{
@@ -1025,10 +1067,19 @@ func TestDeliveryAdoptsInterruptedShellReload(t *testing.T) {
 func TestDeliveryReloadRejectsInvalidNamesAndPreservesHandover(t *testing.T) {
 	bin := buildHarnessExecutable(t)
 	handover := map[string]any{
-		"kind": "handover", "missing": "The fixture needs another approach",
-		"tried": "Tried the shell change.", "state": "The edits are in the worktree.",
-		"concluded": "The scope needs splitting.", "suggest": "split",
-		"blocks": nil, "why": nil, "issue": nil, "commands": nil, "category": nil, "scope": nil, "steps": nil,
+		"kind":      "handover",
+		"missing":   "The fixture needs another approach",
+		"tried":     "Tried the shell change.",
+		"state":     "The edits are in the worktree.",
+		"concluded": "The scope needs splitting.",
+		"suggest":   "split",
+		"blocks":    nil,
+		"why":       nil,
+		"issue":     nil,
+		"commands":  nil,
+		"category":  nil,
+		"scope":     nil,
+		"steps":     nil,
 	}
 	for _, tc := range []struct {
 		name, outcome, need string
@@ -1265,12 +1316,15 @@ func TestDeliveryKeepsLeaseFilesAcrossFreshTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	starts := 0
-	r.units = &attemptStartObserver{units: r.units, beforeStart: func(id string) {
-		starts++
-		if got, err := os.ReadFile(path); err != nil || string(got) != edited {
-			t.Errorf("second turn's input = %q (%v), want %q", got, err, edited)
-		}
-	}}
+	r.units = &attemptStartObserver{
+		units: r.units,
+		beforeStart: func(id string) {
+			starts++
+			if got, err := os.ReadFile(path); err != nil || string(got) != edited {
+				t.Errorf("second turn's input = %q (%v), want %q", got, err, edited)
+			}
+		},
+	}
 	r.held["agent"] = 0
 	f.round(t)
 	if starts != 1 {
@@ -1585,8 +1639,11 @@ func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
 	cache := r.layout.cacheDir("1")
 	stale := filepath.Join(cache, "old")
 	lease.Refresh = &apiv1.Command{Args: []string{
-		"/bin/sh", "-c",
-		`test ! -e "$1" || { printf 'old cache entry\n' >&2; exit 1; }`, "refresh", stale,
+		"/bin/sh",
+		"-c",
+		`test ! -e "$1" || { printf 'old cache entry\n' >&2; exit 1; }`,
+		"refresh",
+		stale,
 	}}
 	p := r.prepareAttempt(t.Context(), lease, prepareInput{})
 	if p.err != nil {
@@ -1682,8 +1739,12 @@ func TestDeliveryAdoptionReleasesAbandonedCheckout(t *testing.T) {
 	}
 	name := checkPrefix + lease.GetAttemptId()
 	if err := r.units.start(t.Context(), unitSpec{
-		Name: name, Dir: worktree, Argv: []string{"/bin/sh", "-c", "exec sleep 60"},
-		Stdin: os.DevNull, Stdout: filepath.Join(t.TempDir(), "stdout"), Stderr: filepath.Join(t.TempDir(), "stderr"),
+		Name:    name,
+		Dir:     worktree,
+		Argv:    []string{"/bin/sh", "-c", "exec sleep 60"},
+		Stdin:   os.DevNull,
+		Stdout:  filepath.Join(t.TempDir(), "stdout"),
+		Stderr:  filepath.Join(t.TempDir(), "stderr"),
 		Runtime: time.Minute,
 	}); err != nil {
 		t.Fatal(err)
@@ -1748,7 +1809,8 @@ func TestDeliveryResumesLeaseSession(t *testing.T) {
 				harness = freshDeliveryHarness{h}
 			}
 			f := startDelivery(t, harness, 3, checkEditedFile, "", deliveryTestOptions{
-				resume: "previous-session", resumeBrief: "## Failed checks\n\nGate failed",
+				resume:      "previous-session",
+				resumeBrief: "## Failed checks\n\nGate failed",
 			})
 			f.round(t)
 			f.finishPush(t)
@@ -2245,14 +2307,29 @@ func TestAdoptedDeliveryPreservesCredentialFailure(t *testing.T) {
 func TestAdoptedDebuggerFileErrors(t *testing.T) {
 	const name = "hand-back.md"
 	handBack := rolestest.Debugger(map[string]any{
-		"status": "handed_back", "commit": nil, "cause": nil, "ruled_out": nil,
+		"status":    "handed_back",
+		"commit":    nil,
+		"cause":     nil,
+		"ruled_out": nil,
 	})
 	stopped := rolestest.Debugger(map[string]any{
-		"status": "stopped", "commit": nil, "cause": nil, "ruled_out": nil,
+		"status":    "stopped",
+		"commit":    nil,
+		"cause":     nil,
+		"ruled_out": nil,
 		"need": map[string]any{
-			"kind": "environment", "missing": "Test command", "commands": []string{"test"},
-			"blocks": nil, "why": nil, "issue": nil, "tried": nil, "state": nil,
-			"concluded": nil, "suggest": nil, "category": nil, "steps": nil,
+			"kind":      "environment",
+			"missing":   "Test command",
+			"commands":  []string{"test"},
+			"blocks":    nil,
+			"why":       nil,
+			"issue":     nil,
+			"tried":     nil,
+			"state":     nil,
+			"concluded": nil,
+			"suggest":   nil,
+			"category":  nil,
+			"steps":     nil,
 		},
 	})
 	bin := buildHarnessExecutable(t)

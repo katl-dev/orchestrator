@@ -63,8 +63,10 @@ func (r reconciler) stepCycleHolds(ctx context.Context, key controlplane.Key) (t
 			}
 		}
 		_, next, err := r.decisions.Hold(ctx, decisions.HoldRequest{
-			Number: number, Category: decisions.HoldDependencyCycle, Cause: fact.Raise,
-			Cycle: &fact.Cycle,
+			Number:   number,
+			Category: decisions.HoldDependencyCycle,
+			Cause:    fact.Raise,
+			Cycle:    &fact.Cycle,
 		})
 		return max(next, time.Millisecond), err
 	}

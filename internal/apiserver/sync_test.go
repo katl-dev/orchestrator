@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func TestEncodeJourneySetup(t *testing.T) {
@@ -30,19 +31,40 @@ func TestEncodeLeaseKindFields(t *testing.T) {
 	// as well as losing fields required by its own kind.
 	gate := controlplane.LeaseGate{Name: "gate", Command: []string{"gate"}}
 	lease := controlplane.LeaseGrant{
-		ID: "attempt", Generation: 1, WorkItem: "item",
-		Slots: map[string]int{"build": 1}, TimeLeft: time.Minute, StartHead: "head",
-		Prepare: []string{"prepare"}, Refresh: []string{"refresh"}, Timeout: time.Minute,
-		Environment: target.Environment{Shell: "default"}, ConfigCommit: "config",
-		Role: "author", Profile: "profile", Brief: "brief", Resume: "session", ResumeBrief: "resume",
+		ID:           "attempt",
+		Generation:   1,
+		WorkItem:     "item",
+		Slots:        map[string]int{"build": 1},
+		TimeLeft:     time.Minute,
+		StartHead:    "head",
+		Prepare:      []string{"prepare"},
+		Refresh:      []string{"refresh"},
+		Timeout:      time.Minute,
+		Environment:  target.Environment{Shell: "default"},
+		ConfigCommit: "config",
+		Role:         "author",
+		Profile:      "profile",
+		Brief:        "brief",
+		Resume:       "session",
+		ResumeBrief:  "resume",
 		ReviewedHead: "reviewed",
-		Fix:          [][]string{{"fix"}}, Context: []string{"context"}, Focused: []string{"focused"},
-		Check: []string{"check"}, Flakes: "flakes", Rounds: 1, Gates: []controlplane.LeaseGate{gate},
+		Fix:          [][]string{{"fix"}},
+		Context:      []string{"context"},
+		Focused:      []string{"focused"},
+		Check:        []string{"check"},
+		Flakes:       "flakes",
+		Rounds:       1,
+		Gates:        []controlplane.LeaseGate{gate},
 		Journeys: target.Journeys{
-			Build: []string{"build"}, Up: []string{"up"}, Clean: []string{"clean"}, Requires: []string{"libvirt"},
+			Build:    []string{"build"},
+			Up:       []string{"up"},
+			Clean:    []string{"clean"},
+			Requires: []string{"libvirt"},
 		},
-		JourneySetup: &target.UpSetup{Nodes: 1}, WorldHold: time.Minute,
-		Files: map[string][]byte{"report": []byte("report")}, ResultContext: &controlplane.ResultContext{LaterRound: true},
+		JourneySetup:  &target.UpSetup{Nodes: 1},
+		WorldHold:     time.Minute,
+		Files:         map[string][]byte{"report": []byte("report")},
+		ResultContext: &controlplane.ResultContext{LaterRound: true},
 	}
 	lease.Journeys.Timeout.Duration = time.Minute
 	common := strings.Fields("kind attempt_id generation work_item slots time_left_millis start_head prepare refresh command_timeout_millis environment config_commit")
@@ -51,9 +73,14 @@ func TestEncodeLeaseKindFields(t *testing.T) {
 		inputs       controlplane.KindInputs
 	}{
 		{apitransport.KindGate, "run_gate gate_base", controlplane.GateLease{Gate: gate, Base: "base"}},
-		{apitransport.KindRebase, "role rebase_onto rebase_turns check flakes", controlplane.RebaseInputs{
-			Onto: "onto", Turns: []controlplane.TurnGrant{{Role: "resolver", Profile: "test/m/default"}},
-		}},
+		{
+			apitransport.KindRebase,
+			"role rebase_onto rebase_turns check flakes",
+			controlplane.RebaseInputs{
+				Onto:  "onto",
+				Turns: []controlplane.TurnGrant{{Role: "resolver", Profile: "test/m/default"}},
+			},
+		},
 		{apitransport.KindRole, "role profile brief resume_session resume_brief reviewed_head fix context focused check flakes round_limit gates journey_build journey_setup journey_up journey_clean journey_timeout_millis world_hold_millis files result_context journey_requires", controlplane.RoleInputs{}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
@@ -114,8 +141,11 @@ func TestDecodeResultKind(t *testing.T) {
 // for the rest of the reply.
 func TestLeaseFits(t *testing.T) {
 	lease := controlplane.LeaseGrant{
-		Role: "triager", Profile: "fixture/triage/high", Slots: map[string]int{"agent": 1},
-		StartHead: strings.Repeat("a", 40), Brief: strings.Repeat("x", apitransport.MaxMessageSize),
+		Role:      "triager",
+		Profile:   "fixture/triage/high",
+		Slots:     map[string]int{"agent": 1},
+		StartHead: strings.Repeat("a", 40),
+		Brief:     strings.Repeat("x", apitransport.MaxMessageSize),
 	}
 	const limit = apitransport.MaxMessageSize - (4 << 10) - (64 << 10)
 	size := func() int {

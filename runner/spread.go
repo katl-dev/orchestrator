@@ -34,7 +34,11 @@ func (r *Runner) prepareSpread(ctx context.Context, lease *apiv1.Lease, _ prepar
 	defer cancel()
 	page := r.readSpread(ctx, read)
 	return prepareOutcome{step: &apiv1.SpreadResult{
-		ReadId: page.ID, Digest: page.Digest, Size: int64(page.Size), Data: page.Data, Incomplete: page.Incomplete,
+		ReadId:     page.ID,
+		Digest:     page.Digest,
+		Size:       int64(page.Size),
+		Data:       page.Data,
+		Incomplete: page.Incomplete,
 	}}
 }
 
@@ -50,7 +54,10 @@ func (r *Runner) readSpread(ctx context.Context, read spreadread.Request) spread
 	}
 	git := func(args ...string) ([]byte, error) {
 		return runGitRawInput(ctx, nil, nil, append([]string{
-			"--no-replace-objects", "--literal-pathspecs", "--git-dir", r.layout.mirror(),
+			"--no-replace-objects",
+			"--literal-pathspecs",
+			"--git-dir",
+			r.layout.mirror(),
 		}, args...)...)
 	}
 	value, err := measureSpread(git, read)
@@ -187,9 +194,7 @@ func measureSpreadWindow(git func(...string) ([]byte, error), read spreadread.Re
 	if err != nil {
 		return spreadread.WindowResult{}, err
 	}
-	result := spreadread.WindowResult{
-		Steps: changeSteps(w.Changes), Files: w.Files,
-	}
+	result := spreadread.WindowResult{Steps: changeSteps(w.Changes), Files: w.Files}
 	for _, change := range w.Changes {
 		if row, ok := change.Movement(); ok {
 			result.Movement = append(result.Movement, row)
@@ -270,7 +275,10 @@ func compareSpreadWindows(git func(...string) ([]byte, error), read spreadread.R
 	}
 	comparison, err := spread.CompareCorrection(git, read.Paths.Classify, history, before, after, read.Finding.Finding)
 	return spreadread.ComparisonResult{
-		Comparison: comparison, Before: changeSteps(before.Changes), After: changeSteps(after.Changes),
-		BeforeSupport: spreadread.SupportFor(comparison.Before), AfterSupport: spreadread.SupportFor(comparison.After),
+		Comparison:    comparison,
+		Before:        changeSteps(before.Changes),
+		After:         changeSteps(after.Changes),
+		BeforeSupport: spreadread.SupportFor(comparison.Before),
+		AfterSupport:  spreadread.SupportFor(comparison.After),
 	}, err
 }

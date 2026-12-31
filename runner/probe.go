@@ -8,13 +8,14 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const probeRuntime = 2 * time.Minute
@@ -74,9 +75,15 @@ func (r *Runner) probeArgv(ctx context.Context, dir, harness string, launch agen
 		}
 	}
 	argv, err := sandbox.Box{
-		Env: env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
-		Work: work, Scratch: scratch, Etc: r.layout.etcDir(),
-		Harness: closure, SignIns: signIns, ExtraEnv: launch.Env,
+		Env:      env,
+		Tools:    r.cfg.Sandbox,
+		Profile:  sandbox.Agent,
+		Work:     work,
+		Scratch:  scratch,
+		Etc:      r.layout.etcDir(),
+		Harness:  closure,
+		SignIns:  signIns,
+		ExtraEnv: launch.Env,
 	}.Argv(launch.Argv)
 	return argv, err == nil
 }
@@ -136,9 +143,16 @@ func (r *Runner) probeUsage(ctx context.Context, pool, harness string, probe age
 		_ = r.units.release(cleanup, name)
 	}()
 	if err := r.units.start(ctx, unitSpec{
-		Name: name, Slice: attemptSlice, Dir: dir, Argv: argv, Needs: launch.Needs,
-		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
-		Limits: r.cfg.Limits, Runtime: probeRuntime,
+		Name:    name,
+		Slice:   attemptSlice,
+		Dir:     dir,
+		Argv:    argv,
+		Needs:   launch.Needs,
+		Stdin:   files.stdin,
+		Stdout:  files.stream,
+		Stderr:  files.log,
+		Limits:  r.cfg.Limits,
+		Runtime: probeRuntime,
 	}); err != nil {
 		return nil
 	}

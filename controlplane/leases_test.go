@@ -163,19 +163,31 @@ timeout = "1h"
 			}
 			job := Job{
 				Grant: Grant{
-					WorkItem: "7", Role: "author", Profile: "fixture/write/medium", StartHead: "start-head",
-					ReviewedHead: "reviewed-head", WritesBranch: true, Branch: "work/7",
+					WorkItem:     "7",
+					Role:         "author",
+					Profile:      "fixture/write/medium",
+					StartHead:    "start-head",
+					ReviewedHead: "reviewed-head",
+					WritesBranch: true,
+					Branch:       "work/7",
 				},
-				Brief: "full brief", Resume: "session", Holder: "worker", ResumeBrief: "resume brief",
-				Slots: map[string]int{"agent": 1}, P0: tc.p0, Rounds: tc.rounds,
-				Files: map[string][]byte{"build.log": []byte("diagnostics")}, TrimFileTails: true,
+				Brief:         "full brief",
+				Resume:        "session",
+				Holder:        "worker",
+				ResumeBrief:   "resume brief",
+				Slots:         map[string]int{"agent": 1},
+				P0:            tc.p0,
+				Rounds:        tc.rounds,
+				Files:         map[string][]byte{"build.log": []byte("diagnostics")},
+				TrimFileTails: true,
 				ResultContext: &ResultContext{LaterRound: true, EarlierFindings: 1, FollowUpKeys: []string{"next"}},
 			}
 			assembled := leases.Assemble(job)
 			wantJob(t, leases, job)
 			var captured LeaseGrant
 			granted := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{
-				Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+				Labels:    []string{"fixture"},
+				FreeSlots: map[string]int{"agent": 1},
 				AdmitGrant: func(_ SyncAnswer, candidate *LeaseGrant) bool {
 					captured = *candidate
 					return true
@@ -408,8 +420,10 @@ func TestLeaseChecksDependenciesAtGrant(t *testing.T) {
 			const number = 17
 			key := IssueKey(number)
 			job := Job{
-				Grant:  Grant{WorkItem: key.ID, Role: "author", WritesBranch: true, Branch: "wi-17"},
-				Resume: "session", Holder: "offline", ResumeBrief: "resume",
+				Grant:       Grant{WorkItem: key.ID, Role: "author", WritesBranch: true, Branch: "wi-17"},
+				Resume:      "session",
+				Holder:      "offline",
+				ResumeBrief: "resume",
 			}
 			wantJob(t, leases, job)
 			cfg, _, _ := store.Target()
@@ -578,9 +592,13 @@ func TestSessionAffinity(t *testing.T) {
 				t.Fatal(err)
 			}
 			job := Job{
-				Grant:  Grant{WorkItem: "1", Role: "author", WritesBranch: true, Branch: "wi-1"},
-				Resume: "opaque", Holder: "a", ResumeBrief: "check report", Brief: "full context",
-				Slots: map[string]int{"agent": 1}, P0: tc.p0,
+				Grant:       Grant{WorkItem: "1", Role: "author", WritesBranch: true, Branch: "wi-1"},
+				Resume:      "opaque",
+				Holder:      "a",
+				ResumeBrief: "check report",
+				Brief:       "full context",
+				Slots:       map[string]int{"agent": 1},
+				P0:          tc.p0,
 			}
 			wantJob(t, leases, job)
 			free := SyncReport{FreeSlots: map[string]int{"agent": 1}}
@@ -687,7 +705,9 @@ func TestResultsWaitForSettlement(t *testing.T) {
 	wantJob(t, leases, job)
 	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
 	report := SyncReport{Attempts: []AttemptReport{{
-		ID: lease.ID, Generation: lease.Generation, Result: &AttemptResult{Outcome: measures.OutcomeDone},
+		ID:         lease.ID,
+		Generation: lease.Generation,
+		Result:     &AttemptResult{Outcome: measures.OutcomeDone},
 	}}}
 
 	wantJob(t, leases, job)
@@ -830,17 +850,21 @@ func TestEnvironmentErrorDoesNotStopRenewalOrResults(t *testing.T) {
 	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
 	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{Labels: x86}))
 	answer := syncRunner(t, leases, "a", SyncReport{
-		Labels: x86, EnvironmentError: "broken",
-		Attempts: []AttemptReport{{ID: lease.ID, Generation: lease.Generation}},
+		Labels:           x86,
+		EnvironmentError: "broken",
+		Attempts:         []AttemptReport{{ID: lease.ID, Generation: lease.Generation}},
 	})
 	if len(answer.Renewed) != 1 || len(answer.Stop) != 0 {
 		t.Fatalf("answer = %+v, want the lease renewed", answer)
 	}
 	syncRunner(t, leases, "a", SyncReport{
-		Labels: x86, EnvironmentError: "broken",
-		Attempts: []AttemptReport{{ID: lease.ID, Generation: lease.Generation, Result: &AttemptResult{
-			Outcome: measures.OutcomeStopped, EnvironmentError: "broken",
-		}}},
+		Labels:           x86,
+		EnvironmentError: "broken",
+		Attempts: []AttemptReport{{
+			ID:         lease.ID,
+			Generation: lease.Generation,
+			Result:     &AttemptResult{Outcome: measures.OutcomeStopped, EnvironmentError: "broken"},
+		}},
 	})
 	if got := checkAttempt(t, leases, lease.ID, measures.StateEnded); got.EnvironmentError != "broken" {
 		t.Fatalf("attempt environment error = %q, want it recorded", got.EnvironmentError)
@@ -963,8 +987,10 @@ func TestLeaseAvoidRunners(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			leases, offset := testLeases(t)
 			report := SyncReport{
-				Labels: []string{"images", "system/other"}, SupportsScreenedWorldCalls: true,
-				FreeSlots: map[string]int{"vm": 2}, TotalSlots: map[string]int{"vm": 2},
+				Labels:                     []string{"images", "system/other"},
+				SupportsScreenedWorldCalls: true,
+				FreeSlots:                  map[string]int{"vm": 2},
+				TotalSlots:                 map[string]int{"vm": 2},
 			}
 			avoid := []string{"r1"}
 			switch tc {
@@ -997,13 +1023,19 @@ func TestLeaseAvoidRunners(t *testing.T) {
 			}
 
 			wantJob(t, leases, Job{
-				Grant: Grant{WorkItem: "1", Role: "journey-runner"}, JourneySetup: &target.UpSetup{Nodes: 2},
-				Labels: []string{"images"}, Slots: map[string]int{"vm": 2}, Build: true, AvoidRunners: avoid,
+				Grant:        Grant{WorkItem: "1", Role: "journey-runner"},
+				JourneySetup: &target.UpSetup{Nodes: 2},
+				Labels:       []string{"images"},
+				Slots:        map[string]int{"vm": 2},
+				Build:        true,
+				AvoidRunners: avoid,
 			})
 			avoid[0] = "different-runner"
 			capable := SyncReport{
-				Labels: []string{"images", "system/local"}, SupportsScreenedWorldCalls: true,
-				FreeSlots: map[string]int{"vm": 2}, TotalSlots: map[string]int{"vm": 2},
+				Labels:                     []string{"images", "system/local"},
+				SupportsScreenedWorldCalls: true,
+				FreeSlots:                  map[string]int{"vm": 2},
+				TotalSlots:                 map[string]int{"vm": 2},
 			}
 			result := syncRunner(t, leases, "r1", capable)
 			if tc == "eligible" || tc == "busy" {
@@ -1057,7 +1089,8 @@ timeout = "1m"
 		}
 	}
 	grant := oneGrant(t, syncRunner(t, leases, "capable", SyncReport{
-		Labels: []string{"test", "images"}, SupportsScreenedWorldCalls: true,
+		Labels:                     []string{"test", "images"},
+		SupportsScreenedWorldCalls: true,
 	}))
 	if grant.ConfigCommit != "updated" || !slices.Equal(grant.Journeys.Up, []string{"bring-up"}) ||
 		grant.JourneySetup == nil || *grant.JourneySetup != (target.UpSetup{Nodes: 2, Config: "one control plane"}) {

@@ -113,8 +113,9 @@ func excerpt(h *residualHunk, limit, authorLine int) excerptText {
 		priority = oldCount + anchor - start
 	}
 	return excerptText{
-		hunk:  HunkEvidence{OldLine: h.Old.Line, NewLine: h.New.Line, OmittedLines: len(before) + len(after)},
-		lines: lines, priority: priority,
+		hunk:     HunkEvidence{OldLine: h.Old.Line, NewLine: h.New.Line, OmittedLines: len(before) + len(after)},
+		lines:    lines,
+		priority: priority,
 	}
 }
 
@@ -328,8 +329,12 @@ func (p pathExample) evidence(gain bool) (PathEvidence, excerptText, excerptText
 		p.hunks = gaining
 	}
 	e := PathEvidence{
-		Path: p.path, Side: p.side, Class: p.class, Unavailable: len(p.hunks) == 0,
-		AuthorLine: p.author.Line, OmittedHunks: totalHunks,
+		Path:         p.path,
+		Side:         p.side,
+		Class:        p.class,
+		Unavailable:  len(p.hunks) == 0,
+		AuthorLine:   p.author.Line,
+		OmittedHunks: totalHunks,
 	}
 	if p.file.Path != p.path {
 		e.WindowFile = p.file.Path
@@ -382,15 +387,20 @@ func (w Window) Evidence(git func(...string) ([]byte, error), selected []Signal)
 
 func (w Window) signalEvidence(git func(...string) ([]byte, error), signal Signal, number, allowance int) (WindowEvidence, error) {
 	e := WindowEvidence{
-		Number: number, Count: signal.Count, Denominator: signal.Denominator,
-		Threshold: signal.Threshold, CountThreshold: signal.CountThreshold,
-		OtherDenominator: signal.OtherDenominator, Cost: w.CompareCost(signal),
+		Number:           number,
+		Count:            signal.Count,
+		Denominator:      signal.Denominator,
+		Threshold:        signal.Threshold,
+		CountThreshold:   signal.CountThreshold,
+		OtherDenominator: signal.OtherDenominator,
+		Cost:             w.CompareCost(signal),
 	}
 	if g := signal.Groups; g != nil {
 		e.Groups = &GroupEvidencePair{
-			First:   GroupEvidence{Count: len(g.First.Support), OmittedMembers: len(g.First.Members)},
-			Second:  GroupEvidence{Count: len(g.Second.Support), OmittedMembers: len(g.Second.Members)},
-			Overlap: len(g.Overlap), Threshold: signal.OverlapThreshold,
+			First:     GroupEvidence{Count: len(g.First.Support), OmittedMembers: len(g.First.Members)},
+			Second:    GroupEvidence{Count: len(g.Second.Support), OmittedMembers: len(g.Second.Members)},
+			Overlap:   len(g.Overlap),
+			Threshold: signal.OverlapThreshold,
 		}
 	}
 	members := signal.Key.memberNames(w.End)

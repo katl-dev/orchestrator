@@ -60,7 +60,10 @@ func TestWorkflowRunWebhookRequeuesRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := store.Write(ctx, key, controlplane.Change{
-				ExpectedRevision: revision, Phase: string(release.Working), Data: data, Cause: "seed release",
+				ExpectedRevision: revision,
+				Phase:            string(release.Working),
+				Data:             data,
+				Cause:            "seed release",
 			}); err != nil {
 				t.Fatal(err)
 			}

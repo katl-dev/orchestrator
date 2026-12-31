@@ -49,8 +49,10 @@ func NewRepo(t *testing.T) *Repo {
 	t.Helper()
 	root := t.TempDir()
 	r := &Repo{
-		t: t, Origin: filepath.Join(root, "origin"), State: filepath.Join(root, "state"),
-		Token: func(context.Context) (string, error) { return "fixture-token", nil },
+		t:      t,
+		Origin: filepath.Join(root, "origin"),
+		State:  filepath.Join(root, "state"),
+		Token:  func(context.Context) (string, error) { return "fixture-token", nil },
 	}
 	r.WS = gitws.New(r.State, "", func(ctx context.Context) (string, error) { return r.Token(ctx) })
 	r.WS.SetIdentity(github.Account{Login: "kindling[bot]", ID: 56})

@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
-	apiv1 "github.com/katl-dev/orchestrator/api/v1"
-	"github.com/katl-dev/orchestrator/internal/apitransport"
-	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/measures"
 )
 
 func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
@@ -241,9 +242,13 @@ func TestRunnerGatesResultOnUploads(t *testing.T) {
 
 func workItemLease(id, item string, slots int32) *apiv1.Lease {
 	return &apiv1.Lease{
-		Kind:      apitransport.KindRole,
-		AttemptId: id, Generation: 1, WorkItem: item, Role: "author", Profile: testProfile,
-		Slots: map[string]int32{"agent": slots},
+		Kind:       apitransport.KindRole,
+		AttemptId:  id,
+		Generation: 1,
+		WorkItem:   item,
+		Role:       "author",
+		Profile:    testProfile,
+		Slots:      map[string]int32{"agent": slots},
 	}
 }
 
@@ -280,7 +285,8 @@ func TestRunnerReleaseMarkFollowsAnswersAndLeases(t *testing.T) {
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
 	r.nixReady = false
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{
-		workItemLease("a1", "2", 5), workItemLease("b1", "1", 5),
+		workItemLease("a1", "2", 5),
+		workItemLease("b1", "1", 5),
 	}})
 	if items := requestOnce(t, r).GetWorkItems(); !slices.Equal(items, []string{"1", "2"}) {
 		t.Fatalf("sync work items = %v, want [1 2] sorted", items)

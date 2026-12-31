@@ -45,7 +45,8 @@ func classifySummaryFailure(t *testing.T, workflow string) mergeGroupOutcome {
 	_, gh := controltest.NewGitHub(t, st)
 	rd := &Reader{GitHub: gh, Log: slog.New(slog.DiscardHandler)}
 	got, err := rd.classifyMergeGroup(t.Context(), []github.MergeGroupRun{{
-		Path: path, HeadSHA: sha,
+		Path:    path,
+		HeadSHA: sha,
 		Jobs: []github.Job{
 			{ID: 42, Name: "Checks", Status: "completed", Conclusion: "cancelled"},
 			{ID: 43, Name: "CI", Status: "completed", Conclusion: "failure"},
@@ -87,7 +88,9 @@ func TestUnrecognisedSummaryFailureIsReal(t *testing.T) {
 		{"ambiguous name", replaced(deliverSummaryStep, deliverSummaryStep+"  other:\n    name: CI\n")},
 		{"expression name", replaced("name: CI", "name: ${{ inputs.summary }}")},
 		{"no needs path", replaced("needs: [middle]", "needs: []")},
-		{"alias names an unrelated job", replaced(`  middle:
+		{
+			"alias names an unrelated job",
+			replaced(`  middle:
     needs: checks
   result:
     name: CI
@@ -98,16 +101,20 @@ func TestUnrecognisedSummaryFailureIsReal(t *testing.T) {
   result:
     name: CI
     needs: *checks
-`)},
+`),
+		},
 		{"uses step", replaced(deliverSummaryStep, "    steps:\n      - uses: actions/checkout@v7\n")},
 		{"reusable workflow", replaced("    runs-on: ubuntu-24.04\n"+deliverSummaryStep, "    uses: ./.github/workflows/other.yml\n")},
-		{"independent shell check", replaced(deliverSummaryStep, `    steps:
+		{
+			"independent shell check",
+			replaced(deliverSummaryStep, `    steps:
       - run: |
           git init
           git fetch "${{ github.server_url }}/${{ github.repository }}.git" "$GITHUB_SHA"
           git checkout FETCH_HEAD
           ./scripts/check
-`)},
+`),
+		},
 		{"second step", replaced(deliverSummaryStep, deliverSummaryStep+"      - run: ./scripts/check\n")},
 		{"extra command", replaced(deliverSummaryRun, deliverSummaryRun+"; ./scripts/check")},
 		{"checks need outputs", replaced(deliverSummaryRun, `jq -e '.middle.outputs.checked == "true"' <<<"$NEEDS"`)},

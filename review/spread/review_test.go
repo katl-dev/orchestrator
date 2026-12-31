@@ -20,18 +20,27 @@ func TestArchitectureEvidenceKeepsIdentifiersWithinBudget(t *testing.T) {
 		if window {
 			for _, id := range []string{"first", "last"} {
 				input.Window = append(input.Window, WindowReviewCandidate{
-					ID: id, Key: Key{Measure: Hot, Path: "parser.go"}, Related: []int{17},
-					Evidence: WindowEvidence{Count: 30, Denominator: 50, Threshold: 10, Changes: []ChangeEvidence{
-						{ID: "1", Commit: "old", Paths: []PathEvidence{{ID: "1.1", Path: "parser.go", HunkEvidence: HunkEvidence{Lines: []string{large}}}}},
-					}},
+					ID:      id,
+					Key:     Key{Measure: Hot, Path: "parser.go"},
+					Related: []int{17},
+					Evidence: WindowEvidence{
+						Count:       30,
+						Denominator: 50,
+						Threshold:   10,
+						Changes: []ChangeEvidence{
+							{ID: "1", Commit: "old", Paths: []PathEvidence{{ID: "1.1", Path: "parser.go", HunkEvidence: HunkEvidence{Lines: []string{large}}}}},
+						},
+					},
 				})
 			}
 		} else {
 			input.Head = &Head{Revision: end}
 			for _, id := range []string{"first", "last"} {
 				input.Head.Candidates = append(input.Head.Candidates, Candidate{
-					ID: id, FileCount: 2, Edit: Edit{Before: "Parser", After: "default"},
-					Sites: []Site{{Path: "parser.go", After: large}, {Path: "other.go", Before: large}},
+					ID:        id,
+					FileCount: 2,
+					Edit:      Edit{Before: "Parser", After: "default"},
+					Sites:     []Site{{Path: "parser.go", After: large}, {Path: "other.go", Before: large}},
 				})
 			}
 		}

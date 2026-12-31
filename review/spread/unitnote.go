@@ -55,9 +55,15 @@ func NewUnitNote(end string, units []Signal, head Head, issue func(Key) int, ren
 	var matches []match
 	for _, s := range units {
 		m := match{row: UnitRow{
-			Unit: s.Key.Path, Companion: s.Key.Companion, Measure: s.Key.Measure,
-			Count: s.Count, Denominator: s.Denominator, OtherDenominator: s.OtherDenominator,
-			Threshold: s.Threshold, CountThreshold: s.CountThreshold, Issue: issue(s.Key),
+			Unit:             s.Key.Path,
+			Companion:        s.Key.Companion,
+			Measure:          s.Key.Measure,
+			Count:            s.Count,
+			Denominator:      s.Denominator,
+			OtherDenominator: s.OtherDenominator,
+			Threshold:        s.Threshold,
+			CountThreshold:   s.CountThreshold,
+			Issue:            issue(s.Key),
 		}}
 		for _, name := range s.Key.Names(end) {
 			if files := created[name.Path]; name.Unit && name.State == Live && len(files) > 0 {

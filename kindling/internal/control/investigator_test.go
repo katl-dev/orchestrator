@@ -30,8 +30,11 @@ func spikeFollowups() []ledger.Followup {
 
 func spikeResult(f []ledger.Followup) string {
 	return jobstest.JSON(author.InvestigatorResult{
-		Status: ledger.OutcomeDone, Answer: "answered", Summary: "The experiment established the limit.",
-		CommitSubject: "Record the experiment", Followups: f,
+		Status:        ledger.OutcomeDone,
+		Answer:        "answered",
+		Summary:       "The experiment established the limit.",
+		CommitSubject: "Record the experiment",
+		Followups:     f,
 	})
 }
 
@@ -116,13 +119,26 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		st.Edges = map[int][]int{10: {7}, 11: {7}}
 	})
 	f.record(ledger.Attempt{
-		Role: config.RoleInvestigator, Outcome: ledger.OutcomeDone, Profile: "two/c/low", Head: head,
-		Answer: "answered", Followups: spikeFollowups()[:1], Dependants: []int{10, 11}, Report: report,
+		Role:       config.RoleInvestigator,
+		Outcome:    ledger.OutcomeDone,
+		Profile:    "two/c/low",
+		Head:       head,
+		Answer:     "answered",
+		Followups:  spikeFollowups()[:1],
+		Dependants: []int{10, 11},
+		Report:     report,
 	})
-	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Findings: []issue.Finding{{
-		Path: report, Line: 3, Severity: issue.SeverityBlocking, Ground: issue.GroundDoneWhen,
-		Body: "Follow-up 1 must also block #11.",
-	}}})
+	f.seedReview(issue.Review{
+		Head:    head,
+		Verdict: ledger.OutcomeChanges,
+		Findings: []issue.Finding{{
+			Path:     report,
+			Line:     3,
+			Severity: issue.SeverityBlocking,
+			Ground:   issue.GroundDoneWhen,
+			Body:     "Follow-up 1 must also block #11.",
+		}},
+	})
 	ctx := context.Background()
 	o, err := f.s.reader.Read(ctx, 7)
 	if err != nil {
@@ -187,7 +203,8 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	root := t.TempDir()
 	f.s.config().Scratch = config.Scratch{Repo: "o/scratch", Tokens: map[string]string{"a": root + "/a", "b": root + "/b"}}
 	active := mountHarness{
-		name: "two", mount: agent.Mount{Host: root + "/two", Sandbox: "/sign-in/two", Write: true},
+		name:  "two",
+		mount: agent.Mount{Host: root + "/two", Sandbox: "/sign-in/two", Write: true},
 		scriptedReviewer: &scriptedReviewer{
 			results: []string{spikeResult(nil), replanDelivery},
 			scripts: []string{
@@ -201,7 +218,8 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	f.fakeDelivery(active)
 	f.s.setSlots(1)
 	f.harnesses["one"] = mountHarness{
-		name: "one", mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true},
+		name:  "one",
+		mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true},
 		store: secondary,
 	}
 

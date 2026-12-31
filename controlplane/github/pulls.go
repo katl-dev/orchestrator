@@ -15,7 +15,10 @@ import (
 func (c *Client) CreatePullRequest(ctx context.Context, base, head, title, body string) (int64, error) {
 	var result struct{ Number int64 }
 	_, err := c.restJSON(ctx, http.MethodPost, c.repoURL("/pulls"), map[string]string{
-		"base": base, "head": head, "title": title, "body": body,
+		"base":  base,
+		"head":  head,
+		"title": title,
+		"body":  body,
 	}, &result)
 	if err == nil && result.Number <= 0 {
 		err = errors.New("GitHub returned no pull request number")

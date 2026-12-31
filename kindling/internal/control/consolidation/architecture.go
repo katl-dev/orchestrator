@@ -178,9 +178,15 @@ func architectureDraft(key, head string, in ledger.Instance) issue.Draft {
 	body := fmt.Sprintf("The architectural review identified %s (%s, %s risk).\n\nDivergence: %s\n\nCost: %s\n\nReason: %s\n\n%s",
 		evidence(what), in.Relation, in.Risk, evidence(in.Divergence), evidence(in.Cost), evidence(in.Reason), criterion)
 	return issue.Draft{
-		Key: Key(key, in.What), Title: title, Body: body, Kind: issue.DraftTask,
+		Key:            Key(key, in.What),
+		Title:          title,
+		Body:           body,
+		Kind:           issue.DraftTask,
 		KindlingChange: answers.MentionsKindling(title, body),
-		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
+		Areas:          []string{},
+		After:          []int{},
+		BlockedBy:      []int{},
+		Blocks:         []int{},
 	}
 }
 

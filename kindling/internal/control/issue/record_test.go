@@ -36,8 +36,12 @@ func TestRenderReviewFamily(t *testing.T) {
 	} {
 		t.Run(tc.family, func(t *testing.T) {
 			review := Review{
-				Head: "h", Profile: "one/a/low", Verdict: ledger.OutcomeApprove, Summary: "The change is sound.",
-				Family: tc.family, Author: tc.author,
+				Head:    "h",
+				Profile: "one/a/low",
+				Verdict: ledger.OutcomeApprove,
+				Summary: "The change is sound.",
+				Family:  tc.family,
+				Author:  tc.author,
 			}
 			if got, want := RenderReview(review), header+tc.paragraph; got != want {
 				t.Errorf("rendered review = %q, want %q", got, want)

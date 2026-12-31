@@ -85,9 +85,17 @@ func TestWorkOrder(t *testing.T) {
 				// Each later issue has more selected waiters, which are not ready
 				// and so are not listed in the result.
 				Open: []OrderIssue{
-					oi(4, p2), oi(12, p2), oi(9, p2), oi(3, p2), oi(20, p1),
-					oi(30, none, notReady), oi(31, none, notReady), oi(32, none, notReady),
-					oi(33, none, notReady), oi(34, none, notReady), oi(35, none, notReady),
+					oi(4, p2),
+					oi(12, p2),
+					oi(9, p2),
+					oi(3, p2),
+					oi(20, p1),
+					oi(30, none, notReady),
+					oi(31, none, notReady),
+					oi(32, none, notReady),
+					oi(33, none, notReady),
+					oi(34, none, notReady),
+					oi(35, none, notReady),
 				},
 				BlockedBy: map[int][]int{30: {3}, 31: {12}, 32: {12}, 33: {4}, 34: {4}, 35: {4}},
 				Milestone: map[int]bool{12: true, 9: true, 3: true},
@@ -103,8 +111,14 @@ func TestWorkOrder(t *testing.T) {
 				// 50 is waited on by 51, 52 and, through both, 53: three waiters.
 				// 40 has three direct waiters, so the two tie and 40 is older.
 				Open: []OrderIssue{
-					oi(40, p2), oi(50, p2), oi(51, p2), oi(52, p2), oi(53, p2),
-					oi(60, p2), oi(61, p2), oi(62, p2),
+					oi(40, p2),
+					oi(50, p2),
+					oi(51, p2),
+					oi(52, p2),
+					oi(53, p2),
+					oi(60, p2),
+					oi(61, p2),
+					oi(62, p2),
 				},
 				BlockedBy: map[int][]int{51: {50}, 52: {50}, 53: {51, 52}, 60: {40}, 61: {40}, 62: {40}},
 			},
@@ -121,9 +135,18 @@ func TestWorkOrder(t *testing.T) {
 			rejects: "any release key having an effect without a release",
 			in: OrderInput{
 				Open: []OrderIssue{
-					oi(2, none), oi(3, none), oi(4, none), oi(5, none), oi(6, none), oi(7, none),
-					oi(9, none), oi(10, none),
-					oi(11, p0, notReady), oi(12, none, started), oi(13, p2), oi(14, p1),
+					oi(2, none),
+					oi(3, none),
+					oi(4, none),
+					oi(5, none),
+					oi(6, none),
+					oi(7, none),
+					oi(9, none),
+					oi(10, none),
+					oi(11, p0, notReady),
+					oi(12, none, started),
+					oi(13, p2),
+					oi(14, p1),
 				},
 				// 9 blocks 5 which blocks 6; 4 blocks 10; 7 blocks the top-priority 11.
 				BlockedBy: map[int][]int{5: {9}, 6: {5}, 10: {4}, 11: {7}},

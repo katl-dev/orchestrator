@@ -94,8 +94,10 @@ func rewrittenRejectionLedger() Ledger {
 }
 
 var blockedNeed = &Need{
-	Kind: NeedPrerequisite, Summary: "Blocked by #30, #31: both change the queue",
-	What: "The queue needs the typed Need.", Why: "The planner cannot change two issues' code.",
+	Kind:    NeedPrerequisite,
+	Summary: "Blocked by #30, #31: both change the queue",
+	What:    "The queue needs the typed Need.",
+	Why:     "The planner cannot change two issues' code.",
 }
 
 // stoppedBy is the ledger after role stopped with need, was held and released.

@@ -53,8 +53,12 @@ func pass(t *testing.T, b *Budget) {
 
 func testGrant(item, profile string, charged ...int) controlplane.Grant {
 	return controlplane.Grant{
-		WorkItem: item, Role: "implementer", Profile: profile, Runner: "runner",
-		Charged: charged, Rates: map[string]agent.Price{fable: {Input: 2}, sonnet: {Input: 1}, astra: {Input: 1}},
+		WorkItem: item,
+		Role:     "implementer",
+		Profile:  profile,
+		Runner:   "runner",
+		Charged:  charged,
+		Rates:    map[string]agent.Price{fable: {Input: 2}, sonnet: {Input: 1}, astra: {Input: 1}},
 	}
 }
 
@@ -187,7 +191,8 @@ func TestReadingPricesUsageSinceMark(t *testing.T) {
 	fableWork := grantAttempt(t, store, testGrant("1", "claude/fable/medium"))
 	otherWork := grantAttempt(t, store, testGrant("2", "codex/astra/high"))
 	upload(t, leases, fableWork.ID, fableWork.Generation, 1, map[string]agent.Tokens{
-		fable: {Input: 1_000_000}, sonnet: {Input: 3_000_000},
+		fable:  {Input: 1_000_000},
+		sonnet: {Input: 3_000_000},
 	})
 	upload(t, leases, otherWork.ID, otherWork.Generation, 1, map[string]agent.Tokens{astra: {Input: 9_000_000}})
 
@@ -204,7 +209,8 @@ func TestReadingPricesUsageSinceMark(t *testing.T) {
 	}
 	report(t, b, "claude", observed, rows...)
 	upload(t, leases, fableWork.ID, fableWork.Generation, 2, map[string]agent.Tokens{
-		fable: {Input: 2_000_000}, sonnet: {Input: 7_000_000},
+		fable:  {Input: 2_000_000},
+		sonnet: {Input: 7_000_000},
 	})
 	report(t, b, "claude", observed, rows...)
 	report(t, b, "claude", observed.Add(-time.Hour), agent.LimitRow{Window: "weekly", Used: 80})
@@ -272,12 +278,17 @@ func TestRebaseTurnSpendHolds(t *testing.T) {
 	})
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
 	resolver := controlplane.TurnGrant{
-		Role: "resolver", Profile: "claude/sonnet/medium", Rates: map[string]agent.Price{sonnet: {Input: 3}},
+		Role:    "resolver",
+		Profile: "claude/sonnet/medium",
+		Rates:   map[string]agent.Price{sonnet: {Input: 3}},
 	}
 	rebase := func(item string, turns ...controlplane.TurnGrant) controlplane.Grant {
 		return controlplane.Grant{
-			WorkItem: item, Runner: "runner", Branch: "wi-" + item, StartHead: "head",
-			Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto", Turns: turns}},
+			WorkItem:  item,
+			Runner:    "runner",
+			Branch:    "wi-" + item,
+			StartHead: "head",
+			Inputs:    controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto", Turns: turns}},
 		}
 	}
 	billed := rebase("99", resolver)
@@ -285,9 +296,8 @@ func TestRebaseTurnSpendHolds(t *testing.T) {
 	record := grantAttempt(t, store, billed)
 	report(t, b, "claude", now, agent.LimitRow{Window: "weekly", Used: 88, ResetsAt: weekStart.Add(168 * time.Hour)})
 	err = leases.RecordTurnUsage(t.Context(), "runner", record.ID, record.Generation, controlplane.TurnUsage{
-		Role: "resolver", Usage: controlplane.UsageSnapshot{
-			Sequence: 1, Usage: map[string]agent.Tokens{sonnet: {Input: 1_000_000}},
-		},
+		Role:  "resolver",
+		Usage: controlplane.UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{sonnet: {Input: 1_000_000}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +309,8 @@ func TestRebaseTurnSpendHolds(t *testing.T) {
 	demand(t, leases, rebase("2", controlplane.TurnGrant{Role: "fixer", Profile: "codex/astra/high"}, resolver))
 	demand(t, leases, rebase("3"))
 	answer, err := leases.Sync(t.Context(), "runner", controlplane.SyncReport{
-		Labels: []string{"claude", "codex"}, FreeSlots: map[string]int{"build": 2},
+		Labels:    []string{"claude", "codex"},
+		FreeSlots: map[string]int{"build": 2},
 	})
 	if err != nil || len(answer.Granted) != 1 || answer.Granted[0].WorkItem != "3" {
 		t.Fatalf("grants with a spent pool = %+v (%v), want only the rebase without turns", answer.Granted, err)
@@ -469,8 +480,12 @@ func assertStatement(t *testing.T, body, key, amount string) {
 		t.Fatalf("statement has marker %q, want %q", got, key)
 	}
 	for _, fragment := range []string{
-		amount, "**What blocks this issue.**", "**Why the orchestrator cannot resolve it.**",
-		"**What to do.**", "**Then**", "count its spend afresh",
+		amount,
+		"**What blocks this issue.**",
+		"**Why the orchestrator cannot resolve it.**",
+		"**What to do.**",
+		"**Then**",
+		"count its spend afresh",
 	} {
 		if !strings.Contains(body, fragment) {
 			t.Errorf("statement missing %q: %s", fragment, body)

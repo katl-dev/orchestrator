@@ -89,9 +89,14 @@ func Collect(ctx context.Context, cfg target.Config, repository string, open []g
 		}
 		entry.Selected = entry.Selected && admitted && !skipped
 		scopeIssues = append(scopeIssues, issues.ScopeIssue{
-			Number: issue.Number, Milestone: issue.Milestone.Number, Selected: entry.Selected,
-			Admitted: admitted, Skipped: skipped, Held: held,
-			TopPriority: entry.Priority > 0 && entry.Priority == order.TopPriority, Blockers: blockers,
+			Number:      issue.Number,
+			Milestone:   issue.Milestone.Number,
+			Selected:    entry.Selected,
+			Admitted:    admitted,
+			Skipped:     skipped,
+			Held:        held,
+			TopPriority: entry.Priority > 0 && entry.Priority == order.TopPriority,
+			Blockers:    blockers,
 		})
 		order.Open = append(order.Open, entry)
 		if len(blockers) != 0 {
@@ -100,8 +105,11 @@ func Collect(ctx context.Context, cfg target.Config, repository string, open []g
 	}
 
 	return View{
-		Issues: scopeIssues, Order: order, Foreign: foreignBlockers, Milestone: milestone,
-		Selected: selectBlockingSpikes(scopeIssues, order.Open, issueKinds),
+		Issues:    scopeIssues,
+		Order:     order,
+		Foreign:   foreignBlockers,
+		Milestone: milestone,
+		Selected:  selectBlockingSpikes(scopeIssues, order.Open, issueKinds),
 	}, nil
 }
 

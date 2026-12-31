@@ -26,7 +26,10 @@ func movedAReader(t *testing.T, st *githubtest.State, cfg *config.Config) (githu
 	configured := func() *config.Config { return cfg }
 	trusts := func(login string) bool { return login == "me" }
 	rd := &Reader{
-		Config: configured, Log: log, GitHub: gh, Trusts: trusts,
+		Config:  configured,
+		Log:     log,
+		GitHub:  gh,
+		Trusts:  trusts,
 		Filer:   filing.New(filing.Deps{Config: configured, Log: log, GitHub: gh, Repo: func() string { return gh.Repo }, Trusts: trusts, Store: controltest.OpenStore(t, t.TempDir())}),
 		Updates: selfupdate.New(configured, log, nil, func() string { return "origin/main" }),
 	}
@@ -127,7 +130,10 @@ func TestReopenedPlanFollowsLedgerOrder(t *testing.T) {
 	oldPlanner := decidetest.DoneRow(config.RolePlanner, decidetest.WithStarted(oldPlan.Started))
 	newPlanner := decidetest.DoneRow(config.RolePlanner, decidetest.WithStarted(newPlan.Started))
 	earlyCompletion := ledger.Attempt{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeCompleted, Completion: &ledger.Completion{PR: 70}, Started: start.Add(time.Hour),
+		Role:       ledger.RoleKindling,
+		Outcome:    ledger.OutcomeCompleted,
+		Completion: &ledger.Completion{PR: 70},
+		Started:    start.Add(time.Hour),
 	}
 	lateCompletion := earlyCompletion
 	lateCompletion.Started = start.Add(3 * time.Hour)

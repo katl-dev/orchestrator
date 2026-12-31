@@ -19,8 +19,13 @@ func TestCeilingStopKeepsOriginalNeed(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
 	stopped := ledger.Attempt{Role: config.RolePlanner, Outcome: ledger.OutcomeStopped, Need: &need, Started: at}
 	diagnosis := ledger.Attempt{
-		Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Purpose: ledger.PurposeCeilingDiagnosis, Detail: "scope: Two outcomes",
-		CeilingDiagnosis: &ledger.CeilingDiagnosis{}, Triage: &ledger.Triage{Action: ledger.DiagnosisScope}, Started: at.Add(3 * time.Minute),
+		Role:             config.RoleDiagnoser,
+		Outcome:          ledger.OutcomeDone,
+		Purpose:          ledger.PurposeCeilingDiagnosis,
+		Detail:           "scope: Two outcomes",
+		CeilingDiagnosis: &ledger.CeilingDiagnosis{},
+		Triage:           &ledger.Triage{Action: ledger.DiagnosisScope},
+		Started:          at.Add(3 * time.Minute),
 	}
 	triage := ledger.Attempt{Role: config.RoleTriager, Outcome: ledger.OutcomeDone, Triage: &ledger.Triage{Action: ledger.TriageExisting, Issue: 9}, Started: at.Add(time.Minute)}
 	refusal := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRefused, Detail: "#9 is not an open issue", Started: at.Add(2 * time.Minute)}

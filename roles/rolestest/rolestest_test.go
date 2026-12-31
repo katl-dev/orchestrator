@@ -19,12 +19,16 @@ func TestResultsMatchRoleTemplates(t *testing.T) {
 		{"plan", "planner", rolestest.Planner(nil)},
 		{"implementation", "implementer", rolestest.Implementer(nil)},
 		{"fix", "debugger", rolestest.Debugger(nil)},
-		{"journey only", "planner", rolestest.Planner(map[string]any{
-			"status":  "journey",
-			"steps":   nil,
-			"risk":    nil,
-			"journey": json.RawMessage(journey),
-		})},
+		{
+			"journey only",
+			"planner",
+			rolestest.Planner(map[string]any{
+				"status":  "journey",
+				"steps":   nil,
+				"risk":    nil,
+				"journey": json.RawMessage(journey),
+			}),
+		},
 		{"implementation with journey", "implementer", implementerWithJourney},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

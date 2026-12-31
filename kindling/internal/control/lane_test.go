@@ -177,9 +177,10 @@ func (f *fixture) stepCapQueue(ctx context.Context) int {
 }
 
 func capMetResult() string {
-	return mustTemplated(author.ImplementerResult{Status: ledger.OutcomeMet, Met: author.MetClaim{
-		Account: "The default branch already contains the change.", Refs: []string{"a.txt"},
-	}})
+	return mustTemplated(author.ImplementerResult{
+		Status: ledger.OutcomeMet,
+		Met:    author.MetClaim{Account: "The default branch already contains the change.", Refs: []string{"a.txt"}},
+	})
 }
 
 func (f *fixture) requirePlanWait(n, count int) {
@@ -552,7 +553,9 @@ func TestImplementationCapRequeuesAfterPRCloses(t *testing.T) {
 // is running after triage closed the original pull request.
 func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 	f, _ := setupReplanFixture(priorityFixture(t), []string{
-		triageResult(t, ledger.TriageChange, ledger.PrClose), planResult(t), capMetResult(),
+		triageResult(t, ledger.TriageChange, ledger.PrClose),
+		planResult(t),
+		capMetResult(),
 	}, "", holdChild, holdChild)
 	f.s.setSlots(4)
 	f.s.config().Limits.OpenPRs = 1

@@ -50,8 +50,10 @@ func TestSiteFiltering(t *testing.T) {
 			Added: issue.Range{Path: "b.go", Line: 3, Lines: 1},
 			Does:  "resolve the repository name",
 			Sites: []issue.Site{{
-				At:   issue.Range{Path: "a.go", Line: 3, Lines: 1},
-				Does: "resolve the repository name", Used: "used by status", Differs: "same name from the same input",
+				At:      issue.Range{Path: "a.go", Line: 3, Lines: 1},
+				Does:    "resolve the repository name",
+				Used:    "used by status",
+				Differs: "same name from the same input",
 			}},
 		}
 	}

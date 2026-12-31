@@ -97,8 +97,10 @@ func TestMixedArchReviewAgreement(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			a := ledger.Attempt{
-				Role: config.RoleArchitecture, Outcome: ledger.OutcomeTimeout,
-				Candidates: tt.candidates, SpreadCandidates: tt.spreadCandidates,
+				Role:             config.RoleArchitecture,
+				Outcome:          ledger.OutcomeTimeout,
+				Candidates:       tt.candidates,
+				SpreadCandidates: tt.spreadCandidates,
 			}
 			l := ledger.Ledger{Attempts: []ledger.Attempt{a}}
 			n, onlyArchRefusals := l.TrailingHarnessFailures()

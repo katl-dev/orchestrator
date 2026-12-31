@@ -285,9 +285,17 @@ func graphIssueNode(issue issues.GraphIssue) graphFields {
 		timeline = graphPage(events[:1], "events-next")
 	}
 	return graphFields{
-		"number": issue.Number, "title": issue.Title, "body": issue.Body, "state": graphState(issue.Closed), "createdAt": issue.CreatedAt,
-		"issueType": graphFields{"name": issue.Type}, "labels": graphPage(labels, ""), "milestone": graphFields{"title": issue.Milestone},
-		"timelineItems": timeline, "blockedBy": blockedBy, "subIssuesSummary": graphFields{"total": len(issue.SubIssues)},
+		"number":           issue.Number,
+		"title":            issue.Title,
+		"body":             issue.Body,
+		"state":            graphState(issue.Closed),
+		"createdAt":        issue.CreatedAt,
+		"issueType":        graphFields{"name": issue.Type},
+		"labels":           graphPage(labels, ""),
+		"milestone":        graphFields{"title": issue.Milestone},
+		"timelineItems":    timeline,
+		"blockedBy":        blockedBy,
+		"subIssuesSummary": graphFields{"total": len(issue.SubIssues)},
 	}
 }
 

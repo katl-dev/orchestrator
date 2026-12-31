@@ -21,11 +21,27 @@ func TestPatchModes(t *testing.T) {
 		t.Fatalf("Patch = %q, %v, want %q", got, err, output)
 	}
 	want := []string{
-		"diff", "-U0", "--inter-hunk-context=0", "--no-renames",
-		"--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=all",
-		"--diff-algorithm=myers", "--indent-heuristic",
-		"--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+",
-		"--output-indicator-old=-", "--output-indicator-context= ", "base", "head", "--", "a[1].go", "-file",
+		"diff",
+		"-U0",
+		"--inter-hunk-context=0",
+		"--no-renames",
+		"--no-ext-diff",
+		"--no-textconv",
+		"--no-color",
+		"--no-relative",
+		"--ignore-submodules=all",
+		"--diff-algorithm=myers",
+		"--indent-heuristic",
+		"--src-prefix=a/",
+		"--dst-prefix=b/",
+		"--output-indicator-new=+",
+		"--output-indicator-old=-",
+		"--output-indicator-context= ",
+		"base",
+		"head",
+		"--",
+		"a[1].go",
+		"-file",
 	}
 	if !slices.Equal(args, want) {
 		t.Fatalf("Patch git arguments = %q, want %q", args, want)

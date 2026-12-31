@@ -6,9 +6,10 @@ import (
 	"strings"
 	"time"
 
-	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 )
 
 func (c *Client) decide(ctx context.Context, args []string) int {

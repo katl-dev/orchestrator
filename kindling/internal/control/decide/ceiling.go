@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
-
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 )
 
 // The stopping model attempt is the last grant on this issue, including the
@@ -237,8 +236,11 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 	}
 	st := CeilingHold(o, "The next step would be "+act.Reason)
 	return Action{
-		Kind: ActDiagnose, Reason: st.Reason, Statement: st.Statement, AtCeiling: true,
-		Job: c.Jobs.Diagnose.With(diagnose.Order{Stop: *st.Statement, Ceiling: ceilingStop(o, act)}),
+		Kind:      ActDiagnose,
+		Reason:    st.Reason,
+		Statement: st.Statement,
+		AtCeiling: true,
+		Job:       c.Jobs.Diagnose.With(diagnose.Order{Stop: *st.Statement, Ceiling: ceilingStop(o, act)}),
 	}
 }
 

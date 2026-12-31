@@ -61,7 +61,10 @@ func triageResult(t *testing.T, action, disposition string) string {
 
 func replanDecision(action, disposition string) ledger.Triage {
 	decision := ledger.Triage{
-		Action: action, Reason: replanReason, Guidance: scopeChange, PRDisposition: disposition,
+		Action:          action,
+		Reason:          replanReason,
+		Guidance:        scopeChange,
+		PRDisposition:   disposition,
 		ReplacementBody: filingtest.FormBody("The issue now covers the queue.", "the queue expires leases."),
 		Defect:          issue.DefectNone,
 	}
@@ -221,7 +224,10 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 				change += "\nprintf replacement > replacement.txt"
 			}
 			f, h := replanFixture(t, []string{
-				triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
+				triageResult(t, ledger.TriageChange, ledger.PrKeep),
+				planResult(t),
+				replanDelivery,
+				jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 			}, "", "", change)
 			f.s.config().Limits.Attempts = 1
 			if verdict == ledger.OutcomeApprove {
@@ -294,8 +300,11 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
-		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery,
-		raw, jobstest.ConfirmReview(raw),
+		triageResult(t, ledger.TriageChange, ledger.PrKeep),
+		planResult(t),
+		replanDelivery,
+		raw,
+		jobstest.ConfirmReview(raw),
 		replanDelivery,
 	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "", "printf 'fixed\\n' > replacement.txt")
 	f.s.config().Limits.ReviewRounds = 2
@@ -330,7 +339,10 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 // attempt would be outside the author allowance.
 func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 	f, h := setupReplanFixture(newSerialFiling(t), []string{
-		triageResult(t, ledger.TriageChange, ledger.PrKeep), planResult(t), replanDelivery, jobstest.ReviewResultJSON(ledger.OutcomeApprove),
+		triageResult(t, ledger.TriageChange, ledger.PrKeep),
+		planResult(t),
+		replanDelivery,
+		jobstest.ReviewResultJSON(ledger.OutcomeApprove),
 	}, "", "", "printf 'replacement\\n' > replacement.txt")
 	f.s.config().Limits.Attempts = 1
 	before := f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))

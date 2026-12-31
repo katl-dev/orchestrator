@@ -175,7 +175,9 @@ func FindStalls[K cmp.Ordered](roots []K, blockers map[K][]K, worked map[K]bool)
 	for _, id := range slices.Sorted(maps.Keys(ends)) {
 		d := ends[id]
 		out.DeadEnds = append(out.DeadEnds, DeadEnd[K]{
-			Issue: id, Holds: slices.Sorted(maps.Keys(d.holds)), Direct: slices.Sorted(maps.Keys(d.direct)),
+			Issue:  id,
+			Holds:  slices.Sorted(maps.Keys(d.holds)),
+			Direct: slices.Sorted(maps.Keys(d.direct)),
 		})
 	}
 	return out

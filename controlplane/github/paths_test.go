@@ -71,8 +71,12 @@ func TestChangedPaths(t *testing.T) {
 			}
 			if test.files != 0 {
 				want := ComparedFile{
-					Filename: "new/0", PreviousFilename: "old/file", Status: "renamed",
-					Additions: 12, Deletions: 3, Patch: "rename patch",
+					Filename:         "new/0",
+					PreviousFilename: "old/file",
+					Status:           "renamed",
+					Additions:        12,
+					Deletions:        3,
+					Patch:            "rename patch",
 				}
 				if compared.Files[0] != want {
 					t.Errorf("first compared file = %+v, want %+v", compared.Files[0], want)
@@ -183,8 +187,10 @@ func TestLineAdded(t *testing.T) {
 						files := make([]ComparedFile, test.files)
 						if test.files == 1 {
 							files[0] = ComparedFile{
-								Filename: at.Path(), Patch: test.patch,
-								Additions: test.additions, Deletions: test.deletions,
+								Filename:  at.Path(),
+								Patch:     test.patch,
+								Additions: test.additions,
+								Deletions: test.deletions,
 							}
 						} else {
 							for i := range files {

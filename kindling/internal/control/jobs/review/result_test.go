@@ -14,12 +14,22 @@ import (
 // ruleResult is one finding the finder reports, in its template's shape.
 func ruleResult(t *testing.T) string {
 	t.Helper()
-	raw, err := json.Marshal(templateReview{Summary: "s", Findings: []templateFinding{{
-		At: ledger.Location{Path: "a.go", Line: 9}, Question: reviewpolicy.Rule, Origin: reviewpolicy.Change,
-		Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Effect: "It breaks a rule.",
-		OnMain: "The prior behaviour holds.", Elsewhere: []ledger.Location{}, Evidence: "The cited line shows it.",
-		Title: "Address the finding", DoneWhen: "The cited case works.",
-	}}})
+	raw, err := json.Marshal(templateReview{
+		Summary: "s",
+		Findings: []templateFinding{{
+			At:          ledger.Location{Path: "a.go", Line: 9},
+			Question:    reviewpolicy.Rule,
+			Origin:      reviewpolicy.Change,
+			Trigger:     reviewpolicy.Ordinary,
+			Consequence: reviewpolicy.WrongResult,
+			Effect:      "It breaks a rule.",
+			OnMain:      "The prior behaviour holds.",
+			Elsewhere:   []ledger.Location{},
+			Evidence:    "The cited line shows it.",
+			Title:       "Address the finding",
+			DoneWhen:    "The cited case works.",
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

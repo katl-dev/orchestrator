@@ -33,15 +33,21 @@ func TestUnplannedStopsGoToOnePlan(t *testing.T) {
 		{"handover suggests design", Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.HandoverStop("design")}}}}, ActPlanStop},
 		{"handover suggests split", Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: []ledger.Attempt{decidetest.HandoverStop("split")}}}}, ActPlanStop},
 		// Without a pull request only a no-plan issue reaches the implementer unplanned.
-		{"spent attempts", Facts{
-			Snapshot: issue.Snapshot{
-				Issue: decidetest.OpenIssue(),
-				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-					decidetest.Impl(ledger.OutcomeChecksFailed, "", 1), decidetest.Impl(ledger.OutcomeNoProgress, "", 1), decidetest.Impl(ledger.OutcomeChecksFailed, "", 1),
-				}},
+		{
+			"spent attempts",
+			Facts{
+				Snapshot: issue.Snapshot{
+					Issue: decidetest.OpenIssue(),
+					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
+						decidetest.Impl(ledger.OutcomeChecksFailed, "", 1),
+						decidetest.Impl(ledger.OutcomeNoProgress, "", 1),
+						decidetest.Impl(ledger.OutcomeChecksFailed, "", 1),
+					}},
+				},
+				NoPlan: true,
 			},
-			NoPlan: true,
-		}, ActPlanStop},
+			ActPlanStop,
+		},
 		{"review rounds", rejected(nil, impl1, decidetest.Reviewed(ledger.OutcomeChanges), impl1, decidetest.Reviewed(ledger.OutcomeChanges), impl1, decidetest.Reviewed(ledger.OutcomeChanges)), ActPlanStop},
 		{"review asks for a design", rejected(nil, impl1, decidetest.Reviewed(ledger.OutcomeDesign)), ActPlanStop},
 
@@ -54,15 +60,21 @@ func TestUnplannedStopsGoToOnePlan(t *testing.T) {
 		{"harness failures", Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: implFailed}}}, ActEscalate},
 		{"push failures", Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: pushFailed}}}, ActEscalate},
 		{"a planner that spent its attempts", Facts{Snapshot: issue.Snapshot{Issue: decidetest.OpenIssue(), Ledger: ledger.Ledger{Attempts: append(slices.Clone(plannerSpent), decidetest.HandoverStop("design"))}}}, ActTriage},
-		{"a design issue", Facts{
-			Snapshot: issue.Snapshot{
-				Issue:  decidetest.OpenIssue(),
-				Author: config.RoleDesigner,
-				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
-					decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeChecksFailed), decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeChecksFailed), decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeChecksFailed),
-				}},
+		{
+			"a design issue",
+			Facts{
+				Snapshot: issue.Snapshot{
+					Issue:  decidetest.OpenIssue(),
+					Author: config.RoleDesigner,
+					Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
+						decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeChecksFailed),
+						decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeChecksFailed),
+						decidetest.EndedRow(config.RoleDesigner, ledger.OutcomeChecksFailed),
+					}},
+				},
 			},
-		}, ActTriage},
+			ActTriage,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := derive(tt.o, decidetest.TriageLimits); got.Kind != tt.want {

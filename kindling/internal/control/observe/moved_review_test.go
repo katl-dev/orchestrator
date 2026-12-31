@@ -55,14 +55,21 @@ func (r movedReviewRead) observe(t *testing.T) (Observation, func(Observation) d
 		pr.Labels = append(pr.Labels, github.Label{Name: l})
 	}
 	_, gh := controltest.NewGitHub(t, &githubtest.State{
-		Issue: decidetest.OpenIssue(r.issueLabels...), PR: pr, MergeQueueOn: r.queue,
+		Issue:        decidetest.OpenIssue(r.issueLabels...),
+		PR:           pr,
+		MergeQueueOn: r.queue,
 	})
 	get := func() *config.Config { return cfg }
 	log := slog.New(slog.DiscardHandler)
 	trusts := func(login string) bool { return login == "me" }
 	ref := func() string { return "origin/main" }
 	rd := &Reader{
-		Config: get, Log: log, GitHub: gh, Git: repo.WS, Trusts: trusts, DefaultRef: ref,
+		Config:        get,
+		Log:           log,
+		GitHub:        gh,
+		Git:           repo.WS,
+		Trusts:        trusts,
+		DefaultRef:    ref,
 		DefaultBranch: func() string { return "main" },
 		Filer:         filing.New(filing.Deps{Config: get, Log: log, GitHub: gh, Repo: func() string { return gh.Repo }, Trusts: trusts, Store: controltest.OpenStore(t, filepath.Join(t.TempDir(), "s"))}),
 		Updates:       selfupdate.New(get, log, repo.WS, ref),
@@ -82,7 +89,11 @@ func (r movedReviewRead) observe(t *testing.T) (Observation, func(Observation) d
 	}
 	derive := func(o Observation) decide.Action {
 		c := decide.Cascade{Jobs: decide.Jobs{
-			Implement: &implement.Job{}, Fix: &fix.Job{}, Scout: &scout.Job{}, Risk: &risk.Job{}, Review: &reviewjob.Job{},
+			Implement: &implement.Job{},
+			Fix:       &fix.Job{},
+			Scout:     &scout.Job{},
+			Risk:      &risk.Job{},
+			Review:    &reviewjob.Job{},
 		}}
 		c.Rules = decide.RulesFrom(cfg, "main")
 		c.Rules.Limits = decidetest.Limits
@@ -130,14 +141,22 @@ func TestRiskMarksSelectTheReviewer(t *testing.T) {
 		{name: "no mark, no judge configured", read: movedReviewRead{path: "x.txt"}, role: config.RoleReviewer},
 		{name: "ordinary approval of a marked head", read: movedReviewRead{path: "x.txt", issueLabels: []string{"risk"}, doc: movedReviewDoc(approval(false), nil)}, role: config.RoleRiskyReviewer},
 		{name: "risky approval of a marked head", read: movedReviewRead{path: "x.txt", issueLabels: []string{"risk"}, doc: movedReviewDoc(approval(true), nil)}, role: config.RoleRiskyReviewer, reviewed: true},
-		{name: "later risky round", read: movedReviewRead{path: "x.txt", judge: true, doc: movedReviewDoc(
-			func(string) []issue.Review {
-				return []issue.Review{{Head: "earlier", Verdict: ledger.OutcomeChanges, Risky: true}}
+		{
+			name: "later risky round",
+			read: movedReviewRead{
+				path:  "x.txt",
+				judge: true,
+				doc: movedReviewDoc(
+					func(string) []issue.Review {
+						return []issue.Review{{Head: "earlier", Verdict: ledger.OutcomeChanges, Risky: true}}
+					},
+					func(string) []ledger.Attempt {
+						return []ledger.Attempt{decidetest.ReviewRow(config.RoleRiskJudge, ledger.OutcomeRisky, "earlier")}
+					},
+				),
 			},
-			func(string) []ledger.Attempt {
-				return []ledger.Attempt{decidetest.ReviewRow(config.RoleRiskJudge, ledger.OutcomeRisky, "earlier")}
-			},
-		)}, role: config.RoleRiskyReviewer},
+			role: config.RoleRiskyReviewer,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, derive := tc.read.observe(t)
@@ -197,8 +216,11 @@ func TestRelabelledTaskKeepsCodeReview(t *testing.T) {
 				return []ledger.Attempt{old, author}
 			}
 			read := movedReviewRead{
-				path: tc.path, judge: true, queue: true, issueLabels: []string{"kind/design"},
-				doc: movedReviewDoc(reviews, attempts),
+				path:        tc.path,
+				judge:       true,
+				queue:       true,
+				issueLabels: []string{"kind/design"},
+				doc:         movedReviewDoc(reviews, attempts),
 			}
 
 			o, derive := read.observe(t)

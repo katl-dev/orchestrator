@@ -23,7 +23,10 @@ type ClosureRefusal struct {
 func RouteClosureRefusal(o Facts, rejected filing.Refusal, refusedAgain bool, now time.Time) ClosureRefusal {
 	if refusedAgain {
 		return ClosureRefusal{Record: &ledger.Attempt{
-			Role: ledger.RoleKindling, Outcome: ledger.OutcomeFilingRefused, Started: now, Detail: rejected.Error(),
+			Role:    ledger.RoleKindling,
+			Outcome: ledger.OutcomeFilingRefused,
+			Started: now,
+			Detail:  rejected.Error(),
 		}}
 	}
 	// The same condition the assessment checks takes the same route here.

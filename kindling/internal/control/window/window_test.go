@@ -67,7 +67,9 @@ func TestWindowBoundaryCitations(t *testing.T) {
 	}
 	coupled := spread.Key{Measure: spread.CoupledUnits, Path: "unit", Companion: "zunit", Unit: true}
 	gain := (spread.Key{Measure: spread.GainSet}).WithMembers([]spread.Name{
-		{Path: "unit/a.go", Revision: end}, {Path: "unit/b.go", Revision: end}, {Path: "zunit/z.go", Revision: end},
+		{Path: "unit/a.go", Revision: end},
+		{Path: "unit/b.go", Revision: end},
+		{Path: "zunit/z.go", Revision: end},
 	})
 	for _, key := range []spread.Key{coupled, gain} {
 		t.Run(string(key.Measure), func(t *testing.T) {
@@ -114,7 +116,8 @@ func TestWindowBoundaryCitations(t *testing.T) {
 					a.NextEdit = "One registration interface removes the separate dispatch entries. The callers still choose distinct handlers."
 					a.Cost = "Migrate both callers and pass handlers through the registration boundary."
 					a.Correction = &roles.SpreadCorrection{
-						Title: "Design a route registration interface", Kind: "design",
+						Title:      "Design a route registration interface",
+						Kind:       "design",
 						Change:     "Design one route owner while preserving the caller-specific handlers.",
 						Acceptance: "Before, new routes require matching edits in both files. After, the design shows one registration and preserves distinct handlers.",
 					}
@@ -155,13 +158,15 @@ func TestWindowScopeSignalsCompete(t *testing.T) {
 		deferred   int
 	}{
 		{
-			"unit share", 50,
+			"unit share",
+			50,
 			[]string{"unit/a.go", "unit/b.go", "unit/c.go", "unit/d.go", "unit/e.go"},
 			[]spread.Measure{spread.UnitShare, spread.Hot, spread.Hot, spread.Hot, spread.Hot},
 			1,
 		},
 		{
-			"gain set", 75,
+			"gain set",
+			75,
 			[]string{"unit/a.go", "unit/b.go", "unit/c.go"},
 			[]spread.Measure{spread.UnitShare, spread.GainSet},
 			0,
@@ -317,12 +322,16 @@ func TestDocumentAdvance(t *testing.T) {
 	put(pair, spread.Disposition{Issue: 4})
 	put(hotKey("s"), spread.Disposition{Issue: 5})
 	put(hotKey("gone"), spread.Disposition{Issue: 6})
-	doc.advance("2", 1, spread.NewTranslation("2", []spread.Change{{Commit: "2", Parent: "1", Structure: spread.Structure{
-		Moves:       []spread.Move{{From: "a", To: "b"}},
-		Directories: []spread.DirectoryMove{{From: "old", To: "new"}},
-		Splits:      []spread.Split{{Source: "s", Destinations: []string{"p"}, Retained: true}},
-		Deletions:   []string{"gone"},
-	}}}))
+	doc.advance("2", 1, spread.NewTranslation("2", []spread.Change{{
+		Commit: "2",
+		Parent: "1",
+		Structure: spread.Structure{
+			Moves:       []spread.Move{{From: "a", To: "b"}},
+			Directories: []spread.DirectoryMove{{From: "old", To: "new"}},
+			Splits:      []spread.Split{{Source: "s", Destinations: []string{"p"}, Retained: true}},
+			Deletions:   []string{"gone"},
+		},
+	}}))
 	moved := unit
 	moved.Path = "new"
 	for key, want := range map[spread.Key]spread.Disposition{hotKey("b"): deferred, moved: failed, wide: failed} {
@@ -333,9 +342,13 @@ func TestDocumentAdvance(t *testing.T) {
 	if doc.Cursor != "2" || doc.Sequence != 11 || len(doc.Dispositions) != 6 {
 		t.Fatalf("document = %+v", doc)
 	}
-	doc.advance("3", 1, spread.NewTranslation("3", []spread.Change{{Commit: "3", Parent: "2", Structure: spread.Structure{
-		Moves: []spread.Move{{From: "p", To: "q"}},
-	}}}))
+	doc.advance("3", 1, spread.NewTranslation("3", []spread.Change{{
+		Commit: "3",
+		Parent: "2",
+		Structure: spread.Structure{
+			Moves: []spread.Move{{From: "p", To: "q"}},
+		},
+	}}))
 	related := func(path string, want ...int) {
 		t.Helper()
 		if got := doc.relatedIssues(hotKey(path), doc.Cursor); !slices.Equal(got, want) {
@@ -374,7 +387,9 @@ func TestWindowRelatedMatchesRequireSplitOrGap(t *testing.T) {
 		removed = append(removed, path)
 	}
 	doc.advance("end", 1, spread.NewTranslation("end", []spread.Change{{
-		Parent: "old", Commit: "end", Structure: spread.Structure{Deletions: removed},
+		Parent:    "old",
+		Commit:    "end",
+		Structure: spread.Structure{Deletions: removed},
 	}}))
 	query := issues.Text{Title: "hot spread", Body: "a.go"}
 	corpus[6] = query

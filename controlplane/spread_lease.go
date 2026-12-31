@@ -59,8 +59,11 @@ func spreadLeaseKind() kindDef {
 		lease: func(_ *Leases, lease *LeaseGrant, job Job, _ target.Config, _ bool) {
 			inputs := job.Inputs.KindInputs.(SpreadInputs)
 			*lease = LeaseGrant{
-				WorkItem: job.WorkItem, StartHead: job.StartHead, TimeLeft: lease.TimeLeft,
-				ConfigCommit: inputs.ConfigCommit, Inputs: inputs,
+				WorkItem:     job.WorkItem,
+				StartHead:    job.StartHead,
+				TimeLeft:     lease.TimeLeft,
+				ConfigCommit: inputs.ConfigCommit,
+				Inputs:       inputs,
 			}
 		},
 		validateResult: func(g Grant, result AttemptResult) bool {

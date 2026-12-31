@@ -20,10 +20,13 @@ func TestGainWindowEvidence(t *testing.T) {
 		gains = append(gains, p.Path)
 		members = append(members, Name{Path: p.Path, Revision: "commit1"})
 	}
-	w := Window{End: "commit1", Changes: []Change{
-		{Commit: "commit0", PR: 10, Paths: paths, Gains: gains},
-		{Commit: "commit1", PR: 11, Paths: paths, Gains: gains},
-	}}
+	w := Window{
+		End: "commit1",
+		Changes: []Change{
+			{Commit: "commit0", PR: 10, Paths: paths, Gains: gains},
+			{Commit: "commit1", PR: 11, Paths: paths, Gains: gains},
+		},
+	}
 	w.Changes[1].Decisions = []CheckedDecision{{
 		Decision: "Register the route",
 		Sites: []CheckedSite{
@@ -32,8 +35,9 @@ func TestGainWindowEvidence(t *testing.T) {
 		},
 	}}
 	gain := Signal{
-		Key:     (Key{Measure: GainSet}).WithMembers(members),
-		Support: []int{0, 1}, MemberGains: []int{9, 2, 3, 4, 6, 9},
+		Key:         (Key{Measure: GainSet}).WithMembers(members),
+		Support:     []int{0, 1},
+		MemberGains: []int{9, 2, 3, 4, 6, 9},
 	}
 	var patch strings.Builder
 	for _, path := range gains {
@@ -117,7 +121,8 @@ func TestUnitWindowEvidence(t *testing.T) {
 	changes[8].Decisions = []CheckedDecision{{
 		Decision: "Register dispatch",
 		Sites: []CheckedSite{{
-			DecisionSite: roles.DecisionSite{Path: first[0], Line: 100}, Digest: digest("dispatch route"),
+			DecisionSite: roles.DecisionSite{Path: first[0], Line: 100},
+			Digest:       digest("dispatch route"),
 		}},
 	}}
 	changes[8].CodeAfter = map[string][]string{"unit": append(slices.Clone(first), second...)}

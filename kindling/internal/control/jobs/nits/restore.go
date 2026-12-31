@@ -42,8 +42,10 @@ func (j *RestoreJob) Run(ctx context.Context, _ jobs.Context, o issue.Snapshot) 
 		reason = "Required CI failed on the nit edit in " + strings.Join(jobs, ", ") + "."
 	}
 	return restoredNits{
-		pr: o.PR.Number, planStarted: nit.PlanStarted, reason: reason,
-		rec: ledger.Attempt{Role: ledger.RoleKindling, From: head, Head: nit.From, Outcome: ledger.OutcomeRestored, Started: time.Now()},
+		pr:          o.PR.Number,
+		planStarted: nit.PlanStarted,
+		reason:      reason,
+		rec:         ledger.Attempt{Role: ledger.RoleKindling, From: head, Head: nit.From, Outcome: ledger.OutcomeRestored, Started: time.Now()},
 	}, nil
 }
 

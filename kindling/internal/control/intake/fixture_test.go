@@ -59,9 +59,13 @@ func (f *fixture) open() {
 	trusts := func(login string) bool { return login == "me" || login == "a" }
 	config := func() *config.Config { return cfg }
 	f.intake = New(Deps{
-		Config: config, Log: log, GitHub: gh, Store: f.store,
-		Corpus: filing.New(filing.Deps{Config: config, Log: log, Trusts: trusts}),
-		Self:   func() string { return "me" }, Trusts: trusts,
+		Config:  config,
+		Log:     log,
+		GitHub:  gh,
+		Store:   f.store,
+		Corpus:  filing.New(filing.Deps{Config: config, Log: log, Trusts: trusts}),
+		Self:    func() string { return "me" },
+		Trusts:  trusts,
 		Selects: func(i github.Issue) bool { return trusts(i.User.Login) && !i.HasLabel("kindling/skip") },
 	})
 }

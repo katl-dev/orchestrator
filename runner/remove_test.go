@@ -37,8 +37,12 @@ func TestRemoveReadOnlyTreeWithoutFollowingLinks(t *testing.T) {
 		}
 	}
 	for path, mode := range map[string]fs.FileMode{
-		path: 0o555, locked: 0o555, nested: 0o555, filepath.Join(nested, "file"): 0o444,
-		targetFile: 0o444, targetDir: 0o555,
+		path:                          0o555,
+		locked:                        0o555,
+		nested:                        0o555,
+		filepath.Join(nested, "file"): 0o444,
+		targetFile:                    0o444,
+		targetDir:                     0o555,
 	} {
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
@@ -180,8 +184,17 @@ func TestRemoveRefusesPathsOutsideItsTrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		"relative", outside, d.root + "/sub/../file", d.root, d.cacheRoot,
-		trash, file, link, filepath.Join(link, "dir"), d.runtimeRoot, lock,
+		"relative",
+		outside,
+		d.root + "/sub/../file",
+		d.root,
+		d.cacheRoot,
+		trash,
+		file,
+		link,
+		filepath.Join(link, "dir"),
+		d.runtimeRoot,
+		lock,
 	} {
 		if err := d.remove(path); err == nil {
 			t.Errorf("remove(%q) succeeded", path)
@@ -238,8 +251,10 @@ func TestRemoveAbandonedStaging(t *testing.T) {
 	keep := filepath.Join(d.envTemp(), "profile")
 	writeTestFile(t, filepath.Join(keep, "file"), "environment")
 	abandoned := []string{
-		filepath.Join(d.envTemp(), ".index-old"), filepath.Join(d.envTemp(), ".src-old"),
-		filepath.Join(d.envTemp(), ".archive-old"), d.mirror() + ".partial",
+		filepath.Join(d.envTemp(), ".index-old"),
+		filepath.Join(d.envTemp(), ".src-old"),
+		filepath.Join(d.envTemp(), ".archive-old"),
+		d.mirror() + ".partial",
 	}
 	for _, path := range abandoned {
 		writeTestFile(t, filepath.Join(path, "file"), "staging")

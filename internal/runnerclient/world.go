@@ -12,8 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"golang.org/x/sys/unix"
+
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 const worldIOTimeout = 10 * time.Second

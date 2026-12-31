@@ -20,7 +20,8 @@ func TestKeepsOriginalFiledReviewFollowUp(t *testing.T) {
 	f := &Filer{store: st}
 	const number = 100
 	first := issue.FiledReviewFollowUp{
-		SourcePR: 70, Key: "review-finding-1",
+		SourcePR: 70,
+		Key:      "review-finding-1",
 		Origin:   issue.ReviewFollowUpOrigin{Head: "merged-head", Round: 1, Finding: 1, At: ledger.Location{Path: "lease.go", Line: 7}},
 		Revision: Revision("Refresh the lease", "The runner polls again."),
 	}

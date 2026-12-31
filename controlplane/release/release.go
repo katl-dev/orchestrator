@@ -40,8 +40,17 @@ type reconciler struct {
 // configuration and the control issue before opening the first release.
 func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, leases *controlplane.Leases, pacing *budget.Budget, filer blockerFiler, branch func(int) string) (*controlplane.Controller, error) {
 	r := reconciler{
-		store: store, cache: cache, client: client, admitter: admitter, holds: holds, branch: branch, now: time.Now,
-		leases: leases, budget: pacing, filer: filer, prepared: &preparedJudgement{},
+		store:    store,
+		cache:    cache,
+		client:   client,
+		admitter: admitter,
+		holds:    holds,
+		branch:   branch,
+		now:      time.Now,
+		leases:   leases,
+		budget:   pacing,
+		filer:    filer,
+		prepared: &preparedJudgement{},
 	}
 	return controlplane.NewController(store, controlplane.Release, interval, r.reconcile)
 }

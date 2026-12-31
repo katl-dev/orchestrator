@@ -67,8 +67,9 @@ func TestDecisionServiceWiring(t *testing.T) {
 			}
 			id := len(comments) + 1
 			comments = append(comments, map[string]any{
-				"fullDatabaseId": id, "body": payload.Body,
-				"author": map[string]any{"databaseId": 42, "__typename": "Bot"},
+				"fullDatabaseId": id,
+				"body":           payload.Body,
+				"author":         map[string]any{"databaseId": 42, "__typename": "Bot"},
 			})
 			response = map[string]int{"id": id}
 		case "POST /graphql":
@@ -101,8 +102,15 @@ func TestDecisionServiceWiring(t *testing.T) {
 	}
 
 	q := decisions.Question{
-		Target: 7, Rule: "classify", Kind: "classification", Cause: "head", Urgent: true,
-		Text: "Should work continue?", Options: []string{"stop", "continue"}, Default: "stop", Deadline: time.Hour,
+		Target:   7,
+		Rule:     "classify",
+		Kind:     "classification",
+		Cause:    "head",
+		Urgent:   true,
+		Text:     "Should work continue?",
+		Options:  []string{"stop", "continue"},
+		Default:  "stop",
+		Deadline: time.Hour,
 	}
 	profile, ok := pacing.Choose(roles.DecisionRole, 0, nil, "")
 	if !ok {
@@ -114,7 +122,8 @@ func TestDecisionServiceWiring(t *testing.T) {
 			t.Fatal(err)
 		}
 		answer, err := leases.Sync(ctx, "worker", controlplane.SyncReport{
-			Labels: []string{profile.Harness, "system/x86_64-linux"}, FreeSlots: map[string]int{"agent": 1},
+			Labels:    []string{profile.Harness, "system/x86_64-linux"},
+			FreeSlots: map[string]int{"agent": 1},
 		})
 		if err != nil {
 			t.Fatal(err)

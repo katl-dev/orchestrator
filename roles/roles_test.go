@@ -28,8 +28,13 @@ func TestSandboxFileInstructions(t *testing.T) {
 		t.Fatal("washup instructions have no file declarations")
 	}
 	for _, part := range []string{
-		"washup.md", washup.Files()[0].Doc, "30000 characters", "Valid UTF-8",
-		"no control characters but newline and tab", "must not exist unless status is done", "required when that holds",
+		"washup.md",
+		washup.Files()[0].Doc,
+		"30000 characters",
+		"Valid UTF-8",
+		"no control characters but newline and tab",
+		"must not exist unless status is done",
+		"required when that holds",
 	} {
 		if !strings.Contains(files, part) {
 			t.Errorf("file instructions omit %q", part)
@@ -291,27 +296,40 @@ func TestParseRefuses(t *testing.T) {
 		{"unparsable request_runtime", header + "[limits]\nrequest_runtime = \"4\"\n" + line, common, "invalid request_runtime"},
 		{"unknown type", header + strings.Replace(line, "Line", "Text", 1), common, "unknown type"},
 		{"unknown group", header + "[[result]]\nname = \"detail\"\ngroup = \"missing\"\n", common, "unknown group"},
-		{"group cycle", header + "[[group.first]]\nname = \"next\"\ngroup = \"second\"\n" +
-			"[[group.second]]\nname = \"next\"\ngroup = \"first\"\n", common, "group cycle"},
+		{
+			"group cycle",
+			header + "[[group.first]]\nname = \"next\"\ngroup = \"second\"\n" +
+				"[[group.second]]\nname = \"next\"\ngroup = \"first\"\n",
+			common,
+			"group cycle",
+		},
 		{"values on Line", header + line + "values = []\n", common, "only Choice accepts values"},
 		{"head on Line", header + line + "head = true\n", common, "only Location accepts head"},
 		{"Choice without values", header + strings.Split(choice, "values")[0], common, "values are required for Choice"},
 		{"file on Line", header + line + "file = \"\"\n", common, "only File accepts file"},
 		{"File without file", header + strings.Split(file, "file =")[0], common, "a name in the output folder is required for File"},
 		{
-			"File with empty name", header + strings.Replace(file, "report.md", "", 1), common,
+			"File with empty name",
+			header + strings.Replace(file, "report.md", "", 1),
+			common,
 			`invalid file name "": expected a single plain path component`,
 		},
 		{
-			"File with long name", header + strings.Replace(file, "report.md", longFile, 1), common,
+			"File with long name",
+			header + strings.Replace(file, "report.md", longFile, 1),
+			common,
 			"invalid file name " + strconv.Quote(longFile) + ": 256 bytes exceeds the 255 byte limit",
 		},
 		{
-			"File with slash", header + strings.Replace(file, "report.md", "dir/report.md", 1), common,
+			"File with slash",
+			header + strings.Replace(file, "report.md", "dir/report.md", 1),
+			common,
 			`invalid file name "dir/report.md": expected a single plain path component`,
 		},
 		{
-			"File with NUL", header + strings.Replace(file, "report.md", `report\u0000.md`, 1), common,
+			"File with NUL",
+			header + strings.Replace(file, "report.md", `report\u0000.md`, 1),
+			common,
 			`invalid file name "report\x00.md": expected a single plain path component`,
 		},
 		{"duplicate file", header + file + strings.Replace(file, "name = \"report\"", "name = \"another\"", 1), common, "duplicate file"},
@@ -370,8 +388,11 @@ func TestParseRoleSettings(t *testing.T) {
 		t.Errorf("unexpected implementer access: %s, web %t, independence %t", implementer.Access, implementer.Web, implementer.DifferFromAuthor)
 	}
 	want := Limits{
-		TurnRuntime: 30 * time.Minute, RequestRuntime: 4 * time.Hour, HandoverRuntime: 5 * time.Minute,
-		Compactions: 2, Rounds: 3,
+		TurnRuntime:     30 * time.Minute,
+		RequestRuntime:  4 * time.Hour,
+		HandoverRuntime: 5 * time.Minute,
+		Compactions:     2,
+		Rounds:          3,
 	}
 	if implementer.Limits != want {
 		t.Errorf("implementer limits = %+v, want %+v", implementer.Limits, want)

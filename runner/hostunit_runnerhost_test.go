@@ -35,7 +35,8 @@ func TestHostUnitOnRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := sandbox.Env{
-		Vars: map[string]string{"PATH": path, "SHELL_VAR": "from the shell"}, Closure: strings.Fields(string(closure)),
+		Vars:    map[string]string{"PATH": path, "SHELL_VAR": "from the shell"},
+		Closure: strings.Fields(string(closure)),
 	}
 	if err := env.Check(); err != nil {
 		t.Fatal(err)
@@ -51,8 +52,10 @@ func TestHostUnitOnRunner(t *testing.T) {
 	root := t.TempDir()
 	runtimeRoot := filepath.Join(root, "runtime")
 	cfg := Config{
-		Root: root, RuntimeRoot: runtimeRoot, Sandbox: sandbox.Tools{Env: envBin, CABundle: ca},
-		Limits: UnitLimits{CPUQuota: "100%", MemoryMax: "512M", TasksMax: 128},
+		Root:        root,
+		RuntimeRoot: runtimeRoot,
+		Sandbox:     sandbox.Tools{Env: envBin, CABundle: ca},
+		Limits:      UnitLimits{CPUQuota: "100%", MemoryMax: "512M", TasksMax: 128},
 	}
 	newuidmap, _ := exec.LookPath("newuidmap")
 	if newuidmap != "" {

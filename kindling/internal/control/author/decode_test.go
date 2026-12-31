@@ -144,8 +144,11 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	}
 	// Each follow-up keeps its own workflow, and a null one stays nil.
 	workflow := roles.OperatorWorkflow{
-		Start: "A running cluster", Commands: "seter issue graph --snapshot snapshot.json",
-		Progress: "The issue counts appear.", Errors: "Supply a readable snapshot.", End: "The counts are shown.",
+		Start:    "A running cluster",
+		Commands: "seter issue graph --snapshot snapshot.json",
+		Progress: "The issue counts appear.",
+		Errors:   "Supply a readable snapshot.",
+		End:      "The counts are shown.",
 	}
 	if w := got.Drafts[1].Workflow; w == nil || *w != workflow {
 		t.Errorf("first workflow = %+v, want %+v", w, workflow)
@@ -156,7 +159,11 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	// A brief shows the drafts in the template's shape, and a result that
 	// returns them unchanged decodes to the same workflows.
 	again, problems := author.DecodeImplementer(tmpl, json.RawMessage(templated(t, author.ImplementerResult{
-		Status: ledger.OutcomeDone, Summary: "Does the thing.", CommitSubject: "Do the thing", CommitBody: "Because it matters.", Drafts: got.Drafts,
+		Status:        ledger.OutcomeDone,
+		Summary:       "Does the thing.",
+		CommitSubject: "Do the thing",
+		CommitBody:    "Because it matters.",
+		Drafts:        got.Drafts,
 	})), got.Drafts)
 	if len(problems) != 0 {
 		t.Fatalf("round trip problems %q", problems)

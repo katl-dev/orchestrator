@@ -53,8 +53,11 @@ func TestRunCommandRetriesUnitObservation(t *testing.T) {
 	u := &transientUnitObservation{units: manager}
 	r := Runner{units: u, poll: time.Millisecond}
 	spec := unitSpec{
-		Name: "check", Dir: dir, Stdin: os.DevNull,
-		Stdout: filepath.Join(dir, "stdout"), Stderr: filepath.Join(dir, "stderr"),
+		Name:    "check",
+		Dir:     dir,
+		Stdin:   os.DevNull,
+		Stdout:  filepath.Join(dir, "stdout"),
+		Stderr:  filepath.Join(dir, "stderr"),
 		Argv:    []string{"/bin/sh", "-c", "sleep .2; printf done; exit 1"},
 		Runtime: time.Second,
 	}
@@ -415,16 +418,45 @@ func (u *processUnits) startCount(name string) int {
 
 func TestSystemdRunArgs(t *testing.T) {
 	got := systemdRunArgs(unitSpec{
-		Name: "seter-attempt-a", Slice: "seter-attempt.slice", Dir: "/roles/author", Argv: []string{"/bin/harness", "--stream"},
-		Env: []string{"PATH=/bin"}, Stdin: "/reports/stdin", Stdout: "/reports/stream", Stderr: "/reports/log",
-		Limits: UnitLimits{CPUQuota: "400%", MemoryMax: "16G", TasksMax: 8192}, Runtime: 200 * time.Millisecond,
+		Name:    "seter-attempt-a",
+		Slice:   "seter-attempt.slice",
+		Dir:     "/roles/author",
+		Argv:    []string{"/bin/harness", "--stream"},
+		Env:     []string{"PATH=/bin"},
+		Stdin:   "/reports/stdin",
+		Stdout:  "/reports/stream",
+		Stderr:  "/reports/log",
+		Limits:  UnitLimits{CPUQuota: "400%", MemoryMax: "16G", TasksMax: 8192},
+		Runtime: 200 * time.Millisecond,
 	})
 	want := []string{
-		"--user", "--quiet", "--unit=seter-attempt-a", "--slice=seter-attempt.slice", "--working-directory=/roles/author",
-		"-p", "CPUQuota=400%", "-p", "MemoryMax=16G", "-p", "TasksMax=8192", "-p", "RuntimeMaxSec=0.2",
-		"-p", "KillMode=control-group", "-p", "Delegate=yes",
-		"-p", "StandardInput=file:/reports/stdin", "-p", "StandardOutput=truncate:/reports/stream", "-p", "StandardError=append:/reports/log",
-		"--setenv=PATH=/bin", "--", "/bin/harness", "--stream",
+		"--user",
+		"--quiet",
+		"--unit=seter-attempt-a",
+		"--slice=seter-attempt.slice",
+		"--working-directory=/roles/author",
+		"-p",
+		"CPUQuota=400%",
+		"-p",
+		"MemoryMax=16G",
+		"-p",
+		"TasksMax=8192",
+		"-p",
+		"RuntimeMaxSec=0.2",
+		"-p",
+		"KillMode=control-group",
+		"-p",
+		"Delegate=yes",
+		"-p",
+		"StandardInput=file:/reports/stdin",
+		"-p",
+		"StandardOutput=truncate:/reports/stream",
+		"-p",
+		"StandardError=append:/reports/log",
+		"--setenv=PATH=/bin",
+		"--",
+		"/bin/harness",
+		"--stream",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("systemd argv = %q, want %q", got, want)
@@ -435,14 +467,28 @@ func TestSystemdRunArgsForHost(t *testing.T) {
 	// Reject a unit that loses the check limits, leaks manager variables, or
 	// prevents a host tool from using a setuid helper to map subordinate IDs.
 	got := systemdRunArgs(unitSpec{
-		Name: "seter-host-a", Slice: "seter-host.slice", Dir: "/work/wi-1/src",
-		Argv:  []string{"/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build"},
-		Stdin: os.DevNull, Stdout: "/reports/host.out", Stderr: "/reports/host.err",
-		Limits: UnitLimits{CPUQuota: "200%", MemoryMax: "4G", TasksMax: 1024}, Runtime: time.Minute,
+		Name:    "seter-host-a",
+		Slice:   "seter-host.slice",
+		Dir:     "/work/wi-1/src",
+		Argv:    []string{"/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build"},
+		Stdin:   os.DevNull,
+		Stdout:  "/reports/host.out",
+		Stderr:  "/reports/host.err",
+		Limits:  UnitLimits{CPUQuota: "200%", MemoryMax: "4G", TasksMax: 1024},
+		Runtime: time.Minute,
 	})
 	sandboxing := []string{
-		"NoNewPrivileges", "PrivateUsers", "PrivateTmp", "ProtectSystem", "ProtectHome", "PrivateNetwork",
-		"PrivateMounts", "PrivateDevices", "SystemCallFilter", "RestrictNamespaces", "RestrictSUIDSGID",
+		"NoNewPrivileges",
+		"PrivateUsers",
+		"PrivateTmp",
+		"ProtectSystem",
+		"ProtectHome",
+		"PrivateNetwork",
+		"PrivateMounts",
+		"PrivateDevices",
+		"SystemCallFilter",
+		"RestrictNamespaces",
+		"RestrictSUIDSGID",
 	}
 	for i, arg := range got {
 		if arg == "--" {
@@ -456,11 +502,34 @@ func TestSystemdRunArgsForHost(t *testing.T) {
 		}
 	}
 	want := []string{
-		"--user", "--quiet", "--unit=seter-host-a", "--slice=seter-host.slice", "--working-directory=/work/wi-1/src",
-		"-p", "CPUQuota=200%", "-p", "MemoryMax=4G", "-p", "TasksMax=1024", "-p", "RuntimeMaxSec=60",
-		"-p", "KillMode=control-group", "-p", "Delegate=yes",
-		"-p", "StandardInput=file:/dev/null", "-p", "StandardOutput=truncate:/reports/host.out", "-p", "StandardError=append:/reports/host.err",
-		"--", "/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build",
+		"--user",
+		"--quiet",
+		"--unit=seter-host-a",
+		"--slice=seter-host.slice",
+		"--working-directory=/work/wi-1/src",
+		"-p",
+		"CPUQuota=200%",
+		"-p",
+		"MemoryMax=4G",
+		"-p",
+		"TasksMax=1024",
+		"-p",
+		"RuntimeMaxSec=60",
+		"-p",
+		"KillMode=control-group",
+		"-p",
+		"Delegate=yes",
+		"-p",
+		"StandardInput=file:/dev/null",
+		"-p",
+		"StandardOutput=truncate:/reports/host.out",
+		"-p",
+		"StandardError=append:/reports/host.err",
+		"--",
+		"/tools/env",
+		"-i",
+		"PATH=/shell/bin:/host/bin",
+		"build",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("systemd argv = %q, want %q", got, want)

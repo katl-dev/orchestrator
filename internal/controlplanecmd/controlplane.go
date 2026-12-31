@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
@@ -36,7 +38,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/githubrepo"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc"
 )
 
 // Config holds the inputs for a control plane instance.
@@ -281,8 +282,10 @@ func newDecisionServices(store *controlplane.Store, cfg Config, cache *github.Ca
 	active := controlplane.NewLeases(store, controlplane.LeaseConfig{
 		ControlPlaneBuild: cfg.Build,
 		WorldHold:         cfg.worldHold,
-		Admit:             pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
-		Rate: pacing.UsageRate,
+		Admit:             pacing.Admits,
+		ReadingsDue:       pacing.ReadingsDue,
+		RecordReading:     pacing.RecordReading,
+		Rate:              pacing.UsageRate,
 	})
 	if holds != nil {
 		holds.SetAsker(ask.New(store, active, pacing))
@@ -300,7 +303,9 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	var currentBudget atomic.Pointer[budget.Budget]
 	exporter := measures.NewExporter()
 	options := []apiserver.Option{
-		apiserver.WithTracker(trackerReader.Load), apiserver.WithBudget(currentBudget.Load), apiserver.WithMeasures(exporter),
+		apiserver.WithTracker(trackerReader.Load),
+		apiserver.WithBudget(currentBudget.Load),
+		apiserver.WithMeasures(exporter),
 		apiserver.WithSteering(issueSteering.Load),
 	}
 	if cfg.pushTokens != nil {

@@ -34,14 +34,20 @@ func TestPlanUsage(t *testing.T) {
 		fixture string
 		rows    []agent.LimitRow
 	}{
-		{"usage", []agent.LimitRow{
-			{Window: agent.WindowWeekly, Used: 23, ResetsAt: time.Date(2026, 12, 12, 14, 0, 0, 370476000, time.UTC)},
-			{Window: agent.WindowWeekly, Scope: "Fable", Used: 16, ResetsAt: time.Date(2026, 12, 12, 14, 0, 0, 370641000, time.UTC)},
-		}},
-		{"usage-session", []agent.LimitRow{
-			{Window: agent.WindowSession, Used: 0},
-			{Window: agent.WindowOther, Scope: "Fable", Used: 42.5},
-		}},
+		{
+			"usage",
+			[]agent.LimitRow{
+				{Window: agent.WindowWeekly, Used: 23, ResetsAt: time.Date(2026, 12, 12, 14, 0, 0, 370476000, time.UTC)},
+				{Window: agent.WindowWeekly, Scope: "Fable", Used: 16, ResetsAt: time.Date(2026, 12, 12, 14, 0, 0, 370641000, time.UTC)},
+			},
+		},
+		{
+			"usage-session",
+			[]agent.LimitRow{
+				{Window: agent.WindowSession, Used: 0},
+				{Window: agent.WindowOther, Scope: "Fable", Used: 42.5},
+			},
+		},
 		{"usage-null", nil},
 	} {
 		t.Run(test.fixture, func(t *testing.T) {
@@ -71,8 +77,11 @@ func TestDecodeUsageRejectsInvalidOutput(t *testing.T) {
 		{"missing version", `{"type":"system","subtype":"init"}`},
 		{"invalid version", `{"type":"system","subtype":"init","claude_code_version":"3.1.bad"}`},
 		{"truncated JSON", `{"type":"system","subtype":"init","claude_code_version":"2.1.332"} {`},
-		{"unreported percent", `{"type":"system","subtype":"init","claude_code_version":"2.1.332"}
-{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"session"}]}}}`},
+		{
+			"unreported percent",
+			`{"type":"system","subtype":"init","claude_code_version":"2.1.332"}
+{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"session"}]}}}`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := h.DecodeUsage(strings.NewReader(test.output))

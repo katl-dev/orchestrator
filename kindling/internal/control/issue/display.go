@@ -39,9 +39,10 @@ func AddRecord[T any](records *[]DisplayRecord[T], value T, destination int, mar
 			return
 		}
 	}
-	*records = append(*records, DisplayRecord[T]{Value: value, Display: Display{
-		Destination: destination, Marker: marker, Body: body, Pending: true,
-	}})
+	*records = append(*records, DisplayRecord[T]{
+		Value:   value,
+		Display: Display{Destination: destination, Marker: marker, Body: body, Pending: true},
+	})
 }
 
 func (d *Document) ShowLedger(n int) {

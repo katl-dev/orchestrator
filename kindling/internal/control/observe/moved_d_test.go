@@ -39,7 +39,9 @@ func newMovedArchitecture(t *testing.T, architecture config.Architecture) *moved
 	log := slog.New(slog.DiscardHandler)
 	_, gh := controltest.NewGitHub(t, &githubtest.State{})
 	m.reader = &observe.Reader{
-		Config: cfg, Git: m.repo.WS, DefaultRef: ref,
+		Config:        cfg,
+		Git:           m.repo.WS,
+		DefaultRef:    ref,
 		Consolidation: consolidation.New(cfg, ref, log, m.repo.WS, gh, nil, func(string) bool { return true }),
 	}
 	return m
@@ -48,7 +50,9 @@ func newMovedArchitecture(t *testing.T, architecture config.Architecture) *moved
 func (m *movedArchitecture) read(t *testing.T, head string, records issue.PullRequestRecords, attempts ...ledger.Attempt) observe.Observation {
 	t.Helper()
 	o := observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{
-		Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR(head, true), CI: issue.CISuccess,
+		Issue:  decidetest.OpenIssue(),
+		PR:     githubtest.OpenPR(head, true),
+		CI:     issue.CISuccess,
 		Ledger: ledger.Ledger{Attempts: attempts},
 	}}}
 	if err := m.reader.ReadArchitecture(t.Context(), &o, records); err != nil {
@@ -61,7 +65,10 @@ func (m *movedArchitecture) configure(edit func(*config.Config)) { edit(m.cfg) }
 
 func (m *movedArchitecture) derive(o observe.Observation) decide.Action {
 	c := decide.Cascade{Jobs: decide.Jobs{
-		Scout: &scout.Job{}, ArchReview: &architecture.Job{}, Review: &reviewjob.Job{}, Recheck: &recheck.Job{},
+		Scout:      &scout.Job{},
+		ArchReview: &architecture.Job{},
+		Review:     &reviewjob.Job{},
+		Recheck:    &recheck.Job{},
 	}}
 	c.Rules = decide.RulesFrom(m.cfg, "main")
 	c.Rules.Limits = decidetest.Limits
@@ -74,8 +81,10 @@ func movedCandidate() issue.Candidate {
 		Added: issue.Range{Path: "b.go", Line: 3, Lines: 1},
 		Does:  "resolve the repository name",
 		Sites: []issue.Site{{
-			At:   issue.Range{Path: "a.go", Line: 3, Lines: 1},
-			Does: "resolve the repository name", Used: "used by status", Differs: "same name from the same input",
+			At:      issue.Range{Path: "a.go", Line: 3, Lines: 1},
+			Does:    "resolve the repository name",
+			Used:    "used by status",
+			Differs: "same name from the same input",
 		}},
 	}
 }
@@ -192,7 +201,8 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 	fix := f.repo.Commit("kindling/issue-7", map[string]string{"docs/fix.md": "notes\n"}, "fix documentation")
 	f.repo.Commit("main", map[string]string{"base.txt": "base changed\n"}, "advance default")
 	rebased := f.repo.Commit("rebased", map[string]string{
-		"a.go": "package example\n", "docs/fix.md": "notes\n",
+		"a.go":        "package example\n",
+		"docs/fix.md": "notes\n",
 	}, "preserve the change on the new base")
 	scout := decidetest.DoneRow(config.RoleScout, decidetest.WithHead(head))
 	scout.Trigger = issue.ScoutAdded

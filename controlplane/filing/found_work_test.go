@@ -44,7 +44,9 @@ func (f *fixture) openRelease(key string, milestone int, phase release.Phase) {
 		f.t.Fatal(err)
 	}
 	if _, err := f.store.Write(f.t.Context(), controlplane.Key{Kind: controlplane.Release, ID: key}, controlplane.Change{
-		Phase: string(phase), Data: data, Cause: "release opened",
+		Phase: string(phase),
+		Data:  data,
+		Cause: "release opened",
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -206,8 +208,22 @@ func TestFoundWorkConcurrentSources(t *testing.T) {
 	f.reopen(0)
 	f.openRelease("first", 8, release.Planning)
 	topics := []string{
-		"astronomy", "birch", "coal", "desert", "ember", "fresco", "granite", "harbor",
-		"ink", "jasmine", "kelp", "linen", "marble", "nectar", "ochre", "prairie",
+		"astronomy",
+		"birch",
+		"coal",
+		"desert",
+		"ember",
+		"fresco",
+		"granite",
+		"harbor",
+		"ink",
+		"jasmine",
+		"kelp",
+		"linen",
+		"marble",
+		"nectar",
+		"ochre",
+		"prairie",
 	}
 	var group sync.WaitGroup
 	start := make(chan struct{})

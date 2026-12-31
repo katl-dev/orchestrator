@@ -69,10 +69,15 @@ func newMovedHarnessOver(t *testing.T, over func(githubtest.GitHub) http.RoundTr
 	g := githubtest.GitHub{File: filepath.Join(t.TempDir(), "state.json"), Origin: repo.Origin}
 	(&githubtest.State{
 		Issue: github.Issue{
-			Number: 7, ID: 7000, State: "open", Body: originalScope, User: github.User{Login: "me"},
+			Number: 7,
+			ID:     7000,
+			State:  "open",
+			Body:   originalScope,
+			User:   github.User{Login: "me"},
 			Labels: []github.Label{{Name: "kindling"}},
 		},
-		Comments: map[int][]github.Comment{}, TrackPR: true,
+		Comments: map[int][]github.Comment{},
+		TrackPR:  true,
 	}).Save(g.File)
 	controltest.GuardActionNeeded(t, g)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -84,16 +89,24 @@ func newMovedHarnessOver(t *testing.T, over func(githubtest.GitHub) http.RoundTr
 	dir := filepath.Join(t.TempDir(), "store")
 	st := controltest.OpenStore(t, dir)
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: dir, Limits: config.Limits{FiledDrafts: 20},
-		Issues: config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
+		Repo:     "o/r",
+		StateDir: dir,
+		Limits:   config.Limits{FiledDrafts: 20},
+		Issues:   config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
 	}
 	trusts := func(login string) bool { return login == "me" || login == "a" }
 	publisher := &publish.Publisher{Store: st, GitHub: gh, Log: log, Trusts: trusts, Repo: func() string { return "o/r" }, DefaultBranch: func() string { return "main" }}
 	filer := filing.New(filing.Deps{
-		Config: func() *config.Config { return cfg }, Log: log, GitHub: gh, Repo: func() string { return gh.Repo },
-		Store: st, Repository: noRepository{}, Self: func() string { return "me" }, Trusts: trusts,
-		Selects: func(i github.Issue) bool { return trusts(i.User.Login) },
-		Render:  func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) },
+		Config:     func() *config.Config { return cfg },
+		Log:        log,
+		GitHub:     gh,
+		Repo:       func() string { return gh.Repo },
+		Store:      st,
+		Repository: noRepository{},
+		Self:       func() string { return "me" },
+		Trusts:     trusts,
+		Selects:    func(i github.Issue) bool { return trusts(i.User.Login) },
+		Render:     func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) },
 		Recorded: func(ctx context.Context, n int) (github.Issue, error) {
 			i, err := gh.Issue(ctx, n)
 			if github.IsNotFound(err) {
@@ -101,13 +114,23 @@ func newMovedHarnessOver(t *testing.T, over func(githubtest.GitHub) http.RoundTr
 			}
 			return i, err
 		},
-		OpenPRs: func(context.Context) (map[int]*github.PR, error) { return nil, nil },
-		Display: publisher.Record, Wake: func(int) {}, ChildLimit: func() int { return 0 }, LinkWrites: new(atomic.Uint64),
+		OpenPRs:    func(context.Context) (map[int]*github.PR, error) { return nil, nil },
+		Display:    publisher.Record,
+		Wake:       func(int) {},
+		ChildLimit: func() int { return 0 },
+		LinkWrites: new(atomic.Uint64),
 	})
 	h := &movedHarness{t: t, repo: repo, g: g, gh: gh, store: st}
 	h.u = &unblock.Unblocker{
-		GitHub: gh, Store: st, Filer: filer, PullRequests: &triagepr.Guard{GitHub: gh, Git: repo.WS, Publisher: publisher},
-		Publisher: publisher, Git: repo.WS, Log: log, Append: publisher.Append, Refresh: func(context.Context) {},
+		GitHub:       gh,
+		Store:        st,
+		Filer:        filer,
+		PullRequests: &triagepr.Guard{GitHub: gh, Git: repo.WS, Publisher: publisher},
+		Publisher:    publisher,
+		Git:          repo.WS,
+		Log:          log,
+		Append:       publisher.Append,
+		Refresh:      func(context.Context) {},
 	}
 	return h
 }
@@ -180,8 +203,12 @@ func (h *movedHarness) pullRequest() string {
 
 func replanDecision(action, disposition string) ledger.Triage {
 	d := ledger.Triage{
-		Action: action, Reason: "The scope exceeds a single change", Guidance: "Remove scheduling from this issue", PRDisposition: disposition,
-		ReplacementBody: filingtest.FormBody("The issue now covers the queue.", "the queue expires leases."), Defect: issue.DefectNone,
+		Action:          action,
+		Reason:          "The scope exceeds a single change",
+		Guidance:        "Remove scheduling from this issue",
+		PRDisposition:   disposition,
+		ReplacementBody: filingtest.FormBody("The issue now covers the queue.", "the queue expires leases."),
+		Defect:          issue.DefectNone,
 	}
 	if action == ledger.TriageSplit {
 		d.Title, d.Body = "Extract the lease parser", filingtest.FormBody("Read lease files.", "malformed leases are rejected.")
@@ -311,7 +338,10 @@ func TestExistingReleasesStaleDependants(t *testing.T) {
 			}
 			h.edit(func(st *githubtest.State) { st.Edges = tc.edges })
 			h.record(decidetest.TriageRow(ledger.Triage{
-				Action: ledger.TriageExisting, Reason: "The remainder needs the record.", BlockedBy: []int{tc.blocker}, ReleaseDependants: []int{51},
+				Action:            ledger.TriageExisting,
+				Reason:            "The remainder needs the record.",
+				BlockedBy:         []int{tc.blocker},
+				ReleaseDependants: []int{51},
 			}))
 
 			h.mustApply()

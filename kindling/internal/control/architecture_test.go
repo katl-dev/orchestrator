@@ -8,16 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/consolidation"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/judges"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
@@ -51,8 +50,10 @@ func duplicateCandidate() issue.Candidate {
 		Added: issue.Range{Path: "b.go", Line: 3, Lines: 1},
 		Does:  "resolve the repository name",
 		Sites: []issue.Site{{
-			At:   issue.Range{Path: "a.go", Line: 3, Lines: 1},
-			Does: "resolve the repository name", Used: "used by status", Differs: "same name from the same input",
+			At:      issue.Range{Path: "a.go", Line: 3, Lines: 1},
+			Does:    "resolve the repository name",
+			Used:    "used by status",
+			Differs: "same name from the same input",
 		}},
 	}
 }
@@ -246,7 +247,11 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		return other
 	}
 	f.record(ledger.Attempt{
-		Role: config.RoleArchitecture, Head: earlier, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeStructured, PR: 70,
+		Role:    config.RoleArchitecture,
+		Head:    earlier,
+		Started: decidetest.PlanStarted,
+		Outcome: ledger.OutcomeStructured,
+		PR:      70,
 		Instances: []ledger.Instance{
 			in,
 			instance(4, "Keep display separate", ledger.DecisionLeave),
@@ -255,7 +260,8 @@ func TestOptionalConsolidationsReachBlockingFixRound(t *testing.T) {
 		},
 	}, decidetest.Implemented(head, 0))
 	f.seedReview(issue.Review{
-		Head: head, Verdict: ledger.OutcomeChanges,
+		Head:     head,
+		Verdict:  ledger.OutcomeChanges,
 		Findings: []issue.Finding{jobstest.BlockingAt("b.go", 3, issue.GroundRegression, 0)},
 	})
 	ctx := context.Background()

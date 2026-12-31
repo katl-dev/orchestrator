@@ -18,8 +18,10 @@ import (
 
 func metAttempt() ledger.Attempt {
 	return ledger.Attempt{
-		Role: config.RolePlanner, Outcome: ledger.OutcomeMet, Started: time.Now(),
-		Met: &ledger.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
+		Role:    config.RolePlanner,
+		Outcome: ledger.OutcomeMet,
+		Started: time.Now(),
+		Met:     &ledger.MetEvidence{Account: "The default branch already reports retries.", Refs: []string{"a.txt"}},
 	}
 }
 

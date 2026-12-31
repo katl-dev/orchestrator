@@ -169,8 +169,16 @@ func Load(o Options, getenv func(string) string) (Attempt, error) {
 		return Attempt{}, err
 	}
 	return Attempt{
-		Harness: harness, Profile: profile, ModelID: model, Template: tmpl, Brief: string(brief),
-		Dir: dir, LaunchDir: launchDir, Prices: config.Prices, Spend: spend, Runtime: runtime,
+		Harness:   harness,
+		Profile:   profile,
+		ModelID:   model,
+		Template:  tmpl,
+		Brief:     string(brief),
+		Dir:       dir,
+		LaunchDir: launchDir,
+		Prices:    config.Prices,
+		Spend:     spend,
+		Runtime:   runtime,
 	}, nil
 }
 

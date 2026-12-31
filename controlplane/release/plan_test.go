@@ -51,7 +51,8 @@ func (f *fixture) resync() {
 func (f *fixture) addCandidate(n, milestone int, priority string, labels ...string) {
 	f.api.Issues = append(f.api.Issues, githubtest.TestIssue{
 		PostedIssue: githubtest.PostedIssue{Number: n, Milestone: milestone, Labels: labels},
-		AuthorID:    maintainer, State: "OPEN",
+		AuthorID:    maintainer,
+		State:       "OPEN",
 	})
 	if priority != "" {
 		f.api.FieldValues[n] = map[string]string{"Priority": priority}
@@ -224,7 +225,10 @@ func TestReleasePlanExcludesIneligibleIssues(t *testing.T) {
 	}
 	f.addCandidate(15, 0, "p0")
 	if _, _, err := f.holds.Hold(t.Context(), decisions.HoldRequest{
-		Number: 15, Category: decisions.HoldSpend, Cause: "fixture", What: "Spend hold",
+		Number:   15,
+		Category: decisions.HoldSpend,
+		Cause:    "fixture",
+		What:     "Spend hold",
 	}); err != nil {
 		t.Fatal(err)
 	}

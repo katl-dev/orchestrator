@@ -55,7 +55,9 @@ func TestRounds(t *testing.T) {
 			}
 			cumulative += delta
 			observed := attempt.Result{
-				Session: session, Result: done, Cost: float64(delta),
+				Session:      session,
+				Result:       done,
+				Cost:         float64(delta),
 				SessionUsage: []agent.Usage{{Model: "m", Input: cumulative}},
 				Usage:        []ledger.ModelUsage{{Tokens: agent.Usage{Model: "m", Input: delta}, Price: agent.Price{Input: 1e6}}},
 			}
@@ -191,7 +193,10 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 			var turns, reloads, checks, validations int
 			need := environmentNeed()
 			r := author.Rounds{
-				Max: 1, Role: config.RoleImplementer, Reloads: 2, CanResume: func(string) bool { return true },
+				Max:       1,
+				Role:      config.RoleImplementer,
+				Reloads:   2,
+				CanResume: func(string) bool { return true },
 				Attempt: func(_ *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 					turns++
 					if turns > 1 && (turn.Session != "s1" || !strings.Contains(turn.Text, report)) {
@@ -250,7 +255,9 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 func TestInvalidNeedGetsOneRepair(t *testing.T) {
 	turns := 0
 	r := author.Rounds{
-		Max: 1, Role: config.RoleImplementer, CanResume: func(string) bool { return true },
+		Max:       1,
+		Role:      config.RoleImplementer,
+		CanResume: func(string) bool { return true },
 		Attempt: func(_ *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 			turns++
 			if turns > 2 {
@@ -279,7 +286,8 @@ func TestChecksFailedCarriesHandover(t *testing.T) {
 			n := ledger.Need{Kind: ledger.NeedHandover, Summary: "checks failed", What: "Tried a fix", Why: "The failure remained", State: "check fails", Suggest: "retry"}
 			calls := 0
 			r := author.Rounds{
-				Max: 1, CanResume: func(string) bool { return true },
+				Max:       1,
+				CanResume: func(string) bool { return true },
 				Attempt: func(rec *ledger.Attempt, _ jobs.Turn) (jobs.Reply, error) {
 					rec.Session = session
 					return jobs.Reply{Session: session, Result: json.RawMessage(mustJSON(author.ImplementerResult{Status: ledger.OutcomeDone}))}, nil
@@ -340,9 +348,11 @@ func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
 
 func environmentNeed() ledger.Need {
 	return ledger.Need{
-		Kind: ledger.NeedEnvironment, Summary: "Two commands are missing",
-		What: "Added them to the shell declaration.", Why: "The turn needs the shell reloaded.",
-		Tools: []string{"bash", "kindling-test-tool"},
+		Kind:    ledger.NeedEnvironment,
+		Summary: "Two commands are missing",
+		What:    "Added them to the shell declaration.",
+		Why:     "The turn needs the shell reloaded.",
+		Tools:   []string{"bash", "kindling-test-tool"},
 	}
 }
 

@@ -89,7 +89,8 @@ func TestRemoveServicesReportsAndRetriesThroughTrash(t *testing.T) {
 // the runner mutex and leave that mutex available to a heartbeat.
 func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 	r, err := New(Config{
-		Root: servicesRoot(t), Services: map[string]Service{"echo": echoService(make(chan Caller, 1))},
+		Root:     servicesRoot(t),
+		Services: map[string]Service{"echo": echoService(make(chan Caller, 1))},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -235,12 +236,15 @@ func TestAttemptServices(t *testing.T) {
 		"echo":   echo,
 		longName: echo,
 		"review": review,
-		"waiting": {Uses: checkerService, Serve: func(ctx context.Context, _ Caller, conn net.Conn) {
-			defer func() { _ = conn.Close() }()
-			close(entered)
-			<-ctx.Done()
-			close(cancelled)
-		}},
+		"waiting": {
+			Uses: checkerService,
+			Serve: func(ctx context.Context, _ Caller, conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				close(entered)
+				<-ctx.Done()
+				close(cancelled)
+			},
+		},
 	}
 	r := testRunner(t, cfg)
 	units := r.units.(*processUnits)

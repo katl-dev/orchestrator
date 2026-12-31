@@ -88,10 +88,13 @@ func newHeadFixture(t *testing.T, h *script) *headFixture {
 	t.Parallel()
 	repo := gitwstest.NewRepo(t)
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: repo.State, Limits: decidetest.Limits, Spread: spread.Defaults(),
-		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
-		Self:   config.Self{Paths: []string{"kindling/"}},
-		Issues: config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
+		Repo:     "o/r",
+		StateDir: repo.State,
+		Limits:   decidetest.Limits,
+		Spread:   spread.Defaults(),
+		GitHub:   config.GitHub{Trusted: []string{"a", "b"}},
+		Self:     config.Self{Paths: []string{"kindling/"}},
+		Issues:   config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"},
 	}
 	cfg.Limits.FiledDrafts = 20
 	cfg.Limits.AttemptTimeout.Duration = time.Minute
@@ -119,24 +122,53 @@ func newHeadFixture(t *testing.T, h *script) *headFixture {
 	recorded := observe.Records{GitHub: gh}
 	publisher := &publish.Publisher{Store: f.st, GitHub: gh, Log: log, Trusts: trusts, Repo: repoName, DefaultBranch: branch}
 	filer := filing.New(filing.Deps{
-		Config: configured, Log: log, GitHub: gh, Repo: repoName, Store: f.st,
+		Config:     configured,
+		Log:        log,
+		GitHub:     gh,
+		Repo:       repoName,
+		Store:      f.st,
 		Repository: window.Repository{Store: f.spreadRow()},
-		Self:       self, Trusts: trusts, Selects: works.Selects, Render: text.Render, Recorded: recorded.RecordedIssue,
-		Display: publisher.Record, Wake: func(int) {}, ChildLimit: func() int { return 0 }, LinkWrites: new(atomic.Uint64),
+		Self:       self,
+		Trusts:     trusts,
+		Selects:    works.Selects,
+		Render:     text.Render,
+		Recorded:   recorded.RecordedIssue,
+		Display:    publisher.Record,
+		Wake:       func(int) {},
+		ChildLimit: func() int { return 0 },
+		LinkWrites: new(atomic.Uint64),
 	})
 	f.heads = consolidation.New(configured, ref, log, repo.WS, gh, filer, trusts)
 	f.reader = &observe.Reader{
-		Config: configured, Log: log, GitHub: gh, Store: f.st, Git: repo.WS, Filer: filer, Publisher: publisher,
-		Consolidation: f.heads, Updates: selfupdate.New(configured, log, repo.WS, ref), Facts: text,
-		Recorded: recorded.RecordedIssue, Trusts: trusts, TrustedLogins: func() []string { return []string{"a", "b"} },
-		Self: self, DefaultBranch: branch, DefaultRef: ref,
+		Config:        configured,
+		Log:           log,
+		GitHub:        gh,
+		Store:         f.st,
+		Git:           repo.WS,
+		Filer:         filer,
+		Publisher:     publisher,
+		Consolidation: f.heads,
+		Updates:       selfupdate.New(configured, log, repo.WS, ref),
+		Facts:         text,
+		Recorded:      recorded.RecordedIssue,
+		Trusts:        trusts,
+		TrustedLogins: func() []string { return []string{"a", "b"} },
+		Self:          self,
+		DefaultBranch: branch,
+		DefaultRef:    ref,
 	}
 	f.arch = architecture.New(configured, ref, log, judges.New(configured), repo.WS, text, gh, trusts, f.unitRows)
 	f.scoutJob = scout.New(configured, ref, repo.WS, text)
 	f.delivery = &delivery.Deliverer{Store: f.st, Git: repo.WS, GitHub: gh, Publisher: publisher, Log: log, DefaultBranch: branch}
 	f.completer = &finish.Completer{
-		GitHub: gh, Store: f.st, Filer: filer, Publisher: publisher, Log: log, Append: publisher.Append,
-		Repo: repoName, DefaultBranch: branch,
+		GitHub:        gh,
+		Store:         f.st,
+		Filer:         filer,
+		Publisher:     publisher,
+		Log:           log,
+		Append:        publisher.Append,
+		Repo:          repoName,
+		DefaultBranch: branch,
 	}
 	return f
 }
@@ -231,7 +263,10 @@ func (f *headFixture) read() observe.Observation {
 
 func (f *headFixture) derive(o observe.Observation) decide.Action {
 	c := decide.Cascade{Jobs: decide.Jobs{
-		Scout: &scout.Job{}, ArchReview: &architecture.Job{}, Review: &reviewjob.Job{}, Recheck: &recheck.Job{},
+		Scout:      &scout.Job{},
+		ArchReview: &architecture.Job{},
+		Review:     &reviewjob.Job{},
+		Recheck:    &recheck.Job{},
 	}}
 	c.Rules = decide.RulesFrom(f.cfg, "main")
 	c.Rules.NoRequirementJudge, c.Rules.NoDiagnoser = false, false
@@ -362,8 +397,10 @@ func duplicateCandidate() issue.Candidate {
 		Added: issue.Range{Path: "b.go", Line: 3, Lines: 1},
 		Does:  "resolve the repository name",
 		Sites: []issue.Site{{
-			At:   issue.Range{Path: "a.go", Line: 3, Lines: 1},
-			Does: "resolve the repository name", Used: "used by status", Differs: "same name from the same input",
+			At:      issue.Range{Path: "a.go", Line: 3, Lines: 1},
+			Does:    "resolve the repository name",
+			Used:    "used by status",
+			Differs: "same name from the same input",
 		}},
 	}
 }
@@ -438,8 +475,12 @@ func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
 	f.record(
 		ledger.Attempt{Role: config.RoleArchitecture, Head: old, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{legacy}},
 		ledger.Attempt{
-			Role: config.RoleArchitecture, Head: old, Started: decidetest.PlanStarted.Add(time.Minute), Outcome: ledger.OutcomeStructured,
-			Instances: []ledger.Instance{in, removed}, JudgedLines: []string{kept, "// Removed"},
+			Role:        config.RoleArchitecture,
+			Head:        old,
+			Started:     decidetest.PlanStarted.Add(time.Minute),
+			Outcome:     ledger.OutcomeStructured,
+			Instances:   []ledger.Instance{in, removed},
+			JudgedLines: []string{kept, "// Removed"},
 		},
 		ledger.Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: decidetest.PlanStarted.Add(2 * time.Minute), Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{recovered}},
 		decidetest.Implemented(head, 1),
@@ -545,18 +586,30 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 		return in
 	}
 	f.record(
-		ledger.Attempt{Role: config.RoleArchitecture, Head: earlier, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeRestructure, Instances: []ledger.Instance{
-			instance(2, "Removed collector merge", ledger.DecisionConsolidate, "owners.go"),
-			instance(3, "Settled queue refresh", ledger.DecisionConsolidate, "owners.go"),
-			instance(4, "Join the lease expiry checks", ledger.DecisionIssue, "owners.go"),
-		}},
+		ledger.Attempt{
+			Role:    config.RoleArchitecture,
+			Head:    earlier,
+			Started: decidetest.PlanStarted,
+			Outcome: ledger.OutcomeRestructure,
+			Instances: []ledger.Instance{
+				instance(2, "Removed collector merge", ledger.DecisionConsolidate, "owners.go"),
+				instance(3, "Settled queue refresh", ledger.DecisionConsolidate, "owners.go"),
+				instance(4, "Join the lease expiry checks", ledger.DecisionIssue, "owners.go"),
+			},
+		},
 		decidetest.Implemented(head, 1),
-		ledger.Attempt{Role: config.RoleArchitecture, Head: head, Started: decidetest.PlanStarted.Add(time.Minute), Outcome: ledger.OutcomeStructured, Instances: []ledger.Instance{
-			instance(2, "Keep queue refresh separate", ledger.DecisionLeave, "owners.go"),
-			instance(4, "Reuse the existing name resolver", ledger.DecisionConsolidate, "kindling/owners.go"),
-			instance(5, "Share the display formatting", ledger.DecisionIssue, "owners.go"),
-			instance(6, "Keep the status output separate", ledger.DecisionLeave, "owners.go"),
-		}},
+		ledger.Attempt{
+			Role:    config.RoleArchitecture,
+			Head:    head,
+			Started: decidetest.PlanStarted.Add(time.Minute),
+			Outcome: ledger.OutcomeStructured,
+			Instances: []ledger.Instance{
+				instance(2, "Keep queue refresh separate", ledger.DecisionLeave, "owners.go"),
+				instance(4, "Reuse the existing name resolver", ledger.DecisionConsolidate, "kindling/owners.go"),
+				instance(5, "Share the display formatting", ledger.DecisionIssue, "owners.go"),
+				instance(6, "Keep the status output separate", ledger.DecisionLeave, "owners.go"),
+			},
+		},
 	)
 	f.edit(func(st *githubtest.State) {
 		st.PR = githubtest.OpenPR(head, true)
@@ -642,15 +695,27 @@ func TestReportedConsolidationsAffectFilingAtMerge(t *testing.T) {
 			}
 			second := decidetest.Implemented(head, 0)
 			second.Consolidated = []string{}
-			attempts := []ledger.Attempt{{
-				Role: config.RoleArchitecture, Head: judged, Outcome: ledger.OutcomeStructured, PR: 70,
-				Instances: []ledger.Instance{a, b}, JudgedLines: []string{aLine, bLine},
-			}, first, second}
+			attempts := []ledger.Attempt{
+				{
+					Role:        config.RoleArchitecture,
+					Head:        judged,
+					Outcome:     ledger.OutcomeStructured,
+					PR:          70,
+					Instances:   []ledger.Instance{a, b},
+					JudgedLines: []string{aLine, bLine},
+				},
+				first,
+				second,
+			}
 			want := []string{b.What}
 			if tc.later {
 				attempts = append(attempts, ledger.Attempt{
-					Role: config.RoleArchitecture, Head: head, Outcome: ledger.OutcomeStructured, PR: 70,
-					Instances: []ledger.Instance{a}, JudgedLines: []string{aLine},
+					Role:        config.RoleArchitecture,
+					Head:        head,
+					Outcome:     ledger.OutcomeStructured,
+					PR:          70,
+					Instances:   []ledger.Instance{a},
+					JudgedLines: []string{aLine},
 				})
 			}
 			if tc.failed || tc.later || tc.stale {
@@ -875,8 +940,10 @@ func spreadFixture(t *testing.T, h *script, tests bool, minAdded int) (*headFixt
 	f := newHeadFixture(t, h)
 	f.configure(func(c *config.Config) {
 		c.Architecture = config.Architecture{
-			Code: []string{"**/*.go"}, Tests: []string{"**/*_test.go"},
-			MinAdded: minAdded, Marker: "Deliberate duplication:",
+			Code:     []string{"**/*.go"},
+			Tests:    []string{"**/*_test.go"},
+			MinAdded: minAdded,
+			Marker:   "Deliberate duplication:",
 		}
 		c.Roles = map[string]config.RoleSpec{
 			config.RoleScout:        {Profiles: []string{"two/c/low"}},
@@ -1042,8 +1109,13 @@ func TestSpreadFailurePreservesScoutRetries(t *testing.T) {
 					outcome = ledger.OutcomeAbandoned
 				}
 				f.record(append(f.ledger(), ledger.Attempt{
-					Role: config.RoleArchitecture, Head: head, PR: 70, PlanStarted: o.PlanScope(),
-					Outcome: outcome, Candidates: 1, SpreadCandidates: o.SpreadHead.Candidates,
+					Role:             config.RoleArchitecture,
+					Head:             head,
+					PR:               70,
+					PlanStarted:      o.PlanScope(),
+					Outcome:          outcome,
+					Candidates:       1,
+					SpreadCandidates: o.SpreadHead.Candidates,
 				})...)
 			} else {
 				// A valid duplicate decision without the spread answer
@@ -1116,9 +1188,11 @@ func TestSpreadFilesAtMerge(t *testing.T) {
 			c := o.SpreadHead.Candidates[0]
 			a := jobstest.SpreadAnswer(c, "issue")
 			a.Correction = &roles.SpreadCorrection{
-				Title: "Resolve the repository name", Kind: "task",
+				Title:      "Resolve the repository name",
+				Kind:       "task",
 				Change:     "One implementation serves the sites at b.go:3 and existing.go:3.",
-				Acceptance: "One implementation serves the sites at b.go:3 and existing.go:3.", Planning: "plan",
+				Acceptance: "One implementation serves the sites at b.go:3 and existing.go:3.",
+				Planning:   "plan",
 			}
 			var instances []ledger.Instance
 			if name == "covered" {
@@ -2305,7 +2379,11 @@ func TestOptionalConsolidationsOfferOnlySurvivors(t *testing.T) {
 		return other
 	}
 	f.record(ledger.Attempt{
-		Role: config.RoleArchitecture, Head: earlier, Started: decidetest.PlanStarted, Outcome: ledger.OutcomeStructured, PR: 70,
+		Role:    config.RoleArchitecture,
+		Head:    earlier,
+		Started: decidetest.PlanStarted,
+		Outcome: ledger.OutcomeStructured,
+		PR:      70,
 		Instances: []ledger.Instance{
 			in,
 			instance(4, "Keep display separate", ledger.DecisionLeave),

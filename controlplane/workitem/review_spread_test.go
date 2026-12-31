@@ -79,8 +79,9 @@ func (f *reviewFixture) measureSpread(files int, hunks string) spread.Head {
 	}
 	report := read.Result(body)
 	f.sync(controlplane.AttemptReport{
-		ID: lease.ID, Generation: lease.Generation,
-		Result: &controlplane.AttemptResult{Kind: controlplane.KindSpread, Outcome: measures.OutcomeDone, Spread: &report},
+		ID:         lease.ID,
+		Generation: lease.Generation,
+		Result:     &controlplane.AttemptResult{Kind: controlplane.KindSpread, Outcome: measures.OutcomeDone, Spread: &report},
 	})
 	return head
 }
@@ -118,8 +119,11 @@ const repeatedTimeout = "@@ -1 +1 @@\n-timeout = 10\n+timeout = 30\n"
 func spreadLeave(id string) roles.SpreadAnswer {
 	return roles.SpreadAnswer{
 		Candidates: []roles.SpreadCitation{{Candidate: id, Evidence: []string{"1"}}},
-		Decision:   "leave", Reason: "Independent timeouts happen to agree.",
-		Obligation: "Choose a timeout.", NextEdit: "Each test has its own budget.", Cost: "Sharing would couple test timing.",
+		Decision:   "leave",
+		Reason:     "Independent timeouts happen to agree.",
+		Obligation: "Choose a timeout.",
+		NextEdit:   "Each test has its own budget.",
+		Cost:       "Sharing would couple test timing.",
 	}
 }
 
@@ -131,7 +135,10 @@ func spreadCorrection(title string, candidates ...spread.Candidate) roles.Spread
 		answer.Candidates = append(answer.Candidates, roles.SpreadCitation{Candidate: c.ID, Evidence: []string{"1", "2"}})
 	}
 	answer.Correction = &roles.SpreadCorrection{
-		Title: title, Kind: "task", Planning: "plan", Change: "Move the default into the shared fixture.",
+		Title:      title,
+		Kind:       "task",
+		Planning:   "plan",
+		Change:     "Move the default into the shared fixture.",
 		Acceptance: "Every caller gets the same default and can override it.",
 	}
 	return answer
@@ -186,11 +193,16 @@ func TestHeadSpreadCombinesScoutEvidence(t *testing.T) {
 	f.endReview(g, rolestest.Architecture(map[string]any{
 		"spread_answers": []roles.SpreadAnswer{spreadLeave(head.Candidates[0].ID)},
 		"instances": []map[string]any{{
-			"what": "Construct the fixture", "added": roles.Location{Path: "suite/case0_test.go", Line: 1},
-			"existing": []roles.Location{{Path: "suite/case1_test.go", Line: 1}},
-			"relation": "similar", "risk": "none", "divergence": "The fixture options differ.",
-			"cost": "A shared fixture adds options.", "decision": "leave", "reason": "The options vary independently.",
-			"revisit": "The fixture options become identical.",
+			"what":       "Construct the fixture",
+			"added":      roles.Location{Path: "suite/case0_test.go", Line: 1},
+			"existing":   []roles.Location{{Path: "suite/case1_test.go", Line: 1}},
+			"relation":   "similar",
+			"risk":       "none",
+			"divergence": "The fixture options differ.",
+			"cost":       "A shared fixture adds options.",
+			"decision":   "leave",
+			"reason":     "The options vary independently.",
+			"revisit":    "The fixture options become identical.",
 		}},
 	}))
 	f.reviewPass()
@@ -284,8 +296,9 @@ func TestHeadSpreadFailureAndLeaveKeepRiskyReview(t *testing.T) {
 			g := f.grant(roles.ArchitectureRole, 1)
 			if failed {
 				f.sync(controlplane.AttemptReport{
-					ID: g.ID, Generation: g.Generation,
-					Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+					ID:         g.ID,
+					Generation: g.Generation,
+					Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 				})
 			} else {
 				f.endReview(g, rolestest.Architecture(map[string]any{
@@ -342,8 +355,9 @@ func TestHeadSpreadMakesProgressAcrossPageDeadlines(t *testing.T) {
 		f.now = f.now.Add(time.Minute)
 		report := read.Result(data)
 		f.sync(controlplane.AttemptReport{
-			ID: lease.ID, Generation: lease.Generation,
-			Result: &controlplane.AttemptResult{Kind: controlplane.KindSpread, Outcome: measures.OutcomeDone, Spread: &report},
+			ID:         lease.ID,
+			Generation: lease.Generation,
+			Result:     &controlplane.AttemptResult{Kind: controlplane.KindSpread, Outcome: measures.OutcomeDone, Spread: &report},
 		})
 		f.reviewPass()
 	}
@@ -418,8 +432,9 @@ func TestHeadSpreadFilesSurvivingGroupOnce(t *testing.T) {
 	lease, read := f.spreadLease()
 	failed := &spreadread.Report{ID: read.ID(), Incomplete: "mirror temporarily unavailable"}
 	f.sync(controlplane.AttemptReport{
-		ID: lease.ID, Generation: lease.Generation,
-		Result: &controlplane.AttemptResult{Kind: controlplane.KindSpread, Outcome: measures.OutcomeDone, Spread: failed},
+		ID:         lease.ID,
+		Generation: lease.Generation,
+		Result:     &controlplane.AttemptResult{Kind: controlplane.KindSpread, Outcome: measures.OutcomeDone, Spread: failed},
 	})
 	f.reviewPass()
 	f.reviewFollowupsRecorded(false)
@@ -462,9 +477,12 @@ func TestHeadSpreadDuplicateCoverageFollowsVerifiedTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rv := Review{Generation: 1, Reviewer: "finder", Checker: "checker", Dispositions: []review.Disposition{
-		review.FollowUp, review.FollowUp, review.ArchitectureFollowUp,
-	}}
+	rv := Review{
+		Generation:   1,
+		Reviewer:     "finder",
+		Checker:      "checker",
+		Dispositions: []review.Disposition{review.FollowUp, review.FollowUp, review.ArchitectureFollowUp},
+	}
 	attempts := []controlplane.AttemptRecord{
 		{ID: "finder", Result: result},
 		{ID: "checker", Result: json.RawMessage(`{"checks":[{"finding":"1","holds":"yes"},{"finding":"2","holds":"yes","duplicate":"1"},{"finding":"3","holds":"yes","duplicate":"2"}]}`)},

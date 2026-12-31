@@ -154,10 +154,13 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 			steps = "Fix the stated conflict on GitHub, then release the hold to apply the decision. If it still cannot be applied, work resumes without it."
 		}
 		state, next, err := r.decisions.Hold(ctx, decisions.HoldRequest{
-			Number: item.Issue, Category: decisions.HoldStop, Cause: cause,
-			Heading: "A recorded triage decision needs attention",
-			What:    fmt.Sprintf("Application of triage generation %d is paused.", d.Generation),
-			Why:     d.Progress.Refusal, Steps: steps,
+			Number:   item.Issue,
+			Category: decisions.HoldStop,
+			Cause:    cause,
+			Heading:  "A recorded triage decision needs attention",
+			What:     fmt.Sprintf("Application of triage generation %d is paused.", d.Generation),
+			Why:      d.Progress.Refusal,
+			Steps:    steps,
 		})
 		if err != nil || state != decisions.Released {
 			return next, err

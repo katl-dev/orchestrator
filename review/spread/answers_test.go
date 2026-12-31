@@ -40,11 +40,17 @@ func TestSpreadAnswerValidation(t *testing.T) {
 					{Candidate: "a", Evidence: []string{"1", "3"}},
 					{Candidate: "b", Evidence: []string{"1", "2"}},
 				},
-				Decision: "issue", Reason: "All callers derive the same value.", Obligation: "Derive value",
-				NextEdit: "Change the derivation.", Cost: "One function is cheaper than four edits.",
+				Decision:   "issue",
+				Reason:     "All callers derive the same value.",
+				Obligation: "Derive value",
+				NextEdit:   "Change the derivation.",
+				Cost:       "One function is cheaper than four edits.",
 				Correction: &roles.SpreadCorrection{
-					Title: "Share derivation", Kind: "task",
-					Change: "Extract the shared decision.", Acceptance: "Both callers agree.", Planning: "plan",
+					Title:      "Share derivation",
+					Kind:       "task",
+					Change:     "Extract the shared decision.",
+					Acceptance: "Both callers agree.",
+					Planning:   "plan",
 				},
 			}
 			tt.edit(&a)

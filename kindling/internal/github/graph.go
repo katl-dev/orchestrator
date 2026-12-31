@@ -100,9 +100,15 @@ func (g gqlIssue) issue(repo string) (Issue, error) {
 		return Issue{}, fmt.Errorf("issue %d id %q: %w", g.Number, g.FullDatabaseID, err)
 	}
 	i := Issue{
-		ID: id, Number: g.Number, Title: g.Title, Body: g.Body,
-		State: strings.ToLower(g.State), StateReason: strings.ToLower(g.StateReason), UpdatedAt: g.UpdatedAt,
-		User: g.Author.user(), Labels: g.Labels.Nodes,
+		ID:           id,
+		Number:       g.Number,
+		Title:        g.Title,
+		Body:         g.Body,
+		State:        strings.ToLower(g.State),
+		StateReason:  strings.ToLower(g.StateReason),
+		UpdatedAt:    g.UpdatedAt,
+		User:         g.Author.user(),
+		Labels:       g.Labels.Nodes,
 		Dependencies: Dependencies{BlockedBy: g.Dependencies.BlockedBy},
 		SubIssues:    SubIssuesSummary{Total: g.SubIssues.Total},
 		Type:         g.Type,
@@ -119,7 +125,9 @@ func (g gqlIssue) issue(repo string) (Issue, error) {
 			return Issue{}, fmt.Errorf("issue %d: %w", g.Number, err)
 		}
 		i.FieldValues = append(i.FieldValues, IssueFieldValue{
-			FieldID: id, FieldName: v.Field.Name, Option: &SingleSelectOption{Name: v.Name},
+			FieldID:   id,
+			FieldName: v.Field.Name,
+			Option:    &SingleSelectOption{Name: v.Name},
 		})
 	}
 	return i, nil

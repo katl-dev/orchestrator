@@ -126,7 +126,8 @@ func TestTrackerUsesSocketLease(t *testing.T) {
 		send := func(tool, args string) runnerclient.TrackerReply {
 			t.Helper()
 			return sendTrackerCall(t, socket, runnerclient.TrackerCall{
-				Tool: tool, Arguments: json.RawMessage("{" + foreign + "," + args + "}"),
+				Tool:      tool,
+				Arguments: json.RawMessage("{" + foreign + "," + args + "}"),
 			})
 		}
 		reply := send(runnerclient.ReadIssue, `"number":42`)

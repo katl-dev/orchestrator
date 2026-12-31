@@ -423,11 +423,20 @@ func TestWorkItemDoesNotRedispatchWhilePullRequestListingLags(t *testing.T) {
 func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
 	f := setup(t)
 	const first = "earlier-attempt"
-	original := queue.Text{PR: 42, Title: deliveryTitle, Body: deliverySummary + "\n\nRisks:\n\n- " + deliveryRisk +
-		"\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first)}
+	original := queue.Text{
+		PR:    42,
+		Title: deliveryTitle,
+		Body: deliverySummary + "\n\nRisks:\n\n- " + deliveryRisk +
+			"\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first),
+	}
 	f.repo.prs = []github.PR{{
-		Number: original.PR, Title: original.Title, Body: original.Body, State: "OPEN",
-		Author: github.Actor{ID: botAccount}, BaseRef: "trunk", HeadRef: Branch(issueNumber),
+		Number:  original.PR,
+		Title:   original.Title,
+		Body:    original.Body,
+		State:   "OPEN",
+		Author:  github.Actor{ID: botAccount},
+		BaseRef: "trunk",
+		HeadRef: Branch(issueNumber),
 	}}
 
 	const summary = "Handle the empty input too."
@@ -445,8 +454,10 @@ func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
 	// open PR, but a marker on someone else's PR must not prevent its update.
 	pendingKey := attemptKey(issueNumber, second)
 	f.repo.prs = append(f.repo.prs, github.PR{
-		Number: 43, State: "CLOSED", Author: github.Actor{ID: botAccount},
-		Body: issues.Marker(issues.ToolPrefix, pullRequestKind, pendingKey),
+		Number: 43,
+		State:  "CLOSED",
+		Author: github.Actor{ID: botAccount},
+		Body:   issues.Marker(issues.ToolPrefix, pullRequestKind, pendingKey),
 	})
 	if pr, err := f.openAppPullRequest(t.Context(), item, pendingKey); err != nil || !reflect.DeepEqual(pr, github.PR{}) {
 		t.Fatalf("closed PR with pending key: selected %+v, want empty PR (error %v)", pr, err)
@@ -533,8 +544,9 @@ func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
 	f.pass()
 	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
 	want := queue.Text{
-		PR: original.PR, Title: "Handle empty input",
-		Body: "Skip empty input in the parser.\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first),
+		PR:    original.PR,
+		Title: "Handle empty input",
+		Body:  "Skip empty input in the parser.\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first),
 	}
 	if got := f.publishedPR(); got != want {
 		t.Fatalf("published = %+v, want %+v", got, want)
@@ -694,7 +706,10 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 						t.Fatal(err)
 					}
 					if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
-						ExpectedRevision: row.Revision, Phase: row.Phase, Data: row.Data, Step: "concurrent change",
+						ExpectedRevision: row.Revision,
+						Phase:            row.Phase,
+						Data:             row.Data,
+						Step:             "concurrent change",
 					}); err != nil {
 						t.Fatal(err)
 					}

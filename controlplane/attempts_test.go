@@ -72,12 +72,18 @@ func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 		}
 
 		grant := Grant{
-			ControlPlaneBuild: "unknown", RunnerBuild: "unknown",
-			WorkItem: test.item, Role: "implementer", TemplateDigest: "template",
-			Inputs:  LeaseInputs{RoleInputs{}},
-			Profile: "harness/model/effort", WritesBranch: true, Branch: "wi-a",
-			Charged: []int{7, 8}, StartHead: "head",
-			Rates: map[string]agent.Price{"model": {Input: 2}},
+			ControlPlaneBuild: "unknown",
+			RunnerBuild:       "unknown",
+			WorkItem:          test.item,
+			Role:              "implementer",
+			TemplateDigest:    "template",
+			Inputs:            LeaseInputs{RoleInputs{}},
+			Profile:           "harness/model/effort",
+			WritesBranch:      true,
+			Branch:            "wi-a",
+			Charged:           []int{7, 8},
+			StartHead:         "head",
+			Rates:             map[string]agent.Price{"model": {Input: 2}},
 		}
 		attempt := grantAttempt(t, store, grant)
 		if _, err := hex.DecodeString(attempt.ID); err != nil || len(attempt.ID) != 32 || ids[attempt.ID] {
@@ -117,9 +123,14 @@ func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 	assertPushReport(t, store, Push{AttemptID: id, Number: 2, Commit: "late", Kind: PushPassing}, PushHeld, false)
 
 	report := AttemptResult{
-		Outcome: measures.OutcomeDone, Need: "need", Verdict: "verdict",
-		Usage: map[string]agent.Tokens{"model": {Input: 12}}, UsageSequence: 3,
-		UsageFinal: true, Compactions: 1, CompactionsObserved: true,
+		Outcome:             measures.OutcomeDone,
+		Need:                "need",
+		Verdict:             "verdict",
+		Usage:               map[string]agent.Tokens{"model": {Input: 12}},
+		UsageSequence:       3,
+		UsageFinal:          true,
+		Compactions:         1,
+		CompactionsObserved: true,
 		Loads: map[agent.LoadKind]map[string]agent.Tokens{
 			agent.LoadStart: {"model": {Input: 4}},
 		},
@@ -152,7 +163,9 @@ func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 		t.Fatalf("settle fenced attempt = (%t, %v), want no change", changed, err)
 	}
 	repeat := AttemptResult{
-		Outcome: measures.OutcomeFailed, Usage: map[string]agent.Tokens{"model": {Input: 99}}, UsageSequence: 4,
+		Outcome:       measures.OutcomeFailed,
+		Usage:         map[string]agent.Tokens{"model": {Input: 99}},
+		UsageSequence: 4,
 	}
 	if got, apply, err := store.EndAttempt(ctx, id, repeat); err != nil || apply || !reflect.DeepEqual(got, stored) {
 		t.Fatalf("end settled attempt = (%+v, %t, %v), want stored result with no application", got, apply, err)
@@ -293,7 +306,11 @@ func TestCompareFailureStopsAttempt(t *testing.T) {
 
 	// A salvage must be held even when the fence would admit a passing round.
 	assertPushReport(t, store, Push{
-		AttemptID: id, Number: 1, Commit: "salvage", Kind: PushSalvage, Environment: "unverified",
+		AttemptID:   id,
+		Number:      1,
+		Commit:      "salvage",
+		Kind:        PushSalvage,
+		Environment: "unverified",
 	}, PushHeld, false)
 	assertCommitEnvironment(t, store, "salvage", "")
 	push := Push{AttemptID: id, Number: 2, Commit: "passing", Kind: PushPassing}
@@ -376,7 +393,10 @@ func TestAttemptStoredWithLaneLoads(t *testing.T) {
 	store := openStore(t, path)
 	ctx := t.Context()
 	want := grantAttempt(t, store, Grant{
-		WorkItem: "A", Role: "implementer", Profile: "harness/model/effort", Charged: []int{7},
+		WorkItem: "A",
+		Role:     "implementer",
+		Profile:  "harness/model/effort",
+		Charged:  []int{7},
 	})
 	if _, err := store.db.ExecContext(ctx, "UPDATE attempts SET data = json_set(data, '$.lane', 'b')"); err != nil {
 		t.Fatal(err)

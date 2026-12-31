@@ -77,10 +77,18 @@ func TestRenderCoverageQueries(t *testing.T) {
 	})
 	t.Run("author decision", func(t *testing.T) {
 		// Using the repeated-edit title would offer issue 18 in place of issue 17.
-		input := ReviewEvidence{End: end, Head: &Head{Revision: end, Candidates: []Candidate{{
-			ID: "author", Kind: AuthorDecision, Decision: "Normalize parser defaults",
-			Edit: Edit{Before: "hydrate", After: "serializer"},
-		}}}}
+		input := ReviewEvidence{
+			End: end,
+			Head: &Head{
+				Revision: end,
+				Candidates: []Candidate{{
+					ID:       "author",
+					Kind:     AuthorDecision,
+					Decision: "Normalize parser defaults",
+					Edit:     Edit{Before: "hydrate", After: "serializer"},
+				}},
+			},
+		}
 		corpus := map[int]issues.Text{
 			17: {Title: "Normalize parser defaults"},
 			18: {Title: "hydrate serializer"},

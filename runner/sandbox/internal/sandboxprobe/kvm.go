@@ -99,7 +99,10 @@ func kvm(socket string) error {
 		return fmt.Errorf("KVM probe has no guest code for %s", runtime.GOARCH)
 	}
 	region := memoryRegion{
-		slot: 0, flags: 0, address: addr, size: uint64(len(page)),
+		slot:      0,
+		flags:     0,
+		address:   addr,
+		size:      uint64(len(page)),
 		userspace: uint64(uintptr(unsafe.Pointer(&page[0]))),
 	}
 	if err := kvmStruct(vm, kvmSetMemoryRegion, &region); err != nil {

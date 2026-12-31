@@ -21,7 +21,8 @@ func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
 		PullRequests: map[int]issue.PullRequestRecords{
 			70: {
 				Scouts:        []issue.DisplayRecord[issue.ScoutReport]{nonempty, {}},
-				Architectures: []issue.DisplayRecord[time.Time]{{Value: decidetest.PlanStarted}}, Reviews: []issue.DisplayRecord[issue.Review]{finding},
+				Architectures: []issue.DisplayRecord[time.Time]{{Value: decidetest.PlanStarted}},
+				Reviews:       []issue.DisplayRecord[issue.Review]{finding},
 			},
 			71: {Scouts: []issue.DisplayRecord[issue.ScoutReport]{nonempty}, Reviews: []issue.DisplayRecord[issue.Review]{finding}},
 			72: {Reviews: []issue.DisplayRecord[issue.Review]{finding}},

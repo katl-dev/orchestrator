@@ -18,9 +18,11 @@ func TestTrailingPushFailures(t *testing.T) {
 		attempts []Attempt
 		want     int
 	}{
-		{"review, harness failure and operator stop preserve the streak", []Attempt{
-			missed, reviewed(OutcomeApprove), failedRow("", ""), operatorStoppedRow(""), missed,
-		}, 2},
+		{
+			"review, harness failure and operator stop preserve the streak",
+			[]Attempt{missed, reviewed(OutcomeApprove), failedRow("", ""), operatorStoppedRow(""), missed},
+			2,
+		},
 		{"delivered head resets the streak", []Attempt{missed, delivered, missed}, 1},
 		{"rebased head resets the streak", []Attempt{missed, rebased, missed}, 1},
 		{"unchanged head preserves the streak", []Attempt{missed, unchanged, missed}, 2},

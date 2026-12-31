@@ -4,12 +4,11 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -45,7 +44,9 @@ func (s *Kindling) noteLane(o *observe.Observation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	place, wake := s.board.Note(s.viewLocked(), lane.Sighting{
-		Issue: o.Issue.Number, Entry: entry, Open: open,
+		Issue:      o.Issue.Number,
+		Entry:      entry,
+		Open:       open,
 		AwaitingPR: o.PR == nil && o.Issue.State == "open",
 		Explicit:   backlog.ExplicitPriority(o.Issue),
 	})

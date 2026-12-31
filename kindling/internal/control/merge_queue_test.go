@@ -272,8 +272,11 @@ func TestReconcileRetriesMergeGroupWithOversizedAnnotations(t *testing.T) {
 		for i := range jobs {
 			id := int64(42 + i)
 			jobs[i] = github.Job{
-				ID: id, Name: fmt.Sprintf("Checks %d", id), Status: "completed", Conclusion: "cancelled",
-				URL: fmt.Sprintf("https://github.com/o/r/actions/runs/78/job/%d", id),
+				ID:         id,
+				Name:       fmt.Sprintf("Checks %d", id),
+				Status:     "completed",
+				Conclusion: "cancelled",
+				URL:        fmt.Sprintf("https://github.com/o/r/actions/runs/78/job/%d", id),
 			}
 			// The overlapping references expand again when the draft is filed.
 			line := fmt.Sprintf("Job %d annotation: %s", id, strings.Repeat("@name a/b#1/c#1 ", 5))
@@ -507,7 +510,10 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 				interruptedWithSummary(st, "timed_out", dependentSummary+"  integration:\n    name: Group integration\n")
 				for i := range 100 {
 					st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs, github.Job{
-						ID: int64(100 + i), Name: fmt.Sprintf("Successful matrix job %d", i), Status: "completed", Conclusion: "success",
+						ID:         int64(100 + i),
+						Name:       fmt.Sprintf("Successful matrix job %d", i),
+						Status:     "completed",
+						Conclusion: "success",
 					})
 				}
 				st.MergeGroupRuns[0].Jobs = append(st.MergeGroupRuns[0].Jobs,
@@ -618,10 +624,13 @@ func removedWithMergeGroup(st *githubtest.State, conclusion string) {
 	st.HeadDate = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	st.QueueAdded = st.HeadDate.Add(time.Minute)
 	st.MergeGroupRuns = []githubtest.MergeGroupRun{{
-		ID: 78, WorkflowID: 8, HeadBranch: "gh-readonly-queue/main/pr-70-0123abcd",
-		HeadSHA:   "abcdef012345abcdef012345abcdef012345abcd",
-		CreatedAt: st.QueueAdded.Add(time.Minute), Conclusion: conclusion,
-		Jobs: []github.Job{{ID: 42, Name: "Group integration", Status: "completed", Conclusion: conclusion}},
+		ID:         78,
+		WorkflowID: 8,
+		HeadBranch: "gh-readonly-queue/main/pr-70-0123abcd",
+		HeadSHA:    "abcdef012345abcdef012345abcdef012345abcd",
+		CreatedAt:  st.QueueAdded.Add(time.Minute),
+		Conclusion: conclusion,
+		Jobs:       []github.Job{{ID: 42, Name: "Group integration", Status: "completed", Conclusion: conclusion}},
 	}}
 }
 

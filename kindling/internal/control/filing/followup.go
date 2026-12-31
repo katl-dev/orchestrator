@@ -16,7 +16,10 @@ func (f *Filer) RecordFollowUps(home, source int, drafts []issue.Draft, stood []
 		st := stood[k]
 		revision := Revision(st.Issue.Title, st.Issue.Body)
 		r := issue.FiledReviewFollowUp{
-			SourcePR: source, Key: d.FilingKey(), Origin: *d.ReviewOrigin, Revision: revision,
+			SourcePR:  source,
+			Key:       d.FilingKey(),
+			Origin:    *d.ReviewOrigin,
+			Revision:  revision,
 			Exclusion: d.ReviewOrigin.Exclusion,
 		}
 		filing := doc.ReviewFilings[source][r.Key]

@@ -27,19 +27,31 @@ func TestKindlingAsksTheMaintainerToApproveItself(t *testing.T) {
 	}{
 		"role instructions": {"docs", func(t *testing.T) func(string) { return write(t, "kindling/roles/implementer.md") }, "kindling/roles/implementer.md"},
 		"example config":    {"docs", func(t *testing.T) func(string) { return write(t, "kindling/kindling.example.toml") }, "kindling/kindling.example.toml"},
-		"among other files": {"docs", func(t *testing.T) func(string) {
-			return func(dir string) { write(t, "docs/a.md")(dir); write(t, "kindling/main.go")(dir) }
-		}, "kindling/main.go"},
-		"moved out": {"docs", func(t *testing.T) func(string) {
-			return func(dir string) {
-				if err := os.Rename(filepath.Join(dir, "kindling/main.go"), filepath.Join(dir, "main.go")); err != nil {
-					t.Fatal(err)
+		"among other files": {
+			"docs",
+			func(t *testing.T) func(string) {
+				return func(dir string) { write(t, "docs/a.md")(dir); write(t, "kindling/main.go")(dir) }
+			},
+			"kindling/main.go",
+		},
+		"moved out": {
+			"docs",
+			func(t *testing.T) func(string) {
+				return func(dir string) {
+					if err := os.Rename(filepath.Join(dir, "kindling/main.go"), filepath.Join(dir, "main.go")); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-		}, "kindling/main.go"},
-		"deleted": {"docs", func(t *testing.T) func(string) {
-			return func(dir string) { _ = os.Remove(filepath.Join(dir, "kindling/main.go")) }
-		}, "kindling/main.go"},
+			},
+			"kindling/main.go",
+		},
+		"deleted": {
+			"docs",
+			func(t *testing.T) func(string) {
+				return func(dir string) { _ = os.Remove(filepath.Join(dir, "kindling/main.go")) }
+			},
+			"kindling/main.go",
+		},
 		"about kindling, changes none": {"Fix kindling", func(t *testing.T) func(string) { return write(t, "docs/kindling/notes.md") }, ""},
 		"similar name":                 {"docs", func(t *testing.T) func(string) { return write(t, "kindling-notes/a.md") }, ""},
 	} {
@@ -285,28 +297,44 @@ func TestHoldOutlivesItsPullRequest(t *testing.T) {
 		{"applied by hand, replaced", byHand, replace},
 		// Reject recording the replacement only after the old label is gone,
 		// or only while the replacement is still open.
-		{"old label removed before replacement closes", byHand, func(f *fixture) {
-			replaceWithHold(f)
-			removeOldLabel(f)
-			f.closePR()
-		}},
-		{"old label removed after replacement closes", byHand, func(f *fixture) {
-			replaceWithHold(f)
-			f.closePR()
-			f.must()
-			removeOldLabel(f)
-		}},
+		{
+			"old label removed before replacement closes",
+			byHand,
+			func(f *fixture) {
+				replaceWithHold(f)
+				removeOldLabel(f)
+				f.closePR()
+			},
+		},
+		{
+			"old label removed after replacement closes",
+			byHand,
+			func(f *fixture) {
+				replaceWithHold(f)
+				f.closePR()
+				f.must()
+				removeOldLabel(f)
+			},
+		},
 		// Reject replacing the original PR or stopping at the first missing PR.
-		{"replacement label removed first", byHand, func(f *fixture) {
-			replaceWithHold(f)
-			f.closePR()
-			f.removePRLabel(issue.LabelActionNeeded)
-		}},
-		{"original pull request is missing", byHand, func(f *fixture) {
-			replaceWithHold(f)
-			f.closePR()
-			f.edit(func(st *githubtest.State) { st.OtherPRs = nil })
-		}},
+		{
+			"replacement label removed first",
+			byHand,
+			func(f *fixture) {
+				replaceWithHold(f)
+				f.closePR()
+				f.removePRLabel(issue.LabelActionNeeded)
+			},
+		},
+		{
+			"original pull request is missing",
+			byHand,
+			func(f *fixture) {
+				replaceWithHold(f)
+				f.closePR()
+				f.edit(func(st *githubtest.State) { st.OtherPRs = nil })
+			},
+		},
 		{"raised by kindling, closed", byKindling, (*fixture).closePR},
 		{"raised by kindling, merged", byKindling, merge},
 		{"added late, closed", late, (*fixture).closePR},

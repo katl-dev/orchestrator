@@ -49,7 +49,9 @@ func TestCeilingActionOwnsPath(t *testing.T) {
 // cause, or changing the supplied maintainer need in place.
 func TestCeilingActionMaintainerNeed(t *testing.T) {
 	history := ledger.Ledger{Attempts: []ledger.Attempt{{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41},
+		Role:             ledger.RoleKindling,
+		Outcome:          ledger.OutcomeDeferred,
+		Blockers:         []int{41},
 		CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RoleImplementer},
 	}}}
 	for _, tc := range []struct {
@@ -68,9 +70,14 @@ func TestCeilingActionMaintainerNeed(t *testing.T) {
 			o := tc.observed
 			o.Issue, o.Ledger = decidetest.OpenIssue(), history
 			original := ledger.Statement{
-				Summary: "Grant access", Blocks: "The migration record is restricted.",
-				Why: "The maintainer owns the record.", Do: "Grant read access to the record.",
-				Category: "access", Cause: tc.cause, Raised: time.Unix(1, 0), URL: "https://example.com/hold",
+				Summary:  "Grant access",
+				Blocks:   "The migration record is restricted.",
+				Why:      "The maintainer owns the record.",
+				Do:       "Grant read access to the record.",
+				Category: "access",
+				Cause:    tc.cause,
+				Raised:   time.Unix(1, 0),
+				URL:      "https://example.com/hold",
 			}
 			input, want := original, original
 			act := Action{Kind: ActEscalate, Reason: "original stop", Statement: &input}

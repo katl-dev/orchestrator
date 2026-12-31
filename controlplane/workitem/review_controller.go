@@ -251,9 +251,16 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 	}
 	generation := nextGeneration(f.Attempts)
 	grant := controlplane.Grant{
-		WorkItem: key.ID, Role: role, Profile: profile.String(), Rates: r.budget.Rates(profile),
-		Charged: []int{item.Issue}, StartHead: f.PR.Head, BriefPR: f.PR.Number, BriefPRHead: f.PR.Head,
-		ReviewAttempt: reviewAttempt, ReviewedHead: recheck.source.Head,
+		WorkItem:      key.ID,
+		Role:          role,
+		Profile:       profile.String(),
+		Rates:         r.budget.Rates(profile),
+		Charged:       []int{item.Issue},
+		StartHead:     f.PR.Head,
+		BriefPR:       f.PR.Number,
+		BriefPRHead:   f.PR.Head,
+		ReviewAttempt: reviewAttempt,
+		ReviewedHead:  recheck.source.Head,
 	}
 	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
@@ -292,8 +299,14 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		resultContext = reviewResultContext(role, earlier, verified, current, investigation)
 	}
 	err = r.leases.Want(controlplane.Job{
-		Grant: grant, Owner: controlplane.Review, P0: f.P0, Generation: generation,
-		Brief: brief + instructions, Slots: map[string]int{"agent": 1}, Files: files, TrimFileTails: true,
+		Grant:         grant,
+		Owner:         controlplane.Review,
+		P0:            f.P0,
+		Generation:    generation,
+		Brief:         brief + instructions,
+		Slots:         map[string]int{"agent": 1},
+		Files:         files,
+		TrimFileTails: true,
 		ResultContext: resultContext,
 	})
 	return err == nil, err

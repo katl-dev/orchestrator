@@ -22,15 +22,23 @@ func MergeMeasures(store *controlplane.Store) func(context.Context) ([]measures.
 			}
 			for _, past := range record.PastMerges {
 				heads = append(heads, measures.MergeHead{
-					Number: past.PR, Ready: past.Ready, Merged: past.Merged, Enqueues: past.Enqueues,
+					Number:   past.PR,
+					Ready:    past.Ready,
+					Merged:   past.Merged,
+					Enqueues: past.Enqueues,
 				})
 			}
 			head := measures.MergeHead{
-				Number: record.PR, Ready: record.ReadySince, Merged: record.Merged, Enqueues: record.Enqueues,
+				Number:   record.PR,
+				Ready:    record.ReadySince,
+				Merged:   record.Merged,
+				Enqueues: record.Enqueues,
 			}
 			for _, removal := range record.Removals {
 				head.Removals = append(head.Removals, measures.QueueRemoval{
-					At: removal.Observed, Reason: removal.Reason, Verdict: removal.Verdict,
+					At:      removal.Observed,
+					Reason:  removal.Reason,
+					Verdict: removal.Verdict,
 				})
 			}
 			heads = append(heads, head)

@@ -29,12 +29,23 @@ func TestNewCheck(t *testing.T) {
 		head, name, key string
 		state           CheckState
 	}{
-		{"abc123", "build", "abc123/build", CheckState{
-			Status: "queued", Title: "Build queued", Summary: "Waiting for a runner.",
-		}},
-		{"def456", "seter/build", "def456/seter/build", CheckState{
-			Status: "completed", Conclusion: "success", Title: "Build passed", Summary: "All checks passed.",
-		}},
+		{
+			"abc123",
+			"build",
+			"abc123/build",
+			CheckState{Status: "queued", Title: "Build queued", Summary: "Waiting for a runner."},
+		},
+		{
+			"def456",
+			"seter/build",
+			"def456/seter/build",
+			CheckState{
+				Status:     "completed",
+				Conclusion: "success",
+				Title:      "Build passed",
+				Summary:    "All checks passed.",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := Check{Head: tc.head, Name: tc.name, Key: tc.key, CheckState: tc.state}
@@ -133,10 +144,14 @@ func readCheckPayload(t *testing.T, r *http.Request) (Check, bool) {
 		}
 	}
 	return Check{
-		Head: payload.Head, Name: payload.Name, Key: payload.Key,
+		Head: payload.Head,
+		Name: payload.Name,
+		Key:  payload.Key,
 		CheckState: CheckState{
-			Status: payload.Status, Conclusion: conclusion,
-			Title: payload.Output.Title, Summary: payload.Output.Summary,
+			Status:     payload.Status,
+			Conclusion: conclusion,
+			Title:      payload.Output.Title,
+			Summary:    payload.Output.Summary,
 		},
 	}, true
 }
@@ -179,9 +194,13 @@ func (f *checkFixture) list(t *testing.T, w http.ResponseWriter, r *http.Request
 			conclusion = run.Conclusion
 		}
 		runs = append(runs, map[string]any{
-			"id": i + 1, "app": app, "name": run.Name, "external_id": run.Key,
-			"status": run.Status, "conclusion": conclusion,
-			"output": map[string]string{"title": run.Title, "summary": run.Summary},
+			"id":          i + 1,
+			"app":         app,
+			"name":        run.Name,
+			"external_id": run.Key,
+			"status":      run.Status,
+			"conclusion":  conclusion,
+			"output":      map[string]string{"title": run.Title, "summary": run.Summary},
 		})
 		if query.Get("filter") != "all" {
 			// The default filter hides the older run.
@@ -432,7 +451,9 @@ func TestKeepCheckKeepsGateSeparate(t *testing.T) {
 	queued := QueuedReviewCheck("seter", checkHead, true)
 	f.step(t, f.now, &reviewIntent, queued)
 	gate := Check{
-		Head: checkHead, Name: "seter/build", Key: checkHead + "/seter/build",
+		Head:       checkHead,
+		Name:       "seter/build",
+		Key:        checkHead + "/seter/build",
 		CheckState: CheckState{Status: "queued", Title: "Build queued", Summary: "The runner will build the head."},
 	}
 	f.step(t, f.now, &gateIntent, gate)
@@ -457,7 +478,9 @@ func TestKeepCheckBoundsSummary(t *testing.T) {
 	f := newCheckFixture(t, false)
 	var saved KeyedCreate
 	check := Check{
-		Head: checkHead, Name: "build", Key: checkHead + "/build",
+		Head:       checkHead,
+		Name:       "build",
+		Key:        checkHead + "/build",
 		CheckState: CheckState{Status: "completed", Conclusion: "failure", Title: "Build failed"},
 	}
 	check.Summary = strings.Repeat("界", 65535)

@@ -38,8 +38,10 @@ func failedDispatch(step DispatchStep, job string) Dispatch {
 	d.Step, d.Head, d.RunHead = step, failedHead, failedHead
 	d.Create.ObjectID, d.Completed, d.Conclusion = failedRunID, true, "failure"
 	d.Jobs = []github.WorkflowJob{{
-		ID: failedJobID, Name: job, Conclusion: "failure",
-		Steps: []github.WorkflowStep{{Name: "Publish output", Conclusion: "failure"}},
+		ID:         failedJobID,
+		Name:       job,
+		Conclusion: "failure",
+		Steps:      []github.WorkflowStep{{Name: "Publish output", Conclusion: "failure"}},
 	}}
 	return d
 }
@@ -66,7 +68,8 @@ func (f *fixture) enableJudge() {
 func (f *fixture) syncJudge() []controlplane.LeaseGrant {
 	f.t.Helper()
 	answer, err := f.leases.Sync(f.t.Context(), "runner", controlplane.SyncReport{
-		Labels: []string{"fake"}, FreeSlots: map[string]int{"agent": 1},
+		Labels:    []string{"fake"},
+		FreeSlots: map[string]int{"agent": 1},
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -86,7 +89,9 @@ func (f *fixture) judgeGrant(role string) controlplane.LeaseGrant {
 func (f *fixture) judgeResult(grant controlplane.LeaseGrant, outcome measures.Outcome, result string) {
 	f.t.Helper()
 	if err := f.leases.RecordResult(f.t.Context(), "runner", grant.ID, grant.Generation, controlplane.AttemptResult{
-		Kind: controlplane.KindRole, Outcome: outcome, Body: []byte(result),
+		Kind:    controlplane.KindRole,
+		Outcome: outcome,
+		Body:    []byte(result),
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -113,7 +118,9 @@ func (f *fixture) registerBlocker(t *testing.T) *int {
 		return BlockerResult{Issue: 32}
 	})
 	f.api.Issues = append(f.api.Issues, githubtest.TestIssue{
-		PostedIssue: githubtest.PostedIssue{Number: 32}, State: "OPEN", AuthorID: githubtest.AppID,
+		PostedIssue: githubtest.PostedIssue{Number: 32},
+		State:       "OPEN",
+		AuthorID:    githubtest.AppID,
 	})
 	return &calls
 }
@@ -356,7 +363,8 @@ func TestReleaseQueuedJudgementRefreshesProfile(t *testing.T) {
 			}
 			f.pass(key)
 			answer, err := f.leases.Sync(t.Context(), "runner", controlplane.SyncReport{
-				Labels: []string{primary.Harness, alternate.Harness}, FreeSlots: map[string]int{"agent": 1},
+				Labels:    []string{primary.Harness, alternate.Harness},
+				FreeSlots: map[string]int{"agent": 1},
 			})
 			if err != nil || len(answer.Granted) != 1 {
 				t.Fatalf("grants = %+v, %v", answer.Granted, err)
@@ -381,7 +389,9 @@ func TestReleaseJudgeBoundsArtifactInventory(t *testing.T) {
 	f.enableJudge()
 	for i := range 5000 {
 		f.api.WorkflowArtifacts[failedRunID] = append(f.api.WorkflowArtifacts[failedRunID], github.WorkflowArtifact{
-			ID: int64(i + 1), Name: fmt.Sprintf("artifact-%04d-%s", i, strings.Repeat("a", 220)), Expired: true,
+			ID:      int64(i + 1),
+			Name:    fmt.Sprintf("artifact-%04d-%s", i, strings.Repeat("a", 220)),
+			Expired: true,
 		})
 	}
 	f.api.PageSize = 100
@@ -470,7 +480,8 @@ func TestReleaseJudgeEvidenceAndHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.api.WorkflowArtifacts[failedRunID] = []github.WorkflowArtifact{
-		{ID: 1, Name: "expired", Expired: true}, {ID: 2, Name: "build-evidence", Size: int64(archive.Len())},
+		{ID: 1, Name: "expired", Expired: true},
+		{ID: 2, Name: "build-evidence", Size: int64(archive.Len())},
 	}
 	f.api.ArtifactArchives[2] = archive.Bytes()
 	f.api.PageSize = 1

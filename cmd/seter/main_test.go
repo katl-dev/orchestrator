@@ -36,10 +36,14 @@ func TestSteeringUsage(t *testing.T) {
 
 func TestIssueDecide(t *testing.T) {
 	args := []string{
-		"issue", "decide",
-		"--target", "testdata/target.toml",
-		"--corpus", "../../issues/testdata/intake.json",
-		"--draft", "testdata/draft.json",
+		"issue",
+		"decide",
+		"--target",
+		"testdata/target.toml",
+		"--corpus",
+		"../../issues/testdata/intake.json",
+		"--draft",
+		"testdata/draft.json",
 	}
 
 	t.Run("file", func(t *testing.T) {

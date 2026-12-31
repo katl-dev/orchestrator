@@ -69,10 +69,14 @@ type triagePartResult struct {
 func (p triagePartResult) checkedPart() checkedTriagePart {
 	return checkedTriagePart{
 		ReplacementPart: issues.ReplacementPart{
-			Key: p.Key, Outcome: p.Outcome, Design: p.Design,
-			Draft: issues.Draft{Text: p.Text, Kind: "task", Defect: p.Defect != "none"},
+			Key:     p.Key,
+			Outcome: p.Outcome,
+			Design:  p.Design,
+			Draft:   issues.Draft{Text: p.Text, Kind: "task", Defect: p.Defect != "none"},
 		},
-		Workflow: p.Workflow, FailsCheck: p.Defect == "fails_check", DefectPullRequest: p.DefectPullRequest,
+		Workflow:          p.Workflow,
+		FailsCheck:        p.Defect == "fails_check",
+		DefectPullRequest: p.DefectPullRequest,
 	}
 }
 
@@ -485,9 +489,11 @@ var maintainerReasons = map[string]string{
 
 func (s workStop) holdRequest(issue int) decisions.HoldRequest {
 	req := decisions.HoldRequest{
-		Number: issue, Category: decisions.HoldStop, Cause: s.cause(),
-		Why:   "The triage attempt ended without a usable decision.",
-		Steps: "Resolve the obstacle or leave guidance on the issue for the next attempt.",
+		Number:   issue,
+		Category: decisions.HoldStop,
+		Cause:    s.cause(),
+		Why:      "The triage attempt ended without a usable decision.",
+		Steps:    "Resolve the obstacle or leave guidance on the issue for the next attempt.",
 	}
 	if s.holdReason != "" {
 		req.Why = s.holdReason
@@ -520,8 +526,10 @@ func (s workStop) holdRequest(issue int) decisions.HoldRequest {
 			req.What = "The stopped attempt suggested making a design decision."
 		}
 		req.What = strings.TrimSpace(strings.Join([]string{
-			req.What, field.Neutralise(n.Tried),
-			field.Neutralise(n.State), field.Neutralise(n.Concluded),
+			req.What,
+			field.Neutralise(n.Tried),
+			field.Neutralise(n.State),
+			field.Neutralise(n.Concluded),
 		}, "\n\n"))
 	default:
 		req.What = strings.TrimSpace(blocks + "\n\n" + why)

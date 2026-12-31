@@ -214,8 +214,11 @@ func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, erro
 	err = readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) bool {
 		if item.PullRequest == nil && item.User.ID == id {
 			result = append(result, Issue{
-				Number: item.Number, Body: item.Body, State: strings.ToUpper(item.State),
-				StateReason: strings.ToUpper(item.StateReason), Author: Actor{ID: id, Bot: true},
+				Number:      item.Number,
+				Body:        item.Body,
+				State:       strings.ToUpper(item.State),
+				StateReason: strings.ToUpper(item.StateReason),
+				Author:      Actor{ID: id, Bot: true},
 			})
 		}
 		return true

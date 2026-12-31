@@ -11,9 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/roles"
-	"golang.org/x/sys/unix"
 )
 
 var errSpend = errors.New("attempt spend limit exceeded")
@@ -63,10 +64,15 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 	validation := a.Context
 	validation.HeadLine = headLine
 	spec := agent.Spec{
-		Profile: a.Profile, ModelID: a.ModelID, LaunchDir: a.LaunchDir,
+		Profile:      a.Profile,
+		ModelID:      a.ModelID,
+		LaunchDir:    a.LaunchDir,
 		Instructions: tmpl.CommonBody + "\n\n" + tmpl.Body,
-		Brief:        a.Brief, ResultSchema: tmpl.Schema(), Access: tmpl.Access, Web: tmpl.Web,
-		Dirs: []agent.Dir{{Path: a.Dir, Access: tmpl.Access}},
+		Brief:        a.Brief,
+		ResultSchema: tmpl.Schema(),
+		Access:       tmpl.Access,
+		Web:          tmpl.Web,
+		Dirs:         []agent.Dir{{Path: a.Dir, Access: tmpl.Access}},
 	}
 	caps := a.Harness.Capabilities()
 	for {

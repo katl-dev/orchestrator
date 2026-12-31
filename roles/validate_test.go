@@ -42,12 +42,18 @@ func TestValidateInvestigator(t *testing.T) {
 		{name: "design cannot take a workflow", followups: first + "," + withWorkflow(second), problem: "followups[1].workflow"},
 		{name: "inconclusive", answer: "inconclusive", followups: second},
 		{name: "no followups", answer: "answered"},
-		{name: "six followups", followups: strings.Join([]string{
-			first, second, third,
-			strings.Replace(first, "update-parser", "fourth", 1),
-			strings.Replace(first, "update-parser", "fifth", 1),
-			strings.Replace(first, "update-parser", "sixth", 1),
-		}, ","), problem: "followups"},
+		{
+			name: "six followups",
+			followups: strings.Join([]string{
+				first,
+				second,
+				third,
+				strings.Replace(first, "update-parser", "fourth", 1),
+				strings.Replace(first, "update-parser", "fifth", 1),
+				strings.Replace(first, "update-parser", "sixth", 1),
+			}, ","),
+			problem: "followups",
+		},
 		{name: "blank key", followups: strings.Replace(first, "update-parser", "  ", 1), problem: "followups[0].key"},
 		{name: "duplicate key", followups: first + "," + strings.Replace(second, "choose-policy", "update-parser", 1), problem: "followups[1].key"},
 		{name: "own position", followups: strings.Replace(first, `"after":[]`, `"after":["1"]`, 1), problem: "followups[0].after[0]"},
@@ -451,7 +457,8 @@ func TestPlannerAndDebuggerTemplateAccess(t *testing.T) {
 		role   string
 		access agent.Access
 	}{
-		{"planner", agent.ReadOnly}, {"debugger", agent.Write},
+		{"planner", agent.ReadOnly},
+		{"debugger", agent.Write},
 	} {
 		template := loadRole(t, tc.role)
 		if template.Access != tc.access || !template.Web {
@@ -915,9 +922,16 @@ func TestPullRequestMessageUsesValidatedRendering(t *testing.T) {
 func TestValidateCommitReportsConstructorRefusal(t *testing.T) {
 	role := loadRole(t, "implementer")
 	result := document{
-		"status": "done", "summary": "The change.",
-		"commit": document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
-		"risks":  []any{}, "decisions": []any{}, "follow_ups": []any{}, "need": nil, "met": nil, "workflow": nil, "journey": nil,
+		"status":     "done",
+		"summary":    "The change.",
+		"commit":     document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
+		"risks":      []any{},
+		"decisions":  []any{},
+		"follow_ups": []any{},
+		"need":       nil,
+		"met":        nil,
+		"workflow":   nil,
+		"journey":    nil,
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
@@ -1117,8 +1131,14 @@ func TestValidateReleasePlanner(t *testing.T) {
 		{name: "wrong acceptance section", result: plan(single, strings.Replace(task, "**Acceptance criteria:**", "**Done when:**", 1)), capacity: 1, candidates: candidates, path: "drafts[0].body"},
 		{name: "malformed key", result: plan(single, strings.Replace(task, "fix-ci-wait", "fix--ci-wait", 1)), capacity: 1, candidates: candidates, path: "drafts[0].key"},
 		{name: "duplicate key", result: plan(single, task, task), capacity: 1, candidates: candidates, path: "drafts[1].key"},
-		{name: "four drafts", result: plan(single, task, design, strings.Replace(task, "fix-ci-wait", "third", 1),
-			strings.Replace(task, "fix-ci-wait", "fourth", 1)), capacity: 1, candidates: candidates, path: "drafts"},
+		{
+			name: "four drafts",
+			result: plan(single, task, design, strings.Replace(task, "fix-ci-wait", "third", 1),
+				strings.Replace(task, "fix-ci-wait", "fourth", 1)),
+			capacity:   1,
+			candidates: candidates,
+			path:       "drafts",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := Context{ReleaseCandidates: tc.candidates, ReleaseCapacity: tc.capacity, RequiredSection: "Acceptance criteria"}
@@ -1131,7 +1151,9 @@ func TestValidateReleasePlanner(t *testing.T) {
 	}
 	t.Run("task workflow", func(t *testing.T) {
 		checkDraftWorkflow(t, role, []byte(plan(single, task)), Context{
-			ReleaseCandidates: candidates, ReleaseCapacity: 1, RequiredSection: "Acceptance criteria",
+			ReleaseCandidates: candidates,
+			ReleaseCapacity:   1,
+			RequiredSection:   "Acceptance criteria",
 		}, "drafts[0].workflow")
 	})
 }
@@ -1184,7 +1206,8 @@ func TestValidateWashup(t *testing.T) {
 
 	t.Run("task workflow", func(t *testing.T) {
 		checkDraftWorkflow(t, role, []byte(result(task)), Context{
-			Record: []int{12, 13}, Priorities: []string{"priority/p0", "priority/p1"},
+			Record:     []int{12, 13},
+			Priorities: []string{"priority/p0", "priority/p1"},
 		}, "drafts[0].workflow")
 	})
 }
@@ -1195,20 +1218,31 @@ func TestValidateTriager(t *testing.T) {
 	role := loadRole(t, "triager")
 	draft := func(defect string, pullRequest any) document {
 		return document{
-			"title": "Resolve the prerequisite", "body": "**Done when:** The prerequisite check passes.",
-			"blocked_by": []int{}, "defect": defect, "defect_pull_request": pullRequest, "workflow": nil,
+			"title":               "Resolve the prerequisite",
+			"body":                "**Done when:** The prerequisite check passes.",
+			"blocked_by":          []int{},
+			"defect":              defect,
+			"defect_pull_request": pullRequest,
+			"workflow":            nil,
 		}
 	}
 	statement := document{
-		"category": "access", "missing": "Access to the fixture repository",
-		"blocks": "The fixture cannot be read.", "why": "Only the maintainer can grant access.",
-		"steps": "Grant the repository read access.",
+		"category": "access",
+		"missing":  "Access to the fixture repository",
+		"blocks":   "The fixture cannot be read.",
+		"why":      "Only the maintainer can grant access.",
+		"steps":    "Grant the repository read access.",
 	}
 	fields := document{
-		"guidance": "Run the check on the new input.", "blocked_by": []int{12},
-		"release_dependants": []int{}, "draft": draft("none", nil), "mode": "plan",
-		"mode_reason": "The approach is decided.", "pr_disposition": "keep",
-		"evidence": "The default branch already handles the input.", "statement": statement,
+		"guidance":           "Run the check on the new input.",
+		"blocked_by":         []int{12},
+		"release_dependants": []int{},
+		"draft":              draft("none", nil),
+		"mode":               "plan",
+		"mode_reason":        "The approach is decided.",
+		"pr_disposition":     "keep",
+		"evidence":           "The default branch already handles the input.",
+		"statement":          statement,
 	}
 	spec, err := decodeDocument([]byte(completeWorkflow))
 	if err != nil {
@@ -1251,8 +1285,16 @@ func TestValidateTriager(t *testing.T) {
 			"\n**Done when:** The remaining check passes.\n"),
 	}
 	textPaths := []string{
-		"reason", "guidance", "mode_reason", "evidence", "draft.title", "draft.body",
-		"statement.missing", "statement.blocks", "statement.why", "statement.steps",
+		"reason",
+		"guidance",
+		"mode_reason",
+		"evidence",
+		"draft.title",
+		"draft.body",
+		"statement.missing",
+		"statement.blocks",
+		"statement.why",
+		"statement.steps",
 	}
 	for _, tc := range []struct {
 		action      string
@@ -1265,10 +1307,15 @@ func TestValidateTriager(t *testing.T) {
 		{action: "design", values: document{"draft": fields["draft"]}},
 		{action: "change", values: document{"guidance": fields["guidance"]}, replacement: true},
 		{action: "redo", values: document{"guidance": fields["guidance"], "pr_disposition": "keep"}, replacement: true},
-		{action: "split", values: document{
-			"parts":    fields["parts"],
-			"guidance": fields["guidance"], "release_dependants": []int{14}, "pr_disposition": "close",
-		}},
+		{
+			action: "split",
+			values: document{
+				"parts":              fields["parts"],
+				"guidance":           fields["guidance"],
+				"release_dependants": []int{14},
+				"pr_disposition":     "close",
+			},
+		},
 		{action: "close_issue", values: document{"evidence": fields["evidence"]}},
 		{action: "maintainer", values: document{"statement": statement}},
 	} {

@@ -109,8 +109,11 @@ func (h *usageHarness) ProbeUsage() (agent.Launch, error) {
 		return agent.Launch{}, err
 	}
 	return agent.Launch{
-		Argv: []string{h.executable, "-probe-usage"}, Env: slices.Clone(h.env), Needs: h.needs,
-		Stdin: append(input, '\n'), StdinHold: 10 * time.Second,
+		Argv:      []string{h.executable, "-probe-usage"},
+		Env:       slices.Clone(h.env),
+		Needs:     h.needs,
+		Stdin:     append(input, '\n'),
+		StdinHold: 10 * time.Second,
 	}, nil
 }
 

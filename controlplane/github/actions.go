@@ -92,8 +92,10 @@ func (c *Client) AppWorkflowRuns(ctx context.Context, workflow, ref string, sinc
 		return nil, err
 	}
 	query := url.Values{
-		"event": {workflowDispatchEvent}, "branch": {ref}, "per_page": {"100"},
-		"created": {">=" + since.UTC().Format(time.RFC3339)},
+		"event":    {workflowDispatchEvent},
+		"branch":   {ref},
+		"per_page": {"100"},
+		"created":  {">=" + since.UTC().Format(time.RFC3339)},
 	}
 	var runs []WorkflowRun
 	err = c.restPages(c.repoURL(workflowPath(workflow)+"/runs")+"?"+query.Encode(), 0, func(next string) (string, error) {

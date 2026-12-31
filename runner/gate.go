@@ -168,7 +168,8 @@ func (r *Runner) gateError(ctx context.Context, lease *apiv1.Lease, environment,
 		lease.GetStartHead(), "<head>",
 	).Replace(diagnostic)
 	return prepareOutcome{step: &apiv1.GateResult{
-		Status: "error", Environment: environment,
-		Error: target.RenderError(gateOperation, diagnostic),
+		Status:      "error",
+		Environment: environment,
+		Error:       target.RenderError(gateOperation, diagnostic),
 	}}
 }

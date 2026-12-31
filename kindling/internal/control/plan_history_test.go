@@ -27,7 +27,13 @@ func TestPlanHistoryAcrossDeliveryAndReview(t *testing.T) {
 	found := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		marshal(t, plannerResult{Status: "plan", Plan: "Update `a.txt`."}),
-		replanDelivery, replanDelivery, replanDelivery, found, jobstest.ConfirmReview(found), found, jobstest.ConfirmReview(found),
+		replanDelivery,
+		replanDelivery,
+		replanDelivery,
+		found,
+		jobstest.ConfirmReview(found),
+		found,
+		jobstest.ConfirmReview(found),
 	})
 	r := f.repo
 	base := r.Run(r.Origin, "rev-parse", "main")
@@ -41,8 +47,10 @@ printf 'during planning\n' > %[1]q/a.txt
 %[2]q -C %[1]q add a.txt
 GIT_AUTHOR_DATE=2022-01-01T00:00:00Z GIT_COMMITTER_DATE=2022-01-01T00:00:00Z %[2]q -C %[1]q -c user.name=Fixture -c user.email=fixture@example.com commit -qm 'Land during planning'
 %[2]q -C %[3]q fetch -q origin
-`, r.Origin, git, r.WS.Mirror()), "printf 'first\n' > delivery.txt",
-		"printf 'fix on old base\n' > delivery.txt", "printf 'fix on new base\n' > delivery.txt",
+`, r.Origin, git, r.WS.Mirror()),
+		"printf 'first\n' > delivery.txt",
+		"printf 'fix on old base\n' > delivery.txt",
+		"printf 'fix on new base\n' > delivery.txt",
 	}
 
 	f.replanStep(decide.ActPlan)
@@ -155,15 +163,18 @@ func TestPlanHistoryFailureStillLaunchesImplementer(t *testing.T) {
 
 func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	f, h := replanFixture(t, []string{
-		planResult(t), triageResult(t, ledger.TriageRedo, ""),
-		marshal(t, plannerResult{Status: "plan", Plan: "Edit a.txt."}), replanDelivery,
+		planResult(t),
+		triageResult(t, ledger.TriageRedo, ""),
+		marshal(t, plannerResult{Status: "plan", Plan: "Edit a.txt."}),
+		replanDelivery,
 	}, "", "", "", "printf 'delivered\n' > delivery.txt")
 	r := f.repo
 	first := r.Run(r.Origin, "rev-parse", "main")
 	f.replanStep(decide.ActPlan)
 	second := r.Commit("main", map[string]string{"a.txt": "new default"}, "Move default branch")
 	f.record(append(f.ledger(), decidetest.StoppedRow(config.RoleImplementer, ledger.Need{
-		Kind: ledger.NeedDesign, Summary: "Plan against the revised queue",
+		Kind:    ledger.NeedDesign,
+		Summary: "Plan against the revised queue",
 	}))...)
 	f.replanStep(decide.ActTriage)
 	f.replanStep(decide.ActUnblock)

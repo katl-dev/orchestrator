@@ -67,12 +67,15 @@ func TestGraphTasksAreNotParentOrDesignCandidates(t *testing.T) {
 		name  string
 		issue GraphIssue
 	}{
-		{"closed follow-ups", GraphIssue{
-			Number: 1,
-			SubIssues: []GraphSubIssue{
-				{Closed: true, ChangedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{
+			"closed follow-ups",
+			GraphIssue{
+				Number: 1,
+				SubIssues: []GraphSubIssue{
+					{Closed: true, ChangedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+				},
 			},
-		}},
+		},
 		{"design line", GraphIssue{Number: 2, Body: "Design: docs/x.md"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -128,13 +131,16 @@ func TestGraphConditionReferences(t *testing.T) {
 // Only links the evaluator needs reach the tracker, even when one link has
 // several spellings or the local issue already has a known open state.
 func TestGraphReferences(t *testing.T) {
-	snapshot := GraphSnapshot{Repository: "Katl-Dev/katl", Issues: []GraphIssue{
-		{Number: 1, Labels: []string{"proposal"}, Body: "**Closes when:** #8, Other/Repo#12, #2 and #3\n```\nCloses when: #90\n```"},
-		{Number: 2, Closed: true, Labels: []string{"proposal"}, Body: "Closes when: #91"},
-		{Number: 3, Body: "Closes when: #92"},
-		{Number: 4, Type: "Epic", Body: "Closes when: #93"},
-		{Number: 5, Type: "Epic", SubIssues: []GraphSubIssue{{}}, Body: "Closes when: https://github.com/other/repo/issues/12, other/repo#2 and KATL-DEV/KATL#8"},
-	}}
+	snapshot := GraphSnapshot{
+		Repository: "Katl-Dev/katl",
+		Issues: []GraphIssue{
+			{Number: 1, Labels: []string{"proposal"}, Body: "**Closes when:** #8, Other/Repo#12, #2 and #3\n```\nCloses when: #90\n```"},
+			{Number: 2, Closed: true, Labels: []string{"proposal"}, Body: "Closes when: #91"},
+			{Number: 3, Body: "Closes when: #92"},
+			{Number: 4, Type: "Epic", Body: "Closes when: #93"},
+			{Number: 5, Type: "Epic", SubIssues: []GraphSubIssue{{}}, Body: "Closes when: https://github.com/other/repo/issues/12, other/repo#2 and KATL-DEV/KATL#8"},
+		},
+	}
 	want := []GraphReference{
 		{Repository: "katl-dev/katl", Number: 8},
 		{Repository: "other/repo", Number: 2},
@@ -165,8 +171,10 @@ func TestGraphCyclesUseOpenIssues(t *testing.T) {
 func testGraph(t *testing.T, issues []GraphIssue, refs []GraphReference) GraphReport {
 	t.Helper()
 	report, err := EvaluateGraph(GraphSnapshot{
-		At: time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC), Repository: "Katl-Dev/katl",
-		Issues: issues, References: refs,
+		At:         time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC),
+		Repository: "Katl-Dev/katl",
+		Issues:     issues,
+		References: refs,
 	}, Labels{Design: []string{"proposal"}}, "Acceptance criteria", 3)
 	if err != nil {
 		t.Fatal(err)

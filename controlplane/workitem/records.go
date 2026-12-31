@@ -225,7 +225,9 @@ func (r reconciler) saveItemProgress(ctx context.Context, key controlplane.Key, 
 	}
 	// The revision fences replay against changes since this snapshot.
 	written, err := r.store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+		ExpectedRevision: row.Revision,
+		Phase:            row.Phase,
+		Data:             data,
 	})
 	if written {
 		row.Revision++
@@ -277,9 +279,7 @@ func RecordPullRequestText(ctx context.Context, store *controlplane.Store, issue
 		return err
 	}
 	// The revision fences changes since the read, and identical text is a no-op.
-	_, err = store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
-	})
+	_, err = store.Write(ctx, key, controlplane.Change{ExpectedRevision: row.Revision, Phase: row.Phase, Data: data})
 	return err
 }
 
@@ -375,7 +375,11 @@ func LoadMerge(ctx context.Context, store *controlplane.Store, item controlplane
 
 func WriteMerge(ctx context.Context, store *controlplane.Store, item controlplane.Key, row controlplane.Resource, record MergeRecord, phase, step, cause string) error {
 	return writeMerge(ctx, store, item, record, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: phase, Step: step, Cause: cause, RecordEvent: step != "",
+		ExpectedRevision: row.Revision,
+		Phase:            phase,
+		Step:             step,
+		Cause:            cause,
+		RecordEvent:      step != "",
 	})
 }
 
@@ -459,8 +463,10 @@ func (r reconciler) checkpointTriage(ctx context.Context, row *controlplane.Reso
 		return err
 	}
 	written, err := r.store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
-		Step: triageStep(d.Generation) + ":" + step,
+		ExpectedRevision: row.Revision,
+		Phase:            row.Phase,
+		Data:             data,
+		Step:             triageStep(d.Generation) + ":" + step,
 	})
 	if written {
 		row.Revision++
@@ -492,8 +498,10 @@ func recordItemResult(ctx context.Context, store *controlplane.Store, issue int,
 	}
 	// The generation's step fences replay even when a newer result exists.
 	_, err = store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
-		Step: step,
+		ExpectedRevision: row.Revision,
+		Phase:            row.Phase,
+		Data:             data,
+		Step:             step,
 	})
 	return err
 }
@@ -502,15 +510,16 @@ func recordItemResult(ctx context.Context, store *controlplane.Store, issue int,
 func RecordReview(ctx context.Context, store *controlplane.Store, issue int, result Review) error {
 	item := controlplane.IssueKey(issue)
 	key := reviewKey(item, result.Generation)
-	data, err := json.Marshal(reviewRecord{
-		WorkItem: item.ID, Review: result,
-	})
+	data, err := json.Marshal(reviewRecord{WorkItem: item.ID, Review: result})
 	if err != nil {
 		return err
 	}
 	// The item and generation key and its checkpoint identify a repeated review.
 	written, err := store.Write(ctx, key, controlplane.Change{
-		Step: "record", Phase: string(result.Verdict), Data: data, Cause: "review recorded",
+		Step:  "record",
+		Phase: string(result.Verdict),
+		Data:  data,
+		Cause: "review recorded",
 	})
 	if written {
 		store.Requeue(item)

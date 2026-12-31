@@ -86,7 +86,8 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 	replay()
 	f.phase(ToFix)
 	other, err := f.leases.Sync(ctx, "other", controlplane.SyncReport{
-		Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+		Labels:    []string{"fixture"},
+		FreeSlots: map[string]int{"agent": 1},
 	})
 	if err != nil || len(other.Granted) != 0 {
 		t.Fatalf("other runner during session wait: %+v, error %v", other.Granted, err)
@@ -154,7 +155,10 @@ func TestCIGateFixStartsFreshAfterProfileChange(t *testing.T) {
 	f.openCIHead()
 	ctx := t.Context()
 	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: f.key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "worker",
+		WorkItem: f.key.ID,
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
+		Runner:   "worker",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +185,10 @@ func TestCIGateUrgentFixAndMissingSession(t *testing.T) {
 	f.repo.fieldValues = map[string]string{"Priority": "p0"}
 	ctx := t.Context()
 	author, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: f.key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "worker",
+		WorkItem: f.key.ID,
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
+		Runner:   "worker",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +212,9 @@ func TestCIGateUrgentFixAndMissingSession(t *testing.T) {
 	}
 	fix := answer.Granted[0]
 	free.Attempts = []controlplane.AttemptReport{{
-		ID: fix.ID, Generation: fix.Generation, Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+		ID:         fix.ID,
+		Generation: fix.Generation,
+		Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 	}}
 	if _, err := f.leases.Sync(ctx, "other", free); err != nil {
 		t.Fatal(err)
@@ -238,13 +247,18 @@ func TestCIGateFixInheritsWaiterPriority(t *testing.T) {
 			f.repo.cacheMissing = tc.missingItem
 			if tc.blockerRepo != "" {
 				f.repo.openIssues = []github.Issue{{
-					Number: issueNumber + 1, State: "OPEN", FieldValues: map[string]string{"Priority": "p0"},
-					BlockedBy: []github.IssueRef{{Number: issueNumber, Repository: tc.blockerRepo}},
+					Number:      issueNumber + 1,
+					State:       "OPEN",
+					FieldValues: map[string]string{"Priority": "p0"},
+					BlockedBy:   []github.IssueRef{{Number: issueNumber, Repository: tc.blockerRepo}},
 				}}
 			}
 			ctx := t.Context()
 			author, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-				WorkItem: f.key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "worker",
+				WorkItem: f.key.ID,
+				Role:     implementer,
+				Profile:  "fixture/write/medium",
+				Runner:   "worker",
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -261,7 +275,8 @@ func TestCIGateFixInheritsWaiterPriority(t *testing.T) {
 				t.Fatalf("busy holder granted %+v", answer.Granted)
 			}
 			answer, err := f.leases.Sync(ctx, "other", controlplane.SyncReport{
-				Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+				Labels:    []string{"fixture"},
+				FreeSlots: map[string]int{"agent": 1},
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -310,15 +310,19 @@ func mustTemplated(r author.ImplementerResult) string {
 
 func leaseDraft() issue.Draft {
 	return issue.Draft{
-		Key: "lease-parser", Title: "Parse the lease file", Kind: issue.DraftTask,
-		Body: formBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
+		Key:   "lease-parser",
+		Title: "Parse the lease file",
+		Kind:  issue.DraftTask,
+		Body:  formBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
 	}
 }
 
 func tableDraft() issue.Draft {
 	return issue.Draft{
-		Key: "status-table", Title: "Render the status table", Kind: issue.DraftTask,
-		Body: formBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
+		Key:   "status-table",
+		Title: "Render the status table",
+		Kind:  issue.DraftTask,
+		Body:  formBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
 	}
 }
 
@@ -328,9 +332,17 @@ func formBody(what, done string) string {
 
 func followUpJSON(key, kind string, extra map[string]any) map[string]any {
 	f := map[string]any{
-		"key": key, "title": "Do " + key + " in the scheduler", "body": formBody("Work on "+key+" for the scheduler.", key+" is done."),
-		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil,
-		"after": []string{}, "blocked_by": []int{}, "blocks": []int{}, "workflow": nil,
+		"key":          key,
+		"title":        "Do " + key + " in the scheduler",
+		"body":         formBody("Work on "+key+" for the scheduler.", key+" is done."),
+		"kind":         kind,
+		"areas":        []string{},
+		"parent":       nil,
+		"parent_draft": nil,
+		"after":        []string{},
+		"blocked_by":   []int{},
+		"blocks":       []int{},
+		"workflow":     nil,
 	}
 	maps.Copy(f, extra)
 	return f
@@ -340,7 +352,10 @@ func refusingRounds(t *testing.T, results ...string) (author.Rounds, *int) {
 	t.Helper()
 	var turns int
 	return author.Rounds{
-		Max: 1, Role: config.RoleImplementer, CanResume: func(string) bool { return true }, RefusalRound: true,
+		Max:          1,
+		Role:         config.RoleImplementer,
+		CanResume:    func(string) bool { return true },
+		RefusalRound: true,
 		Decode: func(raw json.RawMessage) (author.ImplementerResult, []string) {
 			return author.DecodeImplementer(authortest.Template(), raw, nil)
 		},

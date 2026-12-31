@@ -94,8 +94,10 @@ func TestCycleHoldChecksGraphAtCommit(t *testing.T) {
 			key := controlplane.IssueKey(issueNumber)
 			const cause = "self-0"
 			graph := map[int]controlplane.DependencyFact{issueNumber: {
-				Waiting: true, Selected: true, Raise: cause,
-				Cycle: issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
+				Waiting:  true,
+				Selected: true,
+				Raise:    cause,
+				Cycle:    issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
 			}}
 			publish := func(facts map[int]controlplane.DependencyFact) {
 				t.Helper()
@@ -192,12 +194,18 @@ func TestLargeCycleHoldReachesLabel(t *testing.T) {
 		want    []string
 	}{
 		{
-			name: "shortest cycle", members: 100, degree: 30, shown: 4,
-			want: []string{"#1000 is blocked by #1010", "#1010 is blocked by #1040", "#1040 is blocked by #1070", "#1070 is blocked by #1000"},
+			name:    "shortest cycle",
+			members: 100,
+			degree:  30,
+			shown:   4,
+			want:    []string{"#1000 is blocked by #1010", "#1010 is blocked by #1040", "#1040 is blocked by #1070", "#1070 is blocked by #1000"},
 		},
 		{
-			name: "first link", members: 3000, degree: 1, shown: 1,
-			want: []string{"#1000 is blocked by #1001, which leads back to #1000 through other open dependencies."},
+			name:    "first link",
+			members: 3000,
+			degree:  1,
+			shown:   1,
+			want:    []string{"#1000 is blocked by #1001, which leads back to #1000 through other open dependencies."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,7 +254,8 @@ func TestLargeCycleHoldReachesLabel(t *testing.T) {
 			for _, want := range []string{
 				fmt.Sprintf("component had %d issues", tc.members),
 				fmt.Sprintf("omits %d internal links", len(cycle.Edges)-tc.shown),
-				"seter issue graph --repo " + f.store.Identity().Repository, "cycles[].members",
+				"seter issue graph --repo " + f.store.Identity().Repository,
+				"cycles[].members",
 			} {
 				if !strings.Contains(body, want) {
 					t.Errorf("missing %q in %q", want, body)
@@ -391,8 +400,9 @@ func TestCycleResolvedDuringManualHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{issueNumber: {
-		Waiting: true, Raise: "self-0",
-		Cycle: issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
+		Waiting: true,
+		Raise:   "self-0",
+		Cycle:   issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
 	}})
 	f.pass()
 	f.phase(WaitMaintainer)
@@ -440,8 +450,9 @@ func TestCycleBlocksAdmittedWorkUntilRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	fact := controlplane.DependencyFact{
-		Waiting: true, Raise: "self-0",
-		Cycle: issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
+		Waiting: true,
+		Raise:   "self-0",
+		Cycle:   issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
 	}
 	f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{issueNumber: fact})
 	f.noGrant()
@@ -477,8 +488,9 @@ func TestDependencyWaitSettlesRunningDelivery(t *testing.T) {
 			Push:       controlplane.Push{AttemptID: author.ID, Number: 1, Commit: deliveryHead, Replaces: author.StartHead, Kind: controlplane.PushPassing},
 		}},
 		Attempts: []controlplane.AttemptReport{{
-			ID: author.ID, Generation: author.Generation,
-			Result: harnessResult(t, implementerResult(deliverySummary, deliveryRisk)),
+			ID:         author.ID,
+			Generation: author.Generation,
+			Result:     harnessResult(t, implementerResult(deliverySummary, deliveryRisk)),
 		}},
 	}
 	f.syncReport(report)
@@ -518,8 +530,9 @@ func TestClosedIssueWithCycleHoldReleasesWorkItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.ReplaceDependencies(f.store.DependencyGraphGeneration(), map[int]controlplane.DependencyFact{issueNumber: {
-		Waiting: true, Raise: "self-0",
-		Cycle: issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
+		Waiting: true,
+		Raise:   "self-0",
+		Cycle:   issues.Cycle[int]{Members: []int{issueNumber}, Edges: [][2]int{{issueNumber, issueNumber}}},
 	}})
 	for range 12 {
 		f.pass()
@@ -611,7 +624,10 @@ func TestDependencyResyncPreservesFixSessionWait(t *testing.T) {
 	f.openCIHead()
 	ctx := t.Context()
 	author, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: f.key.ID, Role: implementer, Profile: "fixture/write/medium", Runner: "offline",
+		WorkItem: f.key.ID,
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
+		Runner:   "offline",
 	})
 	if err != nil {
 		t.Fatal(err)

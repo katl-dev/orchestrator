@@ -23,7 +23,10 @@ func (o Snapshot) ReviewFollowUps() []Draft {
 			}
 			d := *f.Draft
 			d.ReviewOrigin = &ReviewFollowUpOrigin{
-				Head: r.Head, Round: i + 1, Finding: j + 1, At: f.Location,
+				Head:      r.Head,
+				Round:     i + 1,
+				Finding:   j + 1,
+				At:        f.Location,
 				Exclusion: reviewFollowUpExclusion(r, f),
 			}
 			if f.DraftEvidence != nil {

@@ -39,8 +39,11 @@ func newHoldFixture(t *testing.T) *holdFixture {
 	log := slog.New(slog.DiscardHandler)
 	publisher := &publish.Publisher{Store: f.docs, GitHub: gh, Log: log, Trusts: func(string) bool { return true }}
 	f.h = &hold.Holder{
-		Store: f.docs, Publisher: publisher, GitHub: gh, Log: log,
-		Append: publisher.Append,
+		Store:     f.docs,
+		Publisher: publisher,
+		GitHub:    gh,
+		Log:       log,
+		Append:    publisher.Append,
 		Reversal: func(context.Context, issue.Snapshot, ledger.Ledger) (*ledger.RequirementReversal, error) {
 			return nil, nil
 		},

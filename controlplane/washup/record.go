@@ -84,9 +84,7 @@ func Build(ctx context.Context, store *controlplane.Store, milestones map[int]gi
 		if err != nil || number <= 0 {
 			return Record{}, fmt.Errorf("attempt %q has invalid issue WorkItem %q", a.ID, a.WorkItem)
 		}
-		in.attempts = append(in.attempts, attemptInput{
-			evidence: evidence{item: in.item(number), id: a.ID}, record: a,
-		})
+		in.attempts = append(in.attempts, attemptInput{evidence: evidence{item: in.item(number), id: a.ID}, record: a})
 	}
 
 	questions, err := decisions.ListDecisions(ctx, store)
@@ -115,22 +113,34 @@ func Build(ctx context.Context, store *controlplane.Store, milestones map[int]gi
 	for _, q := range questions {
 		if events := activeHistory(q.ID); events != nil {
 			in.decisions = append(in.decisions, activity[decisions.DecisionView]{
-				evidence: evidence{item: in.item(q.Target), id: q.ID}, view: q, events: events,
+				evidence: evidence{item: in.item(q.Target), id: q.ID},
+				view:     q,
+				events:   events,
 			})
 		}
 	}
 	for _, h := range holds {
 		if events := activeHistory(h.ID); events != nil {
 			in.holds = append(in.holds, activity[decisions.HoldView]{
-				evidence: evidence{item: in.item(h.Number), id: h.ID}, view: h, events: events,
+				evidence: evidence{item: in.item(h.Number), id: h.ID},
+				view:     h,
+				events:   events,
 			})
 		}
 	}
 
 	escalations := &escalationSection{}
-	record := Record{start: start, end: end, sections: []section{
-		&attemptSection{}, escalations, &decisionSection{}, &spendSection{}, &waitSection{escalations: escalations},
-	}}
+	record := Record{
+		start: start,
+		end:   end,
+		sections: []section{
+			&attemptSection{},
+			escalations,
+			&decisionSection{},
+			&spendSection{},
+			&waitSection{escalations: escalations},
+		},
+	}
 	for _, section := range record.sections {
 		section.collect(in)
 	}

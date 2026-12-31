@@ -60,7 +60,10 @@ func (f *fixture) storeWorkflowDraft(source int, key string, matched bool, route
 		f.t.Fatal(err)
 	}
 	if _, err := f.store.Write(ctx, id, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: string(filing.Filed), Data: data, Cause: "filing checkpointed",
+		ExpectedRevision: row.Revision,
+		Phase:            string(filing.Filed),
+		Data:             data,
+		Cause:            "filing checkpointed",
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -84,12 +87,21 @@ func (f *fixture) finishWorkflowAnswer(g controlplane.LeaseGrant, route *roles.O
 		body = rolestest.Planner(map[string]any{"workflow": route})
 	case implementer:
 		body = rolestest.Implementer(map[string]any{
-			"status": "workflow", "workflow": route, "summary": nil, "commit": nil,
-			"risks": nil, "decisions": nil, "follow_ups": nil,
+			"status":     "workflow",
+			"workflow":   route,
+			"summary":    nil,
+			"commit":     nil,
+			"risks":      nil,
+			"decisions":  nil,
+			"follow_ups": nil,
 		})
 	case debugger:
 		body = rolestest.Debugger(map[string]any{
-			"status": "workflow", "workflow": route, "commit": nil, "cause": nil, "ruled_out": nil,
+			"status":    "workflow",
+			"workflow":  route,
+			"commit":    nil,
+			"cause":     nil,
+			"ruled_out": nil,
 		})
 	default:
 		f.t.Fatalf("unexpected workflow role %q", g.Role)
@@ -210,7 +222,11 @@ func TestWorkItemWorkflowRecordsPlannerJudgment(t *testing.T) {
 			use := workflowUse{Generation: 1, PlanGeneration: 1, Head: g.StartHead}
 			if tc.answer != nil {
 				want = append(want, workflowRevision{
-					ID: "attempt/" + g.ID, Route: *proposed, Generation: 1, PlanGeneration: 1, Head: g.StartHead,
+					ID:             "attempt/" + g.ID,
+					Route:          *proposed,
+					Generation:     1,
+					PlanGeneration: 1,
+					Head:           g.StartHead,
 				})
 			}
 			f.wantWorkflows(use, want...)
@@ -249,11 +265,17 @@ func TestRecordPlanWorkflowRevisionHistory(t *testing.T) {
 		}
 		if i == 0 || bindings[i] != bindings[i-1] {
 			revisions = append(revisions, workflowRevision{
-				ID: bindings[i], Route: *plan.Workflow, Generation: plan.Generation, PlanGeneration: plan.Generation, Head: plan.WorkflowBase,
+				ID:             bindings[i],
+				Route:          *plan.Workflow,
+				Generation:     plan.Generation,
+				PlanGeneration: plan.Generation,
+				Head:           plan.WorkflowBase,
 			})
 		}
 		f.wantWorkflows(workflowUse{
-			Generation: plan.Generation, PlanGeneration: plan.Generation, Head: plan.WorkflowBase,
+			Generation:     plan.Generation,
+			PlanGeneration: plan.Generation,
+			Head:           plan.WorkflowBase,
 		}, revisions...)
 	}
 
@@ -284,8 +306,9 @@ func TestWorkItemWorkflowRecordsAuthorAnswers(t *testing.T) {
 					for range 2 {
 						g := f.grant(implementer, generation)
 						f.sync(controlplane.AttemptReport{
-							ID: g.ID, Generation: g.Generation,
-							Result: &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
+							ID:         g.ID,
+							Generation: g.Generation,
+							Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeFailed},
 						})
 						f.pass()
 						f.pass()
@@ -412,9 +435,12 @@ func TestWorkItemWorkflowFencesConcurrentPlanWrite(t *testing.T) {
 	f.finishWorkflowAnswer(g, workflowRoute("start"))
 	material := f.material
 	newer := Plan{Generation: 2, Attempt: "newer", Text: planText, Workflow: workflowRoute("restart"), WorkflowBase: "newer-base"}
-	f.material = workflowAdmission{materialSource: material, read: func() error {
-		return RecordPlan(t.Context(), f.store, issueNumber, newer)
-	}}
+	f.material = workflowAdmission{
+		materialSource: material,
+		read: func() error {
+			return RecordPlan(t.Context(), f.store, issueNumber, newer)
+		},
+	}
 	f.pass()
 	f.deliveryState(g.ID, measures.StateEnded, measures.OutcomeDone)
 	f.material = material

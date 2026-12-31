@@ -33,20 +33,28 @@ func newMovedFileDelivery(t *testing.T) *movedFileDelivery {
 	t.Helper()
 	f := newFixture(t, &githubtest.State{Issue: github.Issue{User: github.User{Login: "me"}}, Parent: 40})
 	cfg := &config.Config{
-		Repo: "o/r", Limits: config.Limits{FiledDrafts: 20},
+		Repo:   "o/r",
+		Limits: config.Limits{FiledDrafts: 20},
 		Issues: config.Issues{Labels: []string{"kindling"}, SpikeLabel: "kind/spike", DesignLabel: "kind/design"},
 	}
 	log := slog.New(slog.DiscardHandler)
 	trusts := func(login string) bool { return login == "me" }
 	f.done.Filer = filing.New(filing.Deps{
-		Config: func() *config.Config { return cfg }, Log: log,
-		GitHub: f.gh, Repo: func() string { return f.gh.Repo }, Store: f.docs,
-		Self: func() string { return "me" }, Trusts: trusts,
-		Selects:  func(i github.Issue) bool { return trusts(i.User.Login) },
-		Render:   func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) },
-		Recorded: f.gh.Issue,
-		OpenPRs:  func(context.Context) (map[int]*github.PR, error) { return nil, nil },
-		Display:  f.publisher().Record, Wake: func(int) {}, ChildLimit: func() int { return 0 }, LinkWrites: new(atomic.Uint64),
+		Config:     func() *config.Config { return cfg },
+		Log:        log,
+		GitHub:     f.gh,
+		Repo:       func() string { return f.gh.Repo },
+		Store:      f.docs,
+		Self:       func() string { return "me" },
+		Trusts:     trusts,
+		Selects:    func(i github.Issue) bool { return trusts(i.User.Login) },
+		Render:     func(login, text string) (string, bool) { return issue.StripMarkers(text), trusts(login) },
+		Recorded:   f.gh.Issue,
+		OpenPRs:    func(context.Context) (map[int]*github.PR, error) { return nil, nil },
+		Display:    f.publisher().Record,
+		Wake:       func(int) {},
+		ChildLimit: func() int { return 0 },
+		LinkWrites: new(atomic.Uint64),
 	})
 	d := &movedFileDelivery{fixture: f, tracker: githubtest.GitHub{File: f.file}}
 	d.tracker.Add(github.Issue{Number: 40, Title: "Epic 40 about unrelated things", Body: "Group of work number 40", Type: &github.IssueType{Name: issue.TypeEpic}})
@@ -58,7 +66,9 @@ func (d *movedFileDelivery) merged(followUps ...issue.Draft) observe.Observation
 	pr := &github.PR{Number: 70, State: "closed", Merged: true}
 	pr.Head.Ref, pr.Head.SHA = issue.BranchName(7), "h1"
 	return observe.Observation{Facts: decide.Facts{Snapshot: issue.Snapshot{
-		Issue: d.tracker.State().View(7), PR: pr, FollowUps: followUps,
+		Issue:     d.tracker.State().View(7),
+		PR:        pr,
+		FollowUps: followUps,
 	}}}
 }
 
@@ -283,10 +293,14 @@ func TestReportVerifiesLinksAndRecoversFiling(t *testing.T) {
 				}
 			})
 			o := d.merged()
-			o.Investigation = &ledger.Attempt{Answer: "answered", Dependants: []int{10}, Followups: []ledger.Followup{
-				{Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
-				{Key: "state-retention", Kind: issue.DraftDesign, Title: "Define retention for journey logs", Body: "**Done when:** The design states how long logs are kept."},
-			}}
+			o.Investigation = &ledger.Attempt{
+				Answer:     "answered",
+				Dependants: []int{10},
+				Followups: []ledger.Followup{
+					{Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
+					{Key: "state-retention", Kind: issue.DraftDesign, Title: "Define retention for journey logs", Body: "**Done when:** The design states how long logs are kept."},
+				},
+			}
 
 			if _, err := d.done.Report(t.Context(), o); err == nil {
 				t.Fatal("the report was closed on a link that is not there")
@@ -332,9 +346,13 @@ func TestReportHoldsOnAFullDependant(t *testing.T) {
 		st.Edges[10] = append(st.Edges[10], 7)
 	})
 	o := d.merged()
-	o.Investigation = &ledger.Attempt{Answer: "answered", Dependants: []int{10}, Followups: []ledger.Followup{
-		{Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
-	}}
+	o.Investigation = &ledger.Attempt{
+		Answer:     "answered",
+		Dependants: []int{10},
+		Followups: []ledger.Followup{
+			{Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
+		},
+	}
 
 	st, err := d.done.Report(t.Context(), o)
 
@@ -354,8 +372,10 @@ func TestMetAccountCarriesTheEvidence(t *testing.T) {
 	o := d.merged()
 	o.PR = nil
 	o.Ledger.Attempts = []ledger.Attempt{{
-		Role: config.RoleImplementer, Outcome: ledger.OutcomeMet, Started: time.Now(),
-		Met: &ledger.MetEvidence{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{"abc123", "a.txt"}},
+		Role:    config.RoleImplementer,
+		Outcome: ledger.OutcomeMet,
+		Started: time.Now(),
+		Met:     &ledger.MetEvidence{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{"abc123", "a.txt"}},
 	}}
 
 	if err := d.done.Met(t.Context(), o); err != nil {
@@ -413,9 +433,15 @@ func newMovedFileParents(t *testing.T, st *githubtest.State) *movedFileParents {
 	m := &movedFileParents{fixture: f, tracker: githubtest.GitHub{File: f.file}}
 	m.selects = func(i github.Issue) bool { return i.User.Login == "me" }
 	m.p = &finish.Parents{
-		GitHub: f.gh, Store: f.docs, Reader: movedFileSubIssues{m.tracker}, Publisher: f.publisher(), Log: slog.New(slog.DiscardHandler),
-		Selects: func(i github.Issue) bool { return m.selects(i) }, Trusts: func(login string) bool { return login == "me" },
-		Repo: func() string { return "o/r" }, Wake: func(n int) { f.woken = append(f.woken, n) },
+		GitHub:    f.gh,
+		Store:     f.docs,
+		Reader:    movedFileSubIssues{m.tracker},
+		Publisher: f.publisher(),
+		Log:       slog.New(slog.DiscardHandler),
+		Selects:   func(i github.Issue) bool { return m.selects(i) },
+		Trusts:    func(login string) bool { return login == "me" },
+		Repo:      func() string { return "o/r" },
+		Wake:      func(n int) { f.woken = append(f.woken, n) },
 	}
 	return m
 }

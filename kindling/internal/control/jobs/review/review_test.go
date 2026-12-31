@@ -54,22 +54,28 @@ type reviewRun struct {
 
 func newRun(t *testing.T, replies ...string) *reviewRun {
 	t.Helper()
-	r := &reviewRun{replies: replies, Context: &jobstest.Context{}, cfg: &config.Config{
-		Models: map[string]config.Model{
-			"one/a": {Family: "x"}, "one/b": {Family: "y"},
-			"two/c": {Family: "x"}, "two/d": {Family: "y"},
+	r := &reviewRun{
+		replies: replies,
+		Context: &jobstest.Context{},
+		cfg: &config.Config{
+			Models: map[string]config.Model{
+				"one/a": {Family: "x"},
+				"one/b": {Family: "y"},
+				"two/c": {Family: "x"},
+				"two/d": {Family: "y"},
+			},
+			Roles: map[string]config.RoleSpec{
+				config.RoleReviewer:      {Profiles: []string{"two/c/low"}},
+				config.RoleRiskyReviewer: {Profiles: []string{"two/c/low"}},
+				config.RoleChecker:       {Profiles: []string{"two/c/low"}},
+			},
+			Templates: map[string]*roles.Template{
+				config.RoleReviewer:      loadTemplate(t, "reviewer"),
+				config.RoleRiskyReviewer: loadTemplate(t, "reviewer"),
+				config.RoleChecker:       loadTemplate(t, "checker"),
+			},
 		},
-		Roles: map[string]config.RoleSpec{
-			config.RoleReviewer:      {Profiles: []string{"two/c/low"}},
-			config.RoleRiskyReviewer: {Profiles: []string{"two/c/low"}},
-			config.RoleChecker:       {Profiles: []string{"two/c/low"}},
-		},
-		Templates: map[string]*roles.Template{
-			config.RoleReviewer:      loadTemplate(t, "reviewer"),
-			config.RoleRiskyReviewer: loadTemplate(t, "reviewer"),
-			config.RoleChecker:       loadTemplate(t, "checker"),
-		},
-	}}
+	}
 	r.Answer = func(rec *ledger.Attempt, t jobs.Turn) (jobs.Reply, error) {
 		r.asked = append(r.asked, asked{rec.Role, t})
 		if len(r.asked) > len(r.replies) {
@@ -154,10 +160,17 @@ func laterRound(t *testing.T, earlier []issue.Finding, replies ...string) (*revi
 
 func finding(line int) templateFinding {
 	return templateFinding{
-		At: ledger.Location{Path: "a.go", Line: line}, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change,
-		Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Effect: fmt.Sprintf("Case %d fails.", line),
-		OnMain: "The prior behaviour holds.", Elsewhere: []ledger.Location{}, Evidence: "The cited line shows it.",
-		Title: "Address the finding", DoneWhen: "The cited case works.",
+		At:          ledger.Location{Path: "a.go", Line: line},
+		Question:    reviewpolicy.Defect,
+		Origin:      reviewpolicy.Change,
+		Trigger:     reviewpolicy.Ordinary,
+		Consequence: reviewpolicy.WrongResult,
+		Effect:      fmt.Sprintf("Case %d fails.", line),
+		OnMain:      "The prior behaviour holds.",
+		Elsewhere:   []ledger.Location{},
+		Evidence:    "The cited line shows it.",
+		Title:       "Address the finding",
+		DoneWhen:    "The cited case works.",
 	}
 }
 
@@ -202,8 +215,13 @@ func confirming(findings ...templateFinding) []templateCheck {
 	var checks []templateCheck
 	for i, f := range findings {
 		checks = append(checks, templateCheck{
-			Finding: strconv.Itoa(i + 1), Holds: "yes", Reason: "The code shows the behaviour.",
-			Origin: f.Origin, Trigger: f.Trigger, Consequence: f.Consequence, Confirmed: f.Elsewhere,
+			Finding:     strconv.Itoa(i + 1),
+			Holds:       "yes",
+			Reason:      "The code shows the behaviour.",
+			Origin:      f.Origin,
+			Trigger:     f.Trigger,
+			Consequence: f.Consequence,
+			Confirmed:   f.Elsewhere,
 		})
 	}
 	return checks
@@ -556,8 +574,11 @@ func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
 	r := newRun(t, reported(t, f), checked(t, confirming(f)...))
 	r.dependants = []github.Issue{{Number: 10, Title: "Release image"}, {Number: 11, Title: "Publish cache metrics"}}
 	o := snapshot(ledger.Attempt{
-		Role: config.RoleInvestigator, Head: "head", Outcome: ledger.OutcomeDone,
-		Answer: "The experiment established the limit.", Dependants: []int{10},
+		Role:       config.RoleInvestigator,
+		Head:       "head",
+		Outcome:    ledger.OutcomeDone,
+		Answer:     "The experiment established the limit.",
+		Dependants: []int{10},
 		Followups: []ledger.Followup{
 			{Key: "measure-cache", Kind: issue.DraftTask, Title: "Measure eviction", Body: "Count evictions.", Blocks: []int{10}},
 			{Key: "state-retention", Kind: issue.DraftDesign, Title: "Define retention", Body: "State how long.", After: []int{1}},
@@ -786,7 +807,10 @@ func TestReviewDisclosesModelFamily(t *testing.T) {
 			r.cfg.Roles[config.RoleChecker] = config.RoleSpec{Profiles: checkers}
 
 			got, attempts := r.run(t, snapshot(ledger.Attempt{
-				Role: config.RoleImplementer, Profile: tc.writer, Head: "head", Outcome: ledger.OutcomeDone,
+				Role:    config.RoleImplementer,
+				Profile: tc.writer,
+				Head:    "head",
+				Outcome: ledger.OutcomeDone,
 			}))
 
 			// The snapshot's ledger is not the document's, so these are the

@@ -170,9 +170,11 @@ func TestRunnerLeaseResultContextSurvivesAdoption(t *testing.T) {
 		outcome          measures.Outcome
 	}{
 		{
-			name: "architecture window", role: roles.ArchitectureRole,
-			body: windowArchitectureBody(covered), resultContext: windowArchitectureContext(),
-			outcome: measures.OutcomeDone,
+			name:          "architecture window",
+			role:          roles.ArchitectureRole,
+			body:          windowArchitectureBody(covered),
+			resultContext: windowArchitectureContext(),
+			outcome:       measures.OutcomeDone,
 		},
 		{
 			name:          "checker",
@@ -182,12 +184,15 @@ func TestRunnerLeaseResultContextSurvivesAdoption(t *testing.T) {
 			outcome:       measures.OutcomeDone,
 		},
 		{
-			name: "reviewer", role: "reviewer", body: reviewerBody(`"2"`),
+			name:          "reviewer",
+			role:          "reviewer",
+			body:          reviewerBody(`"2"`),
 			resultContext: &controlplane.ResultContext{LaterRound: true, EarlierFindings: 2},
 			outcome:       measures.OutcomeDone,
 		},
 		{
-			name: "reviewer missing file", role: "reviewer",
+			name:    "reviewer missing file",
+			role:    "reviewer",
 			body:    strings.Replace(reviewerBody("null"), "flake.lock", "missing.go", 1),
 			outcome: measures.OutcomeFailed,
 		},
@@ -240,12 +245,22 @@ func TestRunnerRejectsMalformedLeaseResultContext(t *testing.T) {
 	}{
 		{"negative count", "earlier_findings", &apiv1.ResultContext{LaterRound: true, EarlierFindings: -1}},
 		{"positive count in first round", "earlier_findings", &apiv1.ResultContext{EarlierFindings: 1}},
-		{"bad site path", "elsewhere[2].sites[0]", &apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{
-			{}, {}, {Sites: []*apiv1.ResultContext_Finding_Site{{Path: badPath, Line: 1}}},
-		}}},
-		{"bad site line", "elsewhere[0].sites[0]", &apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{
-			{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 0}}},
-		}}},
+		{
+			"bad site path",
+			"elsewhere[2].sites[0]",
+			&apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{
+				{},
+				{},
+				{Sites: []*apiv1.ResultContext_Finding_Site{{Path: badPath, Line: 1}}},
+			}},
+		},
+		{
+			"bad site line",
+			"elsewhere[0].sites[0]",
+			&apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{
+				{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 0}}},
+			}},
+		},
 		{"empty follow-up key", "follow_up_keys[1]", &apiv1.ResultContext{FollowUpKeys: []string{"fix-parser", ""}}},
 		{"zero spike dependant", "spike_dependants[1]", &apiv1.ResultContext{SpikeDependants: []int64{12, 0}}},
 		{"zero release candidate", "release_candidates[1]", &apiv1.ResultContext{ReleaseCandidates: []int64{14, 0}}},
@@ -278,7 +293,9 @@ func TestRunnerRejectsMalformedLeaseResultContext(t *testing.T) {
 // dependant the brief never showed, or a second spike from a loop-filed one.
 func TestDecodeResultContextKeepsSpikeFacts(t *testing.T) {
 	got, err := decodeResultContext(&apiv1.ResultContext{
-		SpikeDependants: []int64{12, 20}, SpikeFiledByLoop: true, RequiredSection: "Done when",
+		SpikeDependants:  []int64{12, 20},
+		SpikeFiledByLoop: true,
+		RequiredSection:  "Done when",
 	})
 	if err != nil || !slices.Equal(got.SpikeDependants, []int{12, 20}) || !got.SpikeFiledByLoop || got.RequiredSection != "Done when" {
 		t.Fatalf("decoded context = %+v, error %v", got, err)
@@ -287,9 +304,7 @@ func TestDecodeResultContextKeepsSpikeFacts(t *testing.T) {
 
 // Dropping or reordering the candidate numbers alters the grant facts.
 func TestDecodeResultContextKeepsReleaseFacts(t *testing.T) {
-	got, err := decodeResultContext(&apiv1.ResultContext{
-		ReleaseCandidates: []int64{18, 14}, ReleaseCapacity: 3,
-	})
+	got, err := decodeResultContext(&apiv1.ResultContext{ReleaseCandidates: []int64{18, 14}, ReleaseCapacity: 3})
 	if err != nil || !slices.Equal(got.ReleaseCandidates, []int{18, 14}) || got.ReleaseCapacity != 3 {
 		t.Fatalf("decoded context = %+v, error %v", got, err)
 	}

@@ -30,9 +30,11 @@ func ceilRecovery(role, head string, rows ...ledger.Attempt) Facts {
 		attempts = append(attempts, a)
 	}
 	return Facts{Snapshot: issue.Snapshot{
-		Issue: decidetest.OpenIssue(), PR: githubtest.OpenPR(head, false),
-		Author: config.RoleImplementer, Ledger: ledger.Ledger{Attempts: attempts},
-		Spend: issue.Spend{Outcome: issues.AtCeiling},
+		Issue:  decidetest.OpenIssue(),
+		PR:     githubtest.OpenPR(head, false),
+		Author: config.RoleImplementer,
+		Ledger: ledger.Ledger{Attempts: attempts},
+		Spend:  issue.Spend{Outcome: issues.AtCeiling},
 	}}
 }
 
@@ -70,9 +72,15 @@ func TestCeilingRecoveryHoldsUndeliveredHead(t *testing.T) {
 		{name: "nit edit without a rebase", head: "h2", rows: []ledger.Attempt{nit}},
 		{name: "resolved conflict", head: "mid", rows: []ledger.Attempt{resolved, decidetest.FixDone("mid", "h1")}},
 		{name: "clean rebase", head: "mid", rows: []ledger.Attempt{decidetest.RebasedRow("h0", "mid"), decidetest.FixDone("mid", "h1")}},
-		{name: "after a delivered rebase", head: "mid", rows: []ledger.Attempt{
-			decidetest.RebasedRow("h0", "d1"), decidetest.RebasedRow("d1", "mid"), decidetest.FixDone("mid", "h1"),
-		}},
+		{
+			name: "after a delivered rebase",
+			head: "mid",
+			rows: []ledger.Attempt{
+				decidetest.RebasedRow("h0", "d1"),
+				decidetest.RebasedRow("d1", "mid"),
+				decidetest.FixDone("mid", "h1"),
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := ceilRecovery(config.RoleImplementer, tc.head, tc.rows...)
@@ -141,23 +149,34 @@ func TestCeilingRecoveryReplacementGrant(t *testing.T) {
 		{name: "ordinary rebase first", role: config.RoleImplementer, act: Action{Kind: ActRebase}},
 		{name: "author takes the conflict", role: config.RoleImplementer, rows: []ledger.Attempt{gaveUp}, act: Action{Kind: ActRebase, Escalated: true}, replaces: true},
 		{
-			name: "reviewer's fault, conflict needs the author", role: config.RoleReviewer, rows: []ledger.Attempt{gaveUp},
-			act: Action{Kind: ActRebase, Escalated: true}, holds: []string{needsAuthor, config.RoleReviewer},
+			name:  "reviewer's fault, conflict needs the author",
+			role:  config.RoleReviewer,
+			rows:  []ledger.Attempt{gaveUp},
+			act:   Action{Kind: ActRebase, Escalated: true},
+			holds: []string{needsAuthor, config.RoleReviewer},
 		},
 		{
-			name: "reviewer's fault, repair failed", role: config.RoleReviewer, rows: failedRepair,
-			act: Action{Kind: ActFix, Reason: "CI failed on h0"}, holds: []string{needsAuthor, config.RoleReviewer, "CI failed on h0"},
+			name:  "reviewer's fault, repair failed",
+			role:  config.RoleReviewer,
+			rows:  failedRepair,
+			act:   Action{Kind: ActFix, Reason: "CI failed on h0"},
+			holds: []string{needsAuthor, config.RoleReviewer, "CI failed on h0"},
 		},
 		{
-			name: "another role's step", role: config.RolePlanner, act: Action{Kind: ActImplement, Reason: "no change yet"},
+			name:  "another role's step",
+			role:  config.RolePlanner,
+			act:   Action{Kind: ActImplement, Reason: "no change yet"},
 			holds: []string{"The diagnosed fault does not explain the next step: no change yet"},
 		},
 		{name: "after the replacement", role: config.RoleImplementer, rows: done, act: Action{Kind: ActImplement}},
 		{name: "triage after the replacement", role: config.RoleImplementer, rows: done, act: Action{Kind: ActTriage}, holds: []string{spent}},
 		{name: "a second plan", role: config.RolePlanner, rows: []ledger.Attempt{ceilGrant(config.RolePlanner, ledger.OutcomeDone)}, act: Action{Kind: ActPlan}, holds: []string{spent}},
 		{
-			name: "failed replacement", role: config.RoleImplementer, rows: []ledger.Attempt{ceilGrant(config.RoleImplementer, ledger.OutcomeFailed)},
-			act: Action{Kind: ActImplement}, holds: []string{"The replacement step failed."},
+			name:  "failed replacement",
+			role:  config.RoleImplementer,
+			rows:  []ledger.Attempt{ceilGrant(config.RoleImplementer, ledger.OutcomeFailed)},
+			act:   Action{Kind: ActImplement},
+			holds: []string{"The replacement step failed."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,7 +226,9 @@ func TestCeilingLegacyFault(t *testing.T) {
 	at := decidetest.PlanStarted
 	stop := decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead("h1"), decidetest.WithStarted(at))
 	diagnosis := ledger.Attempt{
-		Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at.Add(time.Second),
+		Role:      config.RoleDiagnoser,
+		Outcome:   ledger.OutcomeDone,
+		Started:   at.Add(time.Second),
 		Statement: &ledger.Statement{Cause: ledger.CauseBudget, Blocks: "Reviews did not converge"},
 		Triage:    &ledger.Triage{Action: ledger.TriageExisting, Reason: "The cap promotes follow-ups", BlockedBy: []int{41}},
 	}
@@ -261,8 +282,11 @@ func TestCeilingDiagnosisAllowance(t *testing.T) {
 // Rejects offering a split to the restricted triage once filing is exhausted.
 func TestCeilingRestrictedTriageFiling(t *testing.T) {
 	scope := ledger.Attempt{
-		Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Purpose: ledger.PurposeCeilingDiagnosis,
-		CeilingDiagnosis: &ledger.CeilingDiagnosis{}, Triage: &ledger.Triage{Action: ledger.DiagnosisScope, Reason: "Two outcomes"},
+		Role:             config.RoleDiagnoser,
+		Outcome:          ledger.OutcomeDone,
+		Purpose:          ledger.PurposeCeilingDiagnosis,
+		CeilingDiagnosis: &ledger.CeilingDiagnosis{},
+		Triage:           &ledger.Triage{Action: ledger.DiagnosisScope, Reason: "Two outcomes"},
 	}
 	for _, tc := range []struct {
 		name       string
@@ -389,7 +413,9 @@ func TestCeilingRemainderBoundsDelivery(t *testing.T) {
 		{name: "outcome already met", act: ActCloseMet},
 		{name: "author after two repairs", rows: []ledger.Attempt{planner, impl, fixed, fixed}, act: ActImplement},
 		{
-			name: "third author", rows: []ledger.Attempt{planner, impl, fixed, impl}, act: ActImplement,
+			name: "third author",
+			rows: []ledger.Attempt{planner, impl, fixed, impl},
+			act:  ActImplement,
 			hold: "Remainder grants used: 1 of 1 planner, 2 of 2 author.",
 		},
 		{name: "another triage", act: ActTriage, hold: "The bounded remainder delivery stopped"},

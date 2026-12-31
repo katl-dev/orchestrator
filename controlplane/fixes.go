@@ -61,9 +61,12 @@ func parseInstalledFix(entry json.RawMessage) (InstalledFix, error) {
 		return fix, errors.New("expected a JSON object")
 	}
 	fields := map[string]any{
-		"link": &fix.Link, "description": &fix.Description,
-		"control_plane": &fix.ControlPlane, "runner": &fix.Runner,
-		"diagnoses": &fix.Diagnoses, "expected_by": &fix.ExpectedBy,
+		"link":          &fix.Link,
+		"description":   &fix.Description,
+		"control_plane": &fix.ControlPlane,
+		"runner":        &fix.Runner,
+		"diagnoses":     &fix.Diagnoses,
+		"expected_by":   &fix.ExpectedBy,
 	}
 	for decoder.More() {
 		token, err := decoder.Token()

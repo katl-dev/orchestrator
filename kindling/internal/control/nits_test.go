@@ -71,7 +71,9 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	decisions := []roles.DecisionGroup{{
 		Decision: "Use the new lease kind",
 		Sites: []roles.DecisionSite{
-			{Path: "a.go", Line: 1}, {Path: "a.go", Line: 2}, {Path: "a.go", Line: 3},
+			{Path: "a.go", Line: 1},
+			{Path: "a.go", Line: 2},
+			{Path: "a.go", Line: 3},
 		},
 	}}
 	f.seed(func(d *issue.Document) {

@@ -175,7 +175,9 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 	cfg := f.s.config()
 	f.s.setSlots(1)
 	cfg.Instructions = map[string]string{
-		config.RoleDesigner: designerText, config.RoleFixer: fixerText, config.RoleDesignReviewer: reviewerText,
+		config.RoleDesigner:       designerText,
+		config.RoleFixer:          fixerText,
+		config.RoleDesignReviewer: reviewerText,
 	}
 	cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	// The check finds the link that the designer's file breaks until the fixer

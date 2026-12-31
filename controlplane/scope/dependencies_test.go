@@ -56,19 +56,22 @@ func TestScopeDoesNotAdmitFromSupersededGraph(t *testing.T) {
 			admitter := &fakeAdmitter{}
 			r := setupScope(store, source, admitter)
 			resynced := false
-			r.admitter = resyncDuringMaterial{fakeAdmitter: admitter, onRead: func(n int) {
-				if n != issue || resynced {
-					return
-				}
-				resynced = true
-				store.AwaitDependencyGraph()
-				source.open[0].BlockedBy = []github.IssueRef{{Number: blocker, Repository: tc.blockerRepo}}
-				// A complete graph has no waiting fact for a foreign blocker.
-				// With pending cleared, the generation check must reject the old view.
-				if tc.publishGraph && !store.ReplaceDependencies(store.DependencyGraphGeneration(), nil) {
-					t.Fatal("could not publish the newer graph")
-				}
-			}}
+			r.admitter = resyncDuringMaterial{
+				fakeAdmitter: admitter,
+				onRead: func(n int) {
+					if n != issue || resynced {
+						return
+					}
+					resynced = true
+					store.AwaitDependencyGraph()
+					source.open[0].BlockedBy = []github.IssueRef{{Number: blocker, Repository: tc.blockerRepo}}
+					// A complete graph has no waiting fact for a foreign blocker.
+					// With pending cleared, the generation check must reject the old view.
+					if tc.publishGraph && !store.ReplaceDependencies(store.DependencyGraphGeneration(), nil) {
+						t.Fatal("could not publish the newer graph")
+					}
+				},
+			}
 			pass(t, r)
 			if item := workItem(t, store, issue); !resynced || item.Revision != 0 {
 				t.Fatalf("overlapping resync ran = %t, WorkItem = %+v", resynced, item)
@@ -97,13 +100,16 @@ func TestScopeKeepsGraphPendingUntilCurrentWalkCompletes(t *testing.T) {
 	pass(t, r)
 	store.AwaitDependencyGraph()
 	resynced := false
-	r.source = resyncDuringRead{fakeSource: source, onRead: func(n int) {
-		if n == 11 && !resynced {
-			resynced = true
-			store.AwaitDependencyGraph()
-			source.open[0].BlockedBy = []github.IssueRef{link}
-		}
-	}}
+	r.source = resyncDuringRead{
+		fakeSource: source,
+		onRead: func(n int) {
+			if n == 11 && !resynced {
+				resynced = true
+				store.AwaitDependencyGraph()
+				source.open[0].BlockedBy = []github.IssueRef{link}
+			}
+		},
+	}
 	pass(t, r)
 	if !resynced || !store.DependencyGraphPending() || store.Dependencies(10).Waiting {
 		t.Fatal("overlapping walk published a graph for the newer resync")
@@ -145,10 +151,13 @@ func TestScopePublishesOpenDependencyCycles(t *testing.T) {
 	r := setupScope(store, source, &fakeAdmitter{})
 	pass(t, r)
 	want := map[int][][2]int{
-		1: {{1, 2}, {2, 1}}, 2: {{1, 2}, {2, 1}},
-		3: {{3, 4}, {4, 3}}, 4: {{3, 4}, {4, 3}},
+		1: {{1, 2}, {2, 1}},
+		2: {{1, 2}, {2, 1}},
+		3: {{3, 4}, {4, 3}},
+		4: {{3, 4}, {4, 3}},
 		5: {{5, 5}},
-		6: {{6, 7}, {7, 6}}, 7: {{6, 7}, {7, 6}},
+		6: {{6, 7}, {7, 6}},
+		7: {{6, 7}, {7, 6}},
 	}
 	raises := map[int]string{}
 	for n := 1; n <= 9; n++ {

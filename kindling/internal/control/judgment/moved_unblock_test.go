@@ -41,12 +41,13 @@ func newJudged(t *testing.T) *judged {
 	trusts := func(login string) bool { return login == "me" || login == "a" }
 	h.publisher = &publish.Publisher{Store: st, GitHub: gh, Log: slog.New(slog.DiscardHandler), Trusts: trusts, Repo: func() string { return "o/r" }, DefaultBranch: func() string { return "main" }}
 	h.j = &judgment.Judgments{
-		GitHub: gh, Publisher: h.publisher,
-		Admitted: func(c github.Comment) bool { return c.User.Login != "outsider" },
-		Self:     func() string { return "me" },
-		Trusted:  func() []string { return []string{"a"} },
-		Selects:  func(github.Issue) bool { return h.admitted },
-		Wake:     func(int) {},
+		GitHub:    gh,
+		Publisher: h.publisher,
+		Admitted:  func(c github.Comment) bool { return c.User.Login != "outsider" },
+		Self:      func() string { return "me" },
+		Trusted:   func() []string { return []string{"a"} },
+		Selects:   func(github.Issue) bool { return h.admitted },
+		Wake:      func(int) {},
 	}
 	return h
 }
@@ -69,7 +70,13 @@ var stopped = decidetest.PlanStarted
 
 func requirementStop(scope string) ledger.Attempt {
 	return decidetest.StoppedRow(config.RoleImplementer, ledger.Need{
-		Kind: ledger.NeedMaintainer, Category: ledger.CategoryRequirement, Scope: scope, Summary: "Two requirements conflict", What: "w", Why: "y", Do: "d",
+		Kind:     ledger.NeedMaintainer,
+		Category: ledger.CategoryRequirement,
+		Scope:    scope,
+		Summary:  "Two requirements conflict",
+		What:     "w",
+		Why:      "y",
+		Do:       "d",
 	}, decidetest.WithStarted(stopped))
 }
 
@@ -117,9 +124,13 @@ func TestApplyHoldsAStaleOrUnusableJudgment(t *testing.T) {
 	}{
 		{name: "unchanged"},
 		{name: "body", want: "issue revision changed", change: func(h *judged) { h.g.Edit(func(st *githubtest.State) { st.Issue.Body = "New criterion." }) }},
-		{name: "comment", want: "comments changed", change: func(h *judged) {
-			h.g.Edit(func(st *githubtest.State) { st.AddComment(7, "a", "The reviewer saw another version.") })
-		}},
+		{
+			name: "comment",
+			want: "comments changed",
+			change: func(h *judged) {
+				h.g.Edit(func(st *githubtest.State) { st.AddComment(7, "a", "The reviewer saw another version.") })
+			},
+		},
 		{name: "head", want: "head changed", change: func(h *judged) { h.g.Edit(func(st *githubtest.State) { st.PR = nil }) }},
 		{name: "not admitted", want: "no longer admitted", change: func(h *judged) { h.admitted = false }},
 		{name: "legacy scope", scope: "-", want: "no longer grants local authority"},

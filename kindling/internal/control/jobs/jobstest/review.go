@@ -67,10 +67,17 @@ func ReviewResultJSON(verdict string, findings ...issue.Finding) string {
 	entries := make([]ReviewFinding, 0, len(findings))
 	for _, f := range findings {
 		entry := ReviewFinding{
-			At: f.Location, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Ordinary,
-			Consequence: reviewpolicy.WrongResult, Effect: f.Body, OnMain: "The prior behaviour holds.",
-			Elsewhere: []ledger.Location{}, Evidence: ReviewEvidence, Title: "Address the finding",
-			DoneWhen: "The cited case works.",
+			At:          f.Location,
+			Question:    reviewpolicy.Defect,
+			Origin:      reviewpolicy.Change,
+			Trigger:     reviewpolicy.Ordinary,
+			Consequence: reviewpolicy.WrongResult,
+			Effect:      f.Body,
+			OnMain:      "The prior behaviour holds.",
+			Elsewhere:   []ledger.Location{},
+			Evidence:    ReviewEvidence,
+			Title:       "Address the finding",
+			DoneWhen:    "The cited case works.",
 		}
 		switch {
 		case f.Severity == issue.SeverityFollowUp:
@@ -117,8 +124,13 @@ func ReviewChecks(raw string) []ReviewCheck {
 	checks := make([]ReviewCheck, 0, len(review.Findings))
 	for i, f := range review.Findings {
 		checks = append(checks, ReviewCheck{
-			Finding: strconv.Itoa(i + 1), Holds: "yes", Reason: "The code shows the behaviour.",
-			Origin: f.Origin, Trigger: f.Trigger, Consequence: f.Consequence, Confirmed: f.Elsewhere,
+			Finding:     strconv.Itoa(i + 1),
+			Holds:       "yes",
+			Reason:      "The code shows the behaviour.",
+			Origin:      f.Origin,
+			Trigger:     f.Trigger,
+			Consequence: f.Consequence,
+			Confirmed:   f.Elsewhere,
 		})
 	}
 	return checks
@@ -128,16 +140,26 @@ func ReviewChecks(raw string) []ReviewCheck {
 // confirms it.
 func TrialReviewFinding() (ReviewFinding, ReviewCheck) {
 	f := ReviewFinding{
-		At: ledger.Location{Path: "lease.go", Line: 7}, Title: "Refresh the expired runner lease",
-		Effect: "The runner stops polling after expiry.", Evidence: "The expired branch exits the poll loop.",
-		DoneWhen: "The runner polls again after an expired lease.", OnMain: "The prior behaviour holds.",
-		Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding,
-		Consequence: reviewpolicy.WrongResult, Elsewhere: []ledger.Location{},
+		At:          ledger.Location{Path: "lease.go", Line: 7},
+		Title:       "Refresh the expired runner lease",
+		Effect:      "The runner stops polling after expiry.",
+		Evidence:    "The expired branch exits the poll loop.",
+		DoneWhen:    "The runner polls again after an expired lease.",
+		OnMain:      "The prior behaviour holds.",
+		Question:    reviewpolicy.Defect,
+		Origin:      reviewpolicy.Change,
+		Trigger:     reviewpolicy.Coinciding,
+		Consequence: reviewpolicy.WrongResult,
+		Elsewhere:   []ledger.Location{},
 	}
 	c := ReviewCheck{
-		Finding: "1", Holds: "yes", Reason: "The code shows the behaviour.",
-		Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
-		Confirmed: []ledger.Location{},
+		Finding:     "1",
+		Holds:       "yes",
+		Reason:      "The code shows the behaviour.",
+		Origin:      reviewpolicy.Change,
+		Trigger:     reviewpolicy.Coinciding,
+		Consequence: reviewpolicy.WrongResult,
+		Confirmed:   []ledger.Location{},
 	}
 	return f, c
 }

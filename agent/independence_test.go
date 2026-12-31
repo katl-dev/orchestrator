@@ -8,9 +8,7 @@ import (
 
 func TestSelectIndependent(t *testing.T) {
 	// Families deliberately do not follow harness boundaries.
-	families := map[string]string{
-		"one/a/low": "x", "one/b/low": "y", "two/c/low": "x", "two/d/low": "y",
-	}
+	families := map[string]string{"one/a/low": "x", "one/b/low": "y", "two/c/low": "x", "two/d/low": "y"}
 	family := func(p string) string { return families[p] }
 	list := []string{"one/a/low", "two/c/low", "one/b/low", "two/d/low"}
 	sameFamily := []string{"one/a/low", "two/c/low"}

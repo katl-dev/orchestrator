@@ -6,17 +6,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
-
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -380,8 +378,12 @@ func (o Facts) closureRefused() bool {
 // awaitBuild waits instead of raising Action needed, whose label only the
 // maintainer can remove: a build that contains the commit ends the wait.
 func awaitBuild(need RebuildNeed) Action {
-	return Action{Kind: ActWait, WaitStage: stage.WaitingForBuild, Reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
-		issue.ShortSHA(need.Merged), need.Blocker, issue.ShortSHA(need.Built))}
+	return Action{
+		Kind:      ActWait,
+		WaitStage: stage.WaitingForBuild,
+		Reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
+			issue.ShortSHA(need.Merged), need.Blocker, issue.ShortSHA(need.Built)),
+	}
 }
 
 func awaitBlockers(o Facts) Action {

@@ -27,8 +27,11 @@ func seedDispatches(t *testing.T, dispatches ...Dispatch) (*fixture, controlplan
 	f.api.Milestones = []githubtest.TestMilestone{{Number: 1, Title: milestoneTitle}}
 	f.api.Issues = append(f.api.Issues, releaseIssue(runReleaseIssue, 1, "1-0", githubtest.AppID, ""))
 	rec := storedRelease{Record: Record{
-		Key: "1-0", Milestone: 1, Issue: github.KeyedCreate{ObjectID: runReleaseIssue},
-		Plan: []int{}, Dispatches: dispatches,
+		Key:        "1-0",
+		Milestone:  1,
+		Issue:      github.KeyedCreate{ObjectID: runReleaseIssue},
+		Plan:       []int{},
+		Dispatches: dispatches,
 	}}
 	if err := rec.save(t.Context(), f.store, Working, "seed release"); err != nil {
 		t.Fatal(err)
@@ -38,15 +41,24 @@ func seedDispatches(t *testing.T, dispatches ...Dispatch) (*fixture, controlplan
 
 func finalIntent() Dispatch {
 	return Dispatch{
-		Workflow: runWorkflow, Ref: runRef, Version: runVersion, Head: runHead, Step: FinalStep,
-		Inputs: map[string]string{"retry": "temporary build failure"},
+		Workflow: runWorkflow,
+		Ref:      runRef,
+		Version:  runVersion,
+		Head:     runHead,
+		Step:     FinalStep,
+		Inputs:   map[string]string{"retry": "temporary build failure"},
 	}
 }
 
 func appRun(id int64, created time.Time) github.WorkflowRun {
 	run := github.WorkflowRun{
-		ID: id, Path: runWorkflow + "@" + runRef, Event: "workflow_dispatch",
-		HeadBranch: runRef, HeadSHA: runHead, Status: "queued", CreatedAt: created,
+		ID:         id,
+		Path:       runWorkflow + "@" + runRef,
+		Event:      "workflow_dispatch",
+		HeadBranch: runRef,
+		HeadSHA:    runHead,
+		Status:     "queued",
+		CreatedAt:  created,
 	}
 	run.TriggeringActor.ID = githubtest.AppID
 	return run
@@ -109,7 +121,12 @@ func TestReleaseDispatchLooksUpAppRun(t *testing.T) {
 	otherWorkflow.Path = ".github/workflows/other.yml@" + runRef
 	f.api.Mu.Lock()
 	f.api.WorkflowRuns = []github.WorkflowRun{
-		maintainerRun, otherBranch, push, otherWorkflow, tooOld, appRun(20, now.Add(-2*time.Minute)),
+		maintainerRun,
+		otherBranch,
+		push,
+		otherWorkflow,
+		tooOld,
+		appRun(20, now.Add(-2*time.Minute)),
 	}
 	f.api.Mu.Unlock()
 	f.advance(f.pass(key))
@@ -257,7 +274,8 @@ func TestReleaseRecordsRunAndJobsEvenWhenHeld(t *testing.T) {
 	passed.Status, passed.Conclusion = "completed", "success"
 	f.api.WorkflowRuns = []github.WorkflowRun{failed, passed}
 	jobs := []github.WorkflowJob{
-		{Name: "Build", Conclusion: "success"}, {Name: "Verify", Conclusion: "failure"},
+		{Name: "Build", Conclusion: "success"},
+		{Name: "Verify", Conclusion: "failure"},
 	}
 	f.api.WorkflowJobs[20] = jobs
 	f.api.PageSize = 1

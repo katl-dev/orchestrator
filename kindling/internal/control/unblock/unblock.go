@@ -204,9 +204,17 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 			blocks = append(blocks, d.Number)
 		}
 		filed, err := u.Filer.File(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []issue.Draft{{
-			Key: issue.Origin{Started: last.Started}.DraftKey(), Title: ledger.OneLine(t.Title, 200), Body: t.Body,
-			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: blocks, Defect: t.Defect, Distinct: t.Action == ledger.TriageSplit,
-			KindlingChange: t.KindlingChange, Generation: o.Generation + 1,
+			Key:            issue.Origin{Started: last.Started}.DraftKey(),
+			Title:          ledger.OneLine(t.Title, 200),
+			Body:           t.Body,
+			Kind:           kind,
+			Areas:          areas,
+			BlockedBy:      t.BlockedBy,
+			Blocks:         blocks,
+			Defect:         t.Defect,
+			Distinct:       t.Action == ledger.TriageSplit,
+			KindlingChange: t.KindlingChange,
+			Generation:     o.Generation + 1,
 		}}, filing.Hooks{Before: markSplit})
 		var refused filing.Refusal
 		if errors.As(err, &refused) {

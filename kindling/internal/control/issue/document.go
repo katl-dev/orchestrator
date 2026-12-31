@@ -174,7 +174,10 @@ func (d *Document) RecordCompletion(c ledger.Completion) bool {
 		return false
 	}
 	d.Ledger.Attempts = append(d.Ledger.Attempts, ledger.Attempt{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeCompleted, Completion: &c, Started: time.Now(),
+		Role:       ledger.RoleKindling,
+		Outcome:    ledger.OutcomeCompleted,
+		Completion: &c,
+		Started:    time.Now(),
 	})
 	return true
 }

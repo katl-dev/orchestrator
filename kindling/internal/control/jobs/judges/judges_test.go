@@ -13,8 +13,10 @@ import (
 func chooser(profiles ...string) Chooser {
 	cfg := &config.Config{
 		Models: map[string]config.Model{
-			"one/a": {Family: "x"}, "one/b": {Family: "y"},
-			"two/c": {Family: "x"}, "two/d": {Family: "y"},
+			"one/a": {Family: "x"},
+			"one/b": {Family: "y"},
+			"two/c": {Family: "x"},
+			"two/d": {Family: "y"},
 		},
 		Roles: map[string]config.RoleSpec{
 			config.RoleReviewer:  {Profiles: profiles},

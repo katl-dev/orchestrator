@@ -5,11 +5,12 @@ import (
 	"errors"
 	"log/slog"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/tracker"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // WithTracker supplies the reader once GitHub and head attribution are ready.
@@ -20,7 +21,9 @@ func WithTracker(reader func() *tracker.Reader) Option {
 func (s service) ReadDiff(ctx context.Context, req *apiv1.ReadDiffRequest) (*apiv1.ReadDiffResponse, error) {
 	text, err := s.readTracker(ctx, "ReadDiff", req, func(ctx context.Context, reader *tracker.Reader, attempt controlplane.AttemptRecord) (string, error) {
 		return reader.ReadDiff(ctx, attempt, tracker.DiffRequest{
-			Number: int(req.GetNumber()), Paths: req.GetPaths(), Content: req.GetContent(),
+			Number:  int(req.GetNumber()),
+			Paths:   req.GetPaths(),
+			Content: req.GetContent(),
 		})
 	})
 	if err != nil {
@@ -32,7 +35,9 @@ func (s service) ReadDiff(ctx context.Context, req *apiv1.ReadDiffRequest) (*api
 func (s service) SearchIssues(ctx context.Context, req *apiv1.SearchIssuesRequest) (*apiv1.SearchIssuesResponse, error) {
 	text, err := s.readTracker(ctx, "SearchIssues", req, func(ctx context.Context, reader *tracker.Reader, _ controlplane.AttemptRecord) (string, error) {
 		return reader.SearchIssues(ctx, tracker.SearchRequest{
-			Query: req.GetQuery(), State: req.GetState(), Limit: int(req.GetLimit()),
+			Query: req.GetQuery(),
+			State: req.GetState(),
+			Limit: int(req.GetLimit()),
 		})
 	})
 	if err != nil {
@@ -44,7 +49,9 @@ func (s service) SearchIssues(ctx context.Context, req *apiv1.SearchIssuesReques
 func (s service) ReadIssue(ctx context.Context, req *apiv1.ReadIssueRequest) (*apiv1.ReadIssueResponse, error) {
 	text, err := s.readTracker(ctx, "ReadIssue", req, func(ctx context.Context, reader *tracker.Reader, _ controlplane.AttemptRecord) (string, error) {
 		return reader.ReadIssue(ctx, tracker.IssueRequest{
-			Number: int(req.GetNumber()), AllComments: req.GetAllComments(), Reviews: req.GetReviews(),
+			Number:      int(req.GetNumber()),
+			AllComments: req.GetAllComments(),
+			Reviews:     req.GetReviews(),
 		})
 	})
 	if err != nil {

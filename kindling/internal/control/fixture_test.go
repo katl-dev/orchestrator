@@ -148,9 +148,12 @@ func buildFixture(t *testing.T, serveTracker bool, labels ...string) *fixture {
 	}
 
 	cfg := &config.Config{
-		Repo: "o/r", StateDir: repo.State, Limits: decidetest.Limits, Spread: spread.Defaults(),
-		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
-		Self:   config.Self{Paths: []string{"kindling/"}},
+		Repo:     "o/r",
+		StateDir: repo.State,
+		Limits:   decidetest.Limits,
+		Spread:   spread.Defaults(),
+		GitHub:   config.GitHub{Trusted: []string{"a", "b"}},
+		Self:     config.Self{Paths: []string{"kindling/"}},
 		// The implementer's result schema and decoding derive from its template.
 		Templates: map[string]*roles.Template{
 			config.RoleImplementer:    implementerTemplate(t),

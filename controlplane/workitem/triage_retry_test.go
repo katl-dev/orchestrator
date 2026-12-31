@@ -176,7 +176,8 @@ func TestWorkItemTriageRetryPreservesSessionWait(t *testing.T) {
 	syncFallback := func() []controlplane.LeaseGrant {
 		t.Helper()
 		answer, err := f.leases.Sync(t.Context(), "fallback", controlplane.SyncReport{
-			Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+			Labels:    []string{"fixture"},
+			FreeSlots: map[string]int{"agent": 1},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -292,8 +293,9 @@ func TestWorkItemTriageStopHold(t *testing.T) {
 				f.sync(controlplane.AttemptReport{ID: triage.ID, Generation: triage.Generation, Result: harnessResult(t, `{}`)})
 				// Insert the invalid stored decision before settling its attempt.
 				if err := recordTriageDecision(t.Context(), f.store, issueNumber, triageDecision{
-					Generation: triage.Generation, Input: a.Triage,
-					Result: json.RawMessage(strings.Replace(retryDecision, retryGuidance, " ", 1)),
+					Generation: triage.Generation,
+					Input:      a.Triage,
+					Result:     json.RawMessage(strings.Replace(retryDecision, retryGuidance, " ", 1)),
 				}); err != nil {
 					t.Fatal(err)
 				}

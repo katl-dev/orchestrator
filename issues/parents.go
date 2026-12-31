@@ -155,9 +155,12 @@ func EvaluateGraph(snapshot GraphSnapshot, labels Labels, requiredSection string
 	}
 
 	report := GraphReport{
-		Finished: []GraphFinding{}, ConditionsMet: []GraphFinding{},
-		Stalled: []GraphFinding{}, MissingCondition: []GraphFinding{},
-		Days: make([]GraphDay, 0, days), Milestones: []GraphMilestone{},
+		Finished:         []GraphFinding{},
+		ConditionsMet:    []GraphFinding{},
+		Stalled:          []GraphFinding{},
+		MissingCondition: []GraphFinding{},
+		Days:             make([]GraphDay, 0, days),
+		Milestones:       []GraphMilestone{},
 	}
 	edges := map[int][]int{}
 	byDay := map[time.Time]IssueCounts{}

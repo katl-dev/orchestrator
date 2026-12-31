@@ -9,20 +9,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
-
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
-
-	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -196,11 +194,16 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 
 	s.mu.Lock()
 	s.wakeLocked(s.board.Settle(s.viewLocked(), lane.Outcome{
-		Issue: n, HasPR: o.PR != nil,
-		CapWait: act.Cause == decide.WaitOpenPRs, PlanWait: act.Cause == decide.WaitPlannedAhead,
-		Implements: act.Kind == decide.ActImplement, Resumes: decide.ContinuesImplementation(o.Suspended),
-		OpensPR: act.Kind == decide.ActOpenPR, Blocked: len(o.BlockedBy) > 0,
-		P0: o.Place.P0, Explicit: backlog.ExplicitPriority(o.Issue),
+		Issue:      n,
+		HasPR:      o.PR != nil,
+		CapWait:    act.Cause == decide.WaitOpenPRs,
+		PlanWait:   act.Cause == decide.WaitPlannedAhead,
+		Implements: act.Kind == decide.ActImplement,
+		Resumes:    decide.ContinuesImplementation(o.Suspended),
+		OpensPR:    act.Kind == decide.ActOpenPR,
+		Blocked:    len(o.BlockedBy) > 0,
+		P0:         o.Place.P0,
+		Explicit:   backlog.ExplicitPriority(o.Issue),
 	}))
 	s.life.noteBuild(n, o.NeedsBuild != nil)
 	s.mu.Unlock()

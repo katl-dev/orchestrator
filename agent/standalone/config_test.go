@@ -36,8 +36,11 @@ func TestHarnessesGiveAbsoluteConfigDirectoriesForARelativeHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch, err := harnesses["codex"].Prepare(agent.Spec{
-		Profile: agent.Profile{Harness: "codex", Model: "m", Effort: "high"}, ModelID: "id",
-		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: []byte(`{}`),
+		Profile:      agent.Profile{Harness: "codex", Model: "m", Effort: "high"},
+		ModelID:      "id",
+		LaunchDir:    t.TempDir(),
+		Access:       agent.ReadOnly,
+		ResultSchema: []byte(`{}`),
 	})
 	if err != nil {
 		t.Fatalf("adapter rejects the discovered paths: %v", err)
@@ -64,8 +67,11 @@ func TestSandboxHarnessesRunTheStorePathOfAProfileLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch, err := harnesses["codex"].Prepare(agent.Spec{
-		Profile: agent.Profile{Harness: "codex", Model: "m", Effort: "high"}, ModelID: "id",
-		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: []byte(`{}`),
+		Profile:      agent.Profile{Harness: "codex", Model: "m", Effort: "high"},
+		ModelID:      "id",
+		LaunchDir:    t.TempDir(),
+		Access:       agent.ReadOnly,
+		ResultSchema: []byte(`{}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -90,8 +96,11 @@ func TestSandboxHarnessesDeclareSignInsUnderTheSandboxHome(t *testing.T) {
 		t.Fatalf("harnesses = %v, want codex and claude", harnesses)
 	}
 	launch, err := harnesses["codex"].Prepare(agent.Spec{
-		Profile: agent.Profile{Harness: "codex", Model: "m", Effort: "high"}, ModelID: "id",
-		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: []byte(`{}`),
+		Profile:      agent.Profile{Harness: "codex", Model: "m", Effort: "high"},
+		ModelID:      "id",
+		LaunchDir:    t.TempDir(),
+		Access:       agent.ReadOnly,
+		ResultSchema: []byte(`{}`),
 	})
 	if err != nil {
 		t.Fatal(err)

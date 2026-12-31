@@ -172,8 +172,11 @@ func TestPrepareNamesLaunchFilesWhereTheProcessSeesThem(t *testing.T) {
 	// path the sandbox shows, so a sandboxed process can read what the runner wrote.
 	harness := codex.New("/tools/codex", "/home/agent/.codex")
 	spec := agent.Spec{
-		Profile: agent.Profile{Harness: "codex", Model: "alias", Effort: "high"}, ModelID: "resolved-model",
-		LaunchDir: t.TempDir(), LaunchPath: "/launch", Access: agent.ReadOnly,
+		Profile:      agent.Profile{Harness: "codex", Model: "alias", Effort: "high"},
+		ModelID:      "resolved-model",
+		LaunchDir:    t.TempDir(),
+		LaunchPath:   "/launch",
+		Access:       agent.ReadOnly,
 		ResultSchema: json.RawMessage(`{"type":"object"}`),
 	}
 	argValue := func(argv []string, name string) string {
@@ -243,9 +246,12 @@ func TestPrepareReadOnlyRunnerCommands(t *testing.T) {
 	// Using read-only for these roles prevents access to the runner socket.
 	h := codex.New("/tools/codex", "/state/codex")
 	spec := agent.Spec{
-		ModelID: "model", Profile: agent.Profile{Effort: "low"},
-		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: json.RawMessage(`{}`),
-		Dirs: []agent.Dir{{Path: "/work", Access: agent.ReadOnly}},
+		ModelID:      "model",
+		Profile:      agent.Profile{Effort: "low"},
+		LaunchDir:    t.TempDir(),
+		Access:       agent.ReadOnly,
+		ResultSchema: json.RawMessage(`{}`),
+		Dirs:         []agent.Dir{{Path: "/work", Access: agent.ReadOnly}},
 	}
 	const network = "sandbox_workspace_write.network_access=true"
 	for _, withCommands := range []bool{false, true} {
@@ -266,9 +272,12 @@ func TestPrepareReadOnlyRunnerCommands(t *testing.T) {
 func TestPrepareReadOnlyWritableDirs(t *testing.T) {
 	h := codex.New("/tools/codex", "/state/codex")
 	spec := agent.Spec{
-		ModelID: "model", Profile: agent.Profile{Effort: "low"},
-		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: json.RawMessage(`{}`),
-		Dirs: []agent.Dir{{Path: "/work", Access: agent.ReadOnly}, {Path: "/out", Access: agent.Write}},
+		ModelID:      "model",
+		Profile:      agent.Profile{Effort: "low"},
+		LaunchDir:    t.TempDir(),
+		Access:       agent.ReadOnly,
+		ResultSchema: json.RawMessage(`{}`),
+		Dirs:         []agent.Dir{{Path: "/work", Access: agent.ReadOnly}, {Path: "/out", Access: agent.Write}},
 	}
 	for _, withCommands := range []bool{false, true} {
 		spec.RunnerCommands = withCommands

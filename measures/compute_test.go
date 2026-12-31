@@ -85,10 +85,12 @@ func TestChargeWithoutMerge(t *testing.T) {
 		Closed: map[int]bool{1: true},
 	})
 	near(t, "abandoned", figures.ChargedDollars[measures.WindowCharge{
-		Window: measures.Window7Days, Charge: measures.ChargeAbandoned,
+		Window: measures.Window7Days,
+		Charge: measures.ChargeAbandoned,
 	}], 1)
 	near(t, "unattributed", figures.ChargedDollars[measures.WindowCharge{
-		Window: measures.Window7Days, Charge: measures.ChargeUnattributed,
+		Window: measures.Window7Days,
+		Charge: measures.ChargeUnattributed,
 	}], 1)
 }
 
@@ -116,7 +118,8 @@ func TestBatchedAttemptCountsOnceAndSplitsSpend(t *testing.T) {
 	}
 	near(t, "PR dollars", figures.PRDollars[measures.PRRole{PR: 510, Issue: 500, Role: "implementer"}], 0.250000175)
 	near(t, "open dollars", figures.ChargedDollars[measures.WindowCharge{
-		Window: measures.Window7Days, Charge: measures.ChargeOpen,
+		Window: measures.Window7Days,
+		Charge: measures.ChargeOpen,
 	}], 0.750000525)
 }
 
@@ -143,7 +146,10 @@ func TestInexactSpend(t *testing.T) {
 		Attempts: []measures.Attempt{unpriced, free, missing, partial, unstated},
 	})
 	for _, reason := range []measures.Reason{
-		measures.ReasonMissing, measures.ReasonPartial, measures.ReasonUnpriced, measures.ReasonRetention,
+		measures.ReasonMissing,
+		measures.ReasonPartial,
+		measures.ReasonUnpriced,
+		measures.ReasonRetention,
 	} {
 		key := measures.InexactKey{Figure: measures.FigureSpendDollars, Window: measures.Window7Days, Reason: reason}
 		if got := figures.Inexact[key]; got != 1 {
@@ -171,7 +177,9 @@ func TestFencedResultIsSuperseded(t *testing.T) {
 	fenced.Settlement, fenced.Outcome, fenced.Need = measures.SettlementFenced, measures.OutcomeStopped, "decision"
 	figures := compute(t, measures.Records{Attempts: []measures.Attempt{fenced}})
 	near(t, "superseded", figures.SpendDollars[measures.WindowRoleClass{
-		Window: measures.Window7Days, Role: "implementer", Class: measures.ClassSuperseded,
+		Window: measures.Window7Days,
+		Role:   "implementer",
+		Class:  measures.ClassSuperseded,
 	}], 1)
 }
 
@@ -183,7 +191,9 @@ func TestWindowIsHalfOpen(t *testing.T) {
 	}})
 	for _, window := range []measures.Window{measures.Window7Days, measures.Window28Days} {
 		near(t, string(window), figures.SpendDollars[measures.WindowRoleClass{
-			Window: window, Role: "implementer", Class: measures.ClassUseful,
+			Window: window,
+			Role:   "implementer",
+			Class:  measures.ClassUseful,
 		}], 1)
 	}
 }

@@ -108,7 +108,8 @@ func (s *Store) connect() (err error) {
 	}
 
 	dsn := url.URL{
-		Scheme: "file", Path: path,
+		Scheme:   "file",
+		Path:     path,
 		RawQuery: "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)&_txlock=immediate",
 	}
 	db, err := sql.Open("sqlite", dsn.String())

@@ -50,13 +50,20 @@ func TestCeilingReplacementPrepareFails(t *testing.T) {
 	}
 	stop := attempts[len(attempts)-1].Started
 	diagnosis := &ledger.CeilingDiagnosis{
-		Role: config.RoleImplementer, Stop: stop, Affected: []time.Time{stop},
-		Blocked: "Author attempts exhausted", Cause: "Author fault",
+		Role:     config.RoleImplementer,
+		Stop:     stop,
+		Affected: []time.Time{stop},
+		Blocked:  "Author attempts exhausted",
+		Cause:    "Author fault",
 	}
 	attempts = append(attempts,
 		ledger.Attempt{
-			Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at, Purpose: ledger.PurposeCeilingDiagnosis,
-			CeilingDiagnosis: diagnosis, Triage: &ledger.Triage{Action: ledger.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
+			Role:             config.RoleDiagnoser,
+			Outcome:          ledger.OutcomeDone,
+			Started:          at,
+			Purpose:          ledger.PurposeCeilingDiagnosis,
+			CeilingDiagnosis: diagnosis,
+			Triage:           &ledger.Triage{Action: ledger.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
 		},
 		ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis},
 	)
@@ -223,7 +230,9 @@ func TestCeilingDiagnosedAuthorRecovery(t *testing.T) {
 	}
 	attempts = append(attempts,
 		ledger.Attempt{
-			Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at,
+			Role:      config.RoleDiagnoser,
+			Outcome:   ledger.OutcomeDone,
+			Started:   at,
 			Statement: &ledger.Statement{Cause: ledger.CauseBudget, Blocks: "Attempts did not converge"},
 			Triage:    &ledger.Triage{Action: ledger.TriageExisting, Reason: "Correct the orchestrator fault", BlockedBy: []int{41}},
 		},
@@ -296,7 +305,10 @@ func diagnosedBuildFixture(t *testing.T) *fixture {
 	f.record(
 		decidetest.FailedRow(config.RolePlanner, "Orchestrator fault", decidetest.WithStarted(at), decidetest.WithCost(8)),
 		ledger.Attempt{
-			Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41},
+			Role:             ledger.RoleKindling,
+			Outcome:          ledger.OutcomeDeferred,
+			Started:          at.Add(time.Second),
+			Blockers:         []int{41},
 			CeilingDiagnosis: &ledger.CeilingDiagnosis{Role: config.RolePlanner, Stop: at, Affected: []time.Time{at}, Cause: "Orchestrator fault"},
 		},
 	)
@@ -433,14 +445,21 @@ func TestCeilingDiagnosedRebaseRepairRecovery(t *testing.T) {
 	attempts = append(attempts, decidetest.EndedRow(config.RoleFixer, ledger.OutcomeChecksFailed, decidetest.WithFrom(head), decidetest.WithStarted(stop), decidetest.WithCost(1), decidetest.WithDetail("mechanical repair failed")))
 	at = at.Add(2 * time.Second)
 	diagnosis := &ledger.CeilingDiagnosis{
-		Role: config.RoleFixer, Head: head, Stop: stop,
-		Blocked: "Repeated rebase repairs", Cause: "Correct the repair handover",
+		Role:    config.RoleFixer,
+		Head:    head,
+		Stop:    stop,
+		Blocked: "Repeated rebase repairs",
+		Cause:   "Correct the repair handover",
 	}
 	diagnoser := ledger.Attempt{
-		Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Started: at, Cost: 1,
-		Purpose: ledger.PurposeCeilingDiagnosis, CeilingDiagnosis: diagnosis,
-		Statement: &ledger.Statement{Cause: ledger.CauseBudget, Blocks: diagnosis.Blocked},
-		Triage:    &ledger.Triage{Action: ledger.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
+		Role:             config.RoleDiagnoser,
+		Outcome:          ledger.OutcomeDone,
+		Started:          at,
+		Cost:             1,
+		Purpose:          ledger.PurposeCeilingDiagnosis,
+		CeilingDiagnosis: diagnosis,
+		Statement:        &ledger.Statement{Cause: ledger.CauseBudget, Blocks: diagnosis.Blocked},
+		Triage:           &ledger.Triage{Action: ledger.TriageExisting, Reason: diagnosis.Cause, BlockedBy: []int{41}},
 	}
 	deferral := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis}
 	diagnoser.Purpose, diagnoser.CeilingDiagnosis, deferral.CeilingDiagnosis = "", nil, nil
@@ -555,9 +574,15 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 			results := []string{replanDelivery}
 			scripts := []string{"printf finished > replacement.txt\n" + holdChild}
 			if tc.kind == decide.ActRebase {
-				unresolved := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-					Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
-				}})
+				unresolved := marshal(t, author.ImplementerResult{
+					Status: ledger.OutcomeStopped,
+					Need: ledger.Need{
+						Kind:    ledger.NeedDesign,
+						Summary: "Requires judgment",
+						What:    "The edits conflict.",
+						Why:     "The author must reconcile their meaning.",
+					},
+				})
 				results = append([]string{unresolved}, results...)
 				scripts = []string{"", "printf resolved > old-pr.txt\n" + scripts[0]}
 			}
@@ -737,9 +762,15 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 	const role = config.RoleImplementer
 	const done = `{"status":"done","drafts":[]}`
-	unresolved := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-		Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
-	}})
+	unresolved := marshal(t, author.ImplementerResult{
+		Status: ledger.OutcomeStopped,
+		Need: ledger.Need{
+			Kind:    ledger.NeedDesign,
+			Summary: "Requires judgment",
+			What:    "The edits conflict.",
+			Why:     "The author must reconcile their meaning.",
+		},
+	})
 	f, h, head, build := ceilingRebaseFixture(t, role, "legacy", []string{unresolved, done, replanDelivery}, "", "touch repaired\n"+holdChild, "touch replacement")
 	check := []string{"bash", "-ec", "test -f repaired"}
 	f.s.config().Commands.Check = check
@@ -822,11 +853,12 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 // maintainer action with the generic recovery instructions.
 func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
 	need := ledger.Need{
-		Kind: ledger.NeedMaintainer, Category: "access",
-		Summary: "Grant access to the migration record",
-		What:    "The conflicting edits refer to a restricted migration record.",
-		Why:     "Only the maintainer can grant access to the record.",
-		Do:      "Grant the resolver read access to the migration record.",
+		Kind:     ledger.NeedMaintainer,
+		Category: "access",
+		Summary:  "Grant access to the migration record",
+		What:     "The conflicting edits refer to a restricted migration record.",
+		Why:      "Only the maintainer can grant access to the record.",
+		Do:       "Grant the resolver read access to the migration record.",
 	}
 	stopped := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: need})
 	f, h, _, _ := ceilingRebaseFixture(t, config.RoleImplementer, "legacy", []string{stopped})
@@ -840,7 +872,10 @@ func TestCeilingRecoveryResolverMaintainerHold(t *testing.T) {
 		t.Fatalf("statements = %q, want one hold", statements)
 	}
 	briefHas(t, statements[0], []string{
-		need.Summary, need.What + "\n\nThe running build contains the diagnosed fix from #41.", need.Why, need.Do,
+		need.Summary,
+		need.What + "\n\nThe running build contains the diagnosed fix from #41.",
+		need.Why,
+		need.Do,
 		"remove the `kindling/action-needed` label from this issue and from #70.",
 	}, []string{"Check what stopped recovery"})
 	if st := f.document().Ledger.Last().Statement; st == nil || st.Cause != ledger.CauseNeed || st.Category != need.Category {
@@ -878,7 +913,11 @@ func ceilingRebaseFixture(t *testing.T, role, fixMode string, results []string, 
 	stop := decidetest.FailedRow(role, "Orchestrator fault", decidetest.WithHead(head), decidetest.WithStarted(at), decidetest.WithCost(8))
 	diagnosis := &ledger.CeilingDiagnosis{Role: role, Head: head, Stop: at, Affected: []time.Time{at}, Cause: "Correct the stalled attempt"}
 	f.record(append(f.ledger()[:1], stop, ledger.Attempt{
-		Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: at.Add(time.Second), Blockers: []int{41}, CeilingDiagnosis: diagnosis,
+		Role:             ledger.RoleKindling,
+		Outcome:          ledger.OutcomeDeferred,
+		Started:          at.Add(time.Second),
+		Blockers:         []int{41},
+		CeilingDiagnosis: diagnosis,
 	})...)
 	f.add(github.Issue{Number: 41, Title: "Correct the stalled attempt", Labels: []github.Label{{Name: "bug"}}})
 	build := mergeCeilingFix(f, fixMode)

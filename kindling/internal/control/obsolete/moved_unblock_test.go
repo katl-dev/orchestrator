@@ -18,9 +18,13 @@ func TestCloseRefusesUnsureOrChangedSource(t *testing.T) {
 		want error
 	}{
 		{name: "unsure", edit: func(h *movedCloser) { h.assessment.Outcome = issue.ClosureUnsure }},
-		{name: "source changed", want: obsolete.SourceChanged, edit: func(h *movedCloser) {
-			h.g.Edit(func(st *githubtest.State) { st.Issue.Body += "\nchanged" })
-		}},
+		{
+			name: "source changed",
+			want: obsolete.SourceChanged,
+			edit: func(h *movedCloser) {
+				h.g.Edit(func(st *githubtest.State) { st.Issue.Body += "\nchanged" })
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMovedCloser(t)

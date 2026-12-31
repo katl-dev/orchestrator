@@ -78,8 +78,12 @@ func Draft(a roles.SpreadAnswer, key, evidence string, paths ...string) (issue.D
 		return answers.MentionsKindling("", path)
 	})
 	return issue.Draft{
-		Key: key, Title: title, Body: body, Kind: c.Kind,
-		KindlingChange: kindlingChange, NoPlan: c.Planning == "direct",
+		Key:            key,
+		Title:          title,
+		Body:           body,
+		Kind:           c.Kind,
+		KindlingChange: kindlingChange,
+		NoPlan:         c.Planning == "direct",
 	}, nil
 }
 

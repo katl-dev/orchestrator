@@ -131,8 +131,23 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	var args []string
 	if profile.network {
 		args = []string{
-			b.Tools.Pasta, "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
-			"--no-map-gw", "--map-guest-addr", "none", "--dns-forward", sandboxlayout.DNSForward, "-q", "--",
+			b.Tools.Pasta,
+			"--config-net",
+			"-t",
+			"none",
+			"-u",
+			"none",
+			"-T",
+			"none",
+			"-U",
+			"none",
+			"--no-map-gw",
+			"--map-guest-addr",
+			"none",
+			"--dns-forward",
+			sandboxlayout.DNSForward,
+			"-q",
+			"--",
 		}
 	}
 	// Inside pasta's user namespace bwrap starts as uid 0. Explicitly drop

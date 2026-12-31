@@ -62,18 +62,30 @@ func (c *Client) MergeSnapshot(ctx context.Context, number int) (queue.PullReque
 		return queue.PullRequest{}, queue.Settings{}, ErrNotFound
 	}
 	snapshot := queue.PullRequest{
-		ID: pr.ID, State: pr.State, Base: pr.BaseRefName, Head: pr.HeadRefOID, Title: pr.Title, Body: pr.Body,
-		Draft: pr.IsDraft, Merged: pr.Merged, InQueue: pr.IsInMergeQueue,
+		ID:      pr.ID,
+		State:   pr.State,
+		Base:    pr.BaseRefName,
+		Head:    pr.HeadRefOID,
+		Title:   pr.Title,
+		Body:    pr.Body,
+		Draft:   pr.IsDraft,
+		Merged:  pr.Merged,
+		InQueue: pr.IsInMergeQueue,
 	}
 	for _, event := range pr.TimelineItems.Nodes {
 		snapshot.LastRemoval = queue.RemovalEvent{
-			ID: event.ID, Reason: event.Reason, Group: event.BeforeCommit.OID,
-			ActorID: event.Actor.DatabaseID, ActorLogin: event.Actor.Login,
+			ID:         event.ID,
+			Reason:     event.Reason,
+			Group:      event.BeforeCommit.OID,
+			ActorID:    event.Actor.DatabaseID,
+			ActorLogin: event.Actor.Login,
 		}
 	}
 	settings := queue.Settings{
-		TargetBranch: data.DefaultBranchRef.Name, SquashTitle: data.SquashMergeCommitTitle,
-		SquashMessage: data.SquashMergeCommitMessage, HasQueue: data.MergeQueue != nil,
+		TargetBranch:  data.DefaultBranchRef.Name,
+		SquashTitle:   data.SquashMergeCommitTitle,
+		SquashMessage: data.SquashMergeCommitMessage,
+		HasQueue:      data.MergeQueue != nil,
 	}
 	if data.MergeQueue != nil {
 		settings.MergeMethod = data.MergeQueue.Configuration.MergeMethod
@@ -117,7 +129,9 @@ func (c *Client) SquashMerge(ctx context.Context, number int, head, title, body 
 		Message string
 	}
 	_, err := c.restJSON(ctx, http.MethodPut, c.repoURL(fmt.Sprintf("/pulls/%d/merge", number)), map[string]string{
-		"sha": head, "merge_method": "squash", "commit_title": fmt.Sprintf("%s (#%d)", title, number),
+		"sha":            head,
+		"merge_method":   "squash",
+		"commit_title":   fmt.Sprintf("%s (#%d)", title, number),
 		"commit_message": body,
 	}, &result)
 	if err == nil && !result.Merged {

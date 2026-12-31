@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestSyncPlanUsageRoundTrip(t *testing.T) {
@@ -49,16 +50,23 @@ func TestSyncPlanUsageRoundTrip(t *testing.T) {
 	observed := timestamppb.Now()
 	reset := timestamppb.New(observed.AsTime().Add(time.Hour))
 	valid := &apiv1.PlanUsageLimit{Window: "weekly", Scope: "family", Used: 30, ResetsAt: reset}
-	req := &apiv1.SyncRequest{Labels: []string{"harness"}, PlanUsage: []*apiv1.PlanUsageReading{
-		{Pool: "hook-error", ObservedAt: observed, Limits: []*apiv1.PlanUsageLimit{valid}},
-		{Pool: "missing-time", Limits: []*apiv1.PlanUsageLimit{valid}},
-		{Pool: "valid", ObservedAt: observed, Limits: []*apiv1.PlanUsageLimit{valid, {Window: "session"}}},
-	}}
+	req := &apiv1.SyncRequest{
+		Labels: []string{"harness"},
+		PlanUsage: []*apiv1.PlanUsageReading{
+			{Pool: "hook-error", ObservedAt: observed, Limits: []*apiv1.PlanUsageLimit{valid}},
+			{Pool: "missing-time", Limits: []*apiv1.PlanUsageLimit{valid}},
+			{Pool: "valid", ObservedAt: observed, Limits: []*apiv1.PlanUsageLimit{valid, {Window: "session"}}},
+		},
+	}
 	for _, bad := range []*apiv1.PlanUsageLimit{
-		{Window: "weekly", Used: 101}, {Window: "weekly", Used: math.NaN()}, {Window: "unknown"},
+		{Window: "weekly", Used: 101},
+		{Window: "weekly", Used: math.NaN()},
+		{Window: "unknown"},
 	} {
 		req.PlanUsage = append(req.PlanUsage, &apiv1.PlanUsageReading{
-			Pool: "bad-row", ObservedAt: observed, Limits: []*apiv1.PlanUsageLimit{valid, bad},
+			Pool:       "bad-row",
+			ObservedAt: observed,
+			Limits:     []*apiv1.PlanUsageLimit{valid, bad},
 		})
 	}
 	reply, err := client.Sync(ctx, req)

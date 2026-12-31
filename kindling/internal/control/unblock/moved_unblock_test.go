@@ -17,7 +17,9 @@ import (
 
 func taskDecision() ledger.Triage {
 	return ledger.Triage{
-		Action: ledger.TriageTask, Title: "Adapt the lease parser", Defect: issue.DefectNone,
+		Action:    ledger.TriageTask,
+		Title:     "Adapt the lease parser",
+		Defect:    issue.DefectNone,
 		Reason:    "The source needs a lease parser that accepts typed needs.",
 		Body:      filingtest.FormBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
 		BlockedBy: []int{30},

@@ -76,8 +76,11 @@ func (rec *storedRelease) save(ctx context.Context, store *controlplane.Store, p
 		return err
 	}
 	changed, err := store.Write(ctx, rec.key(), controlplane.Change{
-		ExpectedRevision: rec.row.Revision, Phase: string(phase), Data: data,
-		Cause: cause, RecordEvent: cause != "",
+		ExpectedRevision: rec.row.Revision,
+		Phase:            string(phase),
+		Data:             data,
+		Cause:            cause,
+		RecordEvent:      cause != "",
 	})
 	if changed {
 		rec.row.Revision++

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/pathname"
@@ -142,8 +143,13 @@ func Parse(role string, common, body []byte) (*Template, error) {
 	}
 
 	t := &Template{
-		Role: role, Web: declared.Web, DifferFromAuthor: declared.DifferFromAuthor,
-		Paths: declared.Paths, Credentials: declared.Credentials, Body: roleBody, CommonBody: commonBody,
+		Role:             role,
+		Web:              declared.Web,
+		DifferFromAuthor: declared.DifferFromAuthor,
+		Paths:            declared.Paths,
+		Credentials:      declared.Credentials,
+		Body:             roleBody,
+		CommonBody:       commonBody,
 	}
 	switch declared.Access {
 	case "read":

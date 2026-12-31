@@ -66,9 +66,11 @@ func (f *Filer) splitDepth(ctx context.Context, i github.Issue, path []int) (int
 
 func (f *Filer) splitSnapshot(ctx context.Context, home, epic, pending int, members []github.Issue) (issues.SplitSnapshot, string, error) {
 	snap := issues.SplitSnapshot{
-		Home: home, PendingChild: issues.IssueRef{Repository: f.repo(), Number: pending},
-		RequiredSection: issue.DoneWhenName, BatchCap: f.config().Limits.FiledDrafts,
-		ChildLimit: f.childLimit(),
+		Home:            home,
+		PendingChild:    issues.IssueRef{Repository: f.repo(), Number: pending},
+		RequiredSection: issue.DoneWhenName,
+		BatchCap:        f.config().Limits.FiledDrafts,
+		ChildLimit:      f.childLimit(),
 	}
 	var b strings.Builder
 	for n := epic; n != 0; {

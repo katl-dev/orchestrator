@@ -96,12 +96,16 @@ func (r *Runner) reserveDevelopmentWorld(ctx context.Context, attemptID string, 
 	within, stop := context.WithTimeout(ctx, millis(lease.GetJourneyTimeoutMillis()))
 	job, cancel := context.WithCancelCause(within)
 	w := &developmentWorld{
-		attempt: attemptID, vm: setup.Nodes, folder: folder, done: make(chan struct{}),
+		attempt: attemptID,
+		vm:      setup.Nodes,
+		folder:  folder,
+		done:    make(chan struct{}),
 		cancel: func(cause error) {
 			cancel(cause)
 			stop()
 		},
-		building: true, opening: true,
+		building: true,
+		opening:  true,
 	}
 	r.held["build"]++
 	r.developVM[id] = w
@@ -150,8 +154,11 @@ func (r *Runner) openDevelopmentWorld(ctx context.Context, call *apitransport.Wo
 	var up target.UpOutput
 	if err == nil {
 		up, err = r.startWorld(job, a.lease, target.UpInput{
-			ID: id, Purpose: target.PurposeDevelop, Artifacts: artifacts, Setup: setup,
-			Source: r.layout.worktree(a.lease.GetWorkItem()),
+			ID:        id,
+			Purpose:   target.PurposeDevelop,
+			Artifacts: artifacts,
+			Setup:     setup,
+			Source:    r.layout.worktree(a.lease.GetWorkItem()),
 		})
 	}
 	if cause := context.Cause(job); cause != nil {

@@ -34,13 +34,17 @@ func rejectedPrerequisite(t *testing.T, results []string, scripts ...string) (*f
 	})
 	f.clearReviews()
 	f.seedReview(issue.Review{
-		Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/d/low",
+		Head:     head,
+		Verdict:  ledger.OutcomeChanges,
+		Profile:  "two/d/low",
 		Findings: []issue.Finding{{Severity: issue.SeverityBlocking, Body: prerequisiteFinding}},
 	})
 	f.record(decidetest.DoneRow(config.RoleImplementer, decidetest.WithHead(head), decidetest.WithProfile("two/c/low")),
 		decidetest.ReviewRow(config.RoleReviewer, ledger.OutcomeChanges, head))
 	f.add(github.Issue{
-		Number: 41, Title: "Settle the design", Body: "Decide the behaviour.",
+		Number: 41,
+		Title:  "Settle the design",
+		Body:   "Decide the behaviour.",
 		Labels: []github.Label{{Name: f.s.config().Issues.DesignLabel}},
 	})
 	return f, h, head
@@ -99,9 +103,12 @@ func TestResumeRejectedPRWithMergedPrerequisite(t *testing.T) {
 // sending the conflict to the author before the resolver has tried it.
 func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 	need := ledger.Need{
-		Kind: ledger.NeedHandover, Summary: "Retry when the base has the fixture",
-		What: "Wrote a partial answer.", Why: "The check still needs the fixture.",
-		State: "The fixture check fails.", Suggest: "retry",
+		Kind:    ledger.NeedHandover,
+		Summary: "Retry when the base has the fixture",
+		What:    "Wrote a partial answer.",
+		Why:     "The check still needs the fixture.",
+		State:   "The fixture check fails.",
+		Suggest: "retry",
 	}
 	for _, tc := range []struct {
 		name     string
@@ -116,9 +123,15 @@ func TestRebaseRejectedPRAfterFailedCheck(t *testing.T) {
 			files := map[string]string{"fixture.txt": "available\n"}
 			answer := "test -f fixture.txt; test -f old-pr.txt; touch answer.txt"
 			if tc.conflict {
-				results = append(results, marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-					Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
-				}}))
+				results = append(results, marshal(t, author.ImplementerResult{
+					Status: ledger.OutcomeStopped,
+					Need: ledger.Need{
+						Kind:    ledger.NeedDesign,
+						Summary: "Requires judgment",
+						What:    "The edits conflict.",
+						Why:     "The author must reconcile their meaning.",
+					},
+				}))
 				scripts = append(scripts, "")
 				files["a.txt"] = "one\nTWO from default\nthree\n"
 				answer += "; printf 'resolved\n' > a.txt"
@@ -219,15 +232,22 @@ func TestDiagnosedResumeWithMergedPrerequisite(t *testing.T) {
 func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	t.Helper()
 	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
-	results := []string{designDeferralResult(t), marshal(t, ledger.Triage{
-		Action: ledger.TriageRetry, Reason: "Read the now-merged decision.",
-	})}
+	results := []string{
+		designDeferralResult(t),
+		marshal(t, ledger.Triage{Action: ledger.TriageRetry, Reason: "Read the now-merged decision."}),
+	}
 	scripts := []string{"", ""}
 	switch variant {
 	case "failed fixer":
-		results = append(results, marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-			Kind: ledger.NeedDesign, Summary: "Needs judgment", What: "The combined change fails checks.", Why: "The fixer cannot settle it.",
-		}}))
+		results = append(results, marshal(t, author.ImplementerResult{
+			Status: ledger.OutcomeStopped,
+			Need: ledger.Need{
+				Kind:    ledger.NeedDesign,
+				Summary: "Needs judgment",
+				What:    "The combined change fails checks.",
+				Why:     "The fixer cannot settle it.",
+			},
+		}))
 		scripts = append(scripts, "")
 	case "risk judge":
 		results = append(results, ordinaryVerdict)
@@ -343,9 +363,15 @@ func TestPrerequisiteRebaseCIFailureKeepsFindings(t *testing.T) {
 func TestPrerequisiteRebaseConflictKeepsFindings(t *testing.T) {
 	f, h, head := rejectedPrerequisite(t, []string{
 		designDeferralResult(t),
-		marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-			Kind: ledger.NeedDesign, Summary: "Requires judgment", What: "The edits conflict.", Why: "The author must reconcile their meaning.",
-		}}),
+		marshal(t, author.ImplementerResult{
+			Status: ledger.OutcomeStopped,
+			Need: ledger.Need{
+				Kind:    ledger.NeedDesign,
+				Summary: "Requires judgment",
+				What:    "The edits conflict.",
+				Why:     "The author must reconcile their meaning.",
+			},
+		}),
 		replanDelivery,
 	}, "", "", "test -f design.md; test -f old-pr.txt; printf 'resolved\\n' > a.txt")
 	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}

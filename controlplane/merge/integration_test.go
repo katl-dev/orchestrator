@@ -69,7 +69,11 @@ type mergeAPI struct {
 func fakeClient(t *testing.T) (*github.Client, *mergeAPI) {
 	t.Helper()
 	fake := &mergeAPI{
-		t: t, head: headA, method: "SQUASH", title: "PR_TITLE", body: "PR_BODY",
+		t:           t,
+		head:        headA,
+		method:      "SQUASH",
+		title:       "PR_TITLE",
+		body:        "PR_BODY",
 		removal:     queue.RemovalEvent{ID: "earlier", Reason: "failed_checks", ActorLogin: "operator", ActorID: 50, Group: "group-commit"},
 		labels:      make(map[int]string),
 		comments:    make(map[int][]map[string]any),
@@ -83,7 +87,8 @@ func fakeClient(t *testing.T) (*github.Client, *mergeAPI) {
 	t.Cleanup(server.Close)
 	fake.url = server.URL
 	client, err := github.NewClient(server.URL, "o/r", "42", pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -168,9 +173,10 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.nextComment++
 		g.comments[number] = append(g.comments[number], map[string]any{
-			"fullDatabaseId": strconv.Itoa(g.nextComment), "body": body.Body,
-			"url":    fmt.Sprintf("https://example.com/comment/%d", g.nextComment),
-			"author": map[string]any{"__typename": "Bot", "databaseId": 42},
+			"fullDatabaseId": strconv.Itoa(g.nextComment),
+			"body":           body.Body,
+			"url":            fmt.Sprintf("https://example.com/comment/%d", g.nextComment),
+			"author":         map[string]any{"__typename": "Bot", "databaseId": 42},
 		})
 		if number == g.loseCommentOn {
 			g.loseCommentOn = 0
@@ -273,8 +279,15 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		state = "MERGED"
 	}
 	pr := map[string]any{
-		"number": prNum, "id": "PR-node", "title": "Title", "body": "", "baseRefName": "main",
-		"headRefOid": g.head, "headRefName": workitem.Branch(issue), "merged": g.merged, "state": state,
+		"number":         prNum,
+		"id":             "PR-node",
+		"title":          "Title",
+		"body":           "",
+		"baseRefName":    "main",
+		"headRefOid":     g.head,
+		"headRefName":    workitem.Branch(issue),
+		"merged":         g.merged,
+		"state":          state,
 		"isInMergeQueue": g.queued,
 		"author":         map[string]any{"__typename": "Bot", "databaseId": 42},
 	}
@@ -292,7 +305,9 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 	case strings.HasPrefix(in.Query, "query MergeSnapshot"):
 		query := strings.Join(strings.Fields(in.Query), " ")
 		for _, required := range []string{
-			"mergeQueue { configuration { mergeMethod } }", "last: 1", "id reason beforeCommit { oid }",
+			"mergeQueue { configuration { mergeMethod } }",
+			"last: 1",
+			"id reason beforeCommit { oid }",
 			"actor { login ... on User { databaseId } ... on Bot { databaseId } }",
 		} {
 			if !strings.Contains(query, required) {
@@ -348,7 +363,9 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 			issueState = "CLOSED"
 		}
 		node := map[string]any{
-			"number": issue, "state": issueState, "labels": g.graphLabels(issue),
+			"number":           issue,
+			"state":            issueState,
+			"labels":           g.graphLabels(issue),
 			"author":           map[string]any{"__typename": "Bot", "databaseId": 42},
 			"issueFieldValues": map[string]any{"nodes": []any{}},
 		}
@@ -372,7 +389,10 @@ func (g *mergeAPI) causeIssue() map[string]any {
 		state = "CLOSED"
 	}
 	return map[string]any{
-		"number": 81, "state": state, "title": g.causeTitle, "body": g.causeBody,
+		"number":           81,
+		"state":            state,
+		"title":            g.causeTitle,
+		"body":             g.causeBody,
 		"author":           map[string]any{"__typename": "Bot", "databaseId": 42},
 		"issueFieldValues": map[string]any{"nodes": []any{}},
 	}
@@ -583,8 +603,13 @@ func setupMergedReviewFollowups(t *testing.T, group string, loseResponse bool) (
 	finder := settleReviewAttempt(t, store, "reviewer", "", `{"summary":"Review.","open_decision":null,"findings":[`+strings.Join(findings, ",")+`]}`)
 	check := settleReviewAttempt(t, store, "checker", finder.ID, `{"checks":[`+strings.Join(checks, ",")+`]}`)
 	if err := workitem.RecordReview(ctx, store, issue, workitem.Review{
-		Generation: finder.Generation, PR: prNum, Head: headA, Reviewer: finder.ID,
-		Checker: check.ID, Verdict: review.Approve, Dispositions: dispositions,
+		Generation:   finder.Generation,
+		PR:           prNum,
+		Head:         headA,
+		Reviewer:     finder.ID,
+		Checker:      check.ID,
+		Verdict:      review.Approve,
+		Dispositions: dispositions,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -705,8 +730,13 @@ func settleReviewAttempt(t *testing.T, store *controlplane.Store, role, finderID
 	t.Helper()
 	ctx := t.Context()
 	a, err := store.GrantAttempt(ctx, controlplane.Grant{
-		Runner: "worker", WorkItem: controlplane.IssueKey(issue).ID, Role: role, StartHead: headA,
-		BriefPR: prNum, BriefPRHead: headA, ReviewAttempt: finderID,
+		Runner:        "worker",
+		WorkItem:      controlplane.IssueKey(issue).ID,
+		Role:          role,
+		StartHead:     headA,
+		BriefPR:       prNum,
+		BriefPRHead:   headA,
+		ReviewAttempt: finderID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -776,7 +806,8 @@ func TestReleasedSettingsHoldStillRetiresStrayComments(t *testing.T) {
 			newDecisions := func() *decisions.Decisions {
 				t.Helper()
 				service, err := decisions.New(store, decisions.NewAppGitHub(client, workitem.Branch), nil, decisions.Config{
-					Prefix: "kindling", Now: func() time.Time { return now },
+					Prefix: "kindling",
+					Now:    func() time.Time { return now },
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -853,8 +884,12 @@ func startRemovalFixture(t *testing.T) *removalFixture {
 	t.Helper()
 	client, api := fakeClient(t)
 	f := &removalFixture{
-		t: t, store: integrationStore(t), client: client, api: api,
-		cache: github.NewCache(client, nil, nil), now: time.Now(),
+		t:      t,
+		store:  integrationStore(t),
+		client: client,
+		api:    api,
+		cache:  github.NewCache(client, nil, nil),
+		now:    time.Now(),
 	}
 	f.run(workitem.WaitChecks)
 	f.enqueues(1)
@@ -867,7 +902,8 @@ func (f *removalFixture) newDecisions(api decisions.GitHub) *decisions.Decisions
 		api = decisions.NewAppGitHub(f.client, workitem.Branch)
 	}
 	holds, err := decisions.New(f.store, api, nil, decisions.Config{
-		Prefix: issues.ToolPrefix, Now: func() time.Time { return f.now },
+		Prefix: issues.ToolPrefix,
+		Now:    func() time.Time { return f.now },
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -899,7 +935,11 @@ func (f *removalFixture) equipJudging() {
 		f.t.Fatal(err)
 	}
 	if err := f.store.RecordBranchActivity(f.t.Context(), []controlplane.ActivityEntry{{
-		ID: 1, ActorID: 42, Ref: "refs/heads/" + workitem.Branch(issue), After: headA, Type: controlplane.ActivityPush,
+		ID:      1,
+		ActorID: 42,
+		Ref:     "refs/heads/" + workitem.Branch(issue),
+		After:   headA,
+		Type:    controlplane.ActivityPush,
 	}}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -969,7 +1009,10 @@ func (f *removalFixture) run(want workitem.Phase) {
 	}
 	if row.Phase == string(workitem.WaitChecks) {
 		_, err := f.store.Write(f.t.Context(), key, controlplane.Change{
-			ExpectedRevision: row.Revision, Data: row.Data, Phase: string(workitem.ReadyToMerge), Cause: "checks and nits settled",
+			ExpectedRevision: row.Revision,
+			Data:             row.Data,
+			Phase:            string(workitem.ReadyToMerge),
+			Cause:            "checks and nits settled",
 		})
 		if err != nil {
 			f.t.Fatal(err)
@@ -1222,7 +1265,8 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 
 			leases, stop := f.startJudging()
 			report := controlplane.SyncReport{
-				Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1, "build": 1},
+				Labels:    []string{"fixture"},
+				FreeSlots: map[string]int{"agent": 1, "build": 1},
 			}
 			var grants []controlplane.LeaseGrant
 			waitFor(t, "replayed removal lease", func() bool {
@@ -1347,8 +1391,9 @@ func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 			}
 			stop()
 			report.Attempts = []controlplane.AttemptReport{{
-				ID: grant.ID, Generation: grant.Generation,
-				Result: &controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(body)},
+				ID:         grant.ID,
+				Generation: grant.Generation,
+				Result:     &controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(body)},
 			}}
 			if _, err := leases.Sync(ctx, "worker", report); err != nil {
 				t.Fatal(err)

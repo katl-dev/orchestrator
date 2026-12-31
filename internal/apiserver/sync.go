@@ -9,17 +9,17 @@ import (
 	"slices"
 	"time"
 
-	"github.com/katl-dev/orchestrator/agent"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/spreadread"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
@@ -29,18 +29,25 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	}
 
 	report := controlplane.SyncReport{
-		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
+		Build:                      req.GetBuild(),
+		Labels:                     req.GetLabels(),
+		BuildQueued:                req.GetBuildQueued(),
 		SupportsGateBase:           req.GetSupportsGateBase(),
 		SupportsStructuralSpread:   req.GetSupportsStructuralSpread(),
 		SupportsScreenedWorldCalls: req.GetSupportsScreenedWorldCalls(),
-		FreeSlots:                  make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
-		TotalSlots: make(map[string]int, len(req.GetTotalSlots())),
-		DiskBytes:  req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
-		WorkItems: req.GetWorkItems(),
+		FreeSlots:                  make(map[string]int, len(req.GetFreeSlots())),
+		EnvironmentError:           req.GetEnvironmentError(),
+		TotalSlots:                 make(map[string]int, len(req.GetTotalSlots())),
+		DiskBytes:                  req.GetDiskBytes(),
+		CredentialMatches:          req.GetCredentialMatches(),
+		DiskOrphans:                req.GetDiskOrphans(),
+		WorkItems:                  req.GetWorkItems(),
 	}
 	for _, failure := range req.GetRemovalFailures() {
 		report.RemovalFailures = append(report.RemovalFailures, controlplane.RemovalFailure{
-			Path: failure.GetPath(), Reason: failure.GetReason(), Leftovers: failure.GetLeftovers(),
+			Path:      failure.GetPath(),
+			Reason:    failure.GetReason(),
+			Leftovers: failure.GetLeftovers(),
 		})
 	}
 	for name, count := range req.GetFreeSlots() {
@@ -51,13 +58,16 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	}
 	for _, attempt := range req.GetAttempts() {
 		decoded := controlplane.AttemptReport{
-			ID: attempt.GetAttemptId(), Generation: attempt.GetGeneration(),
-			Result: decodeResult(attempt.GetResult()),
+			ID:         attempt.GetAttemptId(),
+			Generation: attempt.GetGeneration(),
+			Result:     decodeResult(attempt.GetResult()),
 		}
 		for _, turn := range attempt.GetTurns() {
 			if usage, valid := decodeUsage(turn.GetUsage()); valid {
 				decoded.Turns = append(decoded.Turns, controlplane.TurnUsage{
-					Role: turn.GetRole(), Usage: usage, Final: turn.GetFinal(),
+					Role:  turn.GetRole(),
+					Usage: usage,
+					Final: turn.GetFinal(),
 				})
 			}
 		}
@@ -75,7 +85,8 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	}
 	for _, record := range req.GetMachineRecords() {
 		report.MachineRecords = append(report.MachineRecords, controlplane.MachineReport{
-			Digest: record.GetDigest(), Record: record.GetRecord(),
+			Digest: record.GetDigest(),
+			Record: record.GetRecord(),
 		})
 	}
 	limit := apitransport.MaxMessageSize
@@ -157,13 +168,19 @@ func decodePlanUsage(raw *apiv1.PlanUsageReading) (controlplane.PlanUsageReading
 
 func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	response := &apiv1.SyncResponse{
-		Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences,
-		ReadPlanUsage: answer.ReadPlanUsage, MachineRecordsAcknowledged: answer.MachineRecordsAcknowledged,
-		Released: answer.Released, AcceptsTerminalEvents: true,
+		Stop:                       answer.Stop,
+		Acknowledged:               answer.Acknowledged,
+		UsageSequence:              answer.UsageSequences,
+		ReadPlanUsage:              answer.ReadPlanUsage,
+		MachineRecordsAcknowledged: answer.MachineRecordsAcknowledged,
+		Released:                   answer.Released,
+		AcceptsTerminalEvents:      true,
 	}
 	for _, ack := range answer.PushAcks {
 		response.PushesAcknowledged = append(response.PushesAcknowledged, &apiv1.PushAck{
-			AttemptId: ack.AttemptID, Number: ack.Number, Moved: ack.Moved,
+			AttemptId: ack.AttemptID,
+			Number:    ack.Number,
+			Moved:     ack.Moved,
 		})
 	}
 	if answer.Environment != nil {
@@ -177,7 +194,8 @@ func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	}
 	for _, renewal := range answer.Renewed {
 		response.Renewed = append(response.Renewed, &apiv1.Renewal{
-			AttemptId: renewal.ID, TimeLeftMillis: renewal.TimeLeft.Milliseconds(),
+			AttemptId:      renewal.ID,
+			TimeLeftMillis: renewal.TimeLeft.Milliseconds(),
 		})
 	}
 	return response
@@ -211,9 +229,14 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	// configuration makes one. Host selects host execution only: the sandbox
 	// profile of any other operation belongs to that operation.
 	wire := &apiv1.Lease{
-		Kind: wireKinds[kind], AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
-		Slots: slots, TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
-		ConfigCommit: lease.ConfigCommit,
+		Kind:           wireKinds[kind],
+		AttemptId:      lease.ID,
+		Generation:     lease.Generation,
+		WorkItem:       lease.WorkItem,
+		Slots:          slots,
+		TimeLeftMillis: lease.TimeLeft.Milliseconds(),
+		StartHead:      lease.StartHead,
+		ConfigCommit:   lease.ConfigCommit,
 	}
 	if kind == controlplane.KindSpread {
 		wire.SpreadRequest, _ = lease.Inputs.(controlplane.SpreadInputs).Encode()
@@ -297,13 +320,18 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 		encoded.Architecture = &apiv1.ResultContext_Architecture{Window: context.Window, Duplicates: context.Duplicates}
 		for _, candidate := range context.Candidates {
 			wire := &apiv1.ResultContext_Architecture_Candidate{
-				Id: candidate.ID, Measure: string(candidate.Measure), Sites: candidate.Sites,
+				Id:      candidate.ID,
+				Measure: string(candidate.Measure),
+				Sites:   candidate.Sites,
 			}
 			if len(candidate.WindowSites) != 0 {
 				wire.WindowSites = make(map[string]*apiv1.ResultContext_Architecture_Candidate_WindowSite, len(candidate.WindowSites))
 				for id, site := range candidate.WindowSites {
 					wire.WindowSites[id] = &apiv1.ResultContext_Architecture_Candidate_WindowSite{
-						Commit: site.Commit, Path: site.Path, File: site.File, Side: site.Side,
+						Commit: site.Commit,
+						Path:   site.Path,
+						File:   site.File,
+						Side:   site.Side,
 					}
 				}
 			}
@@ -328,8 +356,10 @@ func encodeIssueNumbers(numbers []int) []int64 {
 
 func encodeGate(gate controlplane.LeaseGate) *apiv1.Gate {
 	encoded := &apiv1.Gate{
-		Name: gate.Name, Command: encodeCommand(gate.Command, gate.Host),
-		TimeoutMillis: gate.Timeout.Milliseconds(), Requires: gate.Requires,
+		Name:          gate.Name,
+		Command:       encodeCommand(gate.Command, gate.Host),
+		TimeoutMillis: gate.Timeout.Milliseconds(),
+		Requires:      gate.Requires,
 	}
 	if gate.Timeout%time.Millisecond != 0 {
 		encoded.TimeoutNanos = gate.Timeout.Nanoseconds()
@@ -342,8 +372,10 @@ func encodeGate(gate controlplane.LeaseGate) *apiv1.Gate {
 
 func encodeEnvironment(environment target.Environment) *apiv1.Environment {
 	return &apiv1.Environment{
-		Shell: environment.Shell, Systems: environment.Systems,
-		CacheVariable: environment.CacheVariable, Paths: environment.Paths,
+		Shell:         environment.Shell,
+		Systems:       environment.Systems,
+		CacheVariable: environment.CacheVariable,
+		Paths:         environment.Paths,
 	}
 }
 
@@ -388,8 +420,11 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 				return nil
 			}
 			spread = &spreadread.Report{
-				ID: raw.GetReadId(), Digest: raw.GetDigest(), Size: int(raw.GetSize()),
-				Data: raw.GetData(), Incomplete: raw.GetIncomplete(),
+				ID:         raw.GetReadId(),
+				Digest:     raw.GetDigest(),
+				Size:       int(raw.GetSize()),
+				Data:       raw.GetData(),
+				Incomplete: raw.GetIncomplete(),
 			}
 			if !spread.Valid() {
 				return nil
@@ -424,9 +459,19 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 		}
 	}
 	return &controlplane.AttemptResult{
-		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
-		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body, EnvironmentError: result.GetEnvironmentError(),
-		Kind: kind, Gate: gate, Rebase: rebase, Spread: spread, Session: result.GetSession(),
+		Outcome:          outcome,
+		Need:             result.GetNeed(),
+		Verdict:          result.GetVerdict(),
+		Usage:            usage,
+		UsageSequence:    sequence,
+		UsageFinal:       result.GetUsageFinal(),
+		Body:             body,
+		EnvironmentError: result.GetEnvironmentError(),
+		Kind:             kind,
+		Gate:             gate,
+		Rebase:           rebase,
+		Spread:           spread,
+		Session:          result.GetSession(),
 	}
 }
 
@@ -484,7 +529,9 @@ func decodeRebaseResult(raw *apiv1.RebaseResult) *controlplane.RebaseResult {
 				return nil
 			}
 			result.Conflicts = append(result.Conflicts, controlplane.RebaseConflict{
-				Path: conflict.GetPath(), Text: conflict.GetText(), Truncated: conflict.GetTruncated(),
+				Path:      conflict.GetPath(),
+				Text:      conflict.GetText(),
+				Truncated: conflict.GetTruncated(),
 			})
 		}
 	case "environment":
@@ -514,8 +561,12 @@ func decodePush(raw *apiv1.PushReport) (controlplane.PushReport, bool) {
 	return controlplane.PushReport{
 		Generation: raw.GetGeneration(),
 		Push: controlplane.Push{
-			AttemptID: raw.GetAttemptId(), Number: raw.GetNumber(), Commit: raw.GetCommit(),
-			Replaces: raw.GetReplaces(), Kind: kind, Environment: raw.GetEnvironment(),
+			AttemptID:   raw.GetAttemptId(),
+			Number:      raw.GetNumber(),
+			Commit:      raw.GetCommit(),
+			Replaces:    raw.GetReplaces(),
+			Kind:        kind,
+			Environment: raw.GetEnvironment(),
 		},
 	}, true
 }

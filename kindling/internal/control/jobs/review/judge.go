@@ -52,10 +52,18 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 		d := reviewpolicy.LaterRound(j.Decided, carriesBlock, where)
 		dispositions = append(dispositions, d.Disposition)
 		finding := issue.Finding{
-			Location: f.At, Body: body, Carries: carries, Capped: d.Capped, Disposition: d.Disposition,
+			Location:    f.At,
+			Body:        body,
+			Carries:     carries,
+			Capped:      d.Capped,
+			Disposition: d.Disposition,
 			Verified: &issue.VerifiedFinding{
-				Question: j.Verified.Question, Origin: j.Verified.Origin, Trigger: j.Verified.Trigger,
-				Consequence: j.Verified.Consequence, Title: f.Title, DoneWhen: f.DoneWhen,
+				Question:    j.Verified.Question,
+				Origin:      j.Verified.Origin,
+				Trigger:     j.Verified.Trigger,
+				Consequence: j.Verified.Consequence,
+				Title:       f.Title,
+				DoneWhen:    f.DoneWhen,
 			},
 		}
 		for _, site := range j.Verified.Elsewhere {

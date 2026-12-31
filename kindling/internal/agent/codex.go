@@ -130,12 +130,15 @@ func (c *Codex) Decode(stream io.Reader, emit func(Event) error) error {
 			// resumed one. input_tokens includes the cached and cache-write
 			// tokens; Codex does not name the model.
 			u := l.Usage
-			if err := emit(Event{Kind: EventUsage, Usage: Usage{
-				Input:      max(u.InputTokens-u.CachedInputTokens-u.CacheWriteTokens, 0),
-				Output:     u.OutputTokens,
-				CacheRead:  u.CachedInputTokens,
-				CacheWrite: u.CacheWriteTokens,
-			}}); err != nil {
+			if err := emit(Event{
+				Kind: EventUsage,
+				Usage: Usage{
+					Input:      max(u.InputTokens-u.CachedInputTokens-u.CacheWriteTokens, 0),
+					Output:     u.OutputTokens,
+					CacheRead:  u.CachedInputTokens,
+					CacheWrite: u.CacheWriteTokens,
+				},
+			}); err != nil {
 				return err
 			}
 			if json.Valid([]byte(lastMessage)) {

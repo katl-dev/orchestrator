@@ -45,23 +45,43 @@ func TestPlannedAheadExemptions(t *testing.T) {
 		want ActionKind
 	}{
 		{"ordinary first plan", func(*Facts, *config.Limits) {}, ActWait},
-		{"replan with PR", func(o *Facts, _ *config.Limits) {
-			o.PR = githubtest.OpenPR("head", true)
-			o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
-		}, ActPlan},
-		{"replan without PR", func(o *Facts, _ *config.Limits) {
-			o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
-		}, ActPlan},
-		{"saved plan", func(o *Facts, _ *config.Limits) {
-			o.Suspended = &issue.SuspendedJob{Kind: ActPlan.String()}
-		}, ActPlan},
-		{"plan before triage", func(o *Facts, _ *config.Limits) {
-			o.Ledger.Attempts = []ledger.Attempt{decidetest.HandoverStop("design")}
-		}, ActPlanStop},
-		{"triage after planner budget", func(o *Facts, limits *config.Limits) {
-			limits.Attempts = 1
-			o.Ledger.Attempts = []ledger.Attempt{decidetest.FailedRow(config.RolePlanner, "")}
-		}, ActTriage},
+		{
+			"replan with PR",
+			func(o *Facts, _ *config.Limits) {
+				o.PR = githubtest.OpenPR("head", true)
+				o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
+			},
+			ActPlan,
+		},
+		{
+			"replan without PR",
+			func(o *Facts, _ *config.Limits) {
+				o.Replan = &ledger.Attempt{Triage: &ledger.Triage{Action: ledger.TriageRedo}}
+			},
+			ActPlan,
+		},
+		{
+			"saved plan",
+			func(o *Facts, _ *config.Limits) {
+				o.Suspended = &issue.SuspendedJob{Kind: ActPlan.String()}
+			},
+			ActPlan,
+		},
+		{
+			"plan before triage",
+			func(o *Facts, _ *config.Limits) {
+				o.Ledger.Attempts = []ledger.Attempt{decidetest.HandoverStop("design")}
+			},
+			ActPlanStop,
+		},
+		{
+			"triage after planner budget",
+			func(o *Facts, limits *config.Limits) {
+				limits.Attempts = 1
+				o.Ledger.Attempts = []ledger.Attempt{decidetest.FailedRow(config.RolePlanner, "")}
+			},
+			ActTriage,
+		},
 		{"zero planning limit", func(_ *Facts, limits *config.Limits) { limits.PlannedAhead = 0 }, ActPlan},
 		{"zero pull request cap", func(_ *Facts, limits *config.Limits) { limits.OpenPRs = 0 }, ActPlan},
 	} {
@@ -80,8 +100,10 @@ func TestPlannedAheadExemptions(t *testing.T) {
 // or holding it once triage has split off the remainder.
 func TestLaneEntryHoldsAnUnresolvedScopeDiagnosis(t *testing.T) {
 	diagnosis := ledger.Attempt{
-		Role: config.RoleDiagnoser, Purpose: ledger.PurposeCeilingDiagnosis, Outcome: ledger.OutcomeDone,
-		Triage: &ledger.Triage{Action: ledger.DiagnosisScope},
+		Role:    config.RoleDiagnoser,
+		Purpose: ledger.PurposeCeilingDiagnosis,
+		Outcome: ledger.OutcomeDone,
+		Triage:  &ledger.Triage{Action: ledger.DiagnosisScope},
 	}
 	remainder := ledger.Attempt{Role: ledger.RoleKindling, Purpose: ledger.PurposeCeilingTriage, Replan: &ledger.ReplanCompletion{}}
 	for _, tt := range []struct {

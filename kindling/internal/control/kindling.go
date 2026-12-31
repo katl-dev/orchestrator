@@ -214,68 +214,146 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	chooser := judges.New(s.config)
 	s.updates = selfupdate.New(s.config, s.log, s.ws, s.id.defaultRef)
 	s.facts = &facts.Facts{
-		Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Published: s.store.Published,
-		Trusts: s.id.trusts, DefaultRef: s.id.defaultRef, Git: s.ws, Waits: s.publishedWaits,
+		Log:        s.log,
+		GitHub:     s.gh,
+		Repo:       func() string { return s.gh.Repo },
+		Published:  s.store.Published,
+		Trusts:     s.id.trusts,
+		DefaultRef: s.id.defaultRef,
+		Git:        s.ws,
+		Waits:      s.publishedWaits,
 	}
 	recorded := observe.Records{GitHub: s.gh}
 	s.publisher = &publish.Publisher{
-		Store: s.store, GitHub: s.gh, Log: s.log, Trusts: s.id.trusts,
-		Repo: func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
+		Store:         s.store,
+		GitHub:        s.gh,
+		Log:           s.log,
+		Trusts:        s.id.trusts,
+		Repo:          func() string { return s.config().Repo },
+		DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.labels = prlabels.New(s.gh, s.store, func() config.Issues { return s.config().Issues }, func() string { return s.id.self })
 	s.delivery = &delivery.Deliverer{
-		Store: s.store, Git: s.ws, GitHub: s.gh, Publisher: s.publisher, Log: s.log,
+		Store:         s.store,
+		Git:           s.ws,
+		GitHub:        s.gh,
+		Publisher:     s.publisher,
+		Log:           s.log,
 		DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.judgments = &judgment.Judgments{
-		GitHub: s.gh, Publisher: s.publisher, Admitted: s.facts.Admitted, Selects: s.works.Selects, Wake: s.sched.Add,
-		Self: func() string { return s.id.self }, Trusted: func() []string { return s.id.trusted },
+		GitHub:    s.gh,
+		Publisher: s.publisher,
+		Admitted:  s.facts.Admitted,
+		Selects:   s.works.Selects,
+		Wake:      s.sched.Add,
+		Self:      func() string { return s.id.self },
+		Trusted:   func() []string { return s.id.trusted },
 	}
 	told := loopText{s, s.facts, s.judgments, recorded}
 	s.holds = &hold.Holder{
-		Store: s.store, Publisher: s.publisher, GitHub: s.gh, Log: s.log, Wake: s.sched.Add,
-		Append:   s.publisher.Append,
-		Reversal: s.judgments.Reversal, LastCheckReport: s.facts.LastCheckReport,
+		Store:           s.store,
+		Publisher:       s.publisher,
+		GitHub:          s.gh,
+		Log:             s.log,
+		Wake:            s.sched.Add,
+		Append:          s.publisher.Append,
+		Reversal:        s.judgments.Reversal,
+		LastCheckReport: s.facts.LastCheckReport,
 	}
 	s.filer = filing.New(filing.Deps{
-		Config: s.config, Log: s.log, GitHub: s.gh, Repo: func() string { return s.gh.Repo }, Store: s.store, Repository: window.Repository{Store: s.spreadRow()},
-		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.works.Selects, Render: s.facts.Render,
-		Recorded: recorded.RecordedIssue, OpenPRs: s.openPRsByIssue,
-		Display: s.publisher.Record, Wake: s.sched.Add, ChildLimit: func() int { return s.childLimit }, LinkWrites: &s.dependencyWrites,
+		Config:     s.config,
+		Log:        s.log,
+		GitHub:     s.gh,
+		Repo:       func() string { return s.gh.Repo },
+		Store:      s.store,
+		Repository: window.Repository{Store: s.spreadRow()},
+		Self:       func() string { return s.id.self },
+		Trusts:     s.id.trusts,
+		Selects:    s.works.Selects,
+		Render:     s.facts.Render,
+		Recorded:   recorded.RecordedIssue,
+		OpenPRs:    s.openPRsByIssue,
+		Display:    s.publisher.Record,
+		Wake:       s.sched.Add,
+		ChildLimit: func() int { return s.childLimit },
+		LinkWrites: &s.dependencyWrites,
 	})
 	prs := &triagepr.Guard{GitHub: s.gh, Git: s.ws, Publisher: s.publisher}
 	s.unblocker = &unblock.Unblocker{
-		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher, Git: s.ws, Log: s.log,
-		Append:  s.publisher.Append,
-		Refresh: func(ctx context.Context) { s.inflight.Go(func() { s.resync(ctx) }) },
+		GitHub:       s.gh,
+		Store:        s.store,
+		Filer:        s.filer,
+		PullRequests: prs,
+		Publisher:    s.publisher,
+		Git:          s.ws,
+		Log:          s.log,
+		Append:       s.publisher.Append,
+		Refresh:      func(ctx context.Context) { s.inflight.Go(func() { s.resync(ctx) }) },
 	}
 	s.closer = &obsolete.Closer{
-		GitHub: s.gh, Store: s.store, Filer: s.filer, PullRequests: prs, Publisher: s.publisher,
-		Repo: func() string { return s.gh.Repo }, Render: s.facts.Render,
+		GitHub:       s.gh,
+		Store:        s.store,
+		Filer:        s.filer,
+		PullRequests: prs,
+		Publisher:    s.publisher,
+		Repo:         func() string { return s.gh.Repo },
+		Render:       s.facts.Render,
 	}
 	s.main = mainci.New(s.gh, s.filer, func() string { return s.id.defaultBranch })
 	s.intake = intake.New(intake.Deps{
-		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Corpus: s.filer,
-		Self: func() string { return s.id.self }, Trusts: s.id.trusts, Selects: s.works.Selects,
-		Record: s.publisher.Record, Publish: s.publisher.Pending,
+		Config:  s.config,
+		Log:     s.log,
+		GitHub:  s.gh,
+		Store:   s.store,
+		Corpus:  s.filer,
+		Self:    func() string { return s.id.self },
+		Trusts:  s.id.trusts,
+		Selects: s.works.Selects,
+		Record:  s.publisher.Record,
+		Publish: s.publisher.Pending,
 	})
 	s.display = stage.New(s.config, s.log, s.gh)
 	heads := consolidation.New(s.config, s.id.defaultRef, s.log, s.ws, s.gh, s.filer, s.id.trusts)
 	met := &author.MetChecker{Base: s.id.defaultRef, Git: s.ws}
 	s.reader = &observe.Reader{
-		Config: s.config, Log: s.log, GitHub: s.gh, Store: s.store, Git: s.ws, Filer: s.filer, Publisher: s.publisher,
-		Consolidation: heads, Updates: s.updates, Facts: s.facts, Recorded: recorded.RecordedIssue, Trusts: s.id.trusts,
-		TrustedLogins: func() []string { return s.id.trusted }, Self: func() string { return s.id.self },
-		DefaultBranch: func() string { return s.id.defaultBranch }, DefaultRef: s.id.defaultRef,
+		Config:        s.config,
+		Log:           s.log,
+		GitHub:        s.gh,
+		Store:         s.store,
+		Git:           s.ws,
+		Filer:         s.filer,
+		Publisher:     s.publisher,
+		Consolidation: heads,
+		Updates:       s.updates,
+		Facts:         s.facts,
+		Recorded:      recorded.RecordedIssue,
+		Trusts:        s.id.trusts,
+		TrustedLogins: func() []string { return s.id.trusted },
+		Self:          func() string { return s.id.self },
+		DefaultBranch: func() string { return s.id.defaultBranch },
+		DefaultRef:    s.id.defaultRef,
 	}
 	s.completer = &finish.Completer{
-		GitHub: s.gh, Store: s.store, Filer: s.filer, Publisher: s.publisher, Log: s.log,
-		Append: s.publisher.Append,
-		Repo:   func() string { return s.config().Repo }, DefaultBranch: func() string { return s.id.defaultBranch },
+		GitHub:        s.gh,
+		Store:         s.store,
+		Filer:         s.filer,
+		Publisher:     s.publisher,
+		Log:           s.log,
+		Append:        s.publisher.Append,
+		Repo:          func() string { return s.config().Repo },
+		DefaultBranch: func() string { return s.id.defaultBranch },
 	}
 	s.parents = &finish.Parents{
-		GitHub: s.gh, Store: s.store, Reader: s.reader, Publisher: s.publisher, Log: s.log,
-		Selects: s.works.Selects, Trusts: s.id.trusts, Repo: func() string { return s.gh.Repo }, Wake: s.sched.Add,
+		GitHub:    s.gh,
+		Store:     s.store,
+		Reader:    s.reader,
+		Publisher: s.publisher,
+		Log:       s.log,
+		Selects:   s.works.Selects,
+		Trusts:    s.id.trusts,
+		Repo:      func() string { return s.gh.Repo },
+		Wake:      s.sched.Add,
 	}
 	s.jobs.Review = reviewjob.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, heads, s.filer, s.gh)
 	s.jobs.Recheck = recheck.New(s.id.defaultRef, chooser, s.ws, s.facts)
@@ -287,7 +365,12 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.jobs.Plan = plan.New(s.config, s.id.defaultRef, met, s.ws, s.facts, s.store)
 	s.jobs.Scout = scout.New(s.config, s.id.defaultRef, s.ws, s.facts)
 	s.attempts = &attempt.Runner{
-		Config: s.config, Workspace: s.ws, Harnesses: s.harnesses, Slots: s.sched, Machines: s.store, Log: s.log,
+		Config:       s.config,
+		Workspace:    s.ws,
+		Harnesses:    s.harnesses,
+		Slots:        s.sched,
+		Machines:     s.store,
+		Log:          s.log,
 		Launches:     func(n int) attempt.Ledger { return spend.For(s.store, n) },
 		ResultSchema: catalog.ResultSchema,
 		Tracker: func() *agent.MCPServer {
@@ -314,8 +397,14 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 // built from. s.attempts and s.reader must be set.
 func briefsFor(s *Kindling) *author.Briefs {
 	return &author.Briefs{
-		Config: s.config, Log: s.log, Facts: s.facts, GitHub: s.gh, Git: s.ws,
-		Epics: s.openEpics, Sandbox: s.attempts, Consolidation: s.reader.Consolidation,
+		Config:        s.config,
+		Log:           s.log,
+		Facts:         s.facts,
+		GitHub:        s.gh,
+		Git:           s.ws,
+		Epics:         s.openEpics,
+		Sandbox:       s.attempts,
+		Consolidation: s.reader.Consolidation,
 	}
 }
 

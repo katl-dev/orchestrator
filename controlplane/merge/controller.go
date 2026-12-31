@@ -180,7 +180,10 @@ func (r reconciler) step(ctx context.Context, e entry) (time.Duration, error) {
 func (e *entry) start(number int, head, branch, baseline string) {
 	if e.record.PR != number && !e.record.Merged.IsZero() {
 		e.record.PastMerges = append(e.record.PastMerges, workitem.MergedHead{
-			PR: e.record.PR, Ready: e.record.ReadySince, Merged: e.record.Merged, Enqueues: e.record.Enqueues,
+			PR:       e.record.PR,
+			Ready:    e.record.ReadySince,
+			Merged:   e.record.Merged,
+			Enqueues: e.record.Enqueues,
 		})
 		e.record.Merged = time.Time{}
 	}
@@ -203,7 +206,10 @@ func (r reconciler) stepHold(ctx context.Context, e entry) (time.Duration, error
 		return 0, err
 	}
 	state, after, err := r.decisions.Hold(ctx, decisions.HoldRequest{
-		Number: issue, Category: decisions.HoldMergeSettings, Cause: strconv.Itoa(e.record.HoldSequence), What: e.record.Hold,
+		Number:   issue,
+		Category: decisions.HoldMergeSettings,
+		Cause:    strconv.Itoa(e.record.HoldSequence),
+		What:     e.record.Hold,
 	})
 	if err != nil {
 		return after, err
@@ -267,7 +273,10 @@ func (r reconciler) observe(ctx context.Context, e entry, pr queue.PullRequest) 
 				switch check.Conclusion {
 				case "failure", "timed_out", "cancelled":
 					removal.Checks = append(removal.Checks, workitem.FailedCheck{
-						ID: check.ID, Name: check.Name, URL: check.URL, Conclusion: check.Conclusion,
+						ID:         check.ID,
+						Name:       check.Name,
+						URL:        check.URL,
+						Conclusion: check.Conclusion,
 					})
 				}
 			}

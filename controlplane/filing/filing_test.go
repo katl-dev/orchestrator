@@ -67,9 +67,21 @@ func TestOriginMarkerKeyRoundTrip(t *testing.T) {
 		}
 	}
 	for _, marker := range []string{
-		"", "gateway", "/gateway", "90/", "x/gateway", "090/gateway",
-		"0/gateway", "-90/gateway", "+90/gateway", "90/Bad Key", "90/a/b",
-		"07-investigation/gateway", "7-/gateway", "7-investigation id/gateway", "7-id/part/gateway",
+		"",
+		"gateway",
+		"/gateway",
+		"90/",
+		"x/gateway",
+		"090/gateway",
+		"0/gateway",
+		"-90/gateway",
+		"+90/gateway",
+		"90/Bad Key",
+		"90/a/b",
+		"07-investigation/gateway",
+		"7-/gateway",
+		"7-investigation id/gateway",
+		"7-id/part/gateway",
 		"90/" + strings.Repeat("a", 65),
 	} {
 		if _, _, _, ok := parseOriginMarkerKey(marker); ok {
@@ -255,9 +267,10 @@ func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	f.seed(21, draft, 1, time.Time{})
 	f.filer.comments = zeroAppSource{Client: f.filer.gh}
-	rec := &draftRecord{Match: 21, Create: github.KeyedCreate{
-		IntentAt: f.now.Add(-5 * time.Minute), Unknown: true, EmptyLookups: 4,
-	}}
+	rec := &draftRecord{
+		Match:  21,
+		Create: github.KeyedCreate{IntentAt: f.now.Add(-5 * time.Minute), Unknown: true, EmptyLookups: 4},
+	}
 	p := pass{
 		filer:  f.filer,
 		batch:  batch(draft),
@@ -270,7 +283,9 @@ func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
 	}
 	f.api.Mu.Lock()
 	f.api.Comments[21] = []testComment{{
-		ID: 1, AuthorID: appID, Body: issues.Marker(issues.ToolPrefix, draftKind, p.markerKey(draft.Key)),
+		ID:       1,
+		AuthorID: appID,
+		Body:     issues.Marker(issues.ToolPrefix, draftKind, p.markerKey(draft.Key)),
 	}}
 	f.api.NextComment = 1
 	f.api.Mu.Unlock()
@@ -353,7 +368,9 @@ func TestIntakeSkipsReleaseIssues(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := f.store.Write(t.Context(), controlplane.Key{Kind: controlplane.Release, ID: rec.Key}, controlplane.Change{
-					Phase: string(release.Planning), Data: data, Cause: "release issue checkpointed",
+					Phase: string(release.Planning),
+					Data:  data,
+					Cause: "release issue checkpointed",
 				}); err != nil {
 					t.Fatal(err)
 				}

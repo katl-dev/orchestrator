@@ -14,6 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/field"
@@ -22,12 +29,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
 )
 
 func testClient(t *testing.T, server *grpc.Server) apiv1.APIClient {
@@ -155,7 +156,8 @@ func TestListWorkItemsPagesAcrossDoneItems(t *testing.T) {
 			phase = controlplane.WorkItemDone
 		}
 		if _, err := store.Write(t.Context(), controlplane.IssueKey(issue), controlplane.Change{
-			Phase: phase, Cause: "seed WorkItem",
+			Phase: phase,
+			Cause: "seed WorkItem",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +221,8 @@ func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
 	store := testSyncStore(t)
 	var active atomic.Pointer[controlplane.Leases]
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{
-		"a": "a-token", "b": "b-token",
+		"a": "a-token",
+		"b": "b-token",
 	}, func() (*controlplane.Store, error) { return store, nil }, active.Load)
 	if err != nil {
 		t.Fatal(err)
@@ -336,21 +339,30 @@ area_prefix = "area/"
 		t.Fatalf("granted %d leases, want 1", len(got))
 	}
 	want := &apiv1.Lease{
-		Kind:      apitransport.KindRole,
-		AttemptId: got[0].GetAttemptId(), Generation: 1, WorkItem: "1", Role: "author",
-		TimeLeftMillis: (45 * time.Minute).Milliseconds(), StartHead: "work-head",
+		Kind:                 apitransport.KindRole,
+		AttemptId:            got[0].GetAttemptId(),
+		Generation:           1,
+		WorkItem:             "1",
+		Role:                 "author",
+		TimeLeftMillis:       (45 * time.Minute).Milliseconds(),
+		StartHead:            "work-head",
 		Prepare:              &apiv1.Command{Args: []string{"prepare", "argument with spaces"}},
 		Refresh:              &apiv1.Command{Args: []string{"refresh"}},
 		Fix:                  []*apiv1.Command{{Args: []string{"format", "."}}, {Args: []string{"generate"}}},
 		Context:              &apiv1.Command{Args: []string{"context"}},
 		Focused:              &apiv1.Command{Args: []string{"focused"}},
 		Check:                &apiv1.Command{Args: []string{"check"}},
-		CommandTimeoutMillis: 60500, Flakes: "dev/flakes.txt",
+		CommandTimeoutMillis: 60500,
+		Flakes:               "dev/flakes.txt",
 		Environment: &apiv1.Environment{
-			Shell: "delivery", Systems: []string{"x86_64-linux", "aarch64-linux"},
-			CacheVariable: "REPO_CACHE", Paths: []string{"/dev/kvm"},
+			Shell:         "delivery",
+			Systems:       []string{"x86_64-linux", "aarch64-linux"},
+			CacheVariable: "REPO_CACHE",
+			Paths:         []string{"/dev/kvm"},
 		},
-		ConfigCommit: "config-head", RoundLimit: 3, WorldHoldMillis: 7_200_000,
+		ConfigCommit:    "config-head",
+		RoundLimit:      3,
+		WorldHoldMillis: 7_200_000,
 	}
 	if !proto.Equal(got[0], want) {
 		t.Fatalf("lease = %v, want %v", got[0], want)
@@ -401,7 +413,8 @@ func TestSyncMarksHostOperations(t *testing.T) {
 			lease := got[0]
 			wantGates := []*apiv1.Gate{
 				{
-					Name: "a", Command: &apiv1.Command{Args: []string{"gate-a"}, Host: true},
+					Name:          "a",
+					Command:       &apiv1.Command{Args: []string{"gate-a"}, Host: true},
 					TimeoutMillis: (3 * time.Minute).Milliseconds(),
 					Request:       &apiv1.GateRequest{Select: "^TestA", Max: math.MaxInt},
 					Requires:      []string{"libvirt"},
@@ -423,8 +436,10 @@ func TestSyncMarksHostOperations(t *testing.T) {
 				"check": {Args: []string{"check"}},
 			} {
 				got := map[string]*apiv1.Command{
-					"build": lease.GetJourneyBuild(), "up": lease.GetJourneyUp(),
-					"clean": lease.GetJourneyClean(), "check": lease.GetCheck(),
+					"build": lease.GetJourneyBuild(),
+					"up":    lease.GetJourneyUp(),
+					"clean": lease.GetJourneyClean(),
+					"check": lease.GetCheck(),
 				}[name]
 				if !proto.Equal(got, want) {
 					t.Errorf("%s = %v, want %v", name, got, want)
@@ -537,11 +552,16 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultContext := &controlplane.ResultContext{
-		LaterRound: true, EarlierFindings: 3,
-		Elsewhere: [][]field.Location{{site}, nil}, FollowUpKeys: []string{"fix-parser"},
-		SpikeDependants: []int{12}, SpikeFiledByLoop: true, RequiredSection: "Done when",
-		ReleaseCandidates: []int{18, 14}, ReleaseCapacity: 3,
-		Refusal: true,
+		LaterRound:        true,
+		EarlierFindings:   3,
+		Elsewhere:         [][]field.Location{{site}, nil},
+		FollowUpKeys:      []string{"fix-parser"},
+		SpikeDependants:   []int{12},
+		SpikeFiledByLoop:  true,
+		RequiredSection:   "Done when",
+		ReleaseCandidates: []int{18, 14},
+		ReleaseCapacity:   3,
+		Refusal:           true,
 	}
 	for _, job := range []controlplane.Job{
 		{Grant: controlplane.Grant{WorkItem: "a", Role: "checker"}, ResultContext: resultContext},
@@ -565,11 +585,16 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 		t.Fatalf("granted %v, want leases for a and b in order", granted)
 	}
 	want := &apiv1.ResultContext{
-		LaterRound: true, EarlierFindings: 3, FollowUpKeys: []string{"fix-parser"},
-		SpikeDependants: []int64{12}, SpikeFiledByLoop: true, RequiredSection: "Done when",
-		ReleaseCandidates: []int64{18, 14}, ReleaseCapacity: 3,
-		Refusal:   true,
-		Elsewhere: []*apiv1.ResultContext_Finding{{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 2}}}, {}},
+		LaterRound:        true,
+		EarlierFindings:   3,
+		FollowUpKeys:      []string{"fix-parser"},
+		SpikeDependants:   []int64{12},
+		SpikeFiledByLoop:  true,
+		RequiredSection:   "Done when",
+		ReleaseCandidates: []int64{18, 14},
+		ReleaseCapacity:   3,
+		Refusal:           true,
+		Elsewhere:         []*apiv1.ResultContext_Finding{{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 2}}}, {}},
 	}
 	if got := granted[0].GetResultContext(); !proto.Equal(got, want) {
 		t.Errorf("result context = %v, want %v", got, want)
@@ -663,9 +688,11 @@ func TestSyncDefersLeaseFilesThatFitAlone(t *testing.T) {
 	}
 	for _, item := range []string{"a", "b", "c"} {
 		if err := leases.Want(controlplane.Job{
-			Grant: controlplane.Grant{WorkItem: item, Role: "author"},
-			Brief: brief, Files: files, TrimFileTails: true,
-			Slots: map[string]int{"agent": 1},
+			Grant:         controlplane.Grant{WorkItem: item, Role: "author"},
+			Brief:         brief,
+			Files:         files,
+			TrimFileTails: true,
+			Slots:         map[string]int{"agent": 1},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -715,9 +742,12 @@ func TestSyncTrimsLeaseFilesToFitAlone(t *testing.T) {
 			whole = []string{recordName}
 		}
 		if err := leases.Want(controlplane.Job{
-			Grant: controlplane.Grant{WorkItem: item, Role: "author"},
-			Brief: brief, Files: files, TrimFileTails: true, WholeFiles: whole,
-			Slots: map[string]int{"agent": 1},
+			Grant:         controlplane.Grant{WorkItem: item, Role: "author"},
+			Brief:         brief,
+			Files:         files,
+			TrimFileTails: true,
+			WholeFiles:    whole,
+			Slots:         map[string]int{"agent": 1},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -791,12 +821,17 @@ func TestSyncUsesBusyJourneyRunnerCapacity(t *testing.T) {
 		return reply.GetGranted()
 	}
 	busy := &apiv1.SyncRequest{
-		Labels: []string{"images"}, TotalSlots: map[string]int32{"vm": 2}, SupportsScreenedWorldCalls: true,
+		Labels:                     []string{"images"},
+		TotalSlots:                 map[string]int32{"vm": 2},
+		SupportsScreenedWorldCalls: true,
 	}
 	sync("b-token", busy)
 	if err := leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: "1", Role: "journey-runner"}, JourneySetup: &target.UpSetup{Nodes: 2},
-		Slots: map[string]int{"vm": 2}, Labels: []string{"images"}, AvoidRunners: []string{"a"},
+		Grant:        controlplane.Grant{WorkItem: "1", Role: "journey-runner"},
+		JourneySetup: &target.UpSetup{Nodes: 2},
+		Slots:        map[string]int{"vm": 2},
+		Labels:       []string{"images"},
+		AvoidRunners: []string{"a"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -878,7 +913,9 @@ func TestSyncIgnoresInvalidResultsAndRenewsOtherLeases(t *testing.T) {
 		nil,
 	} {
 		request.Attempts = append(request.Attempts, &apiv1.AttemptReport{
-			AttemptId: granted[i].GetAttemptId(), Generation: granted[i].GetGeneration(), Result: result,
+			AttemptId:  granted[i].GetAttemptId(),
+			Generation: granted[i].GetGeneration(),
+			Result:     result,
 		})
 	}
 
@@ -950,9 +987,12 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := client.Upload(auth(tc.token), &apiv1.UploadRequest{
-				AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(),
+				AttemptId:  lease.GetAttemptId(),
+				Generation: lease.GetGeneration(),
 				Body: &apiv1.UploadRequest_Events{Events: &apiv1.EventBatch{Events: []*apiv1.AttemptEvent{{
-					Sequence: tc.sequence, Kind: tc.kind, Data: []byte(tc.data),
+					Sequence: tc.sequence,
+					Kind:     tc.kind,
+					Data:     []byte(tc.data),
 				}}}},
 			})
 			if code := status.Code(err); code != tc.code {
@@ -1028,13 +1068,19 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 
 func worldCallBody(number, size, offset int64) *apiv1.UploadRequest {
 	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_WorldCall{WorldCall: &apiv1.WorldCallChunk{
-		Number: number, Size: size, Offset: offset, Data: []byte("x"),
+		Number: number,
+		Size:   size,
+		Offset: offset,
+		Data:   []byte("x"),
 	}}}
 }
 
 func commandResultBody(name, outcome, digest string) *apiv1.UploadRequest {
 	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_CommandResult{CommandResult: &apiv1.CommandResult{
-		Number: 1, Name: name, Outcome: outcome, MachineDigest: digest,
+		Number:        1,
+		Name:          name,
+		Outcome:       outcome,
+		MachineDigest: digest,
 	}}}
 }
 
@@ -1119,8 +1165,12 @@ func TestSyncHandsAPushTokenOnlyToARunnerThatAsksForOne(t *testing.T) {
 
 	lease := sync(&apiv1.SyncRequest{}).GetGranted()[0]
 	report := &apiv1.PushReport{
-		AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 1, Commit: "one",
-		Replaces: "start", Kind: "passing",
+		AttemptId:  lease.GetAttemptId(),
+		Generation: lease.GetGeneration(),
+		Number:     1,
+		Commit:     "one",
+		Replaces:   "start",
+		Kind:       "passing",
 	}
 	// A pending report alone earns no token.
 	if reply := sync(&apiv1.SyncRequest{Pushes: []*apiv1.PushReport{report}}); reply.GetPushToken() != nil || mints != 0 {
@@ -1163,12 +1213,21 @@ func TestSyncRecordsPassingPushEnvironmentWhenPresent(t *testing.T) {
 	lease := granted[0]
 	reports := []*apiv1.PushReport{
 		{
-			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 1,
-			Commit: "one", Replaces: "start", Kind: "passing", Environment: "checked-shell",
+			AttemptId:   lease.GetAttemptId(),
+			Generation:  lease.GetGeneration(),
+			Number:      1,
+			Commit:      "one",
+			Replaces:    "start",
+			Kind:        "passing",
+			Environment: "checked-shell",
 		},
 		{
-			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 2,
-			Commit: "two", Replaces: "one", Kind: "passing",
+			AttemptId:  lease.GetAttemptId(),
+			Generation: lease.GetGeneration(),
+			Number:     2,
+			Commit:     "two",
+			Replaces:   "one",
+			Kind:       "passing",
 		},
 	}
 	sync(&apiv1.SyncRequest{Pushes: reports})
@@ -1235,10 +1294,15 @@ func TestSyncCarriesEnvironmentErrorToRunnerAndAttempt(t *testing.T) {
 	if len(granted) != 1 {
 		t.Fatalf("granted %d leases, want 1", len(granted))
 	}
-	sync(&apiv1.SyncRequest{Labels: labels, EnvironmentError: "shell broken", Attempts: []*apiv1.AttemptReport{{
-		AttemptId: granted[0].GetAttemptId(), Generation: granted[0].GetGeneration(),
-		Result: &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "stopped", UsageSequence: 1, EnvironmentError: "shell broken"},
-	}}})
+	sync(&apiv1.SyncRequest{
+		Labels:           labels,
+		EnvironmentError: "shell broken",
+		Attempts: []*apiv1.AttemptReport{{
+			AttemptId:  granted[0].GetAttemptId(),
+			Generation: granted[0].GetGeneration(),
+			Result:     &apiv1.AttemptResult{Kind: apitransport.KindRole, Outcome: "stopped", UsageSequence: 1, EnvironmentError: "shell broken"},
+		}},
+	})
 	record, err := store.Attempt(t.Context(), granted[0].GetAttemptId())
 	if err != nil || record.State != measures.StateEnded || record.EnvironmentError != "shell broken" {
 		t.Fatalf("attempt = %+v, error = %v, want it ended carrying the environment error", record, err)
@@ -1265,7 +1329,9 @@ func TestSyncReplacesRunnerRemovalStatus(t *testing.T) {
 	store := testSyncStore(t)
 	sync := syncWithLeases(t, controlplane.NewLeases(store, controlplane.LeaseConfig{}))
 	failure := &apiv1.RemovalFailure{
-		Path: "/runner/trash/work-123", Reason: "permission denied", Leftovers: []string{"/runner/trash/work-123/file"},
+		Path:      "/runner/trash/work-123",
+		Reason:    "permission denied",
+		Leftovers: []string{"/runner/trash/work-123/file"},
 	}
 	sync(&apiv1.SyncRequest{
 		RemovalFailures: []*apiv1.RemovalFailure{failure},
@@ -1346,7 +1412,10 @@ func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
 	sync := syncWithLeases(t, leases)
 	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
-		WorkItem: "1", Branch: "wi-1", StartHead: "head", Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto"}},
+		WorkItem:  "1",
+		Branch:    "wi-1",
+		StartHead: "head",
+		Inputs:    controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto"}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1369,7 +1438,9 @@ func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
 		{Kind: apitransport.KindRebase, Outcome: "failed", Rebase: pushed},
 	} {
 		answer := sync(&apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{{
-			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Result: result,
+			AttemptId:  lease.GetAttemptId(),
+			Generation: lease.GetGeneration(),
+			Result:     result,
 		}}})
 		record, err := store.Attempt(t.Context(), lease.GetAttemptId())
 		if err != nil || record.State != measures.StateOpen || record.RebaseResult != nil ||
@@ -1386,11 +1457,16 @@ func TestSyncRebaseTurnUsage(t *testing.T) {
 	sync := syncWithLeases(t, leases)
 	const profile = "test/m/default"
 	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
-		WorkItem: "1", Branch: "wi-1", StartHead: "head",
-		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "onto", Turns: []controlplane.TurnGrant{
-			{Role: "resolver", Profile: profile},
-			{Role: "fixer", Profile: profile},
-		}}},
+		WorkItem:  "1",
+		Branch:    "wi-1",
+		StartHead: "head",
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{
+			Onto: "onto",
+			Turns: []controlplane.TurnGrant{
+				{Role: "resolver", Profile: profile},
+				{Role: "fixer", Profile: profile},
+			},
+		}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1404,7 +1480,8 @@ func TestSyncRebaseTurnUsage(t *testing.T) {
 		t.Fatalf("wire turn grants = %v", turns)
 	}
 	answer := sync(&apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{{
-		AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(),
+		AttemptId:  lease.GetAttemptId(),
+		Generation: lease.GetGeneration(),
 		Turns: []*apiv1.TurnUsage{
 			{Role: "fixer", Usage: &apiv1.UsageSnapshot{Sequence: 0, Usage: map[string]*apiv1.Tokens{"m": {Input: 10}}}},
 			{Role: "resolver", Final: true, Usage: &apiv1.UsageSnapshot{Sequence: 1, Usage: map[string]*apiv1.Tokens{"m": {Input: 100}}}},

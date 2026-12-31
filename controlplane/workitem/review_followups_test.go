@@ -197,13 +197,20 @@ func TestReviewFollowupsUseMergedHeadAndCarrySource(t *testing.T) {
 			if carried {
 				f.repo.prs[0].HeadOID = "rebased"
 				if err := RecordReview(t.Context(), f.store, issueNumber, Review{
-					Generation: 3, PR: 42, Head: "rebased", CarriedFrom: 2, Verdict: review.Approve,
+					Generation:  3,
+					PR:          42,
+					Head:        "rebased",
+					CarriedFrom: 2,
+					Verdict:     review.Approve,
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if err := RecordReview(t.Context(), f.store, issueNumber, Review{
-				Generation: 4, PR: 42, Head: "unrelated", Verdict: review.Approve,
+				Generation: 4,
+				PR:         42,
+				Head:       "unrelated",
+				Verdict:    review.Approve,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -292,11 +299,17 @@ func distinctReviewFindings(count int) []findingResult {
 	var findings []findingResult
 	for i := 1; i <= count; i++ {
 		findings = append(findings, findingResult{
-			At:       resultSite{Path: fmt.Sprintf("parser%d.go", i), Line: i},
-			Question: "contract", Origin: "main", Trigger: "ordinary", Consequence: "wrong_result",
-			Effect: "Some input is rejected.", OnMain: "The parser rejects the input.",
-			Elsewhere: []resultSite{}, Evidence: "The parser returns an error.",
-			Title: fmt.Sprintf("Fix parser %d", i), DoneWhen: fmt.Sprintf("Parser %d accepts its input.", i),
+			At:          resultSite{Path: fmt.Sprintf("parser%d.go", i), Line: i},
+			Question:    "contract",
+			Origin:      "main",
+			Trigger:     "ordinary",
+			Consequence: "wrong_result",
+			Effect:      "Some input is rejected.",
+			OnMain:      "The parser rejects the input.",
+			Elsewhere:   []resultSite{},
+			Evidence:    "The parser returns an error.",
+			Title:       fmt.Sprintf("Fix parser %d", i),
+			DoneWhen:    fmt.Sprintf("Parser %d accepts its input.", i),
 		})
 	}
 	return findings
@@ -319,9 +332,15 @@ func (f *reviewFixture) fileReviewFindings(findings []findingResult, groups, dup
 	var checks []map[string]any
 	for i, finding := range findings {
 		check := map[string]any{
-			"finding": fmt.Sprint(i + 1), "holds": "yes", "reason": "The parser rejects the input.",
-			"origin": finding.Origin, "trigger": finding.Trigger, "consequence": finding.Consequence,
-			"confirmed": finding.Elsewhere, "duplicate": nil, "group": nil,
+			"finding":     fmt.Sprint(i + 1),
+			"holds":       "yes",
+			"reason":      "The parser rejects the input.",
+			"origin":      finding.Origin,
+			"trigger":     finding.Trigger,
+			"consequence": finding.Consequence,
+			"confirmed":   finding.Elsewhere,
+			"duplicate":   nil,
+			"group":       nil,
 		}
 		if key, ok := groups[i+1]; ok {
 			check["group"] = key
@@ -420,7 +439,10 @@ func TestReviewFollowupsGroupVerifiedFacts(t *testing.T) {
 		}
 	}
 	f.requirePostedFollowUps([]github.ReviewFollowUp{
-		{Finding: 1, With: []int{2, 3}}, {Finding: 2, With: []int{1, 3}}, {Finding: 3, With: []int{1, 2}}, {Finding: 4, Duplicate: 2},
+		{Finding: 1, With: []int{2, 3}},
+		{Finding: 2, With: []int{1, 3}},
+		{Finding: 3, With: []int{1, 2}},
+		{Finding: 4, Duplicate: 2},
 	})
 }
 
@@ -514,11 +536,13 @@ func TestReviewFollowupsRenderWithinBodyCap(t *testing.T) {
 	cfg.Priority.Options = []string{"p0", "p1", "p2"}
 	const fence = "```go\n"
 	finding := findingResult{
-		Title: "Handle empty input", DoneWhen: "Empty input succeeds.",
-		Effect:   fence + strings.Repeat("界", field.ProseCap-len(fence)),
-		Evidence: fence + strings.Repeat("x", field.ProseCap-len(fence)),
-		At:       resultSite{Path: "main.go", Line: 2}, Disposition: review.ArchitectureFollowUp,
-		Elsewhere: []resultSite{{Path: "main.go", Line: 3}, {Path: "another.go", Line: 15}},
+		Title:       "Handle empty input",
+		DoneWhen:    "Empty input succeeds.",
+		Effect:      fence + strings.Repeat("界", field.ProseCap-len(fence)),
+		Evidence:    fence + strings.Repeat("x", field.ProseCap-len(fence)),
+		At:          resultSite{Path: "main.go", Line: 2},
+		Disposition: review.ArchitectureFollowUp,
+		Elsewhere:   []resultSite{{Path: "main.go", Line: 3}, {Path: "another.go", Line: 15}},
 	}
 	members := []reviewDraftMember{{number: 1, finding: finding}}
 	section, count := reviewDraftSection(cfg.Intake.RequiredSection, members)

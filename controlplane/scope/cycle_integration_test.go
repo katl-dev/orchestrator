@@ -45,10 +45,14 @@ func TestScopeWakesWorkItemForCycleHoldsBeforeAdmission(t *testing.T) {
 		switch {
 		case strings.HasPrefix(query, "query Issues("):
 			nodes := []string{
-				vertex(1, "excluded", 2), vertex(2, "", 1),
-				vertex(3, "design", 4), vertex(4, "spike", 3),
-				vertex(5, "", 5), vertex(6, "kindling/skip", 7),
-				vertex(7, "design", 6), vertex(8, "", 2, 3),
+				vertex(1, "excluded", 2),
+				vertex(2, "", 1),
+				vertex(3, "design", 4),
+				vertex(4, "spike", 3),
+				vertex(5, "", 5),
+				vertex(6, "kindling/skip", 7),
+				vertex(7, "design", 6),
+				vertex(8, "", 2, 3),
 			}
 			if newCycle.Load() {
 				nodes = append(nodes, vertex(9, "", 9))
@@ -321,7 +325,8 @@ func TestForeignBlockerOnlyGatesAdmission(t *testing.T) {
 	syncRunner := func(ctx context.Context) []controlplane.LeaseGrant {
 		t.Helper()
 		reply, err := leases.Sync(ctx, "runner", controlplane.SyncReport{
-			Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+			Labels:    []string{"fixture"},
+			FreeSlots: map[string]int{"agent": 1},
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -36,7 +36,9 @@ func TestMergeWebhooksRequeueWorkItems(t *testing.T) {
 	for i, phase := range []string{workitem.MergeQueued, workitem.MergeQueued, workitem.MergeEnqueueing, workitem.MergeRemoved} {
 		item := controlplane.IssueKey(i + 7)
 		if _, err := store.Write(ctx, controlplane.Key{Kind: controlplane.Merge, ID: item.ID}, controlplane.Change{
-			Phase: phase, Data: json.RawMessage(`{}`), Cause: "seed merge state",
+			Phase: phase,
+			Data:  json.RawMessage(`{}`),
+			Cause: "seed merge state",
 		}); err != nil {
 			t.Fatal(err)
 		}

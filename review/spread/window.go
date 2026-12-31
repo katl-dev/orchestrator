@@ -48,7 +48,11 @@ type Movement struct {
 func (c Change) Movement() (Movement, bool) {
 	m := c.Structure
 	return Movement{
-		Commit: c.Commit, Moves: m.Moves, Splits: m.Splits, Directories: m.Directories, NameEdits: m.NameEdits,
+		Commit:      c.Commit,
+		Moves:       m.Moves,
+		Splits:      m.Splits,
+		Directories: m.Directories,
+		NameEdits:   m.NameEdits,
 	}, len(m.Moves)+len(m.Splits)+len(m.Directories)+len(m.NameEdits) > 0
 }
 
@@ -131,7 +135,7 @@ func nonblankEdits(h *residualHunk) (added, deleted int) {
 			deleted++
 		}
 	}
-	return
+	return added, deleted
 }
 
 func gainingHunk(h *residualHunk) bool {
@@ -264,8 +268,13 @@ func MeasureWindow(changes []Change, settings Settings) (Window, error) {
 		return Window{}, fmt.Errorf("window has %d changes, want %d", len(changes), settings.Window)
 	}
 	w := Window{
-		End: changes[len(changes)-1].Commit, Changes: changes, Files: map[Class]Distribution{}, settings: settings,
-		support: map[Key][]int{}, pairBase: map[Key]int{}, observations: make([]map[string]fileObservation, len(changes)),
+		End:          changes[len(changes)-1].Commit,
+		Changes:      changes,
+		Files:        map[Class]Distribution{},
+		settings:     settings,
+		support:      map[Key][]int{},
+		pairBase:     map[Key]int{},
+		observations: make([]map[string]fileObservation, len(changes)),
 	}
 	counts := map[Class][]int{}
 	for _, class := range []Class{Total, Code, Tests, Docs, Other, Maintenance} {
@@ -357,8 +366,10 @@ func (w Window) Observation(key Key) Signal {
 	switch key.Measure {
 	case Wide:
 		s.Threshold = map[Class]int{
-			Total: w.settings.TotalP90, Code: w.settings.CodeP90,
-			Tests: w.settings.TestsP90, Docs: w.settings.DocsP90,
+			Total: w.settings.TotalP90,
+			Code:  w.settings.CodeP90,
+			Tests: w.settings.TestsP90,
+			Docs:  w.settings.DocsP90,
 		}[key.Class]
 		d := w.Files[key.Class]
 		s.Count = d.P90

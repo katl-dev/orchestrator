@@ -35,14 +35,21 @@ func TestProfileEscalatesAfterMissedCandidates(t *testing.T) {
 		{"nit", nit, nil, "one/a/low"},
 		{"closure", closure, nil, "one/a/low"},
 		{"operator stop", stopped, nil, "one/a/low"},
-		{"stored structure finding", scout, []issue.Review{{
-			Head: "h1", Verdict: ledger.OutcomeApprove,
-			Findings: []issue.Finding{{Severity: "structure", Body: "a second name resolver"}},
-		}}, "one/a/low"},
+		{
+			"stored structure finding",
+			scout,
+			[]issue.Review{{
+				Head:     "h1",
+				Verdict:  ledger.OutcomeApprove,
+				Findings: []issue.Finding{{Severity: "structure", Body: "a second name resolver"}},
+			}},
+			"one/a/low",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := issue.Snapshot{
-				Plan: &issue.Plan{Started: planStarted}, Replan: &ledger.Attempt{},
+				Plan:    &issue.Plan{Started: planStarted},
+				Replan:  &ledger.Attempt{},
 				Ledger:  ledger.Ledger{Attempts: []ledger.Attempt{scout, tc.review}},
 				Reviews: tc.reviews,
 			}

@@ -173,9 +173,12 @@ func FindStalls(chosen []github.Issue, blockersOf map[int][]github.Issue, select
 	for _, end := range found.DeadEnds {
 		b := nodes[end.Issue]
 		r.DeadEnds = append(r.DeadEnds, DeadEnd{
-			Number: b.Number, Title: b.Title, Reason: r.Reasons[b.ID],
+			Number: b.Number,
+			Title:  b.Title,
+			Reason: r.Reasons[b.ID],
 			Action: verdicts[b.ID].action(b.Number, numbers(end.Direct)),
-			Holds:  numbers(end.Holds), ID: b.ID,
+			Holds:  numbers(end.Holds),
+			ID:     b.ID,
 		})
 	}
 	slices.SortFunc(r.DeadEnds, func(a, b DeadEnd) int {

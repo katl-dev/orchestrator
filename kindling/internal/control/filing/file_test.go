@@ -50,8 +50,11 @@ func TestFileEpicDraftAndItsTasks(t *testing.T) {
 			f := newFiling(t, "kind/design")
 			f.addEpic(20)
 			epic := issue.Draft{
-				Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: issue.DraftEpic, Parent: parent,
-				Body: filingtest.FormBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for."),
+				Key:    "scheduler",
+				Title:  "Deliver the scheduler rewrite",
+				Kind:   issue.DraftEpic,
+				Parent: parent,
+				Body:   filingtest.FormBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for."),
 			}
 			first, second := filingtest.LeaseDraft(), filingtest.TableDraft()
 			first.ParentDraft, second.ParentDraft = 1, 1
@@ -433,8 +436,10 @@ func TestSameParentComparedFirst(t *testing.T) {
 	f := newFiling(t)
 	f.addEpic(20)
 	stale := issue.Draft{
-		Key: "stale", Title: "Reject a stale head after a rebase", Kind: issue.DraftTask,
-		Body: filingtest.FormBody("the checker reads the ledger and rejects a stale head after a rebase of internal/control/phase.go", "a stale head is rejected."),
+		Key:   "stale",
+		Title: "Reject a stale head after a rebase",
+		Kind:  issue.DraftTask,
+		Body:  filingtest.FormBody("the checker reads the ledger and rejects a stale head after a rebase of internal/control/phase.go", "a stale head is rejected."),
 	}
 	f.add(github.Issue{Number: 51, Title: stale.Title, Body: stale.Body})
 	f.add(github.Issue{Number: 52, Title: "Reject a stale head", Body: "checker ledger head rebase sandbox timeout budget scheduler network harness retries"})
@@ -798,38 +803,49 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 	}{
 		{
 			// Reject p1 for every kindling draft.
-			name: "ordinary blocker", kindling: true, blocks: []int{ordinary},
-			option: "p0",
-			want:   []string{issue.LabelTask, "kindling"},
+			name:     "ordinary blocker",
+			kindling: true,
+			blocks:   []int{ordinary},
+			option:   "p0",
+			want:     []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Legacy markers must not exempt explicit dependants.
-			name: "legacy acceptance marker", kindling: true, blocks: []int{acceptance},
-			option: "p0",
-			want:   []string{issue.LabelTask, "kindling"},
+			name:     "legacy acceptance marker",
+			kindling: true,
+			blocks:   []int{acceptance},
+			option:   "p0",
+			want:     []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Multiple explicit dependants also raise priority.
-			name: "acceptance task and ordinary issue", kindling: true, blocks: []int{acceptance, ordinary},
-			option: "p0",
-			want:   []string{issue.LabelTask, "kindling"},
+			name:     "acceptance task and ordinary issue",
+			kindling: true,
+			blocks:   []int{acceptance, ordinary},
+			option:   "p0",
+			want:     []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// A marker naming a different epic also leaves priority unchanged.
-			name: "Accepts names a different epic", kindling: true, blocks: []int{wrongEpic},
-			option: "p0",
-			want:   []string{issue.LabelTask, "kindling"},
+			name:     "Accepts names a different epic",
+			kindling: true,
+			blocks:   []int{wrongEpic},
+			option:   "p0",
+			want:     []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Reject assigning a priority from blocks alone.
-			name: "ordinary change blocks an issue", blocks: []int{ordinary},
-			want: []string{issue.LabelTask, "kindling"},
+			name:   "ordinary change blocks an issue",
+			blocks: []int{ordinary},
+			want:   []string{issue.LabelTask, "kindling"},
 		},
 		{
 			// Reject applying the ordinary kindling priority to a check failure.
-			name: "check failure", kindling: true, defect: issue.DefectFailsCheck,
-			option: "p0",
-			want:   []string{issue.LabelBug, issue.LabelTask, "kindling"},
+			name:     "check failure",
+			kindling: true,
+			defect:   issue.DefectFailsCheck,
+			option:   "p0",
+			want:     []string{issue.LabelBug, issue.LabelTask, "kindling"},
 		},
 	}
 	for _, tt := range tests {

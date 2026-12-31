@@ -136,7 +136,11 @@ func (a *Author) Deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 	applied := false
 	if !r.resuming {
 		*r.state = deliveryState{
-			Expected: d.Expected, Brief: d.Brief, Conflicted: d.Conflicted, Files: d.Files, Dependants: d.Dependants,
+			Expected:   d.Expected,
+			Brief:      d.Brief,
+			Conflicted: d.Conflicted,
+			Files:      d.Files,
+			Dependants: d.Dependants,
 		}
 		applied = r.startFromKeptWork(ctx)
 	}
@@ -246,8 +250,13 @@ func (r *authorship) prepare(ctx context.Context, started time.Time, applied boo
 		return nil, nil
 	}
 	rec := ledger.Attempt{
-		Role: r.o.AuthorRole(), Profile: r.d.Profile, Outcome: ledger.OutcomeFailed,
-		Detail: ledger.PrepareFailedPrefix + proc.LastLines(failure, 3), EnvID: work.EnvID(), Started: started, Resumed: r.d.Resume != "",
+		Role:    r.o.AuthorRole(),
+		Profile: r.d.Profile,
+		Outcome: ledger.OutcomeFailed,
+		Detail:  ledger.PrepareFailedPrefix + proc.LastLines(failure, 3),
+		EnvID:   work.EnvID(),
+		Started: started,
+		Resumed: r.d.Resume != "",
 	}
 	r.c.Stamp(&rec)
 	return issue.Completed{rec}, nil
@@ -355,8 +364,12 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			// Checkpoint directly into the attempt that will be completed,
 			// including usage from any interrupted handover launch.
 			reply, err := slot.Ask(ctx, work, rec, jobs.Turn{
-				Text: HandoverBrief, Session: rec.Session, Files: st.Files, Baseline: baseline,
-				Timeout: cfg.Limits.HandoverTimeout.Duration, Schema: template.Schema(),
+				Text:     HandoverBrief,
+				Session:  rec.Session,
+				Files:    st.Files,
+				Baseline: baseline,
+				Timeout:  cfg.Limits.HandoverTimeout.Duration,
+				Schema:   template.Schema(),
 			})
 			if errors.Is(err, jobs.ErrSuspended) {
 				return ledger.Need{}, false, err
@@ -374,7 +387,12 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 	}
 	var err error
 	r.res, err = rs.Run(ledger.Attempt{
-		Role: o.AuthorRole(), Profile: d.Profile, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope(), Resumed: d.Resume != "",
+		Role:              o.AuthorRole(),
+		Profile:           d.Profile,
+		EnvID:             work.EnvID(),
+		Started:           started,
+		PlanStarted:       o.PlanScope(),
+		Resumed:           d.Resume != "",
 		ContinuesCodeHead: o.PR != nil && !o.Spike() && !o.DesignReview(),
 	}, st.Brief, d.Resume)
 	return err
@@ -385,7 +403,8 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *string) (bool, string, error) {
 	o, work, phase := r.o, r.d.Work, r.state.DesignFix
 	rec, _, err := r.Mechanic.Attempt(ctx, slot, o, work, Task{
-		Role: config.RoleFixer, Brief: phase.Brief,
+		Role:  config.RoleFixer,
+		Brief: phase.Brief,
 		Check: func() (bool, string, error) {
 			if report, err := OutsidePaths(ctx, r.Git, r.Config(), work.Dir(), o.AuthorRole()); err != nil || report != "" {
 				return false, report, err
@@ -518,8 +537,11 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 		drafts = nil
 	}
 	staged := issue.Delivery{
-		Batch: append(r.embedded, rec), Final: len(r.embedded), Expected: st.Expected, Drafts: drafts,
-		Open: &issue.PullRequestText{Title: PRTitle(message), Summary: res.Result.Summary},
+		Batch:    append(r.embedded, rec),
+		Final:    len(r.embedded),
+		Expected: st.Expected,
+		Drafts:   drafts,
+		Open:     &issue.PullRequestText{Title: PRTitle(message), Summary: res.Result.Summary},
 	}
 	if kept {
 		staged.KeptPR = o.PR.Number

@@ -63,11 +63,20 @@ func TestAttemptRunsWithExactlyTheRecordedEnvironment(t *testing.T) {
 		t.Fatalf("unit passes environment %q in slice %q; the sandbox carries the variables", spec.Env, spec.Slice)
 	}
 	want := map[string]string{
-		"PATH":      sandboxlayout.RunnerBinDir + ":" + fake.vars["PATH"],
-		"SHELL_VAR": "from the shell", "ADAPTER_VAR": "adapter", "TEST_CACHE": "/cache",
-		"HOME": "/home/agent", "USER": "agent", "LOGNAME": "agent", "LANG": "C.UTF-8", "TZ": "UTC",
-		"TMPDIR": "/tmp", "TERM": "dumb", "NIX_BUILD_TOP": "/tmp",
-		"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "NIX_SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+		"PATH":              sandboxlayout.RunnerBinDir + ":" + fake.vars["PATH"],
+		"SHELL_VAR":         "from the shell",
+		"ADAPTER_VAR":       "adapter",
+		"TEST_CACHE":        "/cache",
+		"HOME":              "/home/agent",
+		"USER":              "agent",
+		"LOGNAME":           "agent",
+		"LANG":              "C.UTF-8",
+		"TZ":                "UTC",
+		"TMPDIR":            "/tmp",
+		"TERM":              "dumb",
+		"NIX_BUILD_TOP":     "/tmp",
+		"SSL_CERT_FILE":     "/etc/ssl/certs/ca-certificates.crt",
+		"NIX_SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
 	}
 	if got := setenvPairs(t, spec.Argv); !maps.Equal(got, want) {
 		t.Fatalf("sandbox variables = %v, want %v", got, want)
@@ -494,10 +503,17 @@ func TestHostUnitUsesExactlyTheHostEnvironment(t *testing.T) {
 	lease.Gates = []*apiv1.Gate{gate}
 	lease.JourneyBuild = &apiv1.Command{Args: []string{"build"}, Host: true}
 	lease.JourneyTimeoutMillis = (4 * time.Minute).Milliseconds()
-	env := sandbox.Env{ID: "/nix/store/test-env", Vars: map[string]string{
-		"PATH": "/shell/bin", "SHELL_VAR": "from the shell", "HOME": "/build", "USER": "builder",
-		"XDG_RUNTIME_DIR": "/build/run", "TEST_CACHE": "/build/cache",
-	}}
+	env := sandbox.Env{
+		ID: "/nix/store/test-env",
+		Vars: map[string]string{
+			"PATH":            "/shell/bin",
+			"SHELL_VAR":       "from the shell",
+			"HOME":            "/build",
+			"USER":            "builder",
+			"XDG_RUNTIME_DIR": "/build/run",
+			"TEST_CACHE":      "/build/cache",
+		},
+	}
 	for _, tc := range []struct {
 		name, dir, home, cache string
 		trusted                bool
@@ -556,9 +572,20 @@ func TestHostUnitUsesExactlyTheHostEnvironment(t *testing.T) {
 
 func wantHostEnvironment(path, home, username, ca, cache, runtimeDir string) []string {
 	return []string{
-		"HOME=" + home, "LANG=C.UTF-8", "LOGNAME=" + username, "NIX_BUILD_TOP=/tmp", "NIX_SSL_CERT_FILE=" + ca,
-		"PATH=" + path, "SHELL_VAR=from the shell", "SSL_CERT_FILE=" + ca, "TERM=dumb", "TEST_CACHE=" + cache,
-		"TMPDIR=/tmp", "TZ=UTC", "USER=" + username, "XDG_RUNTIME_DIR=" + runtimeDir,
+		"HOME=" + home,
+		"LANG=C.UTF-8",
+		"LOGNAME=" + username,
+		"NIX_BUILD_TOP=/tmp",
+		"NIX_SSL_CERT_FILE=" + ca,
+		"PATH=" + path,
+		"SHELL_VAR=from the shell",
+		"SSL_CERT_FILE=" + ca,
+		"TERM=dumb",
+		"TEST_CACHE=" + cache,
+		"TMPDIR=/tmp",
+		"TZ=UTC",
+		"USER=" + username,
+		"XDG_RUNTIME_DIR=" + runtimeDir,
 	}
 }
 
@@ -1101,7 +1128,9 @@ func TestRecheckUsesTheControlPlanesShell(t *testing.T) {
 
 	// The repair changes only the shell's name, so the tree is the one that failed.
 	receiveOnce(t, r, &apiv1.SyncResponse{
-		Environment: &apiv1.Environment{Shell: "working"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+		Environment:          &apiv1.Environment{Shell: "working"},
+		CommandTimeoutMillis: 60_000,
+		ConfigCommit:         repo.main,
 	})
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
@@ -1177,7 +1206,9 @@ func TestRecheckResultRequiresCurrentSettings(t *testing.T) {
 			r, fake, repo := holdFixture(t)
 			head := fixBranch(t, repo, "main")
 			settings := &apiv1.SyncResponse{
-				Environment: &apiv1.Environment{Shell: "default"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
+				Environment:          &apiv1.Environment{Shell: "default"},
+				CommandTimeoutMillis: 60_000,
+				ConfigCommit:         head,
 			}
 			receiveOnce(t, r, settings)
 			gate := make(chan struct{})
@@ -1193,7 +1224,9 @@ func TestRecheckResultRequiresCurrentSettings(t *testing.T) {
 				}
 				head = repo.commit(t, "main", map[string]string{target.ConfigPath: "[environment]\nshell = \"new\"\n"})
 				settings = &apiv1.SyncResponse{
-					Environment: &apiv1.Environment{Shell: "new"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
+					Environment:          &apiv1.Environment{Shell: "new"},
+					CommandTimeoutMillis: 60_000,
+					ConfigCommit:         head,
 				}
 			}
 			receiveOnce(t, r, settings)
@@ -1312,7 +1345,9 @@ func TestRecheckWaitsForSettingsOfTheHeadsConfiguration(t *testing.T) {
 
 	probe() // the lease's configuration is not the head's
 	receiveOnce(t, r, &apiv1.SyncResponse{
-		Environment: &apiv1.Environment{Shell: "working"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+		Environment:          &apiv1.Environment{Shell: "working"},
+		CommandTimeoutMillis: 60_000,
+		ConfigCommit:         repo.main,
 	})
 	probe() // nor is the control plane's, yet
 	if fake.count("print-dev-env") != calls || requestOnce(t, r).GetEnvironmentError() == "" {
@@ -1320,7 +1355,9 @@ func TestRecheckWaitsForSettingsOfTheHeadsConfiguration(t *testing.T) {
 	}
 
 	receiveOnce(t, r, &apiv1.SyncResponse{
-		Environment: &apiv1.Environment{Shell: "new"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
+		Environment:          &apiv1.Environment{Shell: "new"},
+		CommandTimeoutMillis: 60_000,
+		ConfigCommit:         head,
 	})
 	probe()
 	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
@@ -1344,7 +1381,9 @@ func TestRecheckUsesLastValidSettingsAtRejectedHead(t *testing.T) {
 	}
 	head := repo.commit(t, "main", map[string]string{target.ConfigPath: "unknown = true\n"})
 	settings := &apiv1.SyncResponse{
-		Environment: &apiv1.Environment{Shell: "default"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+		Environment:          &apiv1.Environment{Shell: "default"},
+		CommandTimeoutMillis: 60_000,
+		ConfigCommit:         repo.main,
 	}
 	receiveOnce(t, r, settings)
 	r.startRecheck(t.Context())
@@ -1394,7 +1433,9 @@ func TestRecheckRetriesAnUnchangedTreeUnderALongerTimeout(t *testing.T) {
 	}
 
 	receiveOnce(t, r, &apiv1.SyncResponse{
-		Environment: &apiv1.Environment{Shell: "default"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+		Environment:          &apiv1.Environment{Shell: "default"},
+		CommandTimeoutMillis: 60_000,
+		ConfigCommit:         repo.main,
 	})
 	r.nextRecheck = time.Time{}
 	r.startRecheck(t.Context())

@@ -101,10 +101,18 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 	// Like the log reader, a replay posts demand for the recorded generation.
 	return r.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: key.ID, Role: journeyjudge.Role, Charged: []int{issue},
-			StartHead: removal.Head, Profile: profile.String(), Rates: r.budget.Rates(profile),
+			WorkItem:  key.ID,
+			Role:      journeyjudge.Role,
+			Charged:   []int{issue},
+			StartHead: removal.Head,
+			Profile:   profile.String(),
+			Rates:     r.budget.Rates(profile),
 		},
-		Generation: generation, Slots: map[string]int{"agent": 1}, Brief: brief, Files: files, TrimFileTails: true,
+		Generation:    generation,
+		Slots:         map[string]int{"agent": 1},
+		Brief:         brief,
+		Files:         files,
+		TrimFileTails: true,
 	})
 }
 

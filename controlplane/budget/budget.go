@@ -361,8 +361,10 @@ func (b *Budget) stepHold(ctx context.Context, issue int, item itemSpend) (time.
 		item.row.Revision++
 	}
 	state, after, err := b.decisions.Hold(ctx, decisions.HoldRequest{
-		Number: issue, Category: decisions.HoldSpend, Cause: strconv.Itoa(record.Seq),
-		What: fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.total-record.Baseline, item.cap),
+		Number:   issue,
+		Category: decisions.HoldSpend,
+		Cause:    strconv.Itoa(record.Seq),
+		What:     fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.total-record.Baseline, item.cap),
 	})
 	if err != nil || state != decisions.Released {
 		return after, err

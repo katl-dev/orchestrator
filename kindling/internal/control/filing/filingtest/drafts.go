@@ -11,22 +11,28 @@ func FormBody(what, done string) string {
 
 func LeaseDraft() issue.Draft {
 	return issue.Draft{
-		Key: "lease-parser", Title: "Parse the lease file", Kind: issue.DraftTask,
-		Body: FormBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
+		Key:   "lease-parser",
+		Title: "Parse the lease file",
+		Kind:  issue.DraftTask,
+		Body:  FormBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
 	}
 }
 
 func TableDraft() issue.Draft {
 	return issue.Draft{
-		Key: "status-table", Title: "Render the status table", Kind: issue.DraftTask,
-		Body: FormBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
+		Key:   "status-table",
+		Title: "Render the status table",
+		Kind:  issue.DraftTask,
+		Body:  FormBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
 	}
 }
 
 func BudgetDraft() issue.Draft {
 	return issue.Draft{
-		Key: "retry-budget", Title: "Bound the retry budget", Kind: issue.DraftTask,
-		Body: FormBody("Stop retrying a failed upload once the budget is spent.", "an exhausted budget ends the retries."),
+		Key:   "retry-budget",
+		Title: "Bound the retry budget",
+		Kind:  issue.DraftTask,
+		Body:  FormBody("Stop retrying a failed upload once the budget is spent.", "an exhausted budget ends the retries."),
 	}
 }
 

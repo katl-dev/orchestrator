@@ -93,7 +93,10 @@ func newNitRun(t *testing.T, files map[string]string, nitPaths ...string) *nitRu
 	for i, path := range nitPaths {
 		at := ledger.Location{Path: path, Line: 1}
 		review.Findings = append(review.Findings, issue.Finding{
-			Location: at, Severity: issue.SeverityNit, Disposition: reviewpolicy.Nit, Body: fmt.Sprintf("Reword number %d.", i),
+			Location:    at,
+			Severity:    issue.SeverityNit,
+			Disposition: reviewpolicy.Nit,
+			Body:        fmt.Sprintf("Reword number %d.", i),
 		})
 	}
 	r.o = issue.Snapshot{Issue: github.Issue{Number: 7, State: "open"}, PR: pr, Review: review}

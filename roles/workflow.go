@@ -22,8 +22,11 @@ type OperatorWorkflow struct {
 // rules as role results.
 func (w OperatorWorkflow) Validate(kind string) error {
 	group := document{
-		"start": w.Start, "commands": w.Commands, "progress": w.Progress,
-		"errors": w.Errors, "end": w.End,
+		"start":    w.Start,
+		"commands": w.Commands,
+		"progress": w.Progress,
+		"errors":   w.Errors,
+		"end":      w.End,
 	}
 	if problems := checkWorkflow(group, kind, "workflow", true); len(problems) != 0 {
 		return &Invalid{Problems: problems}

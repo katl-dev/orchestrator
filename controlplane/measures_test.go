@@ -31,7 +31,10 @@ func settleMeasuredAttempt(t *testing.T, store *Store) AttemptRecord {
 	t.Helper()
 	ctx := t.Context()
 	grant := grantAttempt(t, store, Grant{
-		WorkItem: "A", Role: "implementer", Profile: "fixture/model/medium", Charged: []int{7},
+		WorkItem: "A",
+		Role:     "implementer",
+		Profile:  "fixture/model/medium",
+		Charged:  []int{7},
 	})
 	record, apply, err := store.EndAttempt(ctx, grant.ID, AttemptResult{Outcome: measures.OutcomeDone})
 	if err != nil || !apply {
@@ -156,7 +159,8 @@ func TestMeasuresRecomputeRunnerMetrics(t *testing.T) {
 	waitForMeasures(t, handler, "# TYPE katl_orchestrator_runner_credential_matches counter\n", "")
 
 	syncRunner(t, leases, "a", SyncReport{
-		CredentialMatches: map[string]int64{"result": 0}, DiskOrphans: map[string]int64{"work_item": 0},
+		CredentialMatches: map[string]int64{"result": 0},
+		DiskOrphans:       map[string]int64{"work_item": 0},
 	})
 	waitForMeasures(t, handler, matches+" 0\n", "")
 	waitForMeasures(t, handler, orphans+" 0\n", "")

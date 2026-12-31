@@ -143,23 +143,39 @@ func TestPendingPushEligibility(t *testing.T) {
 		change     func(*fixture)
 		wantPush   bool
 	}{
-		{name: "moved branch", branch: true, change: func(f *fixture) {
-			f.repo.Commit(issue.BranchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
-		}},
-		{name: "closed issue", branch: true, change: func(f *fixture) {
-			f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
-		}},
-		{name: "held issue", branch: true, change: func(f *fixture) {
-			f.edit(func(st *githubtest.State) { st.Issue.Labels = labelsNamed(issue.LabelActionNeeded) })
-		}},
-		{name: "held pull request", branch: true, change: func(f *fixture) {
-			branch := f.issueBranchHead()
-			f.edit(func(st *githubtest.State) {
-				st.PR = githubtest.OpenPR(branch, true)
-				st.PR.Head.Ref = issue.BranchName(7)
-				st.PR.Labels = labelsNamed(issue.LabelActionNeeded)
-			})
-		}},
+		{
+			name:   "moved branch",
+			branch: true,
+			change: func(f *fixture) {
+				f.repo.Commit(issue.BranchName(7), map[string]string{"moved.txt": "other work\n"}, "move branch")
+			},
+		},
+		{
+			name:   "closed issue",
+			branch: true,
+			change: func(f *fixture) {
+				f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
+			},
+		},
+		{
+			name:   "held issue",
+			branch: true,
+			change: func(f *fixture) {
+				f.edit(func(st *githubtest.State) { st.Issue.Labels = labelsNamed(issue.LabelActionNeeded) })
+			},
+		},
+		{
+			name:   "held pull request",
+			branch: true,
+			change: func(f *fixture) {
+				branch := f.issueBranchHead()
+				f.edit(func(st *githubtest.State) {
+					st.PR = githubtest.OpenPR(branch, true)
+					st.PR.Head.Ref = issue.BranchName(7)
+					st.PR.Labels = labelsNamed(issue.LabelActionNeeded)
+				})
+			},
+		},
 		{name: "empty lease with existing branch", branch: true, emptyLease: true},
 		{name: "empty lease with absent branch", emptyLease: true, wantPush: true},
 	} {

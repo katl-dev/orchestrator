@@ -11,21 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
-	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/agent"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 // Cancelling the job would kill the check and lose its report. A plain drain
@@ -102,7 +101,8 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			// The result has already arrived when the switch reaps the child.
 			h.reported = []int{0}
 			f.s.config().Commands.Check = []string{
-				"bash", "-ec",
+				"bash",
+				"-ec",
 				"if test ! -e checked; then touch checked; exit 1; fi",
 			}
 			before := f.document().Ledger
@@ -156,7 +156,8 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			}
 			requireNext(t, f, decide.ActImplement)
 			f.s.config().Commands.Check = []string{
-				"bash", "-ec",
+				"bash",
+				"-ec",
 				`test "$(cat partial.txt)" = unfinished && test "$(cat after-snapshot.txt)" = retained &&
 				test "$(cat a.txt)" = edited && test "$(cat b.txt)" = retained-tracked && touch checked`,
 			}
@@ -204,7 +205,9 @@ func TestSwitchInterruptsAndContinuesAuthor(t *testing.T) {
 	f.s.config().Models["two/c"] = model
 	head := f.seedReplan(ledger.OutcomeChanges, decidetest.AttemptRow(""))
 	review := issue.Review{
-		Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/d/low",
+		Head:     head,
+		Verdict:  ledger.OutcomeChanges,
+		Profile:  "two/d/low",
 		Findings: []issue.Finding{jobstest.BlockingAt("old-pr.txt", 1, issue.GroundRegression, 0)},
 	}
 	f.seedReview(review)
@@ -893,10 +896,17 @@ func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
 
 // Replaying the second turn must compare its check to the first failure.
 func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
-	stopped := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-		Kind: ledger.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
-		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
-	}})
+	stopped := mustTemplated(author.ImplementerResult{
+		Status: ledger.OutcomeStopped,
+		Need: ledger.Need{
+			Kind:    ledger.NeedHandover,
+			Summary: "The check keeps failing",
+			What:    "Tried the repair",
+			Why:     "The same failure persists",
+			State:   "The check reports the same problem",
+			Suggest: "retry",
+		},
+	})
 	f, h := switchAuthorFixture(t, []string{replanDelivery, replanDelivery, stopped},
 		"printf first > partial.txt", "printf repaired > partial.txt\n"+holdChild)
 	h.reported = []int{1}
@@ -946,10 +956,17 @@ func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
 // restart. Replaying that checkpoint instead of relaunching loses the result.
 func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 	environment := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: environmentNeed()})
-	stopped := mustTemplated(author.ImplementerResult{Status: ledger.OutcomeStopped, Need: ledger.Need{
-		Kind: ledger.NeedHandover, Summary: "The check keeps failing", What: "Tried the repair",
-		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
-	}})
+	stopped := mustTemplated(author.ImplementerResult{
+		Status: ledger.OutcomeStopped,
+		Need: ledger.Need{
+			Kind:    ledger.NeedHandover,
+			Summary: "The check keeps failing",
+			What:    "Tried the repair",
+			Why:     "The same failure persists",
+			State:   "The check reports the same problem",
+			Suggest: "retry",
+		},
+	})
 	for _, tc := range []struct {
 		name        string
 		results     []string
@@ -960,19 +977,31 @@ func TestSwitchResumedInterruptedRoundKeepsProgress(t *testing.T) {
 		wantRounds  int
 	}{
 		{
-			name: "repeated failure", results: []string{replanDelivery, replanDelivery, replanDelivery, stopped},
-			scripts: []string{"", holdChild}, resumeAt: 2, max: 3,
-			wantOutcome: ledger.OutcomeNoProgress, wantRounds: 2,
+			name:        "repeated failure",
+			results:     []string{replanDelivery, replanDelivery, replanDelivery, stopped},
+			scripts:     []string{"", holdChild},
+			resumeAt:    2,
+			max:         3,
+			wantOutcome: ledger.OutcomeNoProgress,
+			wantRounds:  2,
 		},
 		{
-			name: "exhausted reload", results: []string{environment, replanDelivery, replanDelivery, environment},
-			scripts: []string{"", "", holdChild}, resumeAt: 3, max: 2,
-			wantOutcome: ledger.OutcomeStopped, wantRounds: 2,
+			name:        "exhausted reload",
+			results:     []string{environment, replanDelivery, replanDelivery, environment},
+			scripts:     []string{"", "", holdChild},
+			resumeAt:    3,
+			max:         2,
+			wantOutcome: ledger.OutcomeStopped,
+			wantRounds:  2,
 		},
 		{
-			name: "earned refusal round", results: []string{`{"status":"invalid"}`, replanDelivery, replanDelivery, replanDelivery},
-			scripts: []string{"", holdChild, "", "printf fixed > fixed"}, resumeAt: 2, max: 2,
-			wantOutcome: ledger.OutcomeDone, wantRounds: 3,
+			name:        "earned refusal round",
+			results:     []string{`{"status":"invalid"}`, replanDelivery, replanDelivery, replanDelivery},
+			scripts:     []string{"", holdChild, "", "printf fixed > fixed"},
+			resumeAt:    2,
+			max:         2,
+			wantOutcome: ledger.OutcomeDone,
+			wantRounds:  3,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1122,9 +1151,13 @@ func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeApprove, Profile: "one/b/low"})
 	requireNext(t, f, decide.ActMerge)
 	f.seed(func(d *issue.Document) {
-		d.Suspended = &issue.SuspendedJob{Kind: "fix", Expected: head, Attempts: []issue.SuspendedAttempt{{
-			Attempt: decidetest.AttemptRow(config.RoleFixer, decidetest.WithStarted(time.Now()), decidetest.WithCost(5)),
-		}}}
+		d.Suspended = &issue.SuspendedJob{
+			Kind:     "fix",
+			Expected: head,
+			Attempts: []issue.SuspendedAttempt{{
+				Attempt: decidetest.AttemptRow(config.RoleFixer, decidetest.WithStarted(time.Now()), decidetest.WithCost(5)),
+			}},
+		}
 	})
 	f.restartReplan()
 	f.must()
@@ -1142,9 +1175,12 @@ func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
 func TestSwitchSettlesClosedIssueOutsideOpenGraph(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
 	f.seed(func(d *issue.Document) {
-		d.Suspended = &issue.SuspendedJob{Kind: "implement", Attempts: []issue.SuspendedAttempt{{
-			Attempt: decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(time.Now()), decidetest.WithCost(3)),
-		}}}
+		d.Suspended = &issue.SuspendedJob{
+			Kind: "implement",
+			Attempts: []issue.SuspendedAttempt{{
+				Attempt: decidetest.AttemptRow(config.RoleImplementer, decidetest.WithStarted(time.Now()), decidetest.WithCost(3)),
+			}},
+		}
 	})
 	f.edit(func(st *githubtest.State) { st.Issue.State = "closed" })
 	f.restartReplan()

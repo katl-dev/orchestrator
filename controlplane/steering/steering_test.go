@@ -9,6 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
@@ -21,10 +26,6 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/internal/cli"
 	"github.com/katl-dev/orchestrator/issues"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -94,7 +95,9 @@ func (f fixture) releaseIssue(t *testing.T, number int64) {
 		t.Fatal(err)
 	}
 	if _, err := f.store.Write(t.Context(), controlplane.Key{Kind: controlplane.Release, ID: key}, controlplane.Change{
-		Phase: string(release.Opening), Data: data, Cause: "release checkpointed",
+		Phase: string(release.Opening),
+		Data:  data,
+		Cause: "release checkpointed",
 	}); err != nil {
 		t.Fatal(err)
 	}

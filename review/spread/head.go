@@ -242,7 +242,11 @@ func measureHead(git func(...string) ([]byte, error), base, head string, classif
 			continue
 		}
 		result.Candidates = append(result.Candidates, Candidate{
-			ID: id, Kind: RepeatedEdit, Edit: edit, Paths: paths, FileCount: len(paths),
+			ID:        id,
+			Kind:      RepeatedEdit,
+			Edit:      edit,
+			Paths:     paths,
+			FileCount: len(paths),
 		})
 	}
 	slices.SortFunc(result.Identities, func(a, b HeadIdentity) int { return cmp.Compare(a.ID, b.ID) })
@@ -365,8 +369,11 @@ func fitSite(site Site, allowance int) (Site, bool) {
 		return site, true
 	}
 	base := Site{
-		Path: site.Path, OldLine: site.OldLine, NewLine: site.NewLine,
-		OmittedBeforeBytes: len(site.Before), OmittedAfterBytes: len(site.After),
+		Path:               site.Path,
+		OldLine:            site.OldLine,
+		NewLine:            site.NewLine,
+		OmittedBeforeBytes: len(site.Before),
+		OmittedAfterBytes:  len(site.After),
 	}
 	budget := newElementBudget(allowance-1, base)
 	if budget.overdrawn() {

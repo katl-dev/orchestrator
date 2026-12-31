@@ -53,7 +53,8 @@ func TestTrackerServer(t *testing.T) {
 	call := func() *mcp.CallToolResult {
 		t.Helper()
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{
-			Name: ReadDiff, Arguments: json.RawMessage(`{"number":42,"paths":["one.go"],"content":true}`),
+			Name:      ReadDiff,
+			Arguments: json.RawMessage(`{"number":42,"paths":["one.go"],"content":true}`),
 		})
 		if err != nil {
 			t.Fatal(err)

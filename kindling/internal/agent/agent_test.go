@@ -130,9 +130,13 @@ func TestTruncatedStreamHasNoEnd(t *testing.T) {
 func TestCodexPrepareRestatesSchemaOnResume(t *testing.T) {
 	dir := t.TempDir()
 	spec := Spec{
-		Profile: Profile{"codex", "luna", "low"}, ModelID: "m",
-		Instructions: "INSTR", Brief: "BRIEF", ResultSchema: json.RawMessage(`{}`),
-		Resume: "thread-1", LaunchHostDir: dir,
+		Profile:       Profile{"codex", "luna", "low"},
+		ModelID:       "m",
+		Instructions:  "INSTR",
+		Brief:         "BRIEF",
+		ResultSchema:  json.RawMessage(`{}`),
+		Resume:        "thread-1",
+		LaunchHostDir: dir,
 	}
 	l, err := (&Codex{Bin: "/nix/store/x/bin/codex", Home: "/h"}).Prepare(spec)
 	if err != nil {

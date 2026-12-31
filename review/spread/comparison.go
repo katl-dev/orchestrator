@@ -215,7 +215,8 @@ func compareSide(git func(...string) ([]byte, error), classify func(string) Clas
 					side.Notes = append(side.Notes, "original unit files changed scope for "+original.Path)
 					for _, dir := range slices.Sorted(maps.Keys(byDir)) {
 						row.Parts = append(row.Parts, NamedCohort{
-							Name: Name{Path: dir, Revision: w.End, Unit: true}, Cohort: w.summarize(byDir[dir]),
+							Name:   Name{Path: dir, Revision: w.End, Unit: true},
+							Cohort: w.summarize(byDir[dir]),
 						})
 					}
 				}

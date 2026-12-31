@@ -40,8 +40,11 @@ func briefs(t *testing.T) (*author.Briefs, issue.Snapshot) {
 		Config: func() *config.Config { return &config.Config{} },
 		Log:    log,
 		Facts: &facts.Facts{
-			Log: log, GitHub: gh, Repo: func() string { return "o/r" },
-			Trusts: func(string) bool { return true }, Published: func(int64) bool { return false },
+			Log:       log,
+			GitHub:    gh,
+			Repo:      func() string { return "o/r" },
+			Trusts:    func(string) bool { return true },
+			Published: func(int64) bool { return false },
 		},
 		GitHub:  gh,
 		Git:     noReports{},

@@ -52,9 +52,14 @@ func TestCeilingSplitAcceptsEscapedOutcome(t *testing.T) {
 		return scope + "\n\n**Done when:** " + done + "\n\n**Design:** docs/design/issues.md\n"
 	}
 	raw, err := json.Marshal(ledger.Triage{
-		Action: ledger.TriageSplit, Reason: "Two outcomes", Guidance: "The scope changed.", Defect: issue.DefectNone,
-		MovedOutcome: "The parser recognizes\n  `<!--` and `@lease`.", Title: "Extract the parser",
-		Body: body("Read lease files.", moved), ReplacementBody: body("The queue.", "the queue expires leases."),
+		Action:          ledger.TriageSplit,
+		Reason:          "Two outcomes",
+		Guidance:        "The scope changed.",
+		Defect:          issue.DefectNone,
+		MovedOutcome:    "The parser recognizes\n  `<!--` and `@lease`.",
+		Title:           "Extract the parser",
+		Body:            body("Read lease files.", moved),
+		ReplacementBody: body("The queue.", "the queue expires leases."),
 	})
 	if err != nil {
 		t.Fatal(err)

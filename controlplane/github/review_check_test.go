@@ -38,17 +38,23 @@ func TestReviewCheckConstructors(t *testing.T) {
 						t.Fatal(err)
 					}
 					assertCheck(t, got, CheckState{
-						Status: "completed", Conclusion: tc.conclusion, Title: tc.title,
-						Summary: "[Review in force](" + reviewURL + ")",
+						Status:     "completed",
+						Conclusion: tc.conclusion,
+						Title:      tc.title,
+						Summary:    "[Review in force](" + reviewURL + ")",
 					})
 				})
 			}
 			assertCheck(t, QueuedReviewCheck(prefix, head, class.risky), CheckState{
-				Status: "queued", Title: "Review queued", Summary: "The head has been classified.",
+				Status:  "queued",
+				Title:   "Review queued",
+				Summary: "The head has been classified.",
 			})
 			assertCheck(t, NoReviewNeededCheck(prefix, head, class.risky), CheckState{
-				Status: "completed", Conclusion: "neutral", Title: "No review needed",
-				Summary: "This head does not require a review.",
+				Status:     "completed",
+				Conclusion: "neutral",
+				Title:      "No review needed",
+				Summary:    "This head does not require a review.",
 			})
 		})
 	}

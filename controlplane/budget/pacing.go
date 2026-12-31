@@ -43,9 +43,16 @@ func (b *Budget) Pacing() (Pacing, bool) {
 		for i, pace := range b.last.pools[name].limits {
 			limit := pool.Limits[i]
 			limits = append(limits, LimitPacing{
-				Window: limit.Window, Scope: limit.Scope, Paced: limit.Paced,
-				State: pace.state.String(), Used: pace.used, Lead: pace.lead, UsedKnown: pace.usedKnown,
-				Reset: pace.reset, ResetSource: string(pace.source), Uncalibrated: pace.uncalibrated,
+				Window:       limit.Window,
+				Scope:        limit.Scope,
+				Paced:        limit.Paced,
+				State:        pace.state.String(),
+				Used:         pace.used,
+				Lead:         pace.lead,
+				UsedKnown:    pace.usedKnown,
+				Reset:        pace.reset,
+				ResetSource:  string(pace.source),
+				Uncalibrated: pace.uncalibrated,
 			})
 		}
 		view.Pools = append(view.Pools, PoolPacing{Name: name, Limits: limits})

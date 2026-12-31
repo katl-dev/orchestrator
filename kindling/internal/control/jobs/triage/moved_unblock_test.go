@@ -103,9 +103,14 @@ func triageFacts(t *testing.T, st *githubtest.State, dir string) (githubtest.Git
 	t.Helper()
 	g, gh := controltest.NewGitHub(t, st)
 	return g, realText{Facts: &facts.Facts{
-		Log: slog.New(slog.DiscardHandler), GitHub: gh, Repo: func() string { return "o/r" },
-		Published: func(int64) bool { return false }, Trusts: func(login string) bool { return login == "me" },
-		DefaultRef: func() string { return "main" }, Git: issueDirs(dir), Waits: func() *backlog.Graph { return nil },
+		Log:        slog.New(slog.DiscardHandler),
+		GitHub:     gh,
+		Repo:       func() string { return "o/r" },
+		Published:  func(int64) bool { return false },
+		Trusts:     func(login string) bool { return login == "me" },
+		DefaultRef: func() string { return "main" },
+		Git:        issueDirs(dir),
+		Waits:      func() *backlog.Graph { return nil },
 	}}
 }
 
@@ -123,8 +128,10 @@ func openSeven() *githubtest.State {
 // omitting it from final triage, or showing it twice for a plain stop.
 func TestBriefKeepsTheOriginalNeed(t *testing.T) {
 	need := ledger.Need{
-		Kind: ledger.NeedPrerequisite, Summary: "Expiry support is missing.",
-		What: "The lease parser rejects the expiry field.", Why: "The parser lives in a separate package.",
+		Kind:    ledger.NeedPrerequisite,
+		Summary: "Expiry support is missing.",
+		What:    "The lease parser rejects the expiry field.",
+		Why:     "The parser lives in a separate package.",
 	}
 	stop := ledger.Attempt{Role: config.RoleImplementer}
 	stop.Stop(need)
@@ -188,7 +195,9 @@ func TestBriefOrdersEvidence(t *testing.T) {
 	pr := &github.PR{Number: 70, State: "open"}
 	pr.Head.SHA = "h1"
 	o := issue.Snapshot{
-		Issue: st.Issue, PR: pr, Plan: &issue.Plan{Started: start, Text: "Build the scheduler"},
+		Issue:        st.Issue,
+		PR:           pr,
+		Plan:         &issue.Plan{Started: start, Text: "Build the scheduler"},
 		LatestReview: &issue.Review{Summary: "s", Verdict: ledger.OutcomeDesign},
 		Ledger: ledger.Ledger{Attempts: []ledger.Attempt{
 			{Role: config.RoleImplementer, Outcome: ledger.OutcomeChecksFailed, Detail: "obsolete diagnostic"},
@@ -203,10 +212,17 @@ func TestBriefOrdersEvidence(t *testing.T) {
 
 	previous := -1
 	for _, section := range []string{
-		"# Issue #7", "## Why it stopped", "## Last check report\n\nCheck failed: lease expiry is absent.",
-		"## Latest review", "Build the scheduler", "## History", "planner `two/d/low` done:",
+		"# Issue #7",
+		"## Why it stopped",
+		"## Last check report\n\nCheck failed: lease expiry is absent.",
+		"## Latest review",
+		"Build the scheduler",
+		"## History",
+		"planner `two/d/low` done:",
 		"- 2026-12-08 10:30 UTC implementer `two/c/low` stopped: lease is missing its expiry " + padding + "…\n",
-		"Open pull request #70", "## Allowed actions", "## Other open issues\n\n- #9: Lease expiry follow-up",
+		"Open pull request #70",
+		"## Allowed actions",
+		"## Other open issues\n\n- #9: Lease expiry follow-up",
 	} {
 		index := strings.Index(brief, section)
 		if index <= previous {
@@ -246,8 +262,10 @@ func TestBriefShowsCurrentLinkedWork(t *testing.T) {
 	brief, _ := triaged(t, text, Order{}, issue.Snapshot{Issue: st.Issue}, ledger.Triage{Action: ledger.TriageRetry})
 
 	contains(t, brief, []string{
-		"o/r#8 (issue, open; blocker)", "o/r#9 (issue, open; dependant)",
-		"o/r#10 (issue, closed; outbound reference)", "o/r#11 (pull, merged; backlink, linked pull request)",
+		"o/r#8 (issue, open; blocker)",
+		"o/r#9 (issue, open; dependant)",
+		"o/r#10 (issue, closed; outbound reference)",
+		"o/r#11 (pull, merged; backlink, linked pull request)",
 	}, []string{"Withheld dependant", "o/r#12", "o/r#13"})
 }
 

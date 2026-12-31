@@ -130,8 +130,15 @@ func SplitProperty(raw json.RawMessage, name string, dst any) (json.RawMessage, 
 // acts on, with the meanings its fields document.
 func TranslateNeed(in Need) ledger.Need {
 	n := ledger.Need{
-		Kind: in.Kind, Summary: in.Missing, Issue: Deref(in.Issue), Tools: in.Commands,
-		State: Deref(in.State), Suggest: Deref(in.Suggest), Category: Deref(in.Category), Scope: Deref(in.Scope), Do: Deref(in.Steps),
+		Kind:     in.Kind,
+		Summary:  in.Missing,
+		Issue:    Deref(in.Issue),
+		Tools:    in.Commands,
+		State:    Deref(in.State),
+		Suggest:  Deref(in.Suggest),
+		Category: Deref(in.Category),
+		Scope:    Deref(in.Scope),
+		Do:       Deref(in.Steps),
 	}
 	switch in.Kind {
 	case ledger.NeedHandover:
@@ -168,9 +175,15 @@ func TranslateFollowUps(prefix string, in []FollowUp, inForce []issue.Draft) ([]
 			return at
 		}
 		d := issue.Draft{
-			Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind,
-			Areas: NonNil(f.Areas), Parent: Deref(f.Parent),
-			After: []int{}, BlockedBy: NonNil(f.BlockedBy), Blocks: NonNil(f.Blocks),
+			Key:            f.Key,
+			Title:          f.Title,
+			Body:           f.Body,
+			Kind:           f.Kind,
+			Areas:          NonNil(f.Areas),
+			Parent:         Deref(f.Parent),
+			After:          []int{},
+			BlockedBy:      NonNil(f.BlockedBy),
+			Blocks:         NonNil(f.Blocks),
 			KindlingChange: MentionsKindling(f.Title, f.Body),
 			Workflow:       f.Workflow,
 		}
@@ -221,10 +234,17 @@ func RenderFollowUps(drafts []issue.Draft) []map[string]any {
 	out := make([]map[string]any, 0, len(drafts))
 	for _, d := range drafts {
 		f := map[string]any{
-			"key": d.Key, "title": d.Title, "body": d.Body, "kind": d.Kind,
-			"areas": NonNil(d.Areas), "parent": nil, "parent_draft": nil,
-			"after": keys(d.After), "blocked_by": NonNil(d.BlockedBy), "blocks": NonNil(d.Blocks),
-			"workflow": d.Workflow,
+			"key":          d.Key,
+			"title":        d.Title,
+			"body":         d.Body,
+			"kind":         d.Kind,
+			"areas":        NonNil(d.Areas),
+			"parent":       nil,
+			"parent_draft": nil,
+			"after":        keys(d.After),
+			"blocked_by":   NonNil(d.BlockedBy),
+			"blocks":       NonNil(d.Blocks),
+			"workflow":     d.Workflow,
 		}
 		if d.Parent != 0 {
 			f["parent"] = d.Parent

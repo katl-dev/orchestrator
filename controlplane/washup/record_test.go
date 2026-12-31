@@ -31,19 +31,25 @@ func TestRebaseTurnSpendByRole(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: "7", Runner: "worker", Role: controlplane.RebaseRole, Charged: []int{7},
-		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{Onto: "base", Turns: []controlplane.TurnGrant{
-			{Role: "resolver", Profile: "test/m/default", Rates: map[string]agent.Price{"m": {Input: 2}}},
-		}}},
+		WorkItem: "7",
+		Runner:   "worker",
+		Role:     controlplane.RebaseRole,
+		Charged:  []int{7},
+		Inputs: controlplane.LeaseInputs{KindInputs: controlplane.RebaseInputs{
+			Onto: "base",
+			Turns: []controlplane.TurnGrant{
+				{Role: "resolver", Profile: "test/m/default", Rates: map[string]agent.Price{"m": {Input: 2}}},
+			},
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{})
 	if err := leases.RecordTurnUsage(ctx, "worker", attempt.ID, attempt.Generation, controlplane.TurnUsage{
-		Role: "resolver", Final: true, Usage: controlplane.UsageSnapshot{
-			Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}},
-		},
+		Role:  "resolver",
+		Final: true,
+		Usage: controlplane.UsageSnapshot{Sequence: 1, Usage: map[string]agent.Tokens{"m": {Input: 1_000_000}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +69,12 @@ func TestSharedAskCountsAsOneAttempt(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
-		WorkItem: "ask-batch", Runner: "worker", Role: roles.DecisionRole, Charged: []int{8, 7},
-		Profile: "test/m/default", Rates: map[string]agent.Price{"model": {Input: 1}},
+		WorkItem: "ask-batch",
+		Runner:   "worker",
+		Role:     roles.DecisionRole,
+		Charged:  []int{8, 7},
+		Profile:  "test/m/default",
+		Rates:    map[string]agent.Price{"model": {Input: 1}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -398,12 +408,15 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	f := &fixture{
-		t: t, store: store, now: time.Now().Add(-time.Minute),
+		t:      t,
+		store:  store,
+		now:    time.Now().Add(-time.Minute),
 		github: &fakeGitHub{comments: make(map[int][]decisions.Comment), labels: make(map[int][]string)},
 		asker:  &fakeAsker{answer: "continue"},
 	}
 	f.service, err = decisions.New(store, f.github, f.asker, decisions.Config{
-		Prefix: "seter", Now: func() time.Time { return f.now },
+		Prefix: "seter",
+		Now:    func() time.Time { return f.now },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -414,8 +427,11 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) grant(number int, role, profile string, charged ...int) controlplane.AttemptRecord {
 	f.t.Helper()
 	record, err := f.store.GrantAttempt(f.t.Context(), controlplane.Grant{
-		WorkItem: controlplane.IssueKey(number).ID, Role: role, Profile: profile, Charged: charged,
-		Rates: map[string]agent.Price{"model": {Input: 1}},
+		WorkItem: controlplane.IssueKey(number).ID,
+		Role:     role,
+		Profile:  profile,
+		Charged:  charged,
+		Rates:    map[string]agent.Price{"model": {Input: 1}},
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -426,8 +442,12 @@ func (f *fixture) grant(number int, role, profile string, charged ...int) contro
 func (f *fixture) finish(record controlplane.AttemptRecord, outcome measures.Outcome, dollars int64) {
 	f.t.Helper()
 	_, _, err := f.store.EndAttempt(f.t.Context(), record.ID, controlplane.AttemptResult{
-		Outcome: outcome, Need: "prerequisite", Verdict: "approve", UsageSequence: 1, UsageFinal: true,
-		Usage: map[string]agent.Tokens{"model": {Input: dollars * 1_000_000}},
+		Outcome:       outcome,
+		Need:          "prerequisite",
+		Verdict:       "approve",
+		UsageSequence: 1,
+		UsageFinal:    true,
+		Usage:         map[string]agent.Tokens{"model": {Input: dollars * 1_000_000}},
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -436,9 +456,16 @@ func (f *fixture) finish(record controlplane.AttemptRecord, outcome measures.Out
 
 func question(number int, cause string) decisions.Question {
 	return decisions.Question{
-		Target: number, Rule: "classify", Cause: cause, Kind: "classification", Urgent: true,
-		Text: questionText, Context: contextText, Options: []string{"continue", "stop"},
-		Default: "stop", Deadline: time.Hour,
+		Target:   number,
+		Rule:     "classify",
+		Cause:    cause,
+		Kind:     "classification",
+		Urgent:   true,
+		Text:     questionText,
+		Context:  contextText,
+		Options:  []string{"continue", "stop"},
+		Default:  "stop",
+		Deadline: time.Hour,
 	}
 }
 
@@ -512,7 +539,9 @@ func (g *fakeGitHub) Comments(_ context.Context, number int) ([]decisions.Commen
 func (g *fakeGitHub) CreateComment(_ context.Context, number int, body string) (int64, error) {
 	g.lastID++
 	g.comments[number] = append(g.comments[number], decisions.Comment{
-		ID: g.lastID, Body: body, URL: fmt.Sprintf("https://example.test/comments/%d", g.lastID),
+		ID:   g.lastID,
+		Body: body,
+		URL:  fmt.Sprintf("https://example.test/comments/%d", g.lastID),
 	})
 	return g.lastID, nil
 }

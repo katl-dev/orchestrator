@@ -219,7 +219,10 @@ func TestIssueReadsRetryEditHistoryFailure(t *testing.T) {
 			var stage atomic.Int32
 			api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 				issue := map[string]any{
-					"number": 7, "state": "OPEN", "body": "Source text", "issueFieldValues": map[string]any{},
+					"number":           7,
+					"state":            "OPEN",
+					"body":             "Source text",
+					"issueFieldValues": map[string]any{},
 				}
 				repo := map[string]any{"issue": issue}
 				path := []any{"repository", "issue", "userContentEdits"}

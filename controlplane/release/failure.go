@@ -93,8 +93,13 @@ func (r reconciler) retryRun(ctx context.Context, cfg target.Config, rec *stored
 		inputs[cfg.Release.Publish.RetryInput] = judge.EvidencePrefix(j.Reason, field.ProseCap)
 	}
 	retry := Dispatch{
-		Workflow: d.Workflow, Ref: d.Ref, Inputs: inputs, Version: d.Version,
-		Step: d.Step, Head: head, Retry: true,
+		Workflow: d.Workflow,
+		Ref:      d.Ref,
+		Inputs:   inputs,
+		Version:  d.Version,
+		Step:     d.Step,
+		Head:     head,
+		Retry:    true,
 	}
 	previous := rec.Dispatches[index]
 	j.Followed = followedRetry
@@ -286,8 +291,11 @@ func (r reconciler) runBlocker(cfg target.Config, rec *storedRelease, d Dispatch
 		return Blocker{}, err
 	}
 	return Blocker{
-		Source: int(rec.Issue.ObjectID), Key: string(d.Step) + "-" + judge.EvidencePrefix(d.head(), 40),
-		Title: title, Body: prose, Priority: cfg.Priority.Option(1),
+		Source:   int(rec.Issue.ObjectID),
+		Key:      string(d.Step) + "-" + judge.EvidencePrefix(d.head(), 40),
+		Title:    title,
+		Body:     prose,
+		Priority: cfg.Priority.Option(1),
 	}, nil
 }
 

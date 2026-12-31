@@ -91,8 +91,10 @@ func (t *Template) objectSchema(entries []Entry) map[string]any {
 	}
 	properties.WriteByte('}')
 	return map[string]any{
-		"type": jsonObject, "additionalProperties": false,
-		"properties": json.RawMessage(properties.Bytes()), "required": required,
+		"type":                 jsonObject,
+		"additionalProperties": false,
+		"properties":           json.RawMessage(properties.Bytes()),
+		"required":             required,
 	}
 }
 
@@ -121,9 +123,7 @@ func (t *Template) entrySchema(e Entry) json.RawMessage {
 
 	if e.List > 0 {
 		kind = jsonArray
-		schema = map[string]any{
-			"type": kind, "items": schema, "maxItems": e.List, "minItems": e.Min,
-		}
+		schema = map[string]any{"type": kind, "items": schema, "maxItems": e.List, "minItems": e.Min}
 	}
 	if e.nullable() {
 		if kind == jsonObject {

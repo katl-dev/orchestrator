@@ -19,13 +19,18 @@ func measuredReview(t *testing.T, id, title string, window bool, candidates ...s
 	t.Helper()
 	evidence := &roles.ArchitectureContext{Window: window}
 	answer := roles.SpreadAnswer{
-		Decision: "issue", Reason: "Two callers repeat this decision.", Obligation: "Choose the deadline.",
-		NextEdit: "Changing the deadline requires changing each caller.",
-		Cost:     "Sharing the calculation adds a dependency but removes repeated edits.",
+		Decision:   "issue",
+		Reason:     "Two callers repeat this decision.",
+		Obligation: "Choose the deadline.",
+		NextEdit:   "Changing the deadline requires changing each caller.",
+		Cost:       "Sharing the calculation adds a dependency but removes repeated edits.",
 		Correction: &roles.SpreadCorrection{
-			Title: title, Kind: "task", Change: "Share the calculation and preserve both defaults.",
-			Acceptance: "Each caller applies the deadline when a request expires.",
-			Planning:   "direct", PlanningReason: "The boundary and callers are known.",
+			Title:          title,
+			Kind:           "task",
+			Change:         "Share the calculation and preserve both defaults.",
+			Acceptance:     "Each caller applies the deadline when a request expires.",
+			Planning:       "direct",
+			PlanningReason: "The boundary and callers are known.",
 		},
 	}
 	for _, candidate := range candidates {
