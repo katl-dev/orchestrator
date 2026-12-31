@@ -109,6 +109,7 @@ type QueueRemoval struct {
 
 // Records are the inputs of the exporter.
 type Records struct {
+	Reviews    ReviewRecords
 	Attempts   []Attempt
 	Runners    []Runner
 	MergedPRs  []MergedPR

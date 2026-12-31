@@ -555,15 +555,23 @@ func itemReviews(ctx context.Context, store *controlplane.Store, item controlpla
 		if !strings.HasPrefix(key.ID, item.ID+"/") {
 			continue
 		}
-		row, err := store.Get(ctx, key)
+		record, err := loadReview(ctx, store, key)
 		if err != nil {
 			return nil, err
-		}
-		var record reviewRecord
-		if err := json.Unmarshal(row.Data, &record); err != nil {
-			return nil, fmt.Errorf("decode Review %s: %w", key.ID, err)
 		}
 		reviews = append(reviews, record.Review)
 	}
 	return reviews, nil
+}
+
+func loadReview(ctx context.Context, store *controlplane.Store, key controlplane.Key) (reviewRecord, error) {
+	row, err := store.Get(ctx, key)
+	if err != nil {
+		return reviewRecord{}, err
+	}
+	var record reviewRecord
+	if err := json.Unmarshal(row.Data, &record); err != nil {
+		return reviewRecord{}, fmt.Errorf("decode Review %s: %w", key.ID, err)
+	}
+	return record, nil
 }

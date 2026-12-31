@@ -667,7 +667,7 @@ func TestBudgetShowsPacingAndWindowedSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loop, err := controlplane.NewMeasuresLoop(f.store, f.exporter, nil, nil)
+	loop, err := controlplane.NewMeasuresLoop(f.store, f.exporter, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,28 +14,33 @@ import (
 // MeasuresLoop recomputes measures on attempt, runner, pull request and
 // issue changes, and at least every five minutes as the reporting windows move.
 type MeasuresLoop struct {
-	store      *Store
-	exporter   *measures.Exporter
-	github     func(context.Context) ([]measures.MergedPR, map[int]bool, error)
-	mergeHeads func(context.Context) ([]measures.MergeHead, error)
-	interval   time.Duration
-	now        func() time.Time
-	wake       chan struct{}
+	store         *Store
+	exporter      *measures.Exporter
+	github        func(context.Context) ([]measures.MergedPR, map[int]bool, error)
+	mergeHeads    func(context.Context) ([]measures.MergeHead, error)
+	reviews       func(context.Context) (measures.ReviewRecords, error)
+	lastReviews   measures.ReviewRecords
+	reviewTimeout time.Duration
+	interval      time.Duration
+	now           func() time.Time
+	wake          chan struct{}
 }
 
-// NewMeasuresLoop reads GitHub facts and local merge records when their sources are supplied.
-func NewMeasuresLoop(store *Store, exporter *measures.Exporter, github func(context.Context) ([]measures.MergedPR, map[int]bool, error), mergeHeads func(context.Context) ([]measures.MergeHead, error)) (*MeasuresLoop, error) {
+// NewMeasuresLoop reads GitHub facts, local merge records and review records when their sources are supplied.
+func NewMeasuresLoop(store *Store, exporter *measures.Exporter, github func(context.Context) ([]measures.MergedPR, map[int]bool, error), mergeHeads func(context.Context) ([]measures.MergeHead, error), reviews func(context.Context) (measures.ReviewRecords, error)) (*MeasuresLoop, error) {
 	if store == nil || exporter == nil {
 		return nil, errors.New("budget measures require a store and exporter")
 	}
 	return &MeasuresLoop{
-		store:      store,
-		exporter:   exporter,
-		github:     github,
-		mergeHeads: mergeHeads,
-		interval:   5 * time.Minute,
-		now:        time.Now,
-		wake:       make(chan struct{}, 1),
+		store:         store,
+		exporter:      exporter,
+		github:        github,
+		mergeHeads:    mergeHeads,
+		reviews:       reviews,
+		reviewTimeout: 5 * time.Second,
+		interval:      5 * time.Minute,
+		now:           time.Now,
+		wake:          make(chan struct{}, 1),
 	}, nil
 }
 
@@ -50,7 +55,8 @@ func (m *MeasuresLoop) Changed() {
 // Run updates the exporter until ctx is canceled. Run one loop per exporter.
 func (m *MeasuresLoop) Run(ctx context.Context) {
 	unsubscribe := m.store.Subscribe(func(key Key) {
-		if key.Kind == Attempt || key.Kind == Runner || key.Kind == Merge {
+		if key.Kind == Attempt || key.Kind == Runner || key.Kind == Merge ||
+			m.reviews != nil && (key.Kind == Review || key.Kind == Decision) {
 			m.Changed()
 		}
 	})
@@ -113,6 +119,20 @@ func (m *MeasuresLoop) recompute(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	}
+	if m.reviews != nil {
+		// A tracker refresh can hold the corpus lock while paging GitHub.
+		reviewCtx, cancel := context.WithTimeout(ctx, m.reviewTimeout)
+		reviews, err := m.reviews(reviewCtx)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "read review measures", "error", err)
+			}
+		} else {
+			m.lastReviews = reviews
+		}
+		records.Reviews = m.lastReviews
 	}
 	return m.exporter.Update(records, m.now())
 }

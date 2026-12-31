@@ -422,9 +422,10 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			issueAdmitter := admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
 			issueSteering.Store(steering.New(cfg.githubClient, cache, issueAdmitter))
 			admitter.Store(issueAdmitter)
-			reader := tracker.New(cfg.githubClient, cache, issueAdmitter, store, workitem.NewTrackerRecords(store))
+			reader := tracker.New(cfg.githubClient, cache, issueAdmitter, store, workitem.NewTrackerRecords(store), func() {
+				wakeMeasures(&measureLoop)
+			})
 			trackerReader.Store(reader)
-			resyncs.Go(func() { reader.Run(checkCtx, log) })
 			scopeController, err := scope.NewController(store, cache, issueAdmitter, cfg.githubClient, workitem.Branch)
 			if err != nil {
 				log.Error("start Scope controller", "error", err)
@@ -468,12 +469,18 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				}
 			}
 		}
-		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
-		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil, workitem.MergeMeasures(store))
+		var reviewSource func(context.Context) (measures.ReviewRecords, error)
+		if reader := trackerReader.Load(); reader != nil {
+			reviewSource = workitem.ReviewMeasures(store, reader)
+		}
+		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil, workitem.MergeMeasures(store), reviewSource)
 		if err != nil {
 			log.Error("start budget measures", "error", err)
 		} else {
 			measureLoop.Store(loop)
+		}
+		if reader := trackerReader.Load(); reader != nil {
+			resyncs.Go(func() { reader.Run(checkCtx, log) })
 		}
 		// Advertise readiness only after Sync can use the active leases.
 		ready.set(store, nil)
@@ -550,6 +557,12 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	return shutdownErr
 }
 
+func wakeMeasures(measureLoop *atomic.Pointer[controlplane.MeasuresLoop]) {
+	if loop := measureLoop.Load(); loop != nil {
+		loop.Changed()
+	}
+}
+
 func webhookCallbacks(ready *readiness, measureLoop *atomic.Pointer[controlplane.MeasuresLoop], log *slog.Logger) github.WebhookCallbacks {
 	requeue := func(run func(context.Context, *controlplane.Store) error, warning string) func(context.Context) {
 		return func(ctx context.Context) {
@@ -565,11 +578,7 @@ func webhookCallbacks(ready *readiness, measureLoop *atomic.Pointer[controlplane
 		}
 	}
 	return github.WebhookCallbacks{
-		PRChanged: func() {
-			if loop := measureLoop.Load(); loop != nil {
-				loop.Changed()
-			}
-		},
+		PRChanged: func() { wakeMeasures(measureLoop) },
 		BranchPushed: func(branch string) {
 			store, err := ready.current()
 			if err != nil {

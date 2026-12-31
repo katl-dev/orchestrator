@@ -83,7 +83,7 @@ func TestMeasuresRecomputeOnChanges(t *testing.T) {
 			return []measures.MergedPR{*pr}, map[int]bool{7: true}, nil
 		}
 		return nil, nil, nil
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,11 +102,45 @@ func TestMeasuresRecomputeOnChanges(t *testing.T) {
 	waitForMeasures(t, handler, merged7d, "")
 }
 
+// Reject dropping the last review series or freezing the budget while the
+// review source waits for the tracker lock.
+func TestMeasuresKeepReviewsOnSourceFailure(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	exporter := measures.NewExporter()
+	var unavailable atomic.Bool
+	loop, err := NewMeasuresLoop(store, exporter, nil, nil, func(ctx context.Context) (measures.ReviewRecords, error) {
+		if unavailable.Load() {
+			<-ctx.Done()
+			return measures.ReviewRecords{}, ctx.Err()
+		}
+		return measures.ReviewRecords{Sequences: []measures.ReviewSequence{{
+			Issue:  7,
+			PR:     8,
+			End:    measures.ReviewMerged,
+			Rounds: []measures.ReviewRound{{Generation: 2, Role: "reviewer", ReviewProfiles: measures.ReviewProfiles{Finder: "fixture/finder/high"}}},
+		}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.interval = time.Hour
+	loop.reviewTimeout = 25 * time.Millisecond
+	runMeasures(t, loop)
+	handler := exporter.Handler()
+	const mergedReviews = `katl_orchestrator_review_sequences{by="finder",end="merged",profile="fixture/finder/high",role="reviewer"} 1` + "\n"
+	waitForMeasures(t, handler, mergedReviews, useful7d)
+
+	unavailable.Store(true)
+	settleMeasuredAttempt(t, store)
+	waitForMeasures(t, handler, useful7d, "")
+	waitForMeasures(t, handler, mergedReviews, "")
+}
+
 func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	record := settleMeasuredAttempt(t, store)
 	exporter := measures.NewExporter()
-	loop, err := NewMeasuresLoop(store, exporter, nil, nil)
+	loop, err := NewMeasuresLoop(store, exporter, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +163,7 @@ func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
 func TestMeasuresRecomputeRunnerMetrics(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	exporter := measures.NewExporter()
-	loop, err := NewMeasuresLoop(store, exporter, nil, nil)
+	loop, err := NewMeasuresLoop(store, exporter, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

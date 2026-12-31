@@ -797,6 +797,422 @@
       ],
       "title": "Inexact attempts: charged_dollars",
       "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 64
+      },
+      "id": 22,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role) (katl_orchestrator_review_merged_sequence_rounds) / (sum by (by, profile, role) (katl_orchestrator_review_sequences{end=\"merged\"}) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Review rounds per merged change",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 64
+      },
+      "id": 23,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role) (katl_orchestrator_review_sequences{end=\"round_limit\"}) / (sum by (by, profile, role) (katl_orchestrator_review_sequences) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Sequences that reached the review round limit",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "id": 24,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role) (katl_orchestrator_review_sequences{end=\"design\"}) / (sum by (by, profile, role) (katl_orchestrator_review_sequences) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Sequences that ended with a design verdict",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "id": 25,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role, field) (katl_orchestrator_review_corrected_findings) / on (by, profile, role) group_left (sum by (by, profile, role) (katl_orchestrator_review_findings) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}} · {{field}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Findings corrected or refuted by the checker",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 80
+      },
+      "id": 26,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role) (katl_orchestrator_review_disposition_changes) / (sum by (by, profile, role) (katl_orchestrator_review_findings{holds=\"true\"}) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Findings whose disposition changed",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 80
+      },
+      "id": 27,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role) (katl_orchestrator_review_disposition_changes{direction=\"block_to_non_block\"}) / (sum by (by, profile, role) (katl_orchestrator_review_findings{holds=\"true\"}) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Blocks changed to non-blocking findings",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 88
+      },
+      "id": 28,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile, role) (katl_orchestrator_review_disposition_changes{direction=\"non_block_to_block\"}) / (sum by (by, profile, role) (katl_orchestrator_review_findings{holds=\"true\"}) > 0)",
+          "instant": true,
+          "legendFormat": "{{role}} · {{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Non-blocking findings changed to blocks",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 88
+      },
+      "id": 29,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (by, profile) (katl_orchestrator_review_escaped_defects) / (sum by (by, profile) (katl_orchestrator_review_risky_changes) > 0)",
+          "instant": true,
+          "legendFormat": "{{by}} · {{profile}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Escaped defects per risky change",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 96
+      },
+      "id": 30,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "katl_orchestrator_review_sequence",
+          "instant": true,
+          "legendFormat": "",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "title": "Ended review sequences",
+      "type": "table",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "Rounds"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 104
+      },
+      "id": 31,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "katl_orchestrator_review_counted_findings",
+          "instant": true,
+          "legendFormat": "",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "title": "Counted review findings",
+      "type": "table",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "Finding count"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 112
+      },
+      "id": 32,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "katl_orchestrator_review_risky_change",
+          "instant": true,
+          "legendFormat": "",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "title": "Risky changes and escaped defects",
+      "type": "table",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "Defect count"
+            }
+          }
+        }
+      ]
     }
   ],
   "schemaVersion": 39,

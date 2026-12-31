@@ -236,8 +236,9 @@ type issueLink struct {
 }
 
 var (
-	closesWhenLine = regexp.MustCompile(`(?i)^(?:Closes when:|\*\*Closes when:\*\*)\s*(.*)$`)
-	trackerLink    = regexp.MustCompile(`(?i)https?://` + regexp.QuoteMeta(githubrepo.Host) +
+	closesWhenLine   = regexp.MustCompile(`(?i)^(?:Closes when:|\*\*Closes when:\*\*)\s*(.*)$`)
+	introducedByLine = regexp.MustCompile(`^\*\*Introduced by:\*\* #([0-9]+)$`)
+	trackerLink      = regexp.MustCompile(`(?i)https?://` + regexp.QuoteMeta(githubrepo.Host) +
 		`/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b|(?:\b([\w.-]+/[\w.-]+))?#(\d+)\b`)
 )
 
@@ -262,6 +263,24 @@ func closingCondition(body, repository string) (bool, []issueLink) {
 		}
 	}
 	return hasLine, links
+}
+
+// IntroducedBy returns the pull request named on the first defect attribution
+// line outside a code fence, or zero when the body has no such line.
+func IntroducedBy(body string) int {
+	for line := range issueLines(body) {
+		if line.fenced {
+			continue
+		}
+		match := introducedByLine.FindStringSubmatch(strings.TrimRight(line.raw, "\r\n"))
+		if match != nil {
+			number, err := strconv.Atoi(match[1])
+			if err == nil && number > 0 {
+				return number
+			}
+		}
+	}
+	return 0
 }
 
 // issueWindow rewinds the snapshot state to just before the first UTC date,

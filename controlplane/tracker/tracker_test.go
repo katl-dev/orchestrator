@@ -241,7 +241,7 @@ func setup(t *testing.T, fake *fakeGitHub, maintainers ...int64) *fixture {
 	}})
 	f.policy = &trackerPolicy{Admitter: f.admitter(maintainers...)}
 	f.policy.listed.Store(f.policy.Admitter)
-	f.reader = tracker.New(client, f.cache, f.policy, store, workitem.NewTrackerRecords(store))
+	f.reader = tracker.New(client, f.cache, f.policy, store, workitem.NewTrackerRecords(store), nil)
 	grpcServer, err := apiserver.NewServer("maintainer-token", map[string]string{
 		"holder": "holder-token",
 		"other":  "other-token",
