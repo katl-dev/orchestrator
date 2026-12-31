@@ -15,7 +15,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/field"
-	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -369,11 +368,11 @@ func (r reconciler) recordPlan(ctx context.Context, rec *storedRelease, plan []i
 	if summary != nil {
 		fmt.Fprintf(&body, "## Summary\n\n%s\n\n", summary.Markdown())
 	}
-	body.WriteString(issues.Marker(issues.ToolPrefix, issueKind, rec.Key))
+	body.WriteString(releaseIssueMarker(rec.Key, rec.Version))
 	// A fresh read of the body detects a completed write even when its
 	// response or the following store checkpoint was lost.
 	if fresh.Body != body.String() {
-		err := r.client.SetIssueBody(ctx, n, body.String())
+		err := r.client.EditIssueBody(ctx, n, body.String())
 		r.cache.InvalidateIssue(n)
 		if err != nil {
 			return fmt.Errorf("write release plan to issue #%d: %w", n, err)

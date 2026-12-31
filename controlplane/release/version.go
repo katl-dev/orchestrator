@@ -87,23 +87,25 @@ func matchingPatch(pattern *regexp.Regexp, name string) int {
 	return -1
 }
 
-func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template) error {
+func (r reconciler) releaseMilestone(ctx context.Context, number int) (github.Milestone, []github.Milestone, error) {
+	milestones, err := r.client.AllMilestones(ctx)
+	if err != nil {
+		return github.Milestone{}, nil, fmt.Errorf("list release milestones: %w", err)
+	}
+	index := slices.IndexFunc(milestones, func(m github.Milestone) bool { return m.Number == number })
+	if index < 0 {
+		return github.Milestone{}, nil, fmt.Errorf("release milestone %d not found", number)
+	}
+	return milestones[index], milestones, nil
+}
+
+func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template, title string, milestones []github.Milestone, revision string) error {
 	// A repeat finds the version already checkpointed on the release record.
 	if rec.Version != "" {
 		return nil
 	}
-	milestones, err := r.client.AllMilestones(ctx)
-	if err != nil {
-		return fmt.Errorf("list release milestones: %w", err)
-	}
-	index := slices.IndexFunc(milestones, func(m github.Milestone) bool { return m.Number == rec.Milestone })
-	// Its title may already hold the version, so taking another could spend two.
-	if index < 0 {
-		return fmt.Errorf("release milestone %d not found", rec.Milestone)
-	}
-	title := milestones[index].Title
 	cause := "release version read from milestone"
-	if matchingPatch(versionMilestone, title) >= 0 {
+	if versionMilestone.MatchString(title) {
 		rec.Version = strings.TrimPrefix(title, "v")
 	} else {
 		version, err := r.nextVersion(ctx, branch, milestones)
@@ -113,8 +115,11 @@ func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch 
 		rec.Version = version
 		cause = "release version taken"
 	}
-	if err := rec.save(ctx, r.store, Phase(rec.row.Phase), cause); err != nil {
+	priorRevision, priorMoves := rec.CutRevision, rec.CutMoves
+	rec.CutRevision, rec.CutMoves = revision, &cutMoves{}
+	if err := rec.save(ctx, r.store, Cutting, cause); err != nil {
 		rec.Version = ""
+		rec.CutRevision, rec.CutMoves = priorRevision, priorMoves
 		return err
 	}
 	return nil

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -36,6 +37,7 @@ type Record struct {
 	CutBranch       string             `json:"cut_branch,omitempty"`
 	DueDeferral     *dueDeferral       `json:"due_deferral,omitempty"`
 	CutWait         *cutWait           `json:"cut_wait,omitempty"`
+	CutMoves        *cutMoves          `json:"cut_moves,omitempty"`
 	Issue           github.KeyedCreate `json:"issue"`
 	Plan            []int              `json:"plan"` // An empty plan still records a decision.
 	Round           int                `json:"round,omitempty"`
@@ -92,21 +94,32 @@ func (rec *storedRelease) save(ctx context.Context, store *controlplane.Store, p
 	return err
 }
 
-// InWork returns the release in work and its last observed phase. A nil record
-// means no release has opened.
+// InWork returns the unversioned release and its last observed phase.
 func InWork(ctx context.Context, store *controlplane.Store) (*Record, Phase, error) {
-	keys, err := store.List(ctx, controlplane.Release)
-	if err != nil || len(keys) == 0 {
-		return nil, "", err
-	}
-	if len(keys) > 1 {
-		return nil, "", fmt.Errorf("expected at most one release in work, found %d", len(keys))
-	}
-	rec, err := read(ctx, store, keys[0])
+	releases, err := listReleases(ctx, store)
 	if err != nil {
 		return nil, "", err
 	}
+	rec, err := inWork(releases)
+	if err != nil || rec == nil {
+		return nil, "", err
+	}
 	return &rec.Record, Phase(rec.row.Phase), nil
+}
+
+func inWork(releases []storedRelease) (*storedRelease, error) {
+	var current *storedRelease
+	for i := range releases {
+		rec := &releases[i]
+		if rec.Version != "" {
+			continue
+		}
+		if current != nil {
+			return nil, fmt.Errorf("releases %s and %s are both in work", current.Key, rec.Key)
+		}
+		current = rec
+	}
+	return current, nil
 }
 
 func phaseFor(rec Record, issueHeld bool) Phase {
@@ -117,7 +130,7 @@ func phaseFor(rec Record, issueHeld bool) Phase {
 		return Opening
 	case issueHeld:
 		return Held
-	case rec.Plan == nil:
+	case rec.Plan == nil && rec.Version == "":
 		return Planning
 	case rec.Version == "":
 		return Working
@@ -127,7 +140,23 @@ func phaseFor(rec Record, issueHeld bool) Phase {
 }
 
 func issueMarker(issue github.Issue) (string, bool) {
-	return issues.MarkerKey(issue.Body, issues.ToolPrefix, issueKind)
+	key, _, ok := parseIssueMarker(issue)
+	return key, ok
+}
+
+func releaseIssueMarker(key, version string) string {
+	if version != "" {
+		key += " v" + version
+	}
+	return issues.Marker(issues.ToolPrefix, issueKind, key)
+}
+
+func parseIssueMarker(issue github.Issue) (key, version string, ok bool) {
+	key, ok = issues.MarkerKey(issue.Body, issues.ToolPrefix, issueKind)
+	if bare, title, found := strings.Cut(key, " "); found && versionMilestone.MatchString(title) {
+		return bare, strings.TrimPrefix(title, "v"), ok
+	}
+	return key, "", ok
 }
 
 // IssueSkipper identifies checkpointed release issues even after a body edit

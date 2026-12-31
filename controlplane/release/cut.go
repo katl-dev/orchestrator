@@ -3,41 +3,30 @@ package release
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/target"
 )
 
-func (r reconciler) cut(ctx context.Context, cfg target.Config, rec *storedRelease) error {
-	var revision string
+func (r reconciler) cut(ctx context.Context, cfg target.Config, rec *storedRelease, milestone github.Milestone, milestones []github.Milestone) error {
 	if rec.Version == "" {
-		milestones, err := r.client.OpenMilestones(ctx)
-		if err != nil {
-			return fmt.Errorf("list open release milestones: %w", err)
-		}
-		i := slices.IndexFunc(milestones, func(m github.Milestone) bool { return m.Number == rec.Milestone })
-		if i < 0 {
+		if milestone.State == "closed" {
 			return fmt.Errorf("open release milestone %d not found", rec.Milestone)
 		}
-		milestone := milestones[i]
-		if milestone.Title == cfg.Scope.Milestone || matchingPatch(versionMilestone, milestone.Title) < 0 {
-			revision, err = r.evaluateCut(ctx, cfg, rec, milestone)
-			if err != nil || revision == "" {
-				return err
-			}
-		}
-		if err := r.takeVersion(ctx, rec, cfg.Release.Branch); err != nil {
+		revision, err := r.evaluateCut(ctx, cfg, rec, milestone)
+		if err != nil || revision == "" {
 			return err
 		}
+		return r.takeVersion(ctx, rec, cfg.Release.Branch, milestone.Title, milestones, revision)
 	}
 	if rec.CutRevision == "" {
-		return r.checkpointCut(ctx, cfg, rec, revision)
+		return r.checkpointCut(ctx, cfg, rec)
 	}
 	if !rec.CutVerified {
 		return r.followCut(ctx, cfg.Release, rec)
@@ -45,7 +34,55 @@ func (r reconciler) cut(ctx context.Context, cfg target.Config, rec *storedRelea
 	return r.checkCredentials(ctx, cfg.Release, rec)
 }
 
+func (r reconciler) recordCutOnGitHub(ctx context.Context, workTitle string, rec *storedRelease, issue github.Issue, milestone github.Milestone) error {
+	versionTitle := "v" + rec.Version
+	if milestone.Title != versionTitle {
+		if milestone.Title == workTitle && rec.CutMoves == nil {
+			// Older checkpoints could already hold a version while the
+			// release still occupied the milestone in work.
+			rec.CutMoves = &cutMoves{}
+			if err := rec.save(ctx, r.store, Cutting, "release moves enabled before rename"); err != nil {
+				return err
+			}
+		}
+		err := r.client.RenameMilestone(ctx, milestone.Number, versionTitle)
+		for _, snapshot := range r.cache.OpenIssues() {
+			if snapshot.Milestone.Number == milestone.Number {
+				r.cache.InvalidateIssue(snapshot.Number)
+			}
+		}
+		r.store.Requeue(controlplane.ReleaseKey)
+		if err != nil {
+			return fmt.Errorf("rename release milestone %d to %s: %w", milestone.Number, versionTitle, err)
+		}
+	}
+	title := "Release " + versionTitle
+	key, version, hasMarker := parseIssueMarker(issue)
+	if issue.Title == title && key == rec.Key && version == rec.Version {
+		return nil
+	}
+	body := issue.Body
+	footer := releaseIssueMarker(rec.Key, rec.Version)
+	if hasMarker {
+		trimmed := strings.TrimRight(body, "\r\n \t")
+		body = body[:strings.LastIndexByte(trimmed, '\n')+1] + footer + body[len(trimmed):]
+	} else if body == "" {
+		body = footer
+	} else {
+		body += "\n\n" + footer
+	}
+	err := r.client.EditIssueTitleAndBody(ctx, issue.Number, title, body)
+	r.cache.InvalidateIssue(issue.Number)
+	if err != nil {
+		return fmt.Errorf("retitle release issue #%d: %w", issue.Number, err)
+	}
+	return nil
+}
+
 func (r reconciler) evaluateCut(ctx context.Context, cfg target.Config, rec *storedRelease, milestone github.Milestone) (string, error) {
+	if open, err := r.hasOpenCut(ctx, rec.Key); err != nil || open {
+		return "", err
+	}
 	if !r.cache.HasResynced() {
 		return "", nil
 	}
@@ -59,28 +96,11 @@ func (r reconciler) evaluateCut(ctx context.Context, cfg target.Config, rec *sto
 
 	now := r.now()
 	duePassed := !milestone.Due.IsZero() && now.After(milestone.Due)
-	var open, topPriority bool
-	for _, snapshot := range r.cache.OpenIssues() {
-		if snapshot.Number == int(rec.Issue.ObjectID) {
-			continue
-		}
-		issue, err := r.cache.Issue(ctx, snapshot.Number)
-		if errors.Is(err, github.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("read open issue #%d for the cut: %w", snapshot.Number, err)
-		}
-		if issue.State != "OPEN" || issue.Milestone.Number != milestone.Number {
-			continue
-		}
-		open = true
-		if cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field]) == cfg.Priority.TopRank() {
-			topPriority = true
-			break
-		}
+	open, err := r.openMilestoneWork(ctx, rec)
+	if err != nil {
+		return "", err
 	}
-	if open && !duePassed {
+	if len(open) != 0 && !duePassed {
 		return "", nil
 	}
 	branch, head, base, err := r.cutHistory(ctx)
@@ -93,10 +113,31 @@ func (r reconciler) evaluateCut(ctx context.Context, cfg target.Config, rec *sto
 		}
 		return "", nil
 	}
-	if topPriority {
+	if slices.ContainsFunc(open, func(issue github.Issue) bool { return atTopPriority(cfg.Priority, issue) }) {
 		return "", nil
 	}
 	return r.greenCut(ctx, cfg, rec, branch, head, base)
+}
+
+func (r reconciler) hasOpenCut(ctx context.Context, current string) (bool, error) {
+	releases, err := listReleases(ctx, r.store)
+	if err != nil {
+		return false, err
+	}
+	for _, rec := range releases {
+		if rec.Key == current || rec.Version == "" || rec.Issue.ObjectID == 0 {
+			continue
+		}
+		n := int(rec.Issue.ObjectID)
+		issue, err := r.cache.RefreshIssue(ctx, n)
+		if err != nil {
+			return false, fmt.Errorf("read cut release issue #%d: %w", n, err)
+		}
+		if issue.State == "OPEN" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type dueDeferral struct {
@@ -245,7 +286,7 @@ func (r reconciler) cutChecksPassed(ctx context.Context, cfg target.Config, bran
 	return true, nil
 }
 
-func (r reconciler) checkpointCut(ctx context.Context, cfg target.Config, rec *storedRelease, revision string) error {
+func (r reconciler) checkpointCut(ctx context.Context, cfg target.Config, rec *storedRelease) error {
 	prefix, pattern := cfg.Release.Branch.RefPattern(regexp.QuoteMeta(rec.Version))
 	refs, err := r.client.MatchingRefs(ctx, "heads/"+prefix)
 	if err != nil {
@@ -266,17 +307,15 @@ func (r reconciler) checkpointCut(ctx context.Context, cfg target.Config, rec *s
 			return rec.save(ctx, r.store, Cutting, "existing release branch verified")
 		}
 	}
-	if revision == "" {
-		// The version checkpoint already started the cut. Resume without
-		// requiring a fresh cache or re-evaluating the milestone's issues.
-		branch, head, base, err := r.cutHistory(ctx)
-		if err != nil {
-			return err
-		}
-		revision, err = r.greenCut(ctx, cfg, rec, branch, head, base)
-		if err != nil || revision == "" {
-			return err
-		}
+	// The version checkpoint already started the cut. Resume without
+	// requiring a fresh cache or re-evaluating the milestone's issues.
+	branch, head, base, err := r.cutHistory(ctx)
+	if err != nil {
+		return err
+	}
+	revision, err := r.greenCut(ctx, cfg, rec, branch, head, base)
+	if err != nil || revision == "" {
+		return err
 	}
 	rec.CutRevision = revision
 	return rec.save(ctx, r.store, Cutting, "release cut revision recorded")

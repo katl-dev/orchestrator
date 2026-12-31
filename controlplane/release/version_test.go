@@ -1,6 +1,7 @@
 package release
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +15,17 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/target"
 )
+
+func (f *fixture) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template) error {
+	if rec.Version != "" {
+		return f.reconciler.takeVersion(ctx, rec, branch, "", nil, "")
+	}
+	milestone, milestones, err := f.releaseMilestone(ctx, rec.Milestone)
+	if err != nil {
+		return err
+	}
+	return f.reconciler.takeVersion(ctx, rec, branch, milestone.Title, milestones, "")
+}
 
 const (
 	versionBranch = target.Template("release/{version}")
@@ -37,9 +49,13 @@ func (f *fixture) versionIs(rec storedRelease, want string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if rec.Version != want || saved.Version != want || saved.row.Phase != string(Working) {
-		f.t.Fatalf("version = %q in memory, %q in store, phase %q, want %q in both and working phase",
-			rec.Version, saved.Version, saved.row.Phase, want)
+	phase := Working
+	if want != "" {
+		phase = Cutting
+	}
+	if rec.Version != want || saved.Version != want || saved.row.Phase != string(phase) {
+		f.t.Fatalf("version = %q in memory, %q in store, phase %q, want %q in both and %q phase",
+			rec.Version, saved.Version, saved.row.Phase, want, phase)
 	}
 }
 
@@ -253,6 +269,9 @@ func TestTakeVersionClearsFailedCheckpoint(t *testing.T) {
 		t.Fatalf("stale checkpoint error = %v, want a store conflict", err)
 	}
 	f.versionIs(stale, "")
+	if stale.CutMoves != nil || stale.CutRevision != "" {
+		t.Fatalf("failed checkpoint left cut state in memory: %+v", stale)
+	}
 }
 
 func TestTakeVersionRejectsPatchOverflow(t *testing.T) {

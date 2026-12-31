@@ -100,13 +100,6 @@ func RejectedRelation(err error) *RelationRejection {
 	return rejection
 }
 
-// SetIssueBody replaces the issue body. The caller compares the live body
-// with the desired text before writing or retrying.
-func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
-	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]string{"body": body}, nil)
-	return err
-}
-
 // SetIssueField sets one single-select field, preserving all other fields.
 // The caller reads the field before writing and on retry after a lost response.
 //
@@ -333,9 +326,22 @@ func (c *Client) ReopenIssue(ctx context.Context, n int) error {
 // EditIssueBody replaces only the body. WorkItem observes the intended output
 // and its App edit before deciding whether a lost response needs a retry.
 func (c *Client) EditIssueBody(ctx context.Context, n int, body string) error {
-	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), struct {
-		Body string `json:"body"`
-	}{body}, nil)
+	return c.editIssue(ctx, n, nil, body)
+}
+
+// EditIssueTitleAndBody updates the title and body together. The caller reads
+// both live fields and compares them with the desired title and body marker
+// before repeating the write.
+func (c *Client) EditIssueTitleAndBody(ctx context.Context, n int, title, body string) error {
+	return c.editIssue(ctx, n, &title, body)
+}
+
+func (c *Client) editIssue(ctx context.Context, n int, title *string, body string) error {
+	request := struct {
+		Title *string `json:"title,omitempty"`
+		Body  string  `json:"body"`
+	}{Title: title, Body: body}
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), request, nil)
 	return err
 }
 

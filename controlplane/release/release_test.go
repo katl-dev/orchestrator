@@ -161,6 +161,15 @@ func (f *fixture) release(want Phase) *Record {
 	return rec
 }
 
+func (f *fixture) releaseRow(key controlplane.Key, want Phase) *Record {
+	f.t.Helper()
+	rec, err := read(f.t.Context(), f.store, key)
+	if err != nil || rec.row.Revision == 0 || Phase(rec.row.Phase) != want {
+		f.t.Fatalf("release %s = %+v, %v, want phase %q", key.ID, rec, err, want)
+	}
+	return &rec.Record
+}
+
 func (f *fixture) rowPass() time.Duration {
 	f.t.Helper()
 	rec, _, err := InWork(f.t.Context(), f.store)

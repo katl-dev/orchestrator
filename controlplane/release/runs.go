@@ -239,16 +239,15 @@ func (r reconciler) saveDispatch(ctx context.Context, rec *storedRelease, i int,
 	return nil
 }
 
-// RequeueRuns wakes the release in work if it is still following a dispatch.
+// RequeueRuns wakes every release that is still following a dispatch.
 func RequeueRuns(ctx context.Context, store *controlplane.Store) error {
-	rec, _, err := InWork(ctx, store)
-	if err != nil || rec == nil {
+	releases, err := listReleases(ctx, store)
+	if err != nil {
 		return err
 	}
-	for _, dispatch := range rec.Dispatches {
-		if !dispatch.Completed {
-			store.Requeue(controlplane.Key{Kind: controlplane.Release, ID: rec.Key})
-			break
+	for _, rec := range releases {
+		if slices.ContainsFunc(rec.Dispatches, func(d Dispatch) bool { return !d.Completed }) {
+			store.Requeue(rec.key())
 		}
 	}
 	return nil

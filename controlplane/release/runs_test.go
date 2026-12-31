@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,6 +38,29 @@ func seedDispatches(t *testing.T, dispatches ...Dispatch) (*fixture, controlplan
 		t.Fatal(err)
 	}
 	return f, rec.key()
+}
+
+// Reject taking the waiting releases from InWork after the next release opens.
+func TestRequeueRunsWakesCutRelease(t *testing.T) {
+	f, cut := seedDispatches(t, finalIntent())
+	f.changeRelease(cut, func(rec *Record) { rec.Version = runVersion })
+	next := storedRelease{Record: Record{Key: "2-0", Milestone: 2, Dispatches: []Dispatch{{Completed: true}}}}
+	if err := next.save(t.Context(), f.store, Planning, "seed planning release"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.release(Planning); rec.Key != "2-0" {
+		t.Fatalf("release in work = %+v", rec)
+	}
+	var queued []controlplane.Key
+	unsubscribe := f.store.Subscribe(func(key controlplane.Key) { queued = append(queued, key) })
+	defer unsubscribe()
+	if err := RequeueRuns(t.Context(), f.store); err != nil || !slices.Equal(queued, []controlplane.Key{cut}) {
+		t.Fatalf("workflow run requeued %v, %v, want %v", queued, err, cut)
+	}
+	f.changeRelease(cut, func(rec *Record) { rec.Version = "" })
+	if _, _, err := InWork(t.Context(), f.store); err == nil {
+		t.Fatal("accepted two releases in work")
+	}
 }
 
 func finalIntent() Dispatch {
