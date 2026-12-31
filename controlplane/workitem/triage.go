@@ -167,6 +167,7 @@ type workStop struct {
 	need         typedNeed
 	phase        Phase
 	grantTriager bool
+	triageMode   controlplane.TriageMode
 	holdReason   string
 	triageBound  *controlplane.TriageLimits
 
@@ -297,7 +298,7 @@ var triageScopePolicy = [...]struct {
 
 func (f Facts) triageScopeChoices(input *controlplane.TriageInput) []string {
 	choices := []string{}
-	if f.Spike {
+	if f.Spike || input.Mode == controlplane.TriageFinal {
 		return choices
 	}
 	d := triageDecision{Input: input}
@@ -309,17 +310,34 @@ func (f Facts) triageScopeChoices(input *controlplane.TriageInput) []string {
 	return choices
 }
 
+func (d triageDecision) finalTriageActions() []string {
+	if d.checkTriageBounds("existing") == nil {
+		return []string{"existing", "maintainer"}
+	}
+	return []string{"maintainer"}
+}
+
 func (d triageDecision) checkTriageChoice(action string) error {
 	if err := d.checkTriageBounds(action); err != nil {
 		return err
 	}
-	if d.Input == nil || d.Input.ScopeChoices == nil {
+	if d.Input == nil || slices.Contains(d.Input.ScopeChoices, action) {
 		return nil
 	}
-	for _, policy := range triageScopePolicy {
-		if policy.action == action && !slices.Contains(d.Input.ScopeChoices, action) {
-			return triageRefusal(fmt.Sprintf("Triage choice %s was not offered in the grant.", field.CodeSpan(action)))
+	offered := true
+	switch {
+	case d.Input.Mode == controlplane.TriageFinal:
+		offered = slices.Contains(d.finalTriageActions(), action)
+	case d.Input.ScopeChoices != nil:
+		for _, policy := range triageScopePolicy {
+			if policy.action == action {
+				offered = false
+				break
+			}
 		}
+	}
+	if !offered {
+		return triageRefusal(fmt.Sprintf("Triage choice %s was not offered in the grant.", field.CodeSpan(action)))
 	}
 	return nil
 }
@@ -504,7 +522,14 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 			// A recorded decision keeps the item in triage until it is carried out.
 			if a.State == measures.StateExpired || a.State == measures.StateSettled {
 				limits := f.triageLimits()
-				return stop.atBound(limits, finalTriageReason(limits))
+				reason := finalTriageReason(limits)
+				if a.Triage != nil && a.Triage.Mode == controlplane.TriageFinal {
+					if a.Triage.Limits != nil {
+						reason = finalTriageReason(*a.Triage.Limits)
+					}
+					reason = strings.TrimSpace("Final triage ended without a usable decision. " + reason)
+				}
+				return stop.atBound(limits, reason)
 			}
 			return stop
 		}
@@ -534,7 +559,13 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 	case ToTriage:
 		limits := f.triageLimits()
 		if reason := finalTriageReason(limits); reason != "" {
-			return stop.atBound(limits, reason)
+			// pendingTriage skips journey decisions, so a final answer could
+			// never be applied to this request.
+			if f.journeyRequestGeneration != 0 {
+				return stop.atBound(limits, reason)
+			}
+			stop.triageMode = controlplane.TriageFinal
+			stop.triageBound = &limits
 		}
 		if slices.Contains(f.activeStopHolds, stop.cause()) {
 			stop.phase = WaitMaintainer

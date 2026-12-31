@@ -1181,7 +1181,11 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	if err := json.Unmarshal(attempt.Result, &result); err != nil {
 		return triageDecision{}, err
 	}
-	if result.Action == "change" {
+	// Record unoffered final choices so stepTriage can report the refusal.
+	// Role and file validation above still applies to every result.
+	checkAction := attempt.Triage == nil || attempt.Triage.Mode != controlplane.TriageFinal ||
+		(triageDecision{Input: attempt.Triage}).checkTriageChoice(result.Action) == nil
+	if checkAction && result.Action == "change" {
 		plan := latestPlan(f.Plans)
 		if attempt.Triage != nil {
 			plan = Plan{}
@@ -1198,7 +1202,7 @@ func (r reconciler) readTriageDecision(ctx context.Context, attempt controlplane
 	}
 	switch result.Action {
 	case "change", "redo", "split":
-		if (attempt.BriefPR != 0) != (result.PRDisposition != "") {
+		if checkAction && (attempt.BriefPR != 0) != (result.PRDisposition != "") {
 			return triageDecision{}, &roles.Invalid{Problems: []roles.Problem{{Path: "pr_disposition", Message: "required exactly when the brief shows an open pull request"}}}
 		}
 	}

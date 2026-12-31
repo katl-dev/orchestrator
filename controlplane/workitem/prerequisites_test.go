@@ -205,6 +205,11 @@ func TestWorkItemLinksNamedPrerequisitesAfterRelease(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			f, holds, author := prerequisiteFixture(t, true, issues.MaxFilingGeneration, false)
 			f.gh.missing[secondBlocker] = true
+			f.pass()
+			f.pass()
+			final := f.grant(triager, author.Generation+1)
+			f.requireFinalOffer(final, 0, finalActions, "Dependency endpoint #54 is missing.")
+			f.endTriageFailed(final)
 			for range 8 {
 				f.pass()
 				f.noGrant()
@@ -234,7 +239,7 @@ func TestWorkItemLinksNamedPrerequisitesAfterRelease(t *testing.T) {
 				return
 			}
 			f.requirePrerequisiteLinks()
-			grant := f.grant(implementer, author.Generation+1)
+			grant := f.grant(implementer, final.Generation+1)
 			if outcome == "refused" && !strings.Contains(grant.Brief, "Dependency endpoint #54 is missing.") {
 				t.Fatalf("resumed brief lost refusal:\n%s", grant.Brief)
 			}

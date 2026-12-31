@@ -56,20 +56,26 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 	}
 	appendMaterial(&brief, issue, body)
 	if role == triager {
-		limits := f.triageLimits()
+		stop := f.activeStop()
+		limits := stop.triageBound
+		if limits == nil {
+			current := f.triageLimits()
+			limits = &current
+		}
 		grant.Triage = &controlplane.TriageInput{
 			SourceRevision:  triageSourceRevision(issue),
 			RewriteRevision: issue.RewriteRevision,
 			Plan:            latestPlan(f.Plans).Generation,
-			Stop:            f.activeStop().cause(),
+			Stop:            stop.cause(),
 			PriorMergedPRs:  f.priorMergedPRs,
-			Limits:          &limits,
+			Mode:            stop.triageMode,
+			Limits:          limits,
 		}
 		if grant.BriefPR != 0 && f.PR != nil {
 			grant.Triage.PRBase = f.PR.Base
 		}
 		grant.Triage.ScopeChoices = f.triageScopeChoices(grant.Triage)
-		if err := appendTriageBrief(&brief, f, *grant, requiredSection); err != nil {
+		if err := appendTriageBrief(&brief, f, stop, *grant, requiredSection); err != nil {
 			return "", false, err
 		}
 		return brief.String(), true, nil
@@ -257,8 +263,7 @@ func appendPlan(brief *strings.Builder, plan Plan) {
 	}
 }
 
-func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant, requiredSection string) error {
-	stop := f.activeStop()
+func appendTriageBrief(brief *strings.Builder, f Facts, stop workStop, grant controlplane.Grant, requiredSection string) error {
 	if stop.review.Generation != 0 {
 		fmt.Fprintf(brief, "\n## Review stop\n\n%s\n", stop.reviewWhat)
 	} else {
@@ -283,6 +288,12 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 	fmt.Fprintf(brief, "\n## Intake and replan options\n\nRequired section: %s\n\n", requiredSection)
 	if choices := grant.Triage.ScopeChoices; len(choices) != 0 {
 		fmt.Fprintf(brief, "Scope decisions on offer: `%s`", strings.Join(choices, "`, `"))
+	}
+	if grant.Triage.Mode == controlplane.TriageFinal {
+		limits := *grant.Triage.Limits
+		actions := (triageDecision{Input: grant.Triage}).finalTriageActions()
+		fmt.Fprintf(brief, "\n## Final triage\n\n%s\n\n%s\n\nActions on offer: `%s`.\n\nAny other action is refused and goes to the maintainer.\n",
+			finalTriageReason(limits), describeTriageLimits(limits), strings.Join(actions, "`, `"))
 	}
 	brief.WriteString("\n\n## Attempt history\n\n")
 	for _, a := range f.Attempts {
