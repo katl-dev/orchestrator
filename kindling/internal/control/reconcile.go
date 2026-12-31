@@ -228,6 +228,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err := s.display.ShowPR(ctx, o.PR, shown); err != nil {
 			s.log.Warn("show pull request stage", "pr", o.PR.Number, "err", err)
 		}
+		if o.Issue.State == "open" {
+			s.display.ShowPullRequest(ctx, o.Issue, o.PR)
+		}
 	}
 	if s.setStatus(o, act) {
 		// Waiting and nothing to do are observations; every other step is work.

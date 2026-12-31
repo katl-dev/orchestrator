@@ -78,8 +78,8 @@ type gqlIssue struct {
 	} `json:"labels"`
 	FieldValues struct {
 		Nodes []struct {
-			Name  string         `json:"name"`
-			Field gqlSelectField `json:"field"`
+			Name  string        `json:"name"`
+			Field gqlIssueField `json:"field"`
 		} `json:"nodes"`
 	} `json:"issueFieldValues"`
 	Dependencies struct {
@@ -185,13 +185,14 @@ func onlyFieldValuesForbidden(err error) bool {
 	return true
 }
 
-type gqlSelectField struct {
+type gqlIssueField struct {
+	Type           string               `json:"__typename"`
 	FullDatabaseID string               `json:"fullDatabaseId"`
 	Name           string               `json:"name"`
 	Options        []SingleSelectOption `json:"options"`
 }
 
-func (f gqlSelectField) restID() (int64, error) {
+func (f gqlIssueField) restID() (int64, error) {
 	id, err := strconv.ParseInt(f.FullDatabaseID, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("issue field %q id %q: %w", f.Name, f.FullDatabaseID, err)
@@ -199,18 +200,20 @@ func (f gqlSelectField) restID() (int64, error) {
 	return id, nil
 }
 
-func (c *Client) singleSelectFields(ctx context.Context, repo string) ([]gqlSelectField, error) {
+func (c *Client) issueFields(ctx context.Context, repo string) ([]gqlIssueField, error) {
 	const query = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    issueFields(first: 50) { nodes { ... on IssueFieldSingleSelect {
-      fullDatabaseId name options { name }
-    } } }
+    issueFields(first: 50) { nodes {
+      __typename
+      ... on IssueFieldSingleSelect { fullDatabaseId name options { name } }
+      ... on IssueFieldText { fullDatabaseId name }
+    } }
   }
 }`
 	var resp struct {
 		Repository struct {
 			IssueFields struct {
-				Nodes []gqlSelectField `json:"nodes"`
+				Nodes []gqlIssueField `json:"nodes"`
 			} `json:"issueFields"`
 		} `json:"repository"`
 	}
@@ -220,8 +223,7 @@ func (c *Client) singleSelectFields(ctx context.Context, repo string) ([]gqlSele
 	return resp.Repository.IssueFields.Nodes, nil
 }
 
-// nameFields fills single-select names omitted by REST, leaving unknown values
-// unnamed so callers can fall back to labels.
+// nameFields fills names omitted by REST for fields the repository lists.
 func (c *Client) nameFields(ctx context.Context, repo string, issues []Issue) {
 	var unnamed []*IssueFieldValue
 	for _, issue := range issues {
@@ -235,7 +237,7 @@ func (c *Client) nameFields(ctx context.Context, repo string, issues []Issue) {
 	if len(unnamed) == 0 {
 		return
 	}
-	fields, err := c.singleSelectFields(ctx, repo)
+	fields, err := c.issueFields(ctx, repo)
 	if err != nil {
 		c.log.Warn("could not resolve issue field names", "repository", repo, "err", err)
 		return
@@ -251,12 +253,12 @@ func (c *Client) nameFields(ctx context.Context, repo string, issues []Issue) {
 
 // SingleSelectFieldID returns the REST ID of a repository field offering option.
 func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (int64, error) {
-	fields, err := c.singleSelectFields(ctx, c.Repo)
+	fields, err := c.issueFields(ctx, c.Repo)
 	if err != nil {
 		return 0, err
 	}
 	for _, field := range fields {
-		if field.Name != name {
+		if field.Type != "IssueFieldSingleSelect" || field.Name != name {
 			continue
 		}
 		if !slices.Contains(field.Options, SingleSelectOption{Name: option}) {
@@ -265,6 +267,20 @@ func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (
 		return field.restID()
 	}
 	return 0, fmt.Errorf("single-select issue field %q not found", name)
+}
+
+// TextFieldID returns the REST ID of the named text field.
+func (c *Client) TextFieldID(ctx context.Context, name string) (int64, error) {
+	fields, err := c.issueFields(ctx, c.Repo)
+	if err != nil {
+		return 0, err
+	}
+	for _, field := range fields {
+		if field.Type == "IssueFieldText" && field.Name == name {
+			return field.restID()
+		}
+	}
+	return 0, fmt.Errorf("text issue field %q not found", name)
 }
 
 type MergeQueueState struct {

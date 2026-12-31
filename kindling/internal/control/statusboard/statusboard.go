@@ -114,7 +114,7 @@ func (b *Board) Block(log *slog.Logger, i github.Issue, blockers []int, reason s
 // Its status stays, so its spend still counts.
 func (b *Board) Finish(working func(n int) bool) {
 	for n, st := range b.issues {
-		if !working(n) && (st.Action != decide.ActNone.String() || st.Reason == decide.ReasonActionNeeded) {
+		if !working(n) && (st.PR != 0 || st.Action != decide.ActNone.String() || st.Reason == decide.ReasonActionNeeded) {
 			st.Action, st.Reason, st.Updated = decide.ActNone.String(), "no longer open and selected", time.Now()
 			st.Started, st.PR, st.BlockedBy = false, 0, nil
 			b.issues[n] = st

@@ -109,6 +109,9 @@ func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
 
 // SetIssueField sets one single-select field, preserving all other fields.
 // The caller reads the field before writing and on retry after a lost response.
+//
+// Deliberate duplication: SetIssueField in kindling/internal/github/github.go
+// uses the same additive endpoint. Share the write with a common REST transport.
 func (c *Client) SetIssueField(ctx context.Context, n int, value IssueFieldValue) error {
 	if value.FieldID <= 0 || value.Value == "" {
 		return fmt.Errorf("invalid issue field value: %+v", value)

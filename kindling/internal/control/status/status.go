@@ -76,7 +76,7 @@ type Status struct {
 	Repo         string             `json:"repo"`
 	Build        string             `json:"build,omitempty"`
 	Behind       string             `json:"behind,omitempty"`
-	Warnings     []string           `json:"warnings,omitempty"` // what the configuration sets and this build ignores
+	Warnings     []string           `json:"warnings,omitempty"` // ignored configuration and failures showing issue fields
 	Slots        int                `json:"slots"`
 	SlotsUsed    int                `json:"slots_used"`
 	SlotRows     []SlotState        `json:"slot_rows"`

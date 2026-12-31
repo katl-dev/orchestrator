@@ -73,7 +73,13 @@ func (s *Kindling) snapshot() status.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := status.Status{Repo: cfg.Repo, Warnings: cfg.Warnings, Slots: cfg.Slots, Draining: s.life.draining, Synced: s.revisit.Synced(), Spread: spread}
+	st := status.Status{Repo: cfg.Repo, Warnings: slices.Clone(cfg.Warnings), Slots: cfg.Slots, Draining: s.life.draining, Synced: s.revisit.Synced(), Spread: spread}
+	if s.display != nil {
+		st.Warnings = append(st.Warnings, s.display.PullRequestWarnings(func(n int) bool {
+			row, _ := s.statuses.Of(n)
+			return row.PR != 0
+		})...)
+	}
 	identity, behind := s.updates.Status()
 	st.Behind = behind
 	if len(cfg.Self.Sources) != 0 {

@@ -730,6 +730,17 @@ existing colours. Reserve the `kindling/status/` prefix for this display.
 Kindling repairs missing or stale labels on the next pass over the pull
 request. A failed update can leave the display behind while work continues.
 
+To show the link on the issue, add an organisation text issue field named
+`Pull request` and make it visible to the GitHub App. The App's existing
+repository [Issues write permission](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue)
+allows this update. On each pass over an open issue and its open pull request,
+Kindling sets the field to the pull request's URL if it differs. The field is
+for display only. GitHub's Development link would close the issue at merge.
+Kindling closes the issue after it files the change's drafts.
+
+A missing field or failed write is shown in the log and `kindling status`.
+Delivery continues and Kindling retries the update on a later pass.
+
 Kindling mirrors the issue's kind, bug and area labels onto its pull request,
 and shows the issue's own Priority field as a `priority/` label. It puts back
 copies removed by hand and removes only its own copies when the issue drops a

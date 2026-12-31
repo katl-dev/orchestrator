@@ -114,11 +114,13 @@ type State struct {
 	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
 	// sign-in without the access.
 	DropType bool
-	// DropFieldValues makes GitHub silently discard field values on create.
+	// DropFieldValues makes GitHub silently discard submitted field values.
 	DropFieldValues    bool
 	OmitPriorityField  bool
 	OmitPriorityOption string
-	// RefuseFieldValues rejects a create carrying a field. FieldRateLimited
+	// IncludePullRequestField makes the text field visible to the App.
+	IncludePullRequestField bool
+	// RefuseFieldValues rejects a create or update carrying a field. FieldRateLimited
 	// makes that response a rate limit instead of a validation error.
 	RefuseFieldValues bool
 	FieldRateLimited  bool
@@ -535,9 +537,17 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				nodes = append(nodes, map[string]any{
+					"__typename":     "IssueFieldSingleSelect",
 					"fullDatabaseId": strconv.FormatInt(PriorityID, 10),
 					"name":           "Priority",
 					"options":        options,
+				})
+			}
+			if st.IncludePullRequestField {
+				nodes = append(nodes, map[string]any{
+					"__typename":     "IssueFieldText",
+					"fullDatabaseId": strconv.FormatInt(PullRequestFieldID, 10),
+					"name":           "Pull request",
 				})
 			}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issueFields": map[string]any{"nodes": nodes}}}})
@@ -583,6 +593,17 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
+		values, _ := body["issue_field_values"].([]any)
+		if len(values) > 0 && st.RefuseFieldValues {
+			st.Save(g.File)
+			if st.FieldRateLimited {
+				w.Header().Set("Retry-After", "60")
+				apiError(http.StatusForbidden, "secondary rate limit")
+			} else {
+				apiError(http.StatusUnprocessableEntity, "field value refused")
+			}
+			return
+		}
 		var answer any = map[string]any{}
 		switch {
 		case write == "status update":
@@ -613,6 +634,7 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 				if st.PR != nil {
 					p.Number = st.PR.Number + 1
 				}
+				defaultPullRequest(p)
 				st.PR, answer = p, p
 			}
 		case r.Method == "PUT" && st.PR != nil && route == "pulls/"+strconv.Itoa(st.PR.Number)+"/merge":
@@ -626,17 +648,6 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 				st.PRBody, _ = body["body"].(string)
 			}
 		case r.Method == "POST" && route == "issues":
-			values, _ := body["issue_field_values"].([]any)
-			if len(values) > 0 && st.RefuseFieldValues {
-				st.Save(g.File)
-				if st.FieldRateLimited {
-					w.Header().Set("Retry-After", "60")
-					apiError(http.StatusForbidden, "secondary rate limit")
-				} else {
-					apiError(http.StatusUnprocessableEntity, "field value refused")
-				}
-				return
-			}
 			// Issues opened in a test are numbered from 100.
 			n := 100
 			for _, ok := st.Find(n); ok; _, ok = st.Find(n) {
@@ -656,21 +667,27 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 			if typ, ok := body["type"].(string); ok {
 				i.Type = &github.IssueType{Name: typ}
 			}
-			if !st.DropFieldValues && !st.OmitPriorityField {
-				for _, value := range values {
-					field := value.(map[string]any)
-					option, _ := field["value"].(string)
-					if field["field_id"] == float64(PriorityID) && slices.Contains(fakePriorityOptions, option) && option != st.OmitPriorityOption {
-						i.FieldValues = PriorityValue(option)
-					}
-				}
-			}
+			st.applyFieldValues(&i, values)
 			if st.Others == nil {
 				st.Others = map[int]OtherIssue{}
 			}
 			st.Others[n] = OtherIssue{Issue: i}
 			// The create response may omit the field name.
 			answer = stripFakeFieldNames(i)
+		case len(parts) == 3 && parts[0] == "issues" && parts[2] == "issue-field-values" &&
+			(r.Method == "POST" || r.Method == "PUT"):
+			n, _ := strconv.Atoi(parts[1])
+			if _, ok := st.Find(n); !ok {
+				apiError(http.StatusNotFound, "no such issue")
+				return
+			}
+			st.Update(n, func(i *github.Issue) {
+				if r.Method == "PUT" {
+					i.FieldValues = nil
+				}
+				st.applyFieldValues(i, values)
+				answer = stripFakeFieldNames(*i).FieldValues
+			})
 		case r.Method == "POST" && parts[len(parts)-1] == "sub_issues":
 			parent, _ := strconv.Atoi(parts[1])
 			if st.RefuseParent == parent {
@@ -919,7 +936,7 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 		}
 		// GitHub's list says a pull request merged only by its merged_at.
 		for i := range prs {
-			DefaultPRHeadRepo(&prs[i])
+			defaultPullRequest(&prs[i])
 			if prs[i].Merged && prs[i].MergedAt == nil {
 				prs[i].MergedAt = new("2026-12-01T00:00:00Z")
 			}
@@ -933,6 +950,7 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[0] == "pulls":
 		for _, pr := range st.OtherPRs {
 			if parts[1] == strconv.Itoa(pr.Number) {
+				defaultPullRequest(&pr)
 				out(pr)
 				return
 			}
@@ -1101,7 +1119,10 @@ func fakeRepoOf(i github.Issue) string {
 	return "o/r"
 }
 
-const PriorityID = 8000
+const (
+	PriorityID         = 8000
+	PullRequestFieldID = 8001
+)
 
 func stripFakeFieldNames(i github.Issue) github.Issue {
 	i.FieldValues = slices.Clone(i.FieldValues)
@@ -1124,6 +1145,37 @@ func PriorityValue(option string) []github.IssueFieldValue {
 func Prioritised(i github.Issue, option string) github.Issue {
 	i.FieldValues = PriorityValue(option)
 	return i
+}
+
+// applyFieldValues merges the submitted values for fields this fake serves.
+func (st *State) applyFieldValues(i *github.Issue, inputs []any) {
+	if st.DropFieldValues {
+		return
+	}
+	for _, input := range inputs {
+		field := input.(map[string]any)
+		value, ok := field["value"].(string)
+		if !ok {
+			continue
+		}
+		var fieldValue github.IssueFieldValue
+		switch field["field_id"] {
+		case float64(PriorityID):
+			if st.OmitPriorityField || value == st.OmitPriorityOption || !slices.Contains(fakePriorityOptions, value) {
+				continue
+			}
+			fieldValue = PriorityValue(value)[0]
+		case float64(PullRequestFieldID):
+			if !st.IncludePullRequestField {
+				continue
+			}
+			fieldValue = github.IssueFieldValue{FieldID: PullRequestFieldID, FieldName: "Pull request", DataType: "text", Value: value}
+		default:
+			continue
+		}
+		i.FieldValues = slices.DeleteFunc(i.FieldValues, func(v github.IssueFieldValue) bool { return v.FieldID == fieldValue.FieldID })
+		i.FieldValues = append(i.FieldValues, fieldValue)
+	}
 }
 
 // issueNode renders an issue and its open blockers as GraphQL answers
@@ -1181,13 +1233,20 @@ func (g GitHub) pull(st *State) *github.PR {
 		return nil
 	}
 	p := *st.PR
-	DefaultPRHeadRepo(&p)
+	defaultPullRequest(&p)
 	if st.TrackPR && p.State == "open" {
 		p.Title = st.PRTitle
 		p.Body = st.PRBody
 		p.Head.SHA = g.branchHead(p.Head.Ref)
 	}
 	return &p
+}
+
+func defaultPullRequest(p *github.PR) {
+	DefaultPRHeadRepo(p)
+	if p.HTMLURL == "" {
+		p.HTMLURL = fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number)
+	}
 }
 
 func DefaultPRHeadRepo(p *github.PR) {

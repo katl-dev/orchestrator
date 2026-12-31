@@ -487,6 +487,98 @@ func TestIssueWithFieldNamesNeedsNoLookup(t *testing.T) {
 	}
 }
 
+// Reject decoding every REST value as a string or reading a date as text.
+func TestIssueFieldText(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		if r.Method == "POST" && r.URL.Path == "/graphql" {
+			return jsonResponse(200, `{"data":{"repository":{"issueFields":{"nodes":[
+				{"__typename":"IssueFieldText","fullDatabaseId":"8001","name":"Pull request"}
+			]}}}}`, nil)
+		}
+		if r.Method != "GET" || r.URL.Path != "/repos/o/r/issues/7" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			return jsonResponse(404, `{}`, nil)
+		}
+		return jsonResponse(200, `{"number":7,"issue_field_values":[
+			{"issue_field_id":8001,"data_type":"text","value":"https://github.com/o/r/pull/70"},
+			{"issue_field_id":8002,"issue_field_name":"Points","data_type":"number","value":42},
+			{"issue_field_id":8003,"issue_field_name":"Due date","data_type":"date","value":"2026-12-31"}
+		]}`, nil)
+	})
+	i, err := c.Issue(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byName, byID := i.FieldText("Pull request"), i.FieldTextByID(8001); byName != "https://github.com/o/r/pull/70" || byID != byName {
+		t.Errorf("Pull request by name = %q and by ID = %q, want its URL in both", byName, byID)
+	}
+	if number, date := i.FieldText("Points"), i.FieldTextByID(8003); number != "" || date != "" {
+		t.Errorf("number = %q, date = %q as text, want both empty", number, date)
+	}
+}
+
+// Reject choosing the first matching field name without checking its type.
+func TestIssueFieldIDsMatchType(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		var body struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
+			!strings.Contains(body.Query, "__typename") || !strings.Contains(body.Query, "... on IssueFieldText") {
+			t.Errorf("want a typed lookup including text fields, got %q (%v)", body.Query, err)
+		}
+		return jsonResponse(200, `{"data":{"repository":{"issueFields":{"nodes":[
+			{"__typename":"IssueFieldSingleSelect","fullDatabaseId":"8000","name":"Pull request","options":[{"name":"p1"}]},
+			{"__typename":"IssueFieldText","fullDatabaseId":"8001","name":"Pull request"},
+			{"__typename":"IssueFieldText","fullDatabaseId":"8002","name":"Priority"},
+			{"__typename":"IssueFieldSingleSelect","fullDatabaseId":"8003","name":"Priority","options":[{"name":"p1"}]},
+			{"__typename":"IssueFieldSingleSelect","fullDatabaseId":"8004","name":"Select only","options":[]}
+		]}}}}`, nil)
+	})
+	if id, err := c.TextFieldID(t.Context(), "Pull request"); id != 8001 || err != nil {
+		t.Errorf("text ID = %d, error = %v, want 8001", id, err)
+	}
+	if id, err := c.SingleSelectFieldID(t.Context(), "Priority", "p1"); id != 8003 || err != nil {
+		t.Errorf("single-select ID = %d, error = %v, want 8003", id, err)
+	}
+	if _, err := c.TextFieldID(t.Context(), "Select only"); err == nil || !strings.Contains(err.Error(), "Select only") {
+		t.Errorf("text lookup of a single-select field should report the missing text field, got %v", err)
+	}
+}
+
+// Reject a replacement request or trusting a successful status without the
+// requested field value in the response.
+func TestSetIssueField(t *testing.T) {
+	const url = "https://github.com/o/r/pull/70"
+	for _, tc := range []struct {
+		name, response string
+		wantError      bool
+	}{
+		{"confirmed", `[{"issue_field_id":8001,"data_type":"text","value":"https://github.com/o/r/pull/70"}]`, false},
+		{"dropped", `[{"issue_field_id":8002,"data_type":"text","value":"https://github.com/o/r/pull/70"}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(r *http.Request) *http.Response {
+				if r.Method != "POST" || r.URL.Path != "/repos/o/r/issues/7/issue-field-values" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				var body struct {
+					Values []struct {
+						ID    int64  `json:"field_id"`
+						Value string `json:"value"`
+					} `json:"issue_field_values"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Values) != 1 || body.Values[0].ID != 8001 || body.Values[0].Value != url {
+					t.Errorf("field request = %+v, error = %v, want numeric ID 8001 and the URL", body, err)
+				}
+				return jsonResponse(200, tc.response, nil)
+			})
+			err := c.SetIssueField(t.Context(), 7, 8001, url)
+			if (err != nil) != tc.wantError {
+				t.Errorf("SetIssueField error = %v, want error %t", err, tc.wantError)
+			}
+		})
+	}
+}
+
 // Reject resolving missing names only on single reads or looking up metadata
 // separately for each issue in a list.
 func TestRESTIssueListsResolveFieldNames(t *testing.T) {
