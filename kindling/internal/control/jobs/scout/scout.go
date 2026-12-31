@@ -1,6 +1,6 @@
-// Package scout searches a pull request's head for existing code like what
-// the change adds. Whether a head is scouted, and what the architectural
-// review makes of the report, are not its decisions.
+// Package scout searches a pull request's head for competing answers and
+// related routes that the change reaches. The delivery loop decides when to
+// scout and the architecture reviewer judges the report.
 package scout
 
 import (
@@ -96,7 +96,8 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if err != nil {
 		return nil, err
 	}
-	docs, err := j.git.Matching(ctx, work.Dir(), j.cfg().Architecture.Docs)
+	cfg := j.cfg().Architecture
+	docs, err := j.git.Matching(ctx, work.Dir(), cfg.Docs)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +122,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 			}
 		}
 		rec.Outcome = ledger.OutcomeDone
-		kept, problems := validateCandidates(counts.Counts, added, docs, found.Candidates)
+		kept, problems := validateCandidates(counts.Counts, added, docs, cfg.Classify, found.Candidates)
 		found.Candidates = kept
 		return problems, counts.Err
 	}

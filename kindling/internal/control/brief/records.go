@@ -86,6 +86,11 @@ func (b *Brief) NitEdits(edits []issue.TemplateLineEdit) {
 // Instances lists a judgment's instances in the current section.
 func (b *Brief) Instances(instances []ledger.Instance) {
 	b.rendered(func(s *strings.Builder) { issue.WriteInstances(s, instances) })
+	for _, in := range instances {
+		if in.Repair != nil {
+			b.inForce("Repair for "+issue.Located(in.Added), in.Repair, "")
+		}
+	}
 }
 
 // SpreadAnswers adds a judgment's answers about repeated edits to the current
@@ -230,4 +235,12 @@ func (b *Brief) Ownership(account *ledger.OwnershipAccount) {
 	// The account holds only strings and slices, written to memory.
 	_ = enc.Encode(account.Reported())
 	b.Text("```json\n%s```", data.String())
+}
+
+// ReviewOwnership shows the author's checked account alongside the plan.
+func (b *Brief) ReviewOwnership(account *ledger.OwnershipAccount) {
+	if account != nil {
+		b.inForce("Author's decision owners and checked repair observations", account,
+			"Compare these routes with the plan and the head. Observations identify the pinned revisions, source citations and literal matches that Kindling checked.")
+	}
 }

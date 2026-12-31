@@ -67,7 +67,7 @@ type HeadLines struct {
 	Ctx      context.Context
 	Rev      string
 	Counts   map[string]int
-	Contents map[string][]string // retained for decisions that validate or record line text
+	Contents map[string][]string // existing files only, when the caller needs their text
 	Err      error
 }
 
@@ -75,10 +75,10 @@ func (h *HeadLines) Read(path string) {
 	if _, ok := h.Counts[path]; ok || h.Err != nil {
 		return
 	}
-	lines, _, err := h.Git.BlobLines(h.Ctx, h.Rev, path)
+	lines, found, err := h.Git.BlobLines(h.Ctx, h.Rev, path)
 	h.Err = err
 	h.Counts[path] = len(lines)
-	if h.Contents != nil {
+	if h.Contents != nil && found {
 		h.Contents[path] = lines
 	}
 }

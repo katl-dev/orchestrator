@@ -17,7 +17,7 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark
 		return "", nil, err
 	}
 	b := brief.New(text)
-	b.Task("Scout pull request #%d for existing code that does what its change adds. /work is the read-only head.", o.PR.Number)
+	b.Task("Scout pull request #%d for competing routes to the decisions its change reaches. /work is the read-only head.", o.PR.Number)
 	if j.Line != "" {
 		b.Task("Search for what this finding identified as missing from the report.")
 		b.Task("%s", j.Line)
@@ -26,12 +26,14 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot, marks []gitws.Mark
 	if changes != nil {
 		b.File("changes.patch", *changes, "holds the changes since the last scout report.")
 	}
+	b.Plan(o.Plan)
+	b.ReviewOwnership(o.Ledger.Ownership(o.PR.Head.SHA))
 	if len(marks) > 0 {
 		recorded := make([]string, len(marks))
 		for i, m := range marks {
 			recorded[i] = fmt.Sprintf("%s:%d: %s", m.Path, m.Line, m.Text)
 		}
-		b.Section("Recorded duplications")
+		b.Section("Duplication markers for search")
 		b.List(recorded)
 	}
 	text, files := b.Turn()

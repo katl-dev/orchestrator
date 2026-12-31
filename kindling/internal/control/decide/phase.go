@@ -997,15 +997,14 @@ func (c Cascade) architectureStep(o Facts, head string) Action {
 		return Action{}
 	}
 	if o.Ledger.IncompleteArchitecture(head, o.PlanScope()) != nil {
-		// Exhausting the scout's repair budget does not settle independent
-		// repeated-edit evidence.
+		// Finish any independently due spread judgment before correctness.
 		if len(o.SpreadHead.Candidates) > 0 {
 			return Action{Kind: ActArchReview, Reason: "judge repeated edits on " + issue.ShortSHA(head), Job: c.Jobs.ArchReview}
 		}
 		return Action{}
 	}
 	scout := func(trigger, line string) Action {
-		return Action{Kind: ActScout, Reason: "scout " + issue.ShortSHA(head) + " for similar code", Job: c.Jobs.Scout.With(scout.Order{Trigger: trigger, Line: line})}
+		return Action{Kind: ActScout, Reason: "scout " + issue.ShortSHA(head) + " for competing routes", Job: c.Jobs.Scout.With(scout.Order{Trigger: trigger, Line: line})}
 	}
 	archOnHead := o.Arch != nil && o.Ledger.KeptChange(head, o.Arch.Head)
 	spreadSettledOnHead := archOnHead && len(o.Arch.SpreadCandidates) > 0 && o.Arch.Outcome != ledger.OutcomeMore

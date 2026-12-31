@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/review/pathclass"
 )
 
 func duplicateCandidate() issue.Candidate {
@@ -25,9 +26,11 @@ func duplicateCandidate() issue.Candidate {
 // Checking that a file exists is insufficient: the cited ranges must match
 // the side of the diff they claim to describe and the design must be in docs.
 func TestValidateCandidates(t *testing.T) {
-	lines := map[string]int{"a.go": 5, "b.go": 5, "docs/design.md": 2}
-	added := map[string]map[int]bool{"b.go": {3: true}, "a.go": {5: true}}
+	lines := map[string]int{"a.go": 5, "b.go": 5, "b_test.go": 3, "docs/design.md": 2}
+	added := map[string]map[int]bool{"b.go": {3: true, 5: true}, "a.go": {5: true}, "b_test.go": {3: true}}
 	docs := map[string]bool{"docs/design.md": true}
+	classes := map[string]pathclass.Class{"b.go": pathclass.Code, "b_test.go": pathclass.Tests}
+	classify := func(path string) pathclass.Class { return classes[path] }
 	for _, tt := range []struct {
 		name string
 		edit func(*issue.Candidate)
@@ -40,10 +43,13 @@ func TestValidateCandidates(t *testing.T) {
 			"site wholly added",
 			func(c *issue.Candidate) { c.Sites[0].At.Line = 5 },
 			[]string{
-				"candidates[0].sites[0].at: the site must include a line the change did not add",
+				"candidates[0].sites[0].at: a wholly added site must cite a distinct implementation or shared test in the configured code or test paths",
 				"added lines in `a.go`: 5",
 			},
 		},
+		{"new competing implementation", func(c *issue.Candidate) { c.Sites[0].At = issue.Range{Path: "b.go", Line: 5, Lines: 1} }, nil},
+		{"new shared test", func(c *issue.Candidate) { c.Sites[0].At = issue.Range{Path: "b_test.go", Line: 3, Lines: 1} }, nil},
+		{"new shared test out of range", func(c *issue.Candidate) { c.Sites[0].At = issue.Range{Path: "b_test.go", Line: 4, Lines: 1} }, []string{"candidates[0].sites[0].at: use a range of 1 to 40 lines inside the file"}},
 		{"added range edited in part", func(c *issue.Candidate) { c.Added = issue.Range{Path: "b.go", Line: 2, Lines: 3} }, nil},
 		{"added range outside change", func(c *issue.Candidate) { c.Added.Line = 4 }, []string{"candidates[0].added: the range must include an added line"}},
 		{
@@ -70,7 +76,7 @@ func TestValidateCandidates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := duplicateCandidate()
 			tt.edit(&c)
-			kept, problems := validateCandidates(lines, added, docs, []issue.Candidate{c})
+			kept, problems := validateCandidates(lines, added, docs, classify, []issue.Candidate{c})
 			if len(tt.want) == 0 {
 				if len(problems) != 0 || !reflect.DeepEqual(kept, []issue.Candidate{c}) {
 					t.Fatalf("kept = %+v, problems = %v, want the candidate and no problems", kept, problems)
@@ -94,7 +100,7 @@ func TestValidateCandidates(t *testing.T) {
 		invalid.At.Line = 5
 		mixed.Sites = []issue.Site{invalid, mixed.Sites[0]}
 		reported := []issue.Candidate{mixed}
-		kept, problems := validateCandidates(lines, added, docs, reported)
+		kept, problems := validateCandidates(lines, added, docs, classify, reported)
 		if len(problems) != 0 || !reflect.DeepEqual(kept, []issue.Candidate{valid}) {
 			t.Fatalf("kept = %+v, problems = %v, want only the valid site and no problems", kept, problems)
 		}
@@ -106,7 +112,7 @@ func TestValidateCandidates(t *testing.T) {
 		valid, invalid := duplicateCandidate(), duplicateCandidate()
 		invalid.Added = issue.Range{Path: "a.go", Line: 4, Lines: 2}
 		invalid.Sites[0].At = invalid.Added
-		kept, problems := validateCandidates(lines, added, docs, []issue.Candidate{valid, invalid})
+		kept, problems := validateCandidates(lines, added, docs, classify, []issue.Candidate{valid, invalid})
 		if len(problems) != 0 || !reflect.DeepEqual(kept, []issue.Candidate{valid}) {
 			t.Fatalf("kept = %+v, problems = %v, want only the valid candidate and no problems", kept, problems)
 		}
@@ -117,13 +123,13 @@ func TestValidateCandidates(t *testing.T) {
 		invalid.At.Line = 5
 		mixed.Sites = append(mixed.Sites, invalid)
 		malformed.Does = ""
-		kept, problems := validateCandidates(lines, added, docs, []issue.Candidate{mixed, malformed})
+		kept, problems := validateCandidates(lines, added, docs, classify, []issue.Candidate{mixed, malformed})
 		if len(kept) != 0 || !slices.Contains(problems, "candidates[1].does: describe the responsibility in one line") {
 			t.Fatalf("kept = %+v, problems = %v, want refusal naming the malformed candidate", kept, problems)
 		}
 	})
 	candidates := slices.Repeat([]issue.Candidate{duplicateCandidate()}, 16)
-	if kept, problems := validateCandidates(lines, added, docs, candidates); len(kept) != 0 || len(problems) == 0 {
+	if kept, problems := validateCandidates(lines, added, docs, classify, candidates); len(kept) != 0 || len(problems) == 0 {
 		t.Fatal("accepted sixteen candidates")
 	}
 }

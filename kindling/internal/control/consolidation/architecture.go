@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // CarryScout moves a scout report to head, or returns nil if the cited code
@@ -272,6 +273,12 @@ func (s *Heads) WriteOptional(ctx context.Context, b *brief.Brief, o issue.Snaps
 	if err != nil {
 		return err
 	}
+	consolidations = slices.DeleteFunc(consolidations, func(f architectureFollowUp) bool {
+		return f.instance.Repair != nil && !repairFits(f.instance.Repair, paths)
+	})
+	if len(consolidations) == 0 {
+		return nil
+	}
 	b.Section("Optional consolidations")
 	b.Text("These do not block the pull request and are the only exception to \"Fix what is reported below and nothing else.\" Make each consolidation whose existing code fits and whose edit stays within the files this pull request already changes. Leave the others for filing at merge.")
 	b.Text("Files changed by this pull request:")
@@ -285,4 +292,13 @@ func (s *Heads) WriteOptional(ctx context.Context, b *brief.Brief, o issue.Snaps
 		b.Instances([]ledger.Instance{f.instance})
 	}
 	return nil
+}
+
+func repairFits(repair *roles.OwnershipRepair, changed []string) bool {
+	for path := range repair.Paths() {
+		if !slices.Contains(changed, path) {
+			return false
+		}
+	}
+	return true
 }
