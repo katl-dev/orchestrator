@@ -31,6 +31,38 @@ type resyncDuringMaterial struct {
 	onRead func(int)
 }
 
+// Reject publishing an order from a generation superseded after the graph
+// was published, while checking a blocker outside the open-issue snapshot.
+func TestScopeKeepsOrderWhenResyncSupersedesIt(t *testing.T) {
+	store := recordedStore(t, "")
+	source := &fakeSource{open: []github.Issue{{Number: 10}}}
+	r := setupScope(store, source, &fakeAdmitter{})
+	pass(t, r)
+	want := []controlplane.Ranked{{Number: 10, Place: 1}}
+	checkPublishedOrder(t, store, want)
+
+	source.open = []github.Issue{
+		{Number: 20, BlockedBy: []github.IssueRef{{Number: 21, Repository: repository}}},
+		{Number: 10},
+	}
+	source.byNumber[21] = github.Issue{Number: 21, State: "CLOSED", StateReason: "COMPLETED"}
+	resynced := false
+	r.source = resyncDuringRead{
+		fakeSource: source,
+		onRead: func(n int) {
+			if n == 21 {
+				resynced = true
+				store.AwaitDependencyGraph()
+			}
+		},
+	}
+	pass(t, r)
+	if !resynced || workItem(t, store, 20).Revision != 0 {
+		t.Fatal("overlapping resync did not prevent admission")
+	}
+	checkPublishedOrder(t, store, want)
+}
+
 func (a resyncDuringMaterial) IssueMaterial(ctx context.Context, n int, readyLabel string) (admission.Material, error) {
 	material, err := a.fakeAdmitter.IssueMaterial(ctx, n, readyLabel)
 	a.onRead(n)

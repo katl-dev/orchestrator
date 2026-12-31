@@ -73,6 +73,10 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	if scope.WorkItem(t, store, 2).Revision != 0 || !fact.Selected || fact.Waiting || wakes != 2 {
 		t.Fatalf("paused admission selection = %+v, wake-ups = %d", fact, wakes)
 	}
+	order, published := store.WorkOrder()
+	if !published || len(order) != 2 || order[0].Number != 1 || order[1].Number != 2 {
+		t.Fatalf("paused work order = %+v, published = %t, want #1 then #2", order, published)
+	}
 
 	pacing, err := budget.New(store, &agent.Config{
 		Roles:  map[string][]agent.Profile{"planner": {{Harness: "fixture", Model: "plan", Effort: "high"}}},

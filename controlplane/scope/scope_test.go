@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
+	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -42,6 +43,7 @@ type fakeSource struct {
 	fields      []issues.SingleSelectField
 	fieldsRead  bool
 	open        []github.Issue
+	prs         []github.PR
 	byNumber    map[int]github.Issue
 	readErrors  map[int]error
 	reads       []int
@@ -50,6 +52,7 @@ type fakeSource struct {
 }
 
 func (f *fakeSource) OpenIssues() []github.Issue { return f.open }
+func (f *fakeSource) OpenPRs() []github.PR       { return f.prs }
 func (f *fakeSource) HasResynced() bool          { return true }
 
 func (f *fakeSource) IssueFields() ([]issues.SingleSelectField, bool) {
@@ -151,6 +154,7 @@ func setupScope(store *controlplane.Store, source *fakeSource, admitter *fakeAdm
 		source:   source,
 		admitter: admitter,
 		github:   &fakeControlGitHub{source: source},
+		branch:   workitem.Branch,
 		now:      func() time.Time { return testNow },
 	}
 }
@@ -406,7 +410,7 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 		{Number: 9, FieldValues: map[string]string{"Urgency": "p0"}},
 	}}
 	r := setupScope(store, source, &fakeAdmitter{})
-	controller, err := newController(store, source, r.admitter, r.github, r.now)
+	controller, err := newController(store, source, r.admitter, r.github, r.branch, r.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,6 +631,8 @@ func TestScopeRequiresCompletePriorityField(t *testing.T) {
 			source := &fakeSource{open: []github.Issue{{Number: 1}}}
 			r := setupScope(store, source, &fakeAdmitter{})
 			pass(t, r)
+			want := []controlplane.Ranked{{Number: 1, Place: 1}}
+			checkPublishedOrder(t, store, want)
 			source.open = append(source.open, github.Issue{Number: 2, FieldValues: map[string]string{"Urgency": "p0"}})
 			source.fields, source.fieldsRead = tc.fields, tc.read
 			_, err := r.reconcile(t.Context(), controlplane.ScopeKey)
@@ -636,6 +642,7 @@ func TestScopeRequiresCompletePriorityField(t *testing.T) {
 			if workItem(t, store, 1).Revision != 1 || workItem(t, store, 2).Revision != 0 {
 				t.Fatal("priority fault changed admitted work or allowed new admission")
 			}
+			checkPublishedOrder(t, store, want)
 			source.fields, source.fieldsRead = completeFields(), true
 			pass(t, r)
 			if workItem(t, store, 2).Revision != 1 {

@@ -34,6 +34,11 @@ func (c *Client) status(ctx context.Context, args []string) int {
 		query.After = page.GetNextAfter()
 	}
 
+	order, err := c.api.GetWorkOrder(ctx, &apiv1.GetWorkOrderRequest{})
+	if err != nil {
+		return c.callError(err)
+	}
+
 	var out strings.Builder
 	writeReleaseStatus(&out, response.GetRelease())
 	if len(items) == 0 {
@@ -44,8 +49,34 @@ func (c *Client) status(ctx context.Context, args []string) int {
 			_, _ = fmt.Fprintf(&out, "#%d %s %s\n", item.GetIssue(), printable(item.GetPhase()), printable(item.GetUrl()))
 		}
 	}
+	writeWorkOrderStatus(&out, len(items), order)
 	_, err = io.WriteString(c.stdout, out.String())
 	return c.outputStatus(err)
+}
+
+func writeWorkOrderStatus(out *strings.Builder, inFlight int, response *apiv1.GetWorkOrderResponse) {
+	if response.Concurrent == nil {
+		_, _ = fmt.Fprintf(out, "WorkItems in flight: %d\n", inFlight)
+	} else {
+		_, _ = fmt.Fprintf(out, "WorkItems in flight: %d of %d (work.concurrent)\n", inFlight, response.GetConcurrent())
+	}
+
+	order := response.GetOrder()
+	switch {
+	case order == nil:
+		_, _ = out.WriteString("Work order is not available yet.\n")
+	case len(order.GetEntries()) == 0:
+		_, _ = out.WriteString("No work is ready.\n")
+	default:
+		_, _ = out.WriteString("Work order:\n")
+		for _, entry := range order.GetEntries() {
+			_, _ = fmt.Fprintf(out, "%d. #%d %s", entry.GetPlace(), entry.GetIssue(), printable(entry.GetUrl()))
+			if key := entry.GetDecidedBy(); key != "" {
+				_, _ = fmt.Fprintf(out, " (ahead of next by %s)", printable(key))
+			}
+			_, _ = out.WriteString("\n")
+		}
+	}
 }
 
 func writeReleaseStatus(out *strings.Builder, release *apiv1.Release) {

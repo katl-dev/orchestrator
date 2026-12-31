@@ -467,6 +467,96 @@ func TestStatusShowsWorkItemsAndRelease(t *testing.T) {
 	}
 }
 
+const statusTarget = `[commands]
+check = ["check"]
+timeout = "1m"
+[priority]
+field = "Priority"
+options = ["p0"]
+[labels]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug"]
+area_prefix = "area/"
+[work]
+concurrent = `
+
+// Reject substituting issue-number order or using the size of the ready
+// order as the count of WorkItems in flight.
+func TestStatusShowsPublishedWorkOrder(t *testing.T) {
+	f := setup(t)
+	if err := f.store.RecordTarget([]byte(statusTarget+"1\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
+	f.seedRelease(release.Working, 42, []int{7, 3})
+	f.seedWorkItem(7, "to-plan")
+	f.seedWorkItem(10, controlplane.WorkItemDone)
+	f.seedWorkItem(11, controlplane.WorkItemWaitMaintainer)
+	order := controlplane.WorkOrder(controlplane.OrderInput{
+		Open: []controlplane.OrderIssue{
+			{Number: 3, Ready: true},
+			{Number: 7, Ready: true},
+			{Number: 9, Ready: true, Priority: 1},
+		},
+		TopPriority: 1,
+		Milestone:   map[int]bool{7: true, 3: true},
+		Plan:        []int{7, 3},
+	})
+	if !f.store.PublishWorkOrder(f.store.DependencyGraphGeneration(), order) {
+		t.Fatal("could not publish work order")
+	}
+
+	output := f.run(token, 0, "status")
+	want := "WorkItems in flight: 2 of 1 (work.concurrent)\n" +
+		"Work order:\n" +
+		"1. #9 https://github.com/example/project/issues/9 (ahead of next by top priority)\n" +
+		"2. #7 https://github.com/example/project/issues/7 (ahead of next by release in work)\n" +
+		"3. #3 https://github.com/example/project/issues/3\n"
+	if !strings.HasSuffix(output, want) {
+		t.Errorf("status = %q, want suffix %q", output, want)
+	}
+}
+
+// Reject treating an absent order as a published empty one or treating a
+// configured zero as a missing limit.
+func TestStatusDistinguishesUnavailableAndEmptyWorkOrder(t *testing.T) {
+	f := setup(t)
+	output := f.run(token, 0, "status")
+	assertText(t, output, "WorkItems in flight: 0\n", "Work order is not available yet.")
+	if strings.Contains(output, "No work is ready.") {
+		t.Fatalf("status reported a ready-work count before Scope ran: %q", output)
+	}
+
+	if err := f.store.RecordTarget([]byte(statusTarget+"0\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
+	output = f.run(token, 0, "status")
+	assertText(t, output, "WorkItems in flight: 0 of 0 (work.concurrent)", "Work order is not available yet.")
+	if strings.Contains(output, "No work is ready.") {
+		t.Fatalf("status reported an empty order before Scope ran: %q", output)
+	}
+	if !f.store.PublishWorkOrder(f.store.DependencyGraphGeneration(), controlplane.WorkOrder(controlplane.OrderInput{})) {
+		t.Fatal("could not publish empty work order")
+	}
+	output = f.run(token, 0, "status")
+	assertText(t, output, "WorkItems in flight: 0 of 0 (work.concurrent)", "No work is ready.")
+	if strings.Contains(output, "Work order is not available yet.") {
+		t.Fatalf("status reported the published empty order as unavailable: %q", output)
+	}
+}
+
+// Reject narrowing a valid target count at the API boundary.
+func TestStatusPreservesLargeWorkLimit(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("the target configuration uses a native int")
+	}
+	f := setup(t)
+	if err := f.store.RecordTarget([]byte(statusTarget+"2147483648\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
+	assertText(t, f.run(token, 0, "status"), "WorkItems in flight: 0 of 2147483648 (work.concurrent)")
+}
+
 // A single page, textual ordering, or an early return with no release loses work.
 func TestStatusReadsEveryPageWithoutARelease(t *testing.T) {
 	f := setup(t)
@@ -474,7 +564,7 @@ func TestStatusReadsEveryPageWithoutARelease(t *testing.T) {
 		f.seedWorkItem(issue+1, "to-plan")
 	}
 	output := f.run(token, 0, "status")
-	assertText(t, output, "No release has opened.")
+	assertText(t, output, "No release has opened.", "WorkItems in flight: 501\n")
 	var items []string
 	for line := range strings.SplitSeq(output, "\n") {
 		if strings.HasPrefix(line, "#") {

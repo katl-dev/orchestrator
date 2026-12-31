@@ -73,7 +73,7 @@ func TestScopeWakesWorkItemForCycleHoldsBeforeAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopeController, err := scope.NewController(store, cache, admitter, client)
+	scopeController, err := scope.NewController(store, cache, admitter, client, workitem.Branch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestForeignBlockerOnlyGatesAdmission(t *testing.T) {
 	pass := scope.NewTestPass(t, store, source, admitter, client)
 	// Register the production resync hooks, but step Scope explicitly so the
 	// test can observe the pending graph before and after each walk.
-	if _, err := scope.NewController(store, cache, admitter, client); err != nil {
+	if _, err := scope.NewController(store, cache, admitter, client, workitem.Branch); err != nil {
 		t.Fatal(err)
 	}
 	synced := make(chan struct{}, 1)
@@ -275,6 +275,10 @@ func TestForeignBlockerOnlyGatesAdmission(t *testing.T) {
 	}
 	if item := scope.WorkItem(t, store, 12); item.Revision != 0 {
 		t.Fatalf("admitted issue with a foreign blocker: %+v", item)
+	}
+	order, published := store.WorkOrder()
+	if !published || len(order) != 1 || order[0].Number != number {
+		t.Fatalf("work order = %+v, published = %t, want only admitted #%d", order, published, number)
 	}
 	resync(1)
 	if fact := store.Dependencies(12); !fact.Selected || fact.Waiting || foreignWakes != 2 {

@@ -15,7 +15,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -56,41 +55,17 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 	if err != nil {
 		return planCandidates{}, err
 	}
-	held := make(map[int]bool)
-	for _, hold := range holds {
-		if hold.Active() {
-			held[hold.Number] = true
-		}
-	}
-	attempts, err := r.store.Attempts(ctx)
+	held := decisions.ActiveHoldIssues(holds)
+	started, err := view.ApplyDeliveryHistory(ctx, r.store, r.cache.OpenPRs(), r.branch)
 	if err != nil {
 		return planCandidates{}, err
-	}
-	attempted := make(map[string]bool)
-	latestPlanner := make(map[string]controlplane.AttemptRecord)
-	for _, attempt := range attempts {
-		attempted[attempt.WorkItem] = true
-		if attempt.Role == "planner" && attempt.JourneyRequestGeneration == 0 &&
-			attempt.Generation > latestPlanner[attempt.WorkItem].Generation {
-			latestPlanner[attempt.WorkItem] = attempt
-		}
-	}
-	openBranches := make(map[string]bool)
-	for _, pr := range r.cache.OpenPRs() {
-		if !pr.IsCrossRepository {
-			openBranches[pr.HeadRef] = true
-		}
 	}
 
 	mustKeep := make(map[int]bool)
 	placed := make(map[int]placement)
-	started := make(map[int]bool)
 	for i, issue := range view.Issues {
 		n := issue.Number
 		eligible := view.Selected[n] && !issue.Held && !held[n] && !otherMilestones[issue.Milestone]
-		item := controlplane.IssueKey(n).ID
-		hasPR := openBranches[r.branch(n)]
-		started[n] = attempted[item] || hasPR
 
 		member := issue.Milestone == rec.Milestone
 		readHistory := member
@@ -127,13 +102,6 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 		}
 		entry := &view.Order.Open[i]
 		entry.Ready = true
-		// A planner attempt that settled as applied and done has written the
-		// plan in force; a pull request also ends the planning need.
-		plan := latestPlanner[item]
-		if hasPR || plan.State == measures.StateSettled && plan.Settlement == measures.SettlementApplied &&
-			plan.Outcome == measures.OutcomeDone {
-			entry.NeedsPlan = false
-		}
 		mustKeep[n] = issue.TopPriority || placed[n] == byMaintainer
 	}
 	// The rank ignores current milestone membership so that a partial apply

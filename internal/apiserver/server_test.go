@@ -98,6 +98,7 @@ func TestPing(t *testing.T) {
 		{apiv1.API_ListEvents_FullMethodName, &apiv1.ListEventsRequest{}},
 		{apiv1.API_ListWorkItems_FullMethodName, &apiv1.ListWorkItemsRequest{}},
 		{apiv1.API_GetReleaseInWork_FullMethodName, &apiv1.GetReleaseInWorkRequest{}},
+		{apiv1.API_GetWorkOrder_FullMethodName, &apiv1.GetWorkOrderRequest{}},
 		{apiv1.API_GetBudgetPacing_FullMethodName, &apiv1.GetBudgetPacingRequest{}},
 		{apiv1.API_GetBudgetFigures_FullMethodName, &apiv1.GetBudgetFiguresRequest{}},
 	} {

@@ -52,7 +52,13 @@ type Ranked struct {
 	Place int64
 	// Top is true on the release path and at the effective top priority.
 	Top bool
+	// DecidedBy is the first key that puts this issue ahead of the next.
+	// It is empty on the last entry.
+	DecidedBy DecidingKey
 }
+
+// DecidingKey names a comparison in the work order.
+type DecidingKey string
 
 type orderKey struct {
 	number    int
@@ -67,8 +73,9 @@ type orderKey struct {
 
 // WorkOrder ranks ready work by the keys of docs/design/control-plane.md#the-work-order
 // and returns it best first. It is the one owner of that order: the Scope
-// controller's admission and the Order field of a lease's Job take their
-// values from it. The Job's P0 takes the same Top decision through EffectiveTop.
+// controller's admission, the maintainer's work-order read and the Order field
+// of a lease's Job take their values from it. The Job's P0 takes the same Top
+// decision through EffectiveTop.
 //
 // Deliberate duplication: kindling/internal/control/backlog/rank.go (Key,
 // dependants) ranks the same way without the release keys. Joining them is
@@ -97,11 +104,17 @@ func WorkOrder(in OrderInput) []Ranked {
 		}
 		ready = append(ready, k)
 	}
-	slices.SortFunc(ready, compareOrder)
+	slices.SortFunc(ready, func(a, b *orderKey) int {
+		result, _ := compareOrder(a, b)
+		return result
+	})
 
 	out := make([]Ranked, len(ready))
 	for i, k := range ready {
 		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: isTop(k)}
+		if i+1 < len(ready) {
+			_, out[i].DecidedBy = compareOrder(k, ready[i+1])
+		}
 	}
 	return out
 }
@@ -158,16 +171,26 @@ func effectiveKeys(in OrderInput) map[int]*orderKey {
 	return keys
 }
 
-func compareOrder(a, b *orderKey) int {
-	return cmp.Or(
-		cmpTrueFirst(a.path, b.path),
-		cmpTrueFirst(a.top, b.top),
-		cmpTrueFirst(b.needsPlan, a.needsPlan),
-		cmp.Compare(b.priority, a.priority),
-		cmp.Compare(a.release, b.release),
-		cmp.Compare(b.unblocks, a.unblocks),
-		cmp.Compare(a.number, b.number),
-	)
+var orderComparisons = [...]struct {
+	key     DecidingKey
+	compare func(a, b *orderKey) int
+}{
+	{"release path", func(a, b *orderKey) int { return cmpTrueFirst(a.path, b.path) }},
+	{"top priority", func(a, b *orderKey) int { return cmpTrueFirst(a.top, b.top) }},
+	{"needs a planner run", func(a, b *orderKey) int { return cmpTrueFirst(b.needsPlan, a.needsPlan) }},
+	{"priority", func(a, b *orderKey) int { return cmp.Compare(b.priority, a.priority) }},
+	{"release in work", func(a, b *orderKey) int { return cmp.Compare(a.release, b.release) }},
+	{"waiting work", func(a, b *orderKey) int { return cmp.Compare(b.unblocks, a.unblocks) }},
+	{"number", func(a, b *orderKey) int { return cmp.Compare(a.number, b.number) }},
+}
+
+func compareOrder(a, b *orderKey) (int, DecidingKey) {
+	for _, comparison := range orderComparisons {
+		if result := comparison.compare(a, b); result != 0 {
+			return result, comparison.key
+		}
+	}
+	return 0, ""
 }
 
 func cmpTrueFirst(a, b bool) int {

@@ -7,6 +7,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/workitem"
 )
 
 // Share fixtures with the external test that exercises Scope and WorkItem
@@ -25,6 +26,6 @@ var (
 )
 
 func NewTestPass(t *testing.T, store *controlplane.Store, source issueSource, admitter *admission.Admitter, client *github.Client) func() {
-	r := reconciler{store: store, source: source, admitter: admitter, github: client, now: func() time.Time { return testNow }}
+	r := reconciler{store: store, source: source, admitter: admitter, github: client, branch: workitem.Branch, now: func() time.Time { return testNow }}
 	return func() { pass(t, r) }
 }
