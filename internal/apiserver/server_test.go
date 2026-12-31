@@ -101,6 +101,7 @@ func TestPing(t *testing.T) {
 		{apiv1.API_GetWorkOrder_FullMethodName, &apiv1.GetWorkOrderRequest{}},
 		{apiv1.API_GetBudgetPacing_FullMethodName, &apiv1.GetBudgetPacingRequest{}},
 		{apiv1.API_GetBudgetFigures_FullMethodName, &apiv1.GetBudgetFiguresRequest{}},
+		{apiv1.API_ResetCounters_FullMethodName, &apiv1.ResetCountersRequest{Number: 123, Key: "reset-1"}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -216,6 +217,39 @@ func testSyncStore(t *testing.T) *controlplane.Store {
 		t.Fatal(err)
 	}
 	return store
+}
+
+// Reject invalid reset requests before looking up the item, and distinguish
+// a valid request for an unknown issue from a malformed one.
+func TestResetCountersValidation(t *testing.T) {
+	store := testSyncStore(t)
+	server, err := apiserver.NewServer("maintainer-token", nil, func() (*controlplane.Store, error) {
+		return store, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer maintainer-token")
+	for _, tc := range []struct {
+		name   string
+		number int32
+		key    string
+		code   codes.Code
+	}{
+		{"zero number", 0, "reset-1", codes.InvalidArgument},
+		{"negative number", -1, "reset-1", codes.InvalidArgument},
+		{"blank key", 123, " \t\u00a0", codes.InvalidArgument},
+		{"long key in bytes", 123, strings.Repeat("é", 65), codes.InvalidArgument},
+		{"unknown issue", 123, strings.Repeat("é", 64), codes.NotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.ResetCounters(ctx, &apiv1.ResetCountersRequest{Number: tc.number, Key: tc.key})
+			if status.Code(err) != tc.code {
+				t.Fatalf("ResetCounters = %v, want %v", err, tc.code)
+			}
+		})
+	}
 }
 
 func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {

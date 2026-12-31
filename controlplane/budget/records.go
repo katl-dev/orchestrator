@@ -33,6 +33,7 @@ type itemRecord struct {
 	Seq      int
 	Holding  bool
 	Baseline float64
+	Reset    int64 `json:",omitempty"`
 }
 
 func limitKey(window, scope string) string { return window + "|" + scope }

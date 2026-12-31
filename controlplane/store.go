@@ -427,6 +427,14 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			recorded_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS events_by_resource ON events(kind, resource_id, sequence);
+		CREATE TABLE IF NOT EXISTS counter_resets (
+			work_item TEXT NOT NULL,
+			key TEXT NOT NULL,
+			sequence INTEGER NOT NULL,
+			generation INTEGER NOT NULL,
+			recorded_at INTEGER NOT NULL,
+			PRIMARY KEY (work_item, key)
+		);
 		CREATE UNIQUE INDEX IF NOT EXISTS attempts_generation
 			ON attempts(json_extract(data, '$.work_item'), json_extract(data, '$.generation'));
 		CREATE INDEX IF NOT EXISTS attempts_evidence ON attempts(id, `+attemptEvidenceColumns+`);
@@ -796,10 +804,16 @@ func (s *Store) recordEvent(ctx context.Context, key Key, step, cause string) (b
 }
 
 func appendPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause string) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO events (kind, resource_id, from_phase, to_phase, cause, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
-	`, key.Kind, key.ID, from, to, cause, time.Now().UnixNano())
+	_, _, err := insertPhaseEvent(ctx, tx, key, from, to, cause)
 	return err
+}
+
+func insertPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause string) (sql.Result, time.Time, error) {
+	at := time.Now().UTC()
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO events (kind, resource_id, from_phase, to_phase, cause, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
+	`, key.Kind, key.ID, from, to, cause, at.UnixNano())
+	return result, at, err
 }
 
 // Subscribe registers an enqueue callback. It runs under the store's

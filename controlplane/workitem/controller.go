@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,6 +149,8 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	cycleAfter, cycleErr := r.stepCycleHolds(ctx, key)
 	after, displayClear, err := r.step(ctx, key)
 	after = controlplane.Sooner(after, controlplane.Sooner(holdAfter, controlplane.Sooner(filingAfter, controlplane.Sooner(journeyAfter, cycleAfter))))
+	resetAfter, resetErr := r.postResets(ctx, key)
+	after = controlplane.Sooner(after, resetAfter)
 	// Posting is independent of dispatch but waits for a known, unheld item.
 	if displayClear {
 		clear, checkErr := r.displayPublicationClear(ctx, key)
@@ -159,7 +162,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 			err = errors.Join(err, postErr, evidenceErr)
 		}
 	}
-	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err)
+	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err, resetErr)
 }
 
 func (r reconciler) displayPublicationClear(ctx context.Context, key controlplane.Key) (bool, error) {
@@ -420,8 +423,13 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		return itemObservation{}, err
 	}
 	f.Attempts = attempts
+	f.counterResets, err = r.store.CounterResets(ctx, item.Issue)
+	if err != nil {
+		return itemObservation{}, err
+	}
 
-	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil && !item.journeyOutstandingAtClose(cfg.Journeys) {
+	if item.ClosedObserved && !liveIssue && pendingTriage(item.TriageDecisions, true) == nil &&
+		!item.journeyOutstandingAtClose(cfg.Journeys, f.resetThrough(math.MaxInt64)) {
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
@@ -1319,8 +1327,12 @@ func nextRole(phase Phase, f Facts) string {
 	// The store orders attempts by generation. The state of a single record
 	// can change from expired to fenced without becoming a second failure.
 	failures := 0
+	reset := f.resetThrough(math.MaxInt64)
 	for i := len(f.Attempts) - 1; i >= 0; i-- {
 		a := f.Attempts[i]
+		if reset != 0 && a.Generation <= reset {
+			break
+		}
 		if a.Kind() != controlplane.KindRole || a.JourneyRequestGeneration != 0 || a.Role == triager || a.EnvironmentError != "" || a.Role == logread.Role || a.Role == journeyjudge.Role || a.Role == journeyRunner || isReviewRole(a.Role) {
 			continue
 		}
