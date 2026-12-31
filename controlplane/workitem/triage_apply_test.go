@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -399,6 +400,68 @@ func TestTriageRefusalRaisesOneHoldWithReason(t *testing.T) {
 	holds, err := decisions.ListHolds(t.Context(), f.store)
 	if err != nil || len(holds) != 1 || !holds[0].Active() {
 		t.Fatalf("holds = %+v, error = %v", holds, err)
+	}
+}
+
+// Reject a release that leaves the post stuck, skips the lookup, or allows
+// more than one additional create.
+func TestTriageReleasesUnconfirmedExplanation(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		visiblePostID int64
+		unknownAgain  bool
+		wantCreates   int
+		wantRound     int
+	}{
+		{name: "create succeeds", wantCreates: 2, wantRound: 1},
+		{name: "first comment appears", visiblePostID: 101, wantCreates: 1, wantRound: 1},
+		{name: "create is unconfirmed again", unknownAgain: true, wantCreates: 2, wantRound: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupTriageProgress(t, true)
+			holds := f.setupStopHolds()
+			f.gh.createCommentErr = errors.New("lost comment create response")
+			advance := func() {
+				t.Helper()
+				for range 20 {
+					if err := f.apply(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			advance()
+			if len(holds.comments) != 1 || len(holds.labels) != 1 || f.gh.creates != 1 || f.gh.prs[0].State != "OPEN" {
+				t.Fatalf("first hold: %d comments, labels %v, %d creates, PR %s", len(holds.comments), holds.labels, f.gh.creates, f.gh.prs[0].State)
+			}
+			_, _, d := f.readDecision()
+			if tc.visiblePostID != 0 {
+				key := fmt.Sprintf("%d-%d", issueNumber, d.Generation)
+				f.gh.prComments = map[int][]github.Comment{disposedPR: {{
+					ID:     tc.visiblePostID,
+					Body:   issues.Marker(issues.ToolPrefix, triageCloseComment, key),
+					Author: github.Actor{ID: botAccount},
+				}}}
+			}
+			if !tc.unknownAgain {
+				f.gh.createCommentErr = nil
+			}
+			holds.labels = nil
+			advance()
+			_, _, d = f.readDecision()
+			if f.gh.creates != tc.wantCreates || d.Progress.HoldRound != tc.wantRound || len(holds.comments) != tc.wantRound {
+				t.Fatalf("after release: %d creates, hold round %d, %d hold comments", f.gh.creates, d.Progress.HoldRound, len(holds.comments))
+			}
+			if tc.unknownAgain {
+				if len(holds.labels) != 1 || f.gh.prs[0].State != "OPEN" {
+					t.Fatalf("second hold: labels %v, PR %s", holds.labels, f.gh.prs[0].State)
+				}
+			} else if len(holds.labels) != 0 || !d.sharedEffectsObserved() {
+				t.Fatalf("disposal after release: labels %v, progress %+v", holds.labels, d.Progress.Disposal)
+			}
+			if tc.visiblePostID != 0 && d.Progress.Disposal.Post.ObjectID != tc.visiblePostID {
+				t.Fatalf("recovered comment = %d, want %d", d.Progress.Disposal.Post.ObjectID, tc.visiblePostID)
+			}
+		})
 	}
 }
 

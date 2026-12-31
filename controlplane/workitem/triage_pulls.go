@@ -150,7 +150,7 @@ func (r reconciler) disposeTriagePR(ctx context.Context, issue int, d *triageDec
 		})
 		switch {
 		case progress.Unconfirmed:
-			return 0, triageRefusal("The keyed pull request explanation could not be confirmed.")
+			return 0, triageRefusal("The keyed pull request explanation could not be confirmed. Releasing the hold allows one more lookup and, if no matching comment is found, one more attempt to post it.")
 		case github.WriteRefused(err):
 			return 0, triageRefusal("GitHub refused the pull request explanation.")
 		case err != nil || !progress.Done:
