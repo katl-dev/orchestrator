@@ -14,9 +14,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// Reject spending the grant when cancellation or a build switch prevents the
-// first turn from launching, and reopening it once a turn has launched, as
-// when the switch arrives before the repair.
+// Reject spending a grant before launch or dropping the completed judgment
+// when a drain interrupts its repair. An interrupted hard stop spends the grant.
 func TestInterruptionSpendsTheGrantOnlyOnceLaunched(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -30,27 +29,28 @@ func TestInterruptionSpendsTheGrantOnlyOnceLaunched(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, o := newRun(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			stopped := jobs.ErrSuspended
+			var ctx context.Context
+			var cancel context.CancelFunc
 			if tc.cancel {
-				stopped = context.Canceled
+				ctx, cancel = context.WithCancel(t.Context())
+			} else {
+				ctx, cancel = jobs.WorkContext(t.Context())
 			}
+			defer cancel()
+			stopped := context.Canceled
 			c := &jobstest.Context{}
 			c.Answer = func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
 				if tc.launched && len(c.Turns) == 1 && !tc.cancel {
 					return jobs.Reply{Result: []byte(`{"action":"approve"}`), Launched: true}, nil
 				}
-				if tc.cancel {
-					cancel()
-				}
+				cancel()
 				return jobs.Reply{Launched: tc.launched && len(c.Turns) == 1}, stopped
 			}
 			get := func() *config.Config { return r.cfg }
 
 			update, err := New(get, func() string { return "main" }, judges.New(get), r, r, r).Run(ctx, c, o)
 
-			if !tc.launched {
+			if !tc.launched || !tc.cancel {
 				if update != nil || !errors.Is(err, stopped) {
 					t.Fatalf("update %+v, err %v, want only the stop", update, err)
 				}

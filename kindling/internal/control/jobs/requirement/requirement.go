@@ -67,8 +67,9 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		Requirement: &ledger.RequirementJudgment{Stop: stop.Started},
 	}
 	if launched, err := j.ask(ctx, c, o, stop, &rec); err != nil {
-		// A stop before the launch was recorded leaves the grant available.
-		if (ctx.Err() != nil || errors.Is(err, jobs.ErrSuspended)) && !launched {
+		// A drain can keep the completed reply and resume its repair. A
+		// hard stop spends the grant once the judge has been launched.
+		if jobs.Draining(ctx) || jobs.Stopping(ctx, err) && !launched {
 			return nil, err
 		}
 		rec.Outcome, rec.Detail = ledger.OutcomeFailed, err.Error()

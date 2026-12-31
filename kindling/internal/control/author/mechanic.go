@@ -19,7 +19,6 @@ type Mechanic struct {
 	Base      func() string
 	Git       ownershipTree
 	CanResume func(profile string) bool
-	Halt      func() error
 	Drafts    interface {
 		CheckResultDrafts(ctx context.Context, n int, role string, drafts []issue.Draft, limit int, kept []issue.Draft) (string, error)
 	}
@@ -76,7 +75,6 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 			return run, err
 		},
 		Check: t.Check,
-		Halt:  m.Halt,
 	}
 	if nit {
 		r.Reloads = 0

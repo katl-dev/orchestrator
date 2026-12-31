@@ -75,10 +75,9 @@ func AddRun(a *ledger.Attempt, run Result) {
 	}
 }
 
-// RunAgent normally continues a launch interrupted for a slot or a switch in
-// the same logical round, keeping recorded spend and starting a fresh session.
-// A Once turn returns the interruption to the job. During a switch,
-// BeginTurn suspends the round until the next process adopts it.
+// RunAgent continues a launch interrupted for a slot in the same logical
+// round, keeping recorded spend and starting a fresh session.
+// A Once turn returns the interruption to the job.
 // A killed stream may report usage, but its session is unsafe to resume. An
 // interrupted launch keeps its round progress across a suspension and
 // relaunches using the stored fresh-session brief.
@@ -118,7 +117,7 @@ func (s *Runner) RunAgent(ctx context.Context, j *Job, rec *ledger.Attempt, env 
 			turn.Text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
 			turn.Session, turn.Baseline = "", nil
 		}
-		if err := s.Slots.BeginTurn(ctx, n, nil, false); err != nil {
+		if err := s.Slots.BeginTurn(ctx, n, nil); err != nil {
 			return Result{}, err
 		}
 		run, err := s.runTurn(ctx, j, rec, env, work, turn)
@@ -303,9 +302,10 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 	defer func() { _ = stream.Close() }()
 	// An interrupt can only cancel the harness child. The evidence commands
 	// have finished before the slot can be taken from this launch.
-	child, interrupt := context.WithCancelCause(ctx)
+	hard := jobs.HardContext(ctx)
+	child, interrupt := context.WithCancelCause(hard)
 	defer interrupt(nil)
-	if err := s.Slots.BeginTurn(ctx, n, interrupt, writable && !rec.SwitchInterrupted); err != nil {
+	if err := s.Slots.BeginTurn(ctx, n, interrupt); err != nil {
 		return Result{}, err
 	}
 	timeout := turn.Timeout
@@ -355,8 +355,6 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 		}
 		return Result{}, err
 	}
-	j.noteRecorded(rec.Started)
-	s.Log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
 	type decodedTurn struct {
 		run       Result
 		completed bool
@@ -395,7 +393,12 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 			live <- report
 		}()
 	}
-	runErr := cmd.Run()
+	runErr := s.Slots.Launch(ctx, cmd.Start)
+	if runErr == nil {
+		j.noteRecorded(rec.Started)
+		s.Log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
+		runErr = cmd.Wait()
+	}
 	if events != nil {
 		_ = events.Close()
 	}
@@ -403,6 +406,9 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 	cause := context.Cause(runCtx)
 	cancel()
 	j.NoteAttempt(nil)
+	if cmd.Process == nil && errors.Is(runErr, context.Canceled) && !sched.Interrupted(cause) {
+		return Result{}, errors.Join(runErr, record.Save(*rec, nil))
+	}
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
 	var turns []ledger.ExecutionEvidence
@@ -421,9 +427,6 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 	run, completed, message, decodeErr := decoded.run, decoded.completed, decoded.message, decoded.err
 	run.Turns = turns
 	AddRun(rec, run)
-	if errors.Is(cause, sched.ErrSwitchInterrupted) && !completed {
-		rec.SwitchInterrupted = true
-	}
 	var result json.RawMessage
 	if completed && decodeErr == nil && !errors.Is(cause, context.DeadlineExceeded) {
 		result = run.Result
@@ -434,8 +437,8 @@ func (s *Runner) runTurn(ctx context.Context, j *Job, rec *ledger.Attempt, env s
 		return run, checkpointErr
 	}
 	switch {
-	case ctx.Err() != nil:
-		return run, ctx.Err()
+	case hard.Err() != nil:
+		return run, hard.Err()
 	case sched.Interrupted(cause):
 		if !completed {
 			return run, cause
@@ -554,6 +557,9 @@ func (s *Runner) box(n int, env sandbox.Env, work string, write, network bool) (
 // RunCommand runs one of the target repository's commands in its environment
 // and returns whether it passed and a capped report of its output.
 func (s *Runner) RunCommand(caller context.Context, j *Job, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
+	if err := caller.Err(); err != nil {
+		return false, "", err
+	}
 	switch name {
 	case "prepare", "refresh":
 		defer j.ShowStep("preparing the environment")()
@@ -585,11 +591,13 @@ func (s *Runner) RunCommand(caller context.Context, j *Job, name string, argv []
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
-	logPath := filepath.Join(reports, id+".log")
-	if err := os.WriteFile(logPath, out.Bytes(), 0o644); err != nil {
+	// A cancelled job has no check verdict. A command that hit its refresh
+	// deadline still owes the caller its failure report and output.
+	if err := caller.Err(); runErr != nil && errors.Is(err, context.Canceled) {
 		return false, "", err
 	}
-	if err := caller.Err(); runErr != nil && errors.Is(err, context.Canceled) {
+	logPath := filepath.Join(reports, id+".log")
+	if err := os.WriteFile(logPath, out.Bytes(), 0o644); err != nil {
 		return false, "", err
 	}
 	if _, ok := gitws.GitExit(runErr); runErr != nil && !ok {

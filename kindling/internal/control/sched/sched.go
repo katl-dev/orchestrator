@@ -1,6 +1,6 @@
 // Package sched decides which of kindling's issues gets the next pass and which
 // jobs hold its slots. It owns the queue and how long an issue can wait in it,
-// who holds, waits for or gives up a slot, and what a drain, a switch or a new
+// who holds, waits for or gives up a slot, and what a drain or a new
 // slot limit does to them. The caller reports facts: an issue needs a pass, a
 // job asks to start or has ended, a poll has read the tracker.
 //
@@ -8,10 +8,8 @@
 // and whether an issue may have a job at all, which its selection, the cap on
 // open pull requests and a drain decide.
 //
-// Each operation is atomic, and none calls the caller back except through
-// Order, a turn's interrupt and the function given to WithSlot, which runs
-// without the scheduler's lock. A caller can therefore hold a lock of its own
-// over one operation to change its records in the same step. Next, WithSlot and
+// Each operation is atomic. A caller can hold a lock of its own over one
+// operation to change its records in the same step. Next, WithSlot and
 // BeginTurn wait, so they must be called without such a lock.
 package sched
 
@@ -52,7 +50,7 @@ type Scheduler struct {
 	order     Order
 	slots     int
 	draining  bool
-	switching error        // why every new turn is refused, nil without a switch
+	drained   chan struct{}
 	selected  map[int]bool // the last listing's, nil before the first
 	running   map[int]bool // issues with a job
 	waiting   map[int]bool // issues whose fresh job asked for a slot and waits
@@ -66,6 +64,7 @@ func New(o Options) *Scheduler {
 	return &Scheduler{
 		queue:       newQueue(o.Order.Before),
 		queueClaims: o.QueueClaims,
+		drained:     make(chan struct{}),
 		order:       o.Order,
 		slots:       o.Slots,
 		running:     map[int]bool{},
@@ -110,27 +109,19 @@ func (s *Scheduler) SetSlots(limit int) {
 	s.grantLocked()
 }
 
-// Drain ends the hand-out of issues, and with it any claim of queued work on a
-// slot. Running jobs still take slots to finish. A repeat changes nothing.
-func (s *Scheduler) Drain() {
+// Drain closes admission and ends slot waits without interrupting a turn.
+// closeAdmission cancels the caller's work before waiters can observe the
+// shutdown. It runs under the scheduler's lock and must not call back into it.
+func (s *Scheduler) Drain(closeAdmission func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.draining = true
-	s.queue.close()
-	s.grantLocked()
-}
-
-// Switch interrupts every switchable turn and refuses each later one with
-// reason. An interrupted job keeps its slot until it ends, so that it can save
-// its state, and no turn is interrupted for a slot any more.
-func (s *Scheduler) Switch(reason error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.switching = reason
-	for _, h := range s.holders {
-		if h.interrupt != nil && h.switchable {
-			h.interrupt(ErrSwitchInterrupted)
+	if !s.draining {
+		s.draining = true
+		if closeAdmission != nil {
+			closeAdmission()
 		}
+		s.queue.close()
+		close(s.drained)
 	}
 }
 

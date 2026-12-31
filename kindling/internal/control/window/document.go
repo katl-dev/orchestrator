@@ -131,6 +131,7 @@ type Review struct {
 	Interrupted     *ledger.Attempt `json:",omitempty"` // last interrupted launch, with accumulated spend
 	Attempt         *ledger.Attempt
 	Raw             json.RawMessage `json:",omitempty"`
+	RepairSession   string          `json:",omitempty"` // Raw is the answer still waiting for its repair turn
 	Answers         []roles.SpreadAnswer
 	Drafts          []issue.Draft
 	Validated       bool
@@ -186,7 +187,12 @@ type Launches struct{ Store Store }
 func (Launches) Admit(time.Time, config.Limits, bool) error { return nil }
 
 // Grant records the launch of a.
-func (w Launches) Grant(a ledger.Attempt, _ config.Limits, _ bool) error { return w.Save(a, nil) }
+func (w Launches) Grant(a ledger.Attempt, _ config.Limits, _ bool) error {
+	a.Outcome, a.Detail = "", ""
+	return w.Store.Edit(func(d *Document) {
+		d.Pending.Attempt, d.Pending.Raw, d.Pending.RepairSession = &a, nil, ""
+	})
+}
 
 // Holds is false, since there is no cap for a recorded launch to hold.
 func (Launches) Holds(time.Time) bool { return false }
@@ -198,6 +204,11 @@ func (w Launches) Save(a ledger.Attempt, result json.RawMessage) error {
 		a.Outcome, a.Detail = "", ""
 	}
 	return w.Store.Edit(func(d *Document) {
+		// The runner can withdraw a grant that the drain kept from launching.
+		if result == nil && len(a.Turns) == 0 {
+			d.Pending.Attempt, d.Pending.Raw = nil, nil
+			return
+		}
 		d.Pending.Attempt = &a
 		d.Pending.Raw = result
 	})

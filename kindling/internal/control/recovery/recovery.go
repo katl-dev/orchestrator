@@ -86,6 +86,9 @@ func (f Finder) Retire(ctx context.Context, listed []github.Issue) (Homes, bool)
 		}
 	}
 	// Retirement also checks the ledger where release can still be recorded.
+	if ctx.Err() != nil {
+		return Homes{}, false
+	}
 	if err := f.Store.RetireRefusedFilings(held, protected); err != nil {
 		f.Log.Error("retire refused filings", "err", err)
 		return Homes{}, false
@@ -197,7 +200,7 @@ func (f Finder) Unfinished(ctx context.Context, h Homes, open map[int]github.Iss
 	}
 	// Only release from a complete observation of filing homes. The next
 	// resync retires the refused draft identities.
-	if releaseComplete {
+	if releaseComplete && ctx.Err() == nil {
 		if err := f.Filer.ReleaseAbandoned(live); err != nil {
 			f.Log.Error("release abandoned filings", "err", err)
 		}

@@ -30,7 +30,6 @@ type Job struct {
 	dirs   issueDirs
 	facts  facts
 	scope  scopeInputs
-	halt   func() error
 	builds builds
 }
 
@@ -64,8 +63,8 @@ type builds interface {
 
 // New returns the diagnoser. base names the default branch and family the model
 // family of a profile.
-func New(cfg func() *config.Config, base func() string, family func(string) string, dirs issueDirs, running builds, told facts, scope scopeInputs, halt func() error) *Job {
-	return &Job{cfg: cfg, base: base, family: family, dirs: dirs, builds: running, facts: told, scope: scope, halt: halt}
+func New(cfg func() *config.Config, base func() string, family func(string) string, dirs issueDirs, running builds, told facts, scope scopeInputs) *Job {
+	return &Job{cfg: cfg, base: base, family: family, dirs: dirs, builds: running, facts: told, scope: scope}
 }
 
 // Order is the stop the loop would otherwise raise.
@@ -214,12 +213,10 @@ func (j ordered) decide(ctx context.Context, c jobs.Context, o issue.Snapshot, r
 	if err != nil {
 		return nil, err
 	}
-	// A completed turn is checkpointed. A new build may adopt its answer
-	// under the original grant before applying it.
-	if j.halt != nil {
-		if err := j.halt(); err != nil {
-			return nil, err
-		}
+	// A completed turn is checkpointed. A drain leaves its answer for
+	// the next start to apply under the original grant.
+	if jobs.Draining(ctx) {
+		return nil, ctx.Err()
 	}
 	if reply.Outcome != "" {
 		rec.Outcome, rec.Detail = reply.Outcome, reply.Detail

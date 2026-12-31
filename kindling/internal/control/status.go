@@ -139,34 +139,45 @@ func (s *Kindling) unworkedLocked(i github.Issue, listed bool) (backlog.Unworked
 	return s.works.Classify(i, listed, listed && s.poll.selected[i.Number], false, onHold)
 }
 
-// requestResync starts a resync that the maintainer asked for, without waiting
-// for it.
-func (s *Kindling) requestResync(ctx context.Context) {
-	// Asked for by the maintainer, so every ready issue is looked at.
+// requestResync runs an operator-requested refresh under the service context.
+func (s *Kindling) requestResync(ctx context.Context, sweep bool) {
 	s.mu.Lock()
-	s.revisit.SweepNext()
-	s.mu.Unlock()
-	go s.resync(context.WithoutCancel(ctx))
-}
-
-// requestReload reloads the configuration and, once it is in force, starts a
-// resync under it.
-func (s *Kindling) requestReload(ctx context.Context) error {
-	if err := s.Reload(); err != nil {
-		return err
+	defer s.mu.Unlock()
+	if !s.life.admits() || ctx.Err() != nil {
+		return
 	}
-	go s.resync(context.WithoutCancel(ctx))
-	return nil
+	if sweep {
+		s.revisit.SweepNext()
+	}
+	s.inflight.Go(func() { s.resync(ctx) })
 }
 
-func (s *Kindling) apiBackend() api.Backend {
+func (s *Kindling) apiBackend(work context.Context) api.Backend {
 	return api.Backend{
 		Repo:         s.gh.Repo,
 		Snapshot:     s.snapshot,
 		CriticalPath: s.criticalPath,
-		Issue:        s.gh.Issue,
-		Resync:       s.requestResync,
-		Reload:       s.requestReload,
-		Log:          s.log,
+		Issue: func(ctx context.Context, n int) (github.Issue, error) {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(work, cancel)
+			defer stop()
+			if err := work.Err(); err != nil {
+				return github.Issue{}, err
+			}
+			return s.gh.Issue(ctx, n)
+		},
+		Resync: func(context.Context) { s.requestResync(work, true) },
+		Reload: func(context.Context) error {
+			if err := work.Err(); err != nil {
+				return err
+			}
+			if err := s.Reload(); err != nil {
+				return err
+			}
+			s.requestResync(work, false)
+			return nil
+		},
+		Log: s.log,
 	}
 }

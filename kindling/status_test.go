@@ -68,6 +68,7 @@ func TestPrintStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Draining = true
 
 	var def bytes.Buffer
 	if err := printStatus(&def, st, false, now); err != nil {
@@ -75,6 +76,7 @@ func TestPrintStatus(t *testing.T) {
 	}
 	tables, _, _ := strings.Cut(def.String(), "\nArchitectural review:")
 	const want = `o/r: 3 of 4 slots in use
+draining: running agent turns finish, everything else is cancelled
 
 STATE ISSUE JOB ACTIVITY RUNNING SPEND LAST RESULT LINK
 held #7 implement implementer (one/a/low) 5m0s $1.50 reviewer changes: missing a test (2m0s ago) https://github.com/o/r/issues/7
@@ -477,5 +479,20 @@ func TestPrintStatusSpreadEvidence(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "split-merge split \"a.go\"") {
 		t.Fatalf("verbose status lacks split detail:\n%s", out.String())
+	}
+}
+
+// A drain can interrupt the first sync. Status still needs to tell the
+// operator what the service is waiting for.
+func TestAwaitSyncedReportsDrainBeforeFirstSync(t *testing.T) {
+	var out bytes.Buffer
+	calls := 0
+	fetch := func() (status.Status, error) {
+		calls++
+		return status.Status{Draining: true, Synced: calls > 1}, nil
+	}
+	st, err := awaitSynced(fetch, &out, time.Millisecond)
+	if err != nil || !st.Draining || st.Synced || calls != 1 || out.Len() != 0 {
+		t.Fatalf("draining status = %+v after %d reads, output %q, error %v", st, calls, &out, err)
 	}
 }

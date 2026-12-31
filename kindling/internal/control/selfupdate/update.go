@@ -30,20 +30,6 @@ type failedBuild struct {
 	commit string
 }
 
-// updateContext ends at the timeout, when the parent ends, or when done closes.
-// The caller chooses the lifecycle signal and defers the returned cancel function.
-func updateContext(ctx context.Context, done <-chan struct{}) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	go func() {
-		select {
-		case <-done:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, cancel
-}
-
 // Start claims the build of commit, which the caller has found the running
 // build behind, and reports whether to build it now. urgent is as for Due.
 func (u *Updater) Start(commit string, urgent bool) bool {
@@ -57,11 +43,14 @@ func (u *Updater) Start(commit string, urgent bool) bool {
 	return true
 }
 
-// Build builds the commit Start claimed. It ends early when done closes. The
-// claim lasts until Finish.
-func (u *Updater) Build(ctx context.Context, done <-chan struct{}, commit string) (string, error) {
-	ctx, cancel := updateContext(ctx, done)
+// Build builds the commit Start claimed under the caller's context.
+// The claim lasts until Finish.
+func (u *Updater) Build(ctx context.Context, commit string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	return u.Builder(ctx, commit)
 }
 
@@ -92,39 +81,6 @@ func (u *Updater) Due(urgent bool) bool {
 
 func (u *Updater) dueLocked(urgent bool) bool {
 	return urgent || (!u.behindSince.IsZero() && u.Now().Sub(u.behindSince) >= updateDelay)
-}
-
-// BuildNewer refreshes the mirror and, when its default branch holds source
-// changes that commit lacks, builds the head. It reports false when there is
-// nothing newer or it could not be built, which it logs. It ends early when
-// done closes.
-func (u *Updater) BuildNewer(ctx context.Context, done <-chan struct{}, commit string) (binary, head string, ok bool) {
-	sources := u.config().Self.Sources
-	if len(sources) == 0 {
-		return "", "", false
-	}
-	ctx, cancel := updateContext(ctx, done)
-	defer cancel()
-	if err := u.repo.Sync(ctx); err != nil {
-		u.log.Error("fetch the default branch after draining", "err", err)
-		return "", "", false
-	}
-	head, differs, err := u.newerSources(ctx, commit, sources)
-	if err != nil {
-		u.log.Error("check for newer kindling sources after draining", "err", err)
-		return "", "", false
-	}
-	if !differs {
-		return "", "", false
-	}
-
-	u.log.Info("building a newer kindling after draining", "commit", issue.ShortSHA(head))
-	binary, err = u.Builder(ctx, head)
-	if err != nil {
-		u.log.Error("the kindling build after draining failed", "commit", issue.ShortSHA(head), "err", err)
-		return "", "", false
-	}
-	return binary, head, true
 }
 
 // FailureSince reports a run of failed builds that included merged

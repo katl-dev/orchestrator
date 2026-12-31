@@ -20,7 +20,7 @@ import (
 func askCriticalPath(s *Kindling, number string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, "/critical-path/"+number, nil)
 	w := httptest.NewRecorder()
-	api.Handler(s.apiBackend()).ServeHTTP(w, r)
+	api.Handler(s.apiBackend(r.Context())).ServeHTTP(w, r)
 	return w
 }
 

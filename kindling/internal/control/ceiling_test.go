@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
@@ -598,10 +599,11 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 				t.Fatalf("before switch = %+v, want recovery %s", next, tc.kind)
 			}
 			before := f.document().Ledger
+			f.drainWork()
 			f.must()
 			work := f.s.ws.IssueWorktree(7)
 			waitSwitchMarker(t, work, "ready")
-			f.s.drainForSwitch()
+			f.s.Drain()
 			releaseSwitchChild(t, work)
 			f.s.inflight.Wait()
 			entry := assertSuspended(t, f, before)
@@ -657,7 +659,7 @@ func TestCeilingRecoveryResumesAfterBuildSwitch(t *testing.T) {
 
 // Reject rebuilding the fix brief from observations after a base move. The
 // first switch saves a completed result, so only the job checkpoint can carry
-// the original CI evidence into the reload turn that the second switch interrupts.
+// the original CI evidence into the reload turn that p0 interrupts.
 func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 	const logLine = "integration mismatch in the original CI run"
 	environment := marshal(t, author.ImplementerResult{Status: ledger.OutcomeStopped, Need: environmentNeed()})
@@ -703,9 +705,10 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 			}
 			before := f.document().Ledger
 			t.Cleanup(f.s.inflight.Wait)
+			f.drainWork()
 			f.must()
 			waitSwitchMarker(t, firstGate, "ready")
-			f.s.drainForSwitch()
+			f.s.Drain()
 			releaseSwitchChild(t, firstGate)
 			f.s.inflight.Wait()
 			entry := assertSuspended(t, f, before)
@@ -717,10 +720,17 @@ func TestCeilingRecoveryFixKeepsCIEvidenceAcrossBuildSwitches(t *testing.T) {
 				t.Fatalf("after base move = %+v, want suspended recovery fix", next)
 			}
 			t.Cleanup(f.s.inflight.Wait)
+			f.drainWork()
 			f.must()
 			waitSwitchMarker(t, secondGate, "ready")
-			f.s.drainForSwitch()
-			f.s.inflight.Wait()
+			s := f.s
+			s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P0}})
+			if s.sched.Start(8, true) {
+				t.Fatal("p0 unexpectedly found a free slot")
+			}
+			eventually(t, "interrupted reload waiting for slot", func() bool { return s.claimCount() == 1 })
+			s.Drain()
+			s.inflight.Wait()
 			if len(h.specs) != 2 || h.specs[1].Resume != "s1" {
 				t.Fatalf("reload did not resume the original session: %+v", h.specs)
 			}
@@ -788,10 +798,11 @@ func TestCeilingRecoveryCleanEscalatedRebaseKeepsReplacement(t *testing.T) {
 	var suspended issue.SuspendedAttempt
 	h.reported = []int{1}
 	before := f.document().Ledger
+	f.drainWork()
 	f.must()
 	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
-	f.s.drainForSwitch()
+	f.s.Drain()
 	releaseSwitchChild(t, work)
 	f.s.inflight.Wait()
 	suspended = assertSuspended(t, f, before)

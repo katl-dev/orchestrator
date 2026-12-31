@@ -333,9 +333,12 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 
 	p := doc.Pending
 	if p.Validated {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return r.file(ctx, showStep, doc)
 	}
-	if p.Attempt != nil {
+	if p.Attempt != nil && p.RepairSession == "" {
 		// A launch with neither a recorded result nor a recorded interruption
 		// has an unknown outcome, so settle it without asking again.
 		rec := *p.Attempt
@@ -364,17 +367,20 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 			}
 			return err
 		}
-		p.Evidence = evidence
-		if err := r.store.Edit(func(d *Document) {
-			d.Pending.Evidence = evidence
-			d.Summaries[p.End] = doc.Summaries[p.End]
-		}); err != nil {
-			return err
+		if p.RepairSession == "" {
+			p.Evidence = evidence
+			if err := r.store.Edit(func(d *Document) {
+				d.Pending.Evidence = evidence
+				d.Summaries[p.End] = doc.Summaries[p.End]
+			}); err != nil {
+				return err
+			}
 		}
 		if err := c.WithSlot(ctx, func(slot jobs.Slot) error {
 			return r.judge(ctx, c, slot, doc, brief)
 		}); err != nil {
-			if ctx.Err() == nil && (sched.Interrupted(err) || errors.Is(err, jobs.ErrSuspended)) {
+			slotTaken := ctx.Err() == nil && sched.Interrupted(err)
+			if slotTaken || jobs.Draining(ctx) {
 				if storeErr := r.recordInterruption(err); storeErr != nil {
 					return errors.Join(err, storeErr)
 				}
@@ -386,6 +392,9 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 			}
 			return err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	doc, err := r.store.Load()
 	if err != nil || doc.Pending == nil {
@@ -399,7 +408,7 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 func (r *Controller) recordInterruption(cause error) error {
 	return r.store.Edit(func(d *Document) {
 		p := d.Pending
-		if p == nil || p.Attempt == nil {
+		if p == nil || p.Attempt == nil || p.RepairSession != "" {
 			return
 		}
 		p.Interrupted, p.Attempt, p.Raw = p.Attempt, nil, nil
@@ -426,7 +435,9 @@ func (r *Controller) undispatched(err error) error {
 		p.UndispatchedErr = err.Error()
 		if p.Undispatched >= windowDispatchLimit {
 			rec := ledger.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now()}
-			if p.Interrupted != nil {
+			if p.RepairSession != "" {
+				rec = *p.Attempt
+			} else if p.Interrupted != nil {
 				rec = *p.Interrupted
 			} else if profiles := r.cfg().Roles[config.RoleArchitecture].Profiles; len(profiles) > 0 {
 				// The role may have been disabled by a configuration reload.
@@ -461,11 +472,17 @@ func (r *Controller) judge(ctx context.Context, c jobs.Context, slot jobs.Slot, 
 	if err != nil {
 		return windowUndispatched{err}
 	}
-	rec := ledger.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now()}
-	if p.Interrupted != nil {
+	rec := ledger.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now()}
+	switch {
+	case p.RepairSession != "":
+		// Keep the profile and cumulative session usage that priced the
+		// original answer. Ask only for its correction.
+		rec = *p.Attempt
+	case p.Interrupted != nil:
 		rec = *p.Interrupted
+		rec.Profile = profiles[0]
 	}
-	rec.Profile, rec.EnvID = profiles[0], work.EnvID()
+	rec.EnvID = work.EnvID()
 	rec.Outcome, rec.Detail = "", ""
 	var result windowResult
 	var drafts []issue.Draft
@@ -484,8 +501,27 @@ func (r *Controller) judge(ctx context.Context, c jobs.Context, slot jobs.Slot, 
 		Once:         true,
 		Instructions: &jobs.Instructions{Text: windowInstructions},
 	}
-	if err := jobs.AskChecked(ctx, slot, work, &rec, turn, read); err != nil {
-		return err // resume handles interruptions and recovers started checkpoints
+	reply := jobs.Reply{Result: p.Raw, Session: p.RepairSession}
+	if p.RepairSession == "" {
+		reply, err = slot.Ask(ctx, work, &rec, turn)
+		if err != nil {
+			return err
+		}
+	}
+	problems, err := read(reply)
+	if err != nil {
+		return err
+	}
+	if err := jobs.AskRepair(ctx, slot, work, &rec, turn, "review", reply, problems, read); err != nil {
+		if jobs.Draining(ctx) {
+			// Launch preparation can report a command error when the drain
+			// stops it. Keep the first answer even if a repair grant had
+			// replaced it. The same attempt owns its spend on every repeat.
+			return errors.Join(err, r.store.Edit(func(d *Document) {
+				d.Pending.Attempt, d.Pending.Raw, d.Pending.RepairSession = &rec, reply.Result, reply.Session
+			}))
+		}
+		return err
 	}
 	if rec.Outcome != "" || result.Status != "done" {
 		if rec.Outcome == "" {
@@ -515,6 +551,7 @@ func (r *Controller) checkpoint(rec ledger.Attempt, answers []roles.SpreadAnswer
 	return r.store.Edit(func(d *Document) {
 		p := d.Pending
 		p.Attempt, p.Answers, p.Drafts, p.Validated, p.Raw = &rec, answers, drafts, true, nil
+		p.RepairSession = ""
 	})
 }
 

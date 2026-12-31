@@ -38,7 +38,7 @@ func approved(head string) issue.Snapshot {
 func underTest() (*Job, issue.Snapshot) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}}
 	get := func() *config.Config { return cfg }
-	mechanic := &author.Mechanic{Config: get, CanResume: func(string) bool { return true }, Halt: func() error { return nil }}
+	mechanic := &author.Mechanic{Config: get, CanResume: func(string) bool { return true }}
 	o := approved("approved")
 	o.Review = &issue.Review{
 		Findings: []issue.Finding{{Location: ledger.Location{Path: "a.go", Line: 1}, Disposition: reviewpolicy.Nit}},
@@ -75,12 +75,12 @@ func TestResumedNitsKeepWorkingWithoutTheShell(t *testing.T) {
 		c := &jobstest.Context{
 			Resuming: resuming,
 			Tree:     &jobstest.Tree{Unloadable: "broken"},
-			Answer:   func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, jobs.ErrSuspended },
+			Answer:   func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) { return jobs.Reply{}, context.Canceled },
 		}
 
 		update, err := j.Run(t.Context(), c, o)
 
-		if resuming && (len(c.Turns) != 1 || update != nil || !errors.Is(err, jobs.ErrSuspended)) {
+		if resuming && (len(c.Turns) != 1 || update != nil || !errors.Is(err, context.Canceled)) {
 			t.Errorf("resumed: %d turns, update %+v, err %v; want the agent asked again", len(c.Turns), update, err)
 		}
 		if !resuming && (len(c.Turns) != 0 || update == nil || err != nil) {

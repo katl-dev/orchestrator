@@ -52,8 +52,8 @@ const (
 	JobRebase    = "rebase"
 )
 
-// SwitchStopDetail is the detail of an attempt that a switch of builds stopped.
-const SwitchStopDetail = "kindling stopped to switch to a newer build"
+// DrainStopDetail is the detail of an attempt that a drain stopped.
+const DrainStopDetail = "kindling drained before the job finished"
 
 // PredatesState reports a suspended author or rebase recorded before these jobs
 // kept their inputs in State. It cannot be continued, only settled.
@@ -97,7 +97,7 @@ func (d *Document) TakeSuspended(n int, resume bool) *SuspendedJob {
 		for _, entry := range sj.Attempts {
 			owned = append(owned, entry.Attempt.Started)
 		}
-		d.Settle(n, owned, ledger.OutcomeStopped, SwitchStopDetail)
+		d.Settle(n, owned, ledger.OutcomeStopped, DrainStopDetail)
 	}
 	return sj
 }

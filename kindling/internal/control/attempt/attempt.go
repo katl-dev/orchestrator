@@ -43,11 +43,12 @@ type Runner struct {
 	shells sync.Map // Git tree to *shellRealization
 }
 
-// Slots lets a turn be interrupted for a slot or a switch.
+// Slots admits a turn and lets it be interrupted for a slot.
 type Slots interface {
-	// BeginTurn marks the start of a turn that interrupt stops. It refuses
-	// once a switch is under way.
-	BeginTurn(ctx context.Context, issue int, interrupt context.CancelCauseFunc, writable bool) error
+	// BeginTurn waits for the slot to be ready to use.
+	BeginTurn(ctx context.Context, issue int, interrupt context.CancelCauseFunc) error
+	// Launch starts the turn if admission is still open.
+	Launch(ctx context.Context, start func() error) error
 	EndTurn(issue int)
 	// WithSlot calls fn while the issue's job holds a slot.
 	WithSlot(ctx context.Context, issue int, fn func() error) error

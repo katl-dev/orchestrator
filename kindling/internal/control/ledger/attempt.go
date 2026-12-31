@@ -58,7 +58,7 @@ const (
 type Attempt struct {
 	CeilingDiagnosis  *CeilingDiagnosis `json:"ceiling_diagnosis,omitempty"`
 	Purpose           string            `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
-	SwitchInterrupted bool              `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
+	SwitchInterrupted bool              `json:"switch_interrupted,omitempty"` // legacy switch interruption, retained when reading old rows
 
 	Answer         string               `json:"answer,omitempty"`
 	Followups      []Followup           `json:"followups,omitempty"`

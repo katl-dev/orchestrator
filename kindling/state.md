@@ -115,7 +115,7 @@ The hold's two states are confused in one window. When kindling stops after addi
 
 The drafts in force when a head merges are those of the attempt recorded as writing that head, following the rebases that rewrote it, together with the follow-ups of the fixer attempts recorded on that change; a later attempt that never wrote the merged head contributes nothing. When no recorded attempt wrote the merged head, as after a store restored from an older backup, a design is Action needed rather than filed from an earlier attempt's drafts, and another issue files the follow-ups of the last review of the merged head and is Action needed only if a recorded attempt on it returned follow-ups, naming them for the maintainer to file or drop.
 
-An attempt is recorded when it starts. A second signal cancels the jobs while Kindling is still running. Each attempt it cuts short is an operator stop with its reported spend. Startup first recovers author checkpoints. Remaining running attempts, including those from older stores without recovery data, end as `abandoned` with known spend marked incomplete. Ordinary abandoned attempts count toward the harness-failure limit. Kindling drops the nits of an abandoned nit attempt on the next pass. An abandoned session is never resumed or used as a pricing baseline.
+An attempt is recorded when it starts. A drain cancels other work while running agent turns finish and Kindling saves their results and spend. A second signal cancels the turns too. Each attempt it cuts short is an operator stop with its reported spend. Startup first recovers author checkpoints. Remaining running attempts, including those from older stores without recovery data, end as `abandoned` with known spend marked incomplete. Ordinary abandoned attempts count toward the harness-failure limit. Kindling drops the nits of an abandoned nit attempt on the next pass. An abandoned session is never resumed or used as a pricing baseline.
 
 The issue's spend is derived from attempt costs since the last release,
 including known running and suspended costs. Each identity moves between the
@@ -155,7 +155,7 @@ Kindling's exclusive lock lets it decide locally who can continue. The [seter ru
 
 ## Restart and loss
 
-Startup leaves suspended rounds intact. They rank ahead of fresh work of the same priority. For jobs without author checkpoints, a switch drain saves the attempt identities, sessions, reported spend and finished results with the worktree location and expected head. These rounds resume in place.
+Startup leaves suspended rounds intact. They rank ahead of fresh work of the same priority. For jobs without author checkpoints, an operator or switch drain saves the attempt identities, sessions, reported spend and finished results with the worktree location and expected head. These rounds resume in place. A cancelled check runs again, and a staged push or pending publication is recovered from the store.
 
 For these older or other rounds, if the worktree is gone, its commit or the observed branch head has changed, or the next job is different, Kindling records the attempts as uncharged stops with their reported spend and starts again from the current state. Delivery can apply its kept edits on this path. Published comment addresses come from the store.
 

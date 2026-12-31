@@ -130,6 +130,9 @@ func (d *Deliverer) Apply(ctx context.Context, n int, step Step, update issue.Up
 // observation instead of repeating. The push is made from the mirror, which
 // holds the commits of every worktree and outlives them.
 func (d *Deliverer) Push(ctx context.Context, n int, step Step) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	doc, err := d.Store.Load(n)
 	if err != nil {
 		return err

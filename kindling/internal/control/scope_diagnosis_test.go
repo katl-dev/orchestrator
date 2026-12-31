@@ -336,13 +336,14 @@ func TestSwitchResumesReviewedDiagnosis(t *testing.T) {
 				t.Fatalf("before switch next = %+v, want non-early %s", next, tc.before)
 			}
 			before := f.document().Ledger
+			f.drainWork()
 			t.Cleanup(f.s.inflight.Wait)
-			if err := f.s.reconcile(t.Context(), 7); err != nil {
+			if err := f.reconcile(); err != nil {
 				t.Fatal(err)
 			}
 			work := f.s.ws.IssueWorktree(7)
 			waitSwitchMarker(t, work, "ready")
-			f.s.drainForSwitch()
+			f.s.Drain()
 			releaseSwitchChild(t, work)
 			f.s.inflight.Wait()
 			saved := assertSuspended(t, f, before).Attempt

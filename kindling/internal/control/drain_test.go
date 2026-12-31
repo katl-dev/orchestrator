@@ -4,38 +4,210 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
+	"reflect"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/api"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
 )
 
 type drainGitHub struct {
 	githubtest.GitHub
-	readIssue func(string)
+	readIssue   func(string)
+	holdRequest func(*http.Request) bool
 }
 
 func (g drainGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodGet && path.Dir(r.URL.Path) == "/repos/o/r/issues" {
+	if g.holdRequest != nil && g.holdRequest(r) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	if g.readIssue != nil && r.Method == http.MethodGet && path.Dir(r.URL.Path) == "/repos/o/r/issues" {
 		g.readIssue(path.Base(r.URL.Path))
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
 	}
 	return g.GitHub.RoundTrip(r)
 }
 
-// Reject taking queued issues after a drain or cancelling a pass already in
+// A manual resync must outlive its HTTP response and end with the service's
+// work context. Waiting on an actual request also rejects a skipped resync.
+func TestDrainCancelsAPIResync(t *testing.T) {
+	f := newSerialFixture(t)
+	runtime, err := os.MkdirTemp("", "kindling-api-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runtime) })
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	f.drainWork()
+	started := make(chan context.Context, 1)
+	f.transport.use(drainGitHub{
+		GitHub: f.fake(),
+		holdRequest: func(r *http.Request) bool {
+			if r.URL.Path != "/graphql" {
+				return false
+			}
+			started <- r.Context()
+			return true
+		},
+	})
+	srv, err := api.Serve(f.s.config().StateDir, f.s.apiBackend(f.workContext()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	dialer := new(net.Dialer)
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", status.SocketPath(f.s.config().StateDir))
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	resp, err := client.Post("http://kindling/resync", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("resync status = %s, want accepted", resp.Status)
+	}
+	select {
+	case request := <-started:
+		if err := request.Err(); err != nil {
+			t.Fatalf("the API response cancelled resync: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resync never requested the issue graph")
+	}
+	f.s.Stop()
+	done := make(chan struct{})
+	go func() { f.s.inflight.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resync request survived the drain")
+	}
+}
+
+// Reject retrying or reporting a failed service start when the operator stops
+// during its first GitHub request.
+func TestDrainDuringStartupReturnsCleanly(t *testing.T) {
+	f := newSerialFixture(t)
+	if err := f.s.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	f.transport.use(drainGitHub{
+		GitHub: f.fake(),
+		holdRequest: func(r *http.Request) bool {
+			if r.URL.Path != "/app" {
+				return false
+			}
+			close(started)
+			return true
+		},
+	})
+	done := make(chan error, 1)
+	go func() { done <- f.s.Run(t.Context()) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("Run returned before its first request: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup did not make its first GitHub request")
+	}
+	f.s.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup request survived the drain")
+	}
+}
+
+// A cancelled cat-file can look like a missing build. The pass must leave a
+// suspended attempt alone when the rebuild observation ignores that error.
+func TestDrainLeavesSuspendedWorkOnCancelledRead(t *testing.T) {
+	f := newSerialFixture(t, issue.LabelTask)
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.setBuildCommit(f.repo.Run(f.repo.Origin, "rev-parse", "main"))
+	f.add(github.Issue{Number: 41, State: "closed"})
+	f.seed(func(d *issue.Document) {
+		d.CompleteAttempt(7, ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Started: time.Now(), Blockers: []int{41}})
+	})
+	f.seed(func(d *issue.Document) {
+		d.Suspended = &issue.SuspendedJob{
+			Kind: "implement",
+			Attempts: []issue.SuspendedAttempt{
+				{Attempt: ledger.Attempt{Started: time.Now(), Role: config.RoleImplementer, Cost: 1}},
+			},
+		}
+	})
+	before := f.document()
+
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := t.TempDir()
+	const script = `#!/bin/sh
+for arg do
+	if [ "$arg" = cat-file ]; then
+		: > "$KINDLING_TEST_READ_GATE/ready" || exit $?
+		exec sleep 30
+	fi
+done
+exec "$KINDLING_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(gate, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINDLING_TEST_GIT", git)
+	t.Setenv("KINDLING_TEST_READ_GATE", gate)
+	t.Setenv("PATH", gate+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.drainWork()
+	done := make(chan error, 1)
+	go func() { done <- f.reconcile() }()
+	waitSwitchMarker(t, gate, "ready")
+	f.s.Stop()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("cancelled observation = %v, want cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cat-file survived the drain")
+	}
+	got := f.document()
+	if !reflect.DeepEqual(got.Suspended, before.Suspended) || !reflect.DeepEqual(got.Ledger, before.Ledger) {
+		t.Fatal("cancelled observation changed the suspended attempt or ledger")
+	}
+}
+
+// Reject taking queued issues after a drain or completing a pass already in
 // hand when the drain begins.
 func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 	for _, tc := range []struct {
@@ -48,8 +220,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			s := f.s
-			ctx := t.Context()
-			loop, cancel := context.WithTimeout(ctx, 5*time.Second)
+			ctx, cancel := s.workContext(t.Context())
 			defer cancel()
 			var mu sync.Mutex
 			var reads []string
@@ -62,10 +233,7 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 					if n == "7" {
 						s.Drain()
 					}
-					select {
-					case <-s.life.drained:
-					case <-loop.Done():
-					}
+					<-ctx.Done()
 				},
 			}
 			f.transport.use(transport)
@@ -87,10 +255,10 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			if !tc.drainOnRead {
 				s.Drain()
 			}
-			s.reconcileQueue(loop, ctx)
+			s.reconcileQueue(ctx)
 
-			if loop.Err() != nil {
-				t.Fatal("the reconcile loop waited for its deadline after the drain")
+			if ctx.Err() == nil {
+				t.Fatal("drain left the reconcile context live")
 			}
 			if tc.drainOnRead {
 				if !slices.Contains(reads, "7") || len(reads) > maxPasses {
@@ -101,12 +269,13 @@ func TestDrainStopsTakingQueuedIssues(t *testing.T) {
 			}
 			for n := 7; n < 7+backlog; n++ {
 				queued := s.queued(n)
-				if queued == slices.Contains(reads, strconv.Itoa(n)) {
-					t.Errorf("issue #%d queued = %t after reading %v", n, queued, reads)
+				// A pass can take an issue before the drain and stop before its read.
+				if (!tc.drainOnRead || n >= 7+maxPasses) && !queued {
+					t.Errorf("issue #%d left the queue after reading %v", n, reads)
 				}
 			}
-			if tc.drainOnRead && !s.revisit.Seen(7) {
-				t.Error("the first pass did not finish")
+			if tc.drainOnRead && s.revisit.Seen(7) {
+				t.Error("the cancelled pass was recorded as finished")
 			}
 		})
 	}
@@ -123,21 +292,19 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		s.resetScheduler()
 		s.sched.Add(7)
 		reads := make(chan string, 2)
-		hold, release := context.WithCancel(t.Context())
-		defer release()
+		work, cancel := s.workContext(t.Context())
+		defer cancel()
 		transport := drainGitHub{
 			GitHub: githubtest.GitHub{File: f.file, Origin: f.repo.Origin},
 			readIssue: func(n string) {
 				reads <- n
-				<-hold.Done()
+				<-work.Done()
 			},
 		}
 		f.transport.use(transport)
-		loop, cancel := context.WithCancel(t.Context())
-		defer cancel()
 		done := make(chan struct{})
 		go func() {
-			s.reconcileQueue(loop, t.Context())
+			s.reconcileQueue(work)
 			close(done)
 		}()
 
@@ -147,7 +314,6 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		}
 		s.sched.Add(7)
 		s.Drain()
-		release()
 		synctest.Wait()
 
 		select {
@@ -155,8 +321,8 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		default:
 			t.Error("dispatcher stayed blocked after drain")
 		}
-		if loop.Err() != nil {
-			t.Error("the reconcile loop's context was cancelled")
+		if work.Err() == nil {
+			t.Error("the reconcile loop's context stayed live")
 		}
 		if got := len(reads); got != 1 {
 			t.Errorf("%d issue reads, want 1", got)
@@ -166,8 +332,8 @@ func TestDrainKeepsRequeuedIssuePending(t *testing.T) {
 		if !s.queued(7) {
 			t.Error("requeued issue #7 did not stay pending")
 		}
-		if !s.revisit.Seen(7) {
-			t.Error("the first pass did not finish")
+		if s.revisit.Seen(7) {
+			t.Error("the cancelled pass was recorded as finished")
 		}
 	})
 }
@@ -209,7 +375,7 @@ func TestReconcileQueueBoundsConcurrentObservations(t *testing.T) {
 		defer cancel()
 		done := make(chan struct{})
 		go func() {
-			s.reconcileQueue(loop, t.Context())
+			s.reconcileQueue(loop)
 			close(done)
 		}()
 
@@ -244,23 +410,18 @@ func startJob(t *testing.T, s *Kindling, ctx context.Context, n int, run func(co
 	}
 }
 
-// A drain that cancelled running jobs, started the next one, or requeued the
-// finished one would each fail here: the job's closing write must happen, the
-// second job must never run, and nothing may wait in the queue afterwards.
-func TestDrainLetsRunningJobFinishAndStartsNoMore(t *testing.T) {
+// Reject leaving ordinary work alive, admitting another job, or requeueing.
+func TestDrainCancelsRunningJobAndStartsNoMore(t *testing.T) {
 	s := drainFixture()
-	ctx := context.Background()
-	release := make(chan struct{})
+	ctx, cancel := s.workContext(t.Context())
+	defer cancel()
 	started := make(chan struct{})
-	wrote := false
+	stopped := make(chan error, 1)
 	startJob(t, s, ctx, 1, func(ctx context.Context, j *attempt.Job) error {
 		close(started)
-		<-release
-		if ctx.Err() != nil {
-			t.Error("drain cancelled the running job's context")
-		}
-		wrote = true // stands for the push, the pull request and the ledger
-		return nil
+		<-ctx.Done()
+		stopped <- ctx.Err()
+		return ctx.Err()
 	})
 	<-started
 
@@ -269,19 +430,12 @@ func TestDrainLetsRunningJobFinishAndStartsNoMore(t *testing.T) {
 
 	secondRan := false
 	startJob(t, s, ctx, 2, func(context.Context, *attempt.Job) error { secondRan = true; return nil })
-	if !s.snapshot().Draining || len(s.running) != 1 {
-		t.Fatalf("draining %v, running %d: want draining with only the first job", s.snapshot().Draining, len(s.running))
+	if !s.snapshot().Draining {
+		t.Fatal("service is not draining")
 	}
 
 	result := make(chan error, 1)
-	go func() { result <- s.finish(ctx) }()
-	select {
-	case err := <-result:
-		t.Fatalf("finish returned (%v) while a job was still running", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(release)
+	go func() { result <- s.finish(jobs.HardContext(ctx)) }()
 	select {
 	case err := <-result:
 		if err != nil {
@@ -290,8 +444,8 @@ func TestDrainLetsRunningJobFinishAndStartsNoMore(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("finish did not return after the job ended")
 	}
-	if !wrote {
-		t.Error("the job did not run to completion")
+	if err := <-stopped; err != context.Canceled {
+		t.Errorf("job ended with %v, want cancellation", err)
 	}
 	if secondRan {
 		t.Error("a job started after the drain")
@@ -330,5 +484,41 @@ func TestHardStopCancelsRunningJobAndReturnsPromptly(t *testing.T) {
 	}
 	if err := <-stopped; err == nil {
 		t.Error("the job was not cancelled")
+	}
+}
+
+// The hard stop must reach the real agent child even after the drain has
+// cancelled the job context and left that child running.
+func TestHardStopCancelsTurnAfterDrain(t *testing.T) {
+	f, h := switchAuthorFixture(t, []string{replanDelivery}, holdChild)
+	h.unfinished = []int{0}
+	hard, stop := context.WithCancel(t.Context())
+	defer stop()
+	work, cancel := f.s.workContext(hard)
+	defer cancel()
+	if err := f.s.reconcile(work, 7); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.s.ws.IssueWorktree(7)
+	waitSwitchMarker(t, dir, "ready")
+	f.s.Stop()
+	done := make(chan struct{})
+	go func() { f.s.inflight.Wait(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("the first signal stopped the turn")
+	case <-time.After(50 * time.Millisecond):
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		releaseSwitchChild(t, dir)
+		t.Fatal("the hard stop did not cancel the turn")
+	}
+	doc := f.document()
+	a := doc.Ledger.Attempts[len(doc.Ledger.Attempts)-1]
+	if len(h.specs) != 1 || doc.Suspended != nil || a.Role != config.RoleImplementer || !a.OperatorStopped() {
+		t.Fatalf("hard stop left a suspended turn or failed to record the stop: %+v", a)
 	}
 }

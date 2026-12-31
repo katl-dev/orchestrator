@@ -15,15 +15,15 @@ import (
 func Disposition(ctx context.Context, err error) (outcome, detail string) {
 	outcome, detail = ledger.OutcomeStopped, "operator stopped kindling"
 	switch {
-	case errors.Is(err, ErrSuspended):
-		detail = issue.SwitchStopDetail
+	case Draining(ctx):
+		detail = issue.DrainStopDetail
 	case err != nil && !Stopping(ctx, err):
 		outcome, detail = ledger.OutcomeFailed, err.Error()
 	case errors.Is(err, ErrSpendCap):
 		detail = ErrSpendCap.Error()
 	}
 	if err == nil && ctx.Err() == nil {
-		detail = issue.SwitchStopDetail
+		detail = issue.DrainStopDetail
 	}
 	return outcome, detail
 }

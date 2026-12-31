@@ -86,7 +86,7 @@ func (w *Workspace) IssueDir(n int) string {
 	return filepath.Join(w.root, "work", fmt.Sprintf("issue-%d", n))
 }
 
-// Head bounds the local lookup during both switch drain and job admission.
+// Head bounds the local lookup during both drain and job admission.
 func (w *Workspace) Head(ctx context.Context, work string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -240,6 +240,12 @@ func (w *Workspace) commitStaged(ctx context.Context, dir, message string, flags
 		return "", err
 	}
 	return w.Head(ctx, dir)
+}
+
+// Uncommit keeps the index and edits. A repeat resets to the same parent.
+func (w *Workspace) Uncommit(ctx context.Context, dir, commit string) error {
+	_, err := w.Git(ctx, dir, nil, "reset", "--soft", commit+"^")
+	return err
 }
 
 // Push moves branch to head only if it is still at expected ("" meaning it

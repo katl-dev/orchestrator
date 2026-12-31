@@ -15,6 +15,8 @@ import (
 func TestDisposition(t *testing.T) {
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
+	drained, drain := jobs.WorkContext(context.Background())
+	drain()
 	broke := errors.New("broke")
 	for _, tc := range []struct {
 		name            string
@@ -24,9 +26,9 @@ func TestDisposition(t *testing.T) {
 	}{
 		{"failure", context.Background(), broke, ledger.OutcomeFailed, "broke"},
 		{"failure after stop", stopped, broke, ledger.OutcomeStopped, "operator stopped kindling"},
-		{"suspended", context.Background(), fmt.Errorf("x: %w", jobs.ErrSuspended), ledger.OutcomeStopped, issue.SwitchStopDetail},
+		{"drained", drained, fmt.Errorf("x: %w", context.Canceled), ledger.OutcomeStopped, issue.DrainStopDetail},
 		{"spend cap", context.Background(), fmt.Errorf("x: %w", jobs.ErrSpendCap), ledger.OutcomeStopped, jobs.ErrSpendCap.Error()},
-		{"unfinished checkpoints", context.Background(), nil, ledger.OutcomeStopped, issue.SwitchStopDetail},
+		{"unfinished checkpoints", context.Background(), nil, ledger.OutcomeStopped, issue.DrainStopDetail},
 		{"done during stop", stopped, nil, ledger.OutcomeStopped, "operator stopped kindling"},
 	} {
 		if outcome, detail := jobs.Disposition(tc.ctx, tc.err); outcome != tc.outcome || detail != tc.detail {
