@@ -51,7 +51,7 @@ func printStatus(out io.Writer, st status.Status, verbose bool, now time.Time) e
 	}
 	_, _ = fmt.Fprintf(out, "%s: %d of %d slots in use\n", st.Repo, st.SlotsUsed, st.Slots)
 	if st.Draining {
-		_, _ = fmt.Fprintln(out, "draining: running jobs finish, then kindling exits")
+		_, _ = fmt.Fprintln(out, "draining: running agent turns finish, everything else is cancelled")
 	}
 
 	if err := printJobs(out, st, now); err != nil {
@@ -568,14 +568,13 @@ func truncate(s string, n int) string {
 }
 
 // awaitSynced fetches the status until kindling has looked at every issue its
-// first resync chose, saying so once while it waits. Before then the issues
-// are only those reconciled so far, and a table of them would read as all of
-// the work in progress.
+// first resync chose or until a drain begins. It prints a message while
+// it waits for a complete view.
 func awaitSynced(fetch func() (status.Status, error), out io.Writer, every time.Duration) (status.Status, error) {
 	announced := false
 	for {
 		st, err := fetch()
-		if err != nil || st.Synced {
+		if err != nil || st.Synced || st.Draining {
 			return st, err
 		}
 		if !announced {

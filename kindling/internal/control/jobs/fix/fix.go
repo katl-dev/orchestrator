@@ -101,7 +101,7 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if err == nil && rec.Outcome == ledger.OutcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
 		var fixed string
-		if fixed, err = j.git.Amend(ctx, work.Dir()); err == nil && fixed == head {
+		if fixed, err = j.git.Amend(jobs.HardContext(ctx), work.Dir()); err == nil && fixed == head {
 			rec.Outcome, rec.Detail = ledger.OutcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed

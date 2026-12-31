@@ -13,7 +13,6 @@ type slotHolder struct {
 	interrupt   context.CancelCauseFunc
 	yielding    bool
 	yieldReason string // retained while a paused holder waits to reclaim a slot
-	switchable  bool
 }
 
 type claim struct {
@@ -29,6 +28,9 @@ type claim struct {
 func (s *Scheduler) Start(n int, needsSlot bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.draining {
+		return false
+	}
 	if needsSlot {
 		// A free slot is left to the contenders that rank ahead of n. The queue
 		// hands them out next, and n is offered the slot if they leave it.
@@ -64,7 +66,7 @@ func (s *Scheduler) End(n int, again bool) {
 }
 
 // WithSlot calls fn while job n, started without a slot, holds one. It waits
-// for the slot, also during a drain, until ctx ends.
+// for the slot until ctx ends or the scheduler drains.
 func (s *Scheduler) WithSlot(ctx context.Context, n int, fn func() error) error {
 	s.mu.Lock()
 	c := s.claimLocked(ctx, n)
@@ -99,10 +101,15 @@ func (s *Scheduler) waitClaim(c *claim) error {
 	select {
 	case <-c.granted:
 	case <-c.ctx.Done():
+	case <-s.drained:
 	}
-	if err := c.ctx.Err(); err != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := c.ctx.Err()
+	if s.draining && err == nil {
+		err = context.Canceled
+	}
+	if err != nil {
 		select {
 		case <-c.granted:
 			s.releaseLocked(c.n)
@@ -138,22 +145,19 @@ func (s *Scheduler) freeSlotLocked(h *slotHolder) {
 	if !h.held {
 		return
 	}
-	h.held, h.yielding, h.interrupt, h.switchable = false, false, nil, false
+	h.held, h.yielding, h.interrupt = false, false, nil
 	s.held--
 	s.grantLocked()
 }
 
 // BeginTurn readies job n for its next child. A job that must give up its slot
-// does so here and waits until it gets one again. From then until EndTurn,
-// interrupt is called with an Interrupted cause when the slot is needed or, if
-// the turn is switchable, on a switch. A nil interrupt readies the job for work
-// that has no child to stop. After a switch BeginTurn returns the reason given
-// to Switch.
-func (s *Scheduler) BeginTurn(ctx context.Context, n int, interrupt context.CancelCauseFunc, switchable bool) error {
+// does so here and waits until it gets one again. The interrupt can stop the
+// child when the slot is needed, until EndTurn clears it.
+func (s *Scheduler) BeginTurn(ctx context.Context, n int, interrupt context.CancelCauseFunc) error {
 	s.mu.Lock()
-	for h := s.holders[n]; s.switching == nil && h != nil; h = s.holders[n] {
+	for h := s.holders[n]; !s.draining && ctx.Err() == nil && h != nil; h = s.holders[n] {
 		if h.held && !h.yielding {
-			h.interrupt, h.switchable = interrupt, switchable
+			h.interrupt = interrupt
 			break
 		}
 		// The claim precedes the release so a continuation competes for the
@@ -170,12 +174,26 @@ func (s *Scheduler) BeginTurn(ctx context.Context, n int, interrupt context.Canc
 		}
 		s.mu.Lock()
 	}
-	switching := s.switching
+	draining := s.draining
 	s.mu.Unlock()
-	if switching != nil {
-		return switching
+	if draining {
+		return context.Canceled
 	}
 	return ctx.Err()
+}
+
+// Launch starts the child under the same lock that closes turn admission.
+// A grant written during the drain does not make the child a running turn.
+func (s *Scheduler) Launch(ctx context.Context, start func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining {
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return start()
 }
 
 // EndTurn records that the child of job n has been reaped. A job that must give
@@ -184,7 +202,7 @@ func (s *Scheduler) EndTurn(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if h := s.holders[n]; h != nil {
-		h.interrupt, h.switchable = nil, false
+		h.interrupt = nil
 		if h.yielding {
 			s.freeSlotLocked(h)
 		}
@@ -227,9 +245,6 @@ func (s *Scheduler) mayTakeSlotLocked(n int, contenders map[int]bool) bool {
 // pass: a contender that still wants the slot takes it, and one that does not
 // stops contending when its pass ends, which offers the slot to the next.
 func (s *Scheduler) offerLocked() {
-	if s.draining || s.switching != nil {
-		return
-	}
 	contenders := s.contendersLocked()
 	for n := range contenders {
 		if s.mayTakeSlotLocked(n, contenders) {
@@ -244,6 +259,9 @@ func (s *Scheduler) offerLocked() {
 // interrupt a holder. The queue compares ranks under its own lock, so the lock
 // order is mu, queue, Order.
 func (s *Scheduler) grantLocked() {
+	if s.draining {
+		return
+	}
 	for s.held < s.slots {
 		best := -1
 		for i, c := range s.claims {
@@ -259,7 +277,7 @@ func (s *Scheduler) grantLocked() {
 			return !s.running[n] && (s.selected == nil || s.selected[n]) &&
 				s.order.Urgent(n) && s.order.Before(n, c.n)
 		}
-		if !s.draining && (s.queue.any(urgentAhead) || slices.ContainsFunc(slices.Collect(maps.Keys(s.waiting)), urgentAhead)) {
+		if s.queue.any(urgentAhead) || slices.ContainsFunc(slices.Collect(maps.Keys(s.waiting)), urgentAhead) {
 			break
 		}
 		s.claims = slices.Delete(s.claims, best, best+1)
@@ -269,17 +287,10 @@ func (s *Scheduler) grantLocked() {
 	}
 	s.offerLocked()
 
-	// Waiting jobs can collect a slot and stop at BeginTurn. During a
-	// switch they must never interrupt a running child to get that slot.
-	if s.switching != nil {
-		return
-	}
 	urgentDemand := 0
-	if !s.draining {
-		for n := range s.waiting {
-			if s.order.Urgent(n) {
-				urgentDemand++
-			}
+	for n := range s.waiting {
+		if s.order.Urgent(n) {
+			urgentDemand++
 		}
 	}
 	for _, c := range s.claims {
@@ -321,14 +332,7 @@ func (s *Scheduler) grantLocked() {
 	}
 }
 
-// The causes a turn is interrupted with.
-var (
-	ErrSlotInterrupted   = errors.New("slot needed by a p0 issue")
-	ErrSwitchInterrupted = errors.New("kindling is switching to a newer build mid-turn")
-)
+// ErrSlotInterrupted is a resumable interruption for slot arbitration.
+var ErrSlotInterrupted = errors.New("slot needed by a p0 issue")
 
-// Interrupted alone classifies a cancel cause as a resumable interruption
-// rather than a failure. Add new resumable interruption causes here.
-func Interrupted(err error) bool {
-	return errors.Is(err, ErrSlotInterrupted) || errors.Is(err, ErrSwitchInterrupted)
-}
+func Interrupted(err error) bool { return errors.Is(err, ErrSlotInterrupted) }

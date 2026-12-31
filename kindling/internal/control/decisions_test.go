@@ -151,14 +151,15 @@ func TestDecisionSpreadFormatterAcrossSwitch(t *testing.T) {
 			f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 100}
 			f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'otherRegistration()\n' > a.go"}}
 			if name == "adopted check" {
+				f.drainWork()
 				f.s.config().Commands.Check = []string{"bash", "-ec", holdChild + "\nprintf 'first check failed\n'\nexit 1"}
 				before := f.document().Ledger
 				work := f.s.ws.IssueWorktree(7)
-				if err := f.s.reconcile(t.Context(), 7); err != nil {
+				if err := f.reconcile(); err != nil {
 					t.Fatal(err)
 				}
 				waitSwitchMarker(t, work, "ready")
-				f.s.drainForSwitch()
+				f.s.Drain()
 				releaseSwitchChild(t, work)
 				f.s.inflight.Wait()
 				assertSuspended(t, f, before)

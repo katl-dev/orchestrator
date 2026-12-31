@@ -25,6 +25,7 @@ type cleanGit struct {
 
 func (*cleanGit) Rebase(context.Context, string, string) (bool, error) { return true, nil }
 func (*cleanGit) Head(context.Context, string) (string, error)         { return "rebased", nil }
+func (*cleanGit) Uncommit(context.Context, string, string) error       { return nil }
 func (g *cleanGit) Amend(context.Context, string) (string, error)      { return g.amended, nil }
 func (*cleanGit) Discard(context.Context, string) error                { return nil }
 
@@ -58,7 +59,6 @@ func rebaseHead(t *testing.T, git *cleanGit, work jobs.Work) issue.Delivery {
 		Base:      func() string { return "origin/main" },
 		Git:       jobstest.UnchangedTree{},
 		CanResume: func(string) bool { return true },
-		Halt:      func() error { return nil },
 		Drafts:    noDrafts{},
 	}
 	pr := &github.PR{Number: 70}

@@ -22,7 +22,6 @@ func TestReplayedReloadRestoresTheShell(t *testing.T) {
 		Base:      func() string { return "base" },
 		Git:       jobstest.UnchangedTree{},
 		CanResume: func(string) bool { return true },
-		Halt:      func() error { return nil },
 	}
 	c := &jobstest.Context{Answer: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
 		return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil

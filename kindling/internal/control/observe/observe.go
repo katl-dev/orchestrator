@@ -49,6 +49,10 @@ func (rd *Reader) ReadIssue(ctx context.Context, v github.Observation, doc issue
 			return o, err
 		}
 	}
+	// A cancelled read can leave facts incomplete. Avoid binding a ceiling from them.
+	if err := ctx.Err(); err != nil {
+		return o, err
+	}
 	o.Spend, err = spend.Observe(rd.Store, o.Issue.Number, doc, rd.Config().Limits, risky)
 	o.SpendRisky = risky
 	if err != nil || o.Issue.State != "open" || o.Held() || o.Ledger.Escalated() || o.PR != nil && o.PR.Merged {

@@ -262,7 +262,7 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 
 			child, stop := context.WithCancelCause(t.Context())
 			defer stop(nil)
-			if err := s.sched.BeginTurn(child, 2, stop, false); err != nil {
+			if err := s.sched.BeginTurn(child, 2, stop); err != nil {
 				t.Fatal(err)
 			}
 			if tc.name == "reload" {
@@ -285,7 +285,7 @@ func TestSnapshotReportsSlotYieldReasons(t *testing.T) {
 			s.sched.EndTurn(2)
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
-			go func() { done <- s.sched.BeginTurn(ctx, 2, nil, false) }()
+			go func() { done <- s.sched.BeginTurn(ctx, 2, nil) }()
 			defer func() {
 				cancel()
 				if err := <-done; !errors.Is(err, context.Canceled) {

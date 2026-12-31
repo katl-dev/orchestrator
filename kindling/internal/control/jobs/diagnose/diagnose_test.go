@@ -50,7 +50,7 @@ func TestDiagnosisSpendsAFailureButNotAStop(t *testing.T) {
 		spent bool
 	}{
 		{"harness failure", errors.New("harness broke"), true},
-		{"switch to a newer build", jobs.ErrSuspended, false},
+		{"cancelled", context.Canceled, false},
 		{"spend cap", jobs.ErrSpendCap, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

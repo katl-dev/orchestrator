@@ -236,7 +236,7 @@ func run(configPath string, verbose bool) error {
 		return err
 	}
 
-	// The first signal drains and the second cancels the jobs' context.
+	// The first signal drains. The second also cancels running agent turns.
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)

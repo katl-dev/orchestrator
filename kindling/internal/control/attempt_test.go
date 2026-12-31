@@ -213,7 +213,9 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 	for i, want := range []int64{3, 7} {
 		ctx, kill := context.WithCancel(context.Background())
 		t.Cleanup(kill)
-		f.startHarnessJob(ctx, 7, i == 1)
+		work, cancelWork := f.s.workContext(ctx)
+		t.Cleanup(cancelWork)
+		f.startHarnessJob(work, 7, i == 1)
 		live := f.readAttemptDocument(7)
 		if len(live.Running) != 1 || len(live.Ledger.Attempts) != i {
 			t.Fatalf("stop %d: live checkpoint %+v", i+1, live)

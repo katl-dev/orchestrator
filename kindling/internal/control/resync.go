@@ -15,19 +15,19 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
+func (s *Kindling) resyncLoop(ctx context.Context) {
 	t := time.NewTicker(s.config().PollInterval.Duration)
 	defer t.Stop()
 	head := time.NewTicker(headInterval)
 	defer head.Stop()
-	for {
+	for ctx.Err() == nil {
 		// Before the resync, so that the issue it files is queued by it.
 		if err := s.main.Watch(ctx); err != nil && ctx.Err() == nil {
 			s.log.Error("watch the default branch", "err", err)
 		}
 		s.resync(ctx)
 		if ctx.Err() == nil {
-			s.startSpreadWindow(jobs)
+			s.startSpreadWindow(ctx)
 		}
 	wait:
 		for {
@@ -303,6 +303,9 @@ func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
 		s.mu.Lock()
 		s.revisit.Forget(n)
 		s.mu.Unlock()
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if listed {

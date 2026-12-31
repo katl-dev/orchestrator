@@ -8,7 +8,6 @@ package nits
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -115,13 +114,14 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		})
 		return err
 	})
-	if edit.Started.IsZero() || errors.Is(err, jobs.ErrSuspended) {
+	if edit.Started.IsZero() || jobs.Stopping(ctx, err) {
 		return nil, err
 	}
 	if err != nil || edit.Outcome != ledger.OutcomeDone {
 		return j.drop(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
-	edit.Head, err = j.git.Amend(ctx, work.Dir())
+	save := jobs.HardContext(ctx)
+	edit.Head, err = j.git.Amend(save, work.Dir())
 	if err != nil {
 		return j.drop(ctx, o, err.Error(), edit)
 	}
@@ -130,7 +130,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	}
 	// Bound the delivered tree after amending so the check's fix commands
 	// are subject to the same file limit as the implementer's edits.
-	changed, err := j.git.Changes(ctx, from, edit.Head, nil)
+	changed, err := j.git.Changes(save, from, edit.Head, nil)
 	if err != nil {
 		return j.drop(ctx, o, "Could not check the paths changed by the nit edit: "+err.Error(), edit)
 	}

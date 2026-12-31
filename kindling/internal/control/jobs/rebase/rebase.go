@@ -60,6 +60,7 @@ type tree interface {
 	Head(ctx context.Context, work string) (string, error)
 	CommitMessage(ctx context.Context, work, head string) (string, error)
 	Commit(ctx context.Context, work, message string) (string, error)
+	Uncommit(ctx context.Context, work, commit string) error
 	WorktreeTree(ctx context.Context, work string) (string, error)
 	Discard(ctx context.Context, dir string) error
 	Amend(ctx context.Context, dir string) (string, error)
@@ -255,13 +256,17 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	}
 	rec.GroupFailed = r.st.GroupFailed
 	if err == nil && rec.Outcome == ledger.OutcomeDone {
-		if rec.Head, err = r.git.Commit(ctx, work.Dir(), message); err == nil && rec.Head == "" {
+		if rec.Head, err = r.git.Commit(jobs.HardContext(ctx), work.Dir(), message); err == nil && rec.Head == "" {
 			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "resolved without changing any file"
 		}
 	}
 	// A resolution that cannot be prepared is the resolver's failure.
 	if err == nil && rec.Outcome == ledger.OutcomeDone {
 		err = prepareResolution(ctx, work)
+		if jobs.Draining(ctx) {
+			// Replay the saved resolution and retry prepare from the staged edits.
+			return false, errors.Join(ctx.Err(), r.git.Uncommit(jobs.HardContext(ctx), work.Dir(), rec.Head))
+		}
 	}
 	if err != nil {
 		if jobs.Stopping(ctx, err) {
@@ -368,7 +373,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	}
 	// What the fix commands or the fixer changed belongs to the PR's last
 	// commit, whose message the merge takes.
-	head, err := r.git.Amend(ctx, work.Dir())
+	head, err := r.git.Amend(jobs.HardContext(ctx), work.Dir())
 	if err != nil {
 		return r.spent(ctx, err)
 	}

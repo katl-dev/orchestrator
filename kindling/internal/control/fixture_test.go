@@ -41,6 +41,7 @@ type fixture struct {
 	s    *Kindling
 	repo *gitwstest.Repo
 	file string
+	work context.Context
 
 	// What the Kindling was constructed with. Tests change behaviour behind
 	// these and never replace a handle on the Kindling, so whatever took a
@@ -211,6 +212,7 @@ func (f *fixture) restart() {
 		f.t.Fatal(err)
 	}
 	f.s = f.construct(old.config())
+	f.work = nil
 	f.s.id = old.id
 }
 
@@ -260,7 +262,20 @@ func (f *fixture) selection() map[int]bool {
 	return maps.Clone(f.s.poll.selected)
 }
 
-func (f *fixture) reconcile() error { return f.s.reconcile(context.Background(), 7) }
+func (f *fixture) drainWork() {
+	ctx, cancel := f.s.workContext(f.t.Context())
+	f.t.Cleanup(cancel)
+	f.work = ctx
+}
+
+func (f *fixture) workContext() context.Context {
+	if f.work != nil {
+		return f.work
+	}
+	return context.Background()
+}
+
+func (f *fixture) reconcile() error { return f.s.reconcile(f.workContext(), 7) }
 
 func (f *fixture) reopenIssue() {
 	f.edit(func(st *githubtest.State) { st.SetIssueState(7, "open", "reopened") })

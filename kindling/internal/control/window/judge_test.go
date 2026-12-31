@@ -380,9 +380,9 @@ func TestWindowInterruptionLimitReleasesKeys(t *testing.T) {
 	}
 }
 
-// Reject classifying only a scheduler cancel cause and recovering the refused
-// first answer when a switch prevents the repair turn from launching.
-func TestWindowSwitchBeforeRepair(t *testing.T) {
+// Reject repeating or failing the first review when a drain refuses its repair
+// during launch preparation or after a grant is saved.
+func TestWindowDrainBeforeRepair(t *testing.T) {
 	h := &scripted{}
 	f := judged(t, h)
 	key := hotKey("a.go")
@@ -392,45 +392,75 @@ func TestWindowSwitchBeforeRepair(t *testing.T) {
 	f.reserve()
 	before := f.doc()
 	launches := Launches{Store: f.store}
+	raw := json.RawMessage(`{}`)
+	const session = "s1"
+	const drains = 3
+	preparationErr := errors.New("git rev-parse HEAD: signal: terminated")
+	var drain context.CancelFunc
 	h.Answer = func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
 		switch len(h.Turns) {
 		case 1:
-			raw := json.RawMessage(`{}`)
-			rec.Cost = 2
+			rec.Cost, rec.Session = 2, session
+			rec.Turns = []ledger.ExecutionEvidence{{}}
 			if err := launches.Save(*rec, raw); err != nil {
 				t.Fatal(err)
 			}
-			return jobs.Reply{Result: raw, Session: "s1"}, nil
-		case 2:
-			if turn.Session != "s1" {
-				t.Fatalf("expected a repair of the first answer, got %+v", turn)
-			}
-			return jobs.Reply{}, jobs.ErrSuspended
-		default:
-			if turn.Session != "" || len(h.Turns) != 3 {
-				t.Fatalf("expected one fresh turn after the switch, got %+v", h.Turns)
+			return jobs.Reply{Result: raw, Session: session}, nil
+		case drains + 2:
+			if turn.Session != session || !strings.Contains(turn.Text, "Your result was refused") || rec.Cost != 2 {
+				t.Fatalf("expected the pending repair with the original review's spend, got %+v, spend %v", turn, rec.Cost)
 			}
 			rec.Cost += 3
 			return jobs.Reply{Result: []byte(hotAnswers(t, map[string]string{key.Path: "leave"}))}, nil
+		default:
+			if turn.Session != session {
+				t.Fatalf("expected a repair of the first answer, got %+v", turn)
+			}
+			if len(h.Turns) == 3 {
+				if err := launches.Grant(*rec, f.cfg.Limits, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := launches.Save(*rec, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drain()
+			if len(h.Turns) == 2 {
+				// A command terminated during launch preparation can return a
+				// process error without wrapping context.Canceled.
+				return jobs.Reply{}, preparationErr
+			}
+			return jobs.Reply{}, context.Canceled
 		}
 	}
-	if err := f.controller().Reconcile(t.Context()); !errors.Is(err, jobs.ErrSuspended) {
-		t.Fatalf("switch error = %v", err)
-	}
-	doc := f.doc()
-	p := doc.Pending
-	if p == nil || p.End != before.Cursor || p.Attempt != nil || len(p.Raw) != 0 || p.Interruptions != 1 || p.Interrupted == nil || p.Interrupted.Cost != 2 {
-		t.Fatalf("switch did not keep the window pending: %+v", p)
-	}
-	if got := doc.Dispositions[ID(key)].Disposition; got != before.Dispositions[ID(key)].Disposition {
-		t.Fatalf("switch changed the disposition: %+v", got)
+	for i := 1; i <= drains; i++ {
+		ctx, stop := jobs.WorkContext(t.Context())
+		drain = stop
+		err := f.controller().Reconcile(ctx)
+		stop()
+		wantErr := error(context.Canceled)
+		if i == 1 {
+			wantErr = preparationErr
+		}
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("drain %d error = %v, want %v", i, err, wantErr)
+		}
+		doc := f.doc()
+		p := doc.Pending
+		if p == nil || p.End != before.Cursor || p.Attempt == nil || p.Attempt.Cost != 2 || string(p.Raw) != "{}" ||
+			p.RepairSession != session || p.Interruptions != 0 || p.Interrupted != nil {
+			t.Fatalf("drain %d lost the pending repair: %+v", i, p)
+		}
+		if got := doc.Dispositions[ID(key)].Disposition; got != before.Dispositions[ID(key)].Disposition {
+			t.Fatalf("drain %d changed the disposition: %+v", i, got)
+		}
 	}
 	f.pass()
-	doc = f.doc()
+	doc := f.doc()
 	summary := doc.Summaries[before.Cursor]
-	if doc.Pending != nil || len(h.Turns) != 3 || len(summary.Answers) != 1 || summary.Answers[0].Decision != "leave" ||
+	if doc.Pending != nil || len(h.Turns) != drains+2 || len(summary.Answers) != 1 || summary.Answers[0].Decision != "leave" ||
 		summary.Attempt == nil || summary.Attempt.Outcome != ledger.OutcomeStructured || summary.Attempt.Cost != 5 {
-		t.Fatalf("relaunch after switch did not record the answer and both turns' spend: %+v", doc)
+		t.Fatalf("repair after drain did not record the answer and both turns' spend: %+v", doc)
 	}
 }
 
@@ -468,7 +498,12 @@ func TestWindowUnknownLaunchRecovery(t *testing.T) {
 				wantTurns = 1
 			}
 			end := f.doc().Cursor
-			if err := launches.Save(ledger.Attempt{Head: end, Started: time.Now()}, tc.raw); err != nil {
+			started := ledger.Attempt{Head: end, Started: time.Now()}
+			record := func() error { return launches.Grant(started, f.cfg.Limits, false) }
+			if tc.raw != nil {
+				record = func() error { return launches.Save(started, tc.raw) }
+			}
+			if err := record(); err != nil {
 				t.Fatal(err)
 			}
 			h.Answer = func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {

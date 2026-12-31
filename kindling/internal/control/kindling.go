@@ -23,8 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,6 +43,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/hold"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/intake"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/architecture"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/catalog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/closure"
@@ -389,7 +388,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.jobs.Rebase = rebase.New(s.config, s.id.defaultRef, s.attempts.CanResume, s.log, mechanic, writer, s.ws, asked)
 	s.jobs.Risk = risk.New(s.config, s.id.defaultRef, s.ws, s.facts)
 	s.unblocker.CheckDiagnosisSource = s.reader.CheckDiagnosisSource
-	s.jobs.Diagnose = diagnose.New(s.config, s.id.defaultRef, chooser.Family, s.ws, s.updates, s.facts, s.reader, s.switchHalt)
+	s.jobs.Diagnose = diagnose.New(s.config, s.id.defaultRef, chooser.Family, s.ws, s.updates, s.facts, s.reader)
 	s.warnConfig(cfg)
 	return s
 }
@@ -410,11 +409,11 @@ func briefsFor(s *Kindling) *author.Briefs {
 }
 
 func mechanicFor(s *Kindling) *author.Mechanic {
-	return &author.Mechanic{Config: s.config, Base: s.id.defaultRef, Git: s.ws, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
+	return &author.Mechanic{Config: s.config, Base: s.id.defaultRef, Git: s.ws, CanResume: s.attempts.CanResume, Drafts: s.filer, Text: s}
 }
 
 func authorFor(s *Kindling, mechanic *author.Mechanic, met *author.MetChecker, text authorText) *author.Author {
-	return &author.Author{Config: s.config, Base: s.id.defaultRef, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Log: s.log, Mechanic: mechanic, Met: met, Git: s.ws, Drafts: s.filer, Text: text}
+	return &author.Author{Config: s.config, Base: s.id.defaultRef, CanResume: s.attempts.CanResume, Log: s.log, Mechanic: mechanic, Met: met, Git: s.ws, Drafts: s.filer, Text: text}
 }
 
 func holding(cfg *config.Config) *atomic.Pointer[config.Config] {
@@ -479,22 +478,33 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 	return nil
 }
 
-// Drain stops dequeueing, admission and resync. Admitted jobs can still take
-// slots to finish, and Run returns once they have. Repeating Drain does nothing.
+// workContext binds every pass and job to the drain while preserving the hard
+// stop context for a running turn and its local checkpoint.
+func (s *Kindling) workContext(hard context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := jobs.WorkContext(hard)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.life.draining {
+		cancel()
+	} else {
+		s.life.cancelWork = cancel
+	}
+	return ctx, cancel
+}
+
+// Drain closes admission and cancels work. Admitted agent turns can finish.
 func (s *Kindling) Drain() {
-	s.life.drain(func() {
-		s.mu.Lock()
-		s.life.closeAdmission()
-		s.sched.Drain()
-		jobs := make([]string, 0, len(s.running))
-		for n, j := range s.running {
-			jobs = append(jobs, fmt.Sprintf("#%d %s", n, j.Kind))
-		}
-		s.mu.Unlock()
-		sort.Strings(jobs)
-		s.log.Info("kindling draining; running jobs finish first, interrupt again to exit now",
-			"jobs", strings.Join(jobs, ", "))
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drainLocked()
+}
+
+func (s *Kindling) drainLocked() {
+	if s.life.draining {
+		return
+	}
+	s.sched.Drain(s.life.closeAdmission)
+	s.log.Info("kindling draining: running agent turns finish, everything else is cancelled. Interrupt again to cancel the turns")
 }
 
 // openPRsByIssue reads the open delivery pull requests by issue.
@@ -506,12 +516,14 @@ func (s *Kindling) openPRsByIssue(ctx context.Context) (map[int]*github.PR, erro
 	return issue.OpenByIssue(prs, s.gh.Repo), nil
 }
 
-// Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
-// stop: cancelling it cancels in-flight jobs and passes. Drain lets them
-// finish. One kindling per state directory: the
+// Run reconciles until Drain is called or the hard stop cancels all work.
+// A drain waits only for admitted agent turns and the steps that save them.
+// One kindling per state directory: the
 // lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
-func (s *Kindling) Run(ctx context.Context) error {
+func (s *Kindling) Run(hard context.Context) (runErr error) {
+	ctx, cancel := s.workContext(hard)
+	defer cancel()
 	lock, pending, err := s.store.Start(s.config().Repo, s.log)
 	if err != nil {
 		return err
@@ -523,6 +535,16 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 
+	// A drain during startup is a successful stop.
+	starting := true
+	defer func() {
+		if starting && ctx.Err() != nil && hard.Err() == nil {
+			runErr = nil
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	account, err := s.gh.Self(ctx)
 	if err != nil {
 		return err
@@ -537,9 +559,12 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if err := s.ws.Sync(ctx); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.id.self, "account_id", account.ID, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
 
-	srv, err := api.Serve(s.config().StateDir, s.apiBackend())
+	srv, err := api.Serve(s.config().StateDir, s.apiBackend(ctx))
 	if err != nil {
 		return err
 	}
@@ -553,57 +578,41 @@ func (s *Kindling) Run(ctx context.Context) error {
 	}
 	defer func() { _ = s.tracker.Close() }()
 
-	// loop ends with the hard stop or a drain; jobs and passes in hand use ctx.
-	loop, stopLoop := context.WithCancel(ctx)
-	defer stopLoop()
-	go func() {
-		select {
-		case <-s.life.drained:
-			stopLoop()
-		case <-loop.Done():
-		}
-	}()
-
-	go s.resyncLoop(loop, ctx)
-	s.reconcileQueue(loop, ctx)
+	starting = false
+	s.inflight.Go(func() { s.resyncLoop(ctx) })
+	s.reconcileQueue(ctx)
 
 	// Close admission under the same lock as the repository job's
 	// WaitGroup.Add, including when a hard stop bypasses Drain.
 	s.mu.Lock()
-	s.life.closeAdmission()
-	s.sched.Drain()
+	s.sched.Drain(s.life.closeAdmission)
 	s.mu.Unlock()
-	err = s.finish(ctx)
-	if err == nil && ctx.Err() == nil {
-		s.rebuildAfterDrain(ctx)
-	}
-	return err
+	return s.finish(hard)
 }
 
 const maxPasses = 4
 
-func (s *Kindling) reconcileQueue(loop, ctx context.Context) {
+func (s *Kindling) reconcileQueue(ctx context.Context) {
 	permits := make(chan struct{}, maxPasses)
 	var passes sync.WaitGroup
 	defer passes.Wait()
 	for {
 		select {
 		case permits <- struct{}{}:
-		case <-loop.Done():
+		case <-ctx.Done():
 			return
 		}
-		n, ok := s.sched.Next(loop)
+		n, ok := s.sched.Next(ctx)
 		if !ok {
 			return
 		}
 		passes.Go(func() {
 			defer func() { <-permits }()
 			reconcileErr := s.reconcileListed(ctx, n)
-			if ctx.Err() != nil {
-				reconcileErr = nil
+			if ctx.Err() == nil {
+				s.settleReconcile(n, reconcileErr)
+				s.reconciled(n)
 			}
-			s.settleReconcile(n, reconcileErr)
-			s.reconciled(n)
 			// Keep n in flight until its fingerprint and retry state are settled.
 			s.sched.Done(n)
 			if s.sched.Snapshot().Idle() {
@@ -636,9 +645,8 @@ func (s *Kindling) retrySoon(n int, err error) {
 	}
 }
 
-// finish waits for the jobs in flight. A drain lets them complete. A hard stop
-// cancels their contexts and gives them time to exit. The next run recovers
-// whatever a job left half done from GitHub and the store.
+// finish waits for cancelled work to exit and for running agent turns to
+// finish and save their results. A hard stop bounds that wait.
 func (s *Kindling) finish(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() { s.inflight.Wait(); close(done) }()

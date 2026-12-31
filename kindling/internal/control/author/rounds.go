@@ -3,7 +3,6 @@ package author
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -30,7 +29,6 @@ type Rounds struct {
 	recheck      func() (string, error)
 	Check        func() (bool, string, error)
 	DecisionWork string // worktree to capture author locations before checks
-	Halt         func() error
 	CanResume    func(profile string) bool
 	// GiveUp, when set, is asked after a failed check; a non-empty answer ends
 	// the attempt as checks_failed with it as the detail, so the agent is not
@@ -194,7 +192,7 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 		switch {
 		case len(refusal) > 0:
 		case res.Result.Status == ledger.OutcomeDone:
-			// The checkpoint accompanies this result through a switch.
+			// The checkpoint accompanies this result through a drain.
 			// A replay must use the text from before validation and checks.
 			if r.DecisionWork != "" && checkpoint.DecisionAccount == nil {
 				account := captureDecisionAccount(r.DecisionWork, res.Result.Decisions)
@@ -224,13 +222,8 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 			refused = report != ""
 		}
 		if report == "" {
-			if r.Halt != nil {
-				if err := r.Halt(); err != nil {
-					return res, err
-				}
-			}
 			if passed, report, err = r.Check(); err != nil {
-				if errors.Is(err, jobs.ErrSuspended) && report != "" {
+				if report != "" {
 					res.Report = report
 				}
 				return res, err

@@ -604,19 +604,20 @@ func TestImplementationCapSkipsRunningReplan(t *testing.T) {
 // Reject runtime-only places for suspended work and refusing the suspended
 // implementation admission when the cap is otherwise full.
 func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
-	resumed := strings.NewReplacer("ready", "resumed", "release", "release-resumed").Replace(holdChild)
-	h := &scriptedReviewer{results: []string{capMetResult(), capMetResult()}, scripts: []string{holdChild, resumed}}
+	h := &scriptedReviewer{results: []string{capMetResult()}, scripts: []string{holdChild}}
 	f, ctx := implementationCapFixture(t, 1, h)
-	if err := f.s.reconcile(ctx, 7); err != nil {
+	workCtx, stopWork := f.s.workContext(ctx)
+	t.Cleanup(stopWork)
+	if err := f.s.reconcile(workCtx, 7); err != nil {
 		t.Fatal(err)
 	}
 	work := f.s.ws.IssueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
-	f.s.drainForSwitch()
+	f.s.Drain()
 	releaseSwitchChild(t, work)
 	f.s.inflight.Wait()
 	if d := f.document(); d.Suspended == nil {
-		t.Fatal("the switch did not save the running implementation")
+		t.Fatal("the drain did not save the finished implementation")
 	}
 	f.add(githubtest.Prioritised(githubtest.Labelled(5, issue.LabelTask, issue.LabelNoPlan), "p1"))
 	f.restartReplan()
@@ -633,7 +634,16 @@ func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
 	if got := f.stepCapQueue(ctx); got != 7 {
 		t.Fatalf("first pass after restart = #%d, want suspended #7", got)
 	}
-	waitSwitchMarker(t, work, "resumed")
+	f.s.inflight.Wait()
+	if last := f.document().Ledger.Last(); last == nil || last.Outcome != ledger.OutcomeMet || len(h.specs) != 1 {
+		t.Fatalf("the full cap held the suspended implementation or its turn ran again: %+v, launches %d", last, len(h.specs))
+	}
+	if err := f.s.reconcile(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.state().Issue.State; st != "closed" || len(h.specs) != 1 {
+		t.Fatalf("after the resumed job the issue is %s with %d launches, want closed after one", st, len(h.specs))
+	}
 }
 
 // Reject deriving progress before settling the failed implementation's place.

@@ -72,6 +72,12 @@ func resource(r *http.Request) string {
 }
 
 func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
+	}
 	res := resource(r)
 	t.mu.Lock()
 	reset, spent := t.spent[res]

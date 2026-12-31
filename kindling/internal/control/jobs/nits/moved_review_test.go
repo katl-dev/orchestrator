@@ -145,7 +145,7 @@ func (r *nitRun) run() issue.Update {
 		return r.replies[i], nil
 	}
 	get := func() *config.Config { return r.cfg }
-	mechanic := &author.Mechanic{Config: get, CanResume: func(string) bool { return true }, Halt: func() error { return nil }}
+	mechanic := &author.Mechanic{Config: get, CanResume: func(string) bool { return true }}
 	update, err := nits.New(get, func() string { return "origin/main" }, mechanic, r.repo.WS).Run(r.t.Context(), r.context, r.o)
 	if err != nil {
 		r.t.Fatal(err)

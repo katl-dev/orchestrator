@@ -31,8 +31,7 @@ func (r ranks) Before(a, b int) bool { return r.place(a) < r.place(b) }
 
 func (r ranks) Urgent(n int) bool { return r.place(n) < r.urgent }
 
-// Reject direct equality checks that miss wrapped causes and classifications
-// that omit either resumable interruption cause.
+// Reject direct equality checks that miss a wrapped slot interruption.
 func TestInterrupted(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -40,9 +39,7 @@ func TestInterrupted(t *testing.T) {
 		want bool
 	}{
 		{"slot", ErrSlotInterrupted, true},
-		{"switch", ErrSwitchInterrupted, true},
 		{"wrapped slot", fmt.Errorf("launch: %w", ErrSlotInterrupted), true},
-		{"wrapped switch", fmt.Errorf("launch: %w", ErrSwitchInterrupted), true},
 		{"nil", nil, false},
 		{"canceled", context.Canceled, false},
 		{"deadline", context.DeadlineExceeded, false},
@@ -259,7 +256,7 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 				t.Errorf("#%d interrupted by %v", n, cause)
 			}
 			interrupted = append(interrupted, n)
-		}, false); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -433,7 +430,7 @@ func TestDrainOffersNoSlot(t *testing.T) {
 		t.Fatal("#5 started with the only slot held")
 	}
 
-	s.Drain()
+	s.Drain(nil)
 	s.End(9, true)
 	s.Settle(5, JobSlot) // a pass that ends during the drain
 	s.Done(5)
@@ -447,58 +444,72 @@ func TestDrainOffersNoSlot(t *testing.T) {
 }
 
 // Queued work holds no slot back during a drain, since it will not start.
-// Reject keeping the slot for it, which leaves the drain waiting for a job that
-// waits for the slot.
-func TestDrainGivesSlotKeptForQueuedP0ToClaim(t *testing.T) {
+// Reject granting a slot to a waiting job, interrupting a turn that already
+// has its slot, or starting a child whose grant was saved just before drain.
+func TestDrainCancelsClaimsAndRefusesLateLaunch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := New(Options{Slots: 1, Order: ranks{order: []int{3}, urgent: 1}})
-		s.Add(3)
-		c := claimSlot(t.Context(), s, 2)
+		s := New(Options{Slots: 1, Order: ranks{}})
+		hold(t, s, 1)
+		ctx := t.Context()
+		if err := s.BeginTurn(ctx, 1, func(err error) {
+			t.Errorf("drain interrupted a turn: %v", err)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		c := claimSlot(ctx, s, 2)
+		s.Drain(nil)
+		s.EndTurn(1)
+		s.End(1, false)
+		if err := <-c.result; !errors.Is(err, context.Canceled) || c.ran {
+			t.Errorf("claim ran = %t, error = %v, want cancellation", c.ran, err)
+		}
 		wantHeld(t, s)
-
-		s.Drain()
-		synctest.Wait()
-		wantHeld(t, s, 2)
-		c.end(t)
+		if err := s.Launch(ctx, func() error {
+			t.Error("drain admitted a child")
+			return nil
+		}); !errors.Is(err, context.Canceled) {
+			t.Errorf("launch returned %v, want cancellation", err)
+		}
+		if s.Start(3, false) {
+			t.Error("drain admitted a new slotless job")
+		}
 	})
 }
 
-// Reject interrupting a turn for a slot once a switch has begun, interrupting
-// one that is not switchable, and starting a turn after the switch, whether its
-// job holds its slot or is given one meanwhile.
-func TestSwitchInterruptsOnlySwitchableTurnsAndRefusesLaterOnes(t *testing.T) {
+// Reject releasing a waiting job before its context identifies a drain.
+func TestDrainCancelsWorkBeforeReleasingClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := New(Options{Slots: 3, Order: ranks{order: []int{9}, urgent: 1}})
-		causes := map[int]error{}
-		for _, n := range []int{1, 2} {
-			hold(t, s, n)
-			if err := s.BeginTurn(t.Context(), n, func(cause error) { causes[n] = cause }, n == 1); err != nil {
-				t.Fatal(err)
+		s := New(Options{Slots: 1, Order: ranks{}})
+		hold(t, s, 1)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		c := claimSlot(ctx, s, 2)
+		draining := errors.New("draining")
+		closing := make(chan struct{})
+		resume := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.Drain(func() {
+				close(closing)
+				<-resume
+				cancel(draining)
+			})
+		}()
+		<-closing
+		synctest.Wait()
+		select {
+		case err := <-c.result:
+			t.Errorf("claim returned %v before work was cancelled", err)
+		default:
+		}
+		close(resume)
+		<-done
+		if !t.Failed() {
+			if err := <-c.result; !errors.Is(err, context.Canceled) || c.ran || context.Cause(ctx) != draining {
+				t.Errorf("claim ran = %t, error = %v, work cause = %v", c.ran, err, context.Cause(ctx))
 			}
 		}
-		hold(t, s, 3)
-		waiting := claimSlot(t.Context(), s, 4)
-		reason := errors.New("switching")
-
-		s.Switch(reason)
-		s.Start(9, true)
-
-		if len(causes) != 1 || !errors.Is(causes[1], ErrSwitchInterrupted) {
-			t.Errorf("interrupted %v, want only #1, by the switch", causes)
-		}
-		wantHeld(t, s, 1, 2, 3)
-		if err := s.BeginTurn(t.Context(), 3, nil, false); !errors.Is(err, reason) {
-			t.Errorf("a turn after the switch returned %v, want %v", err, reason)
-		}
-		s.Drain()
-		s.EndTurn(1)
-		s.End(1, false)
-		synctest.Wait()
-		wantHeld(t, s, 2, 3, 4)
-		if err := s.BeginTurn(t.Context(), 4, nil, false); !errors.Is(err, reason) {
-			t.Errorf("a turn of the job given a slot returned %v, want %v", err, reason)
-		}
-		waiting.end(t)
 	})
 }
 
@@ -510,7 +521,7 @@ func TestPublishAppliesAListingAsOne(t *testing.T) {
 	t.Run("a new p0 that may not wait", func(t *testing.T) {
 		s := New(Options{Slots: 1, Order: ranks{}})
 		hold(t, s, 1)
-		if err := s.BeginTurn(t.Context(), 1, func(cause error) { t.Errorf("interrupted by %v", cause) }, true); err != nil {
+		if err := s.BeginTurn(t.Context(), 1, func(cause error) { t.Errorf("interrupted by %v", cause) }); err != nil {
 			t.Fatal(err)
 		}
 		if ask(s, 8) {
@@ -606,14 +617,19 @@ func TestNoSlotIsGivenTwice(t *testing.T) {
 	// changes it together with the scheduler.
 	var mu sync.Mutex
 	hasJob := map[int]bool{}
-	start := func(n int, slotted bool) bool {
+	started := 0
+	start := func(n int, slotted bool) (bool, Need) {
 		mu.Lock()
 		defer mu.Unlock()
-		if hasJob[n] || !s.Start(n, slotted) {
-			return false
+		if started == jobs || hasJob[n] {
+			return false, NoSlot
 		}
+		if !s.Start(n, slotted) {
+			return false, JobSlot
+		}
+		started++
 		hasJob[n] = true
-		return true
+		return true, NoSlot
 	}
 	end := func(n int) {
 		mu.Lock()
@@ -627,7 +643,7 @@ func TestNoSlotIsGivenTwice(t *testing.T) {
 		turns := func() error {
 			for range 3 {
 				child, stop := context.WithCancelCause(ctx)
-				if err := s.BeginTurn(ctx, n, stop, true); err != nil {
+				if err := s.BeginTurn(ctx, n, stop); err != nil {
 					return err
 				}
 				work()
@@ -660,22 +676,19 @@ func TestNoSlotIsGivenTwice(t *testing.T) {
 					continue
 				}
 				slotted := turn%3 != 0
-				if start(n, slotted) {
+				admitted, need := start(n, slotted)
+				if admitted {
 					running.Go(func() { run(n, slotted) })
 				}
-				if slotted {
-					s.Settle(n, JobSlot)
-				} else {
-					s.Settle(n, NoSlot)
-				}
+				// Keep settling passes after the last admission so queued
+				// urgent issues can release slots to the remaining claims.
+				s.Settle(n, need)
 				s.SetSlots(slots - turn%2) // lowered while jobs hold every slot
 				s.Done(n)
 			}
 		})
 	}
 	loops.Wait()
-	s.SetSlots(slots)
-	s.Drain() // no pass follows, so a queued urgent issue must hold no slot back
 	running.Wait()
 
 	if ctx.Err() != nil {

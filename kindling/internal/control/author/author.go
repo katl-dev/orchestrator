@@ -12,7 +12,6 @@ package author
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -35,7 +34,6 @@ type Author struct {
 	Config    func() *config.Config
 	Base      func() string
 	CanResume func(profile string) bool
-	Halt      func() error
 	Log       *slog.Logger
 	Mechanic  *Mechanic // the fixer of a design that fails its checks
 	Met       *MetChecker
@@ -145,9 +143,11 @@ func (a *Author) Deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 		applied = r.startFromKeptWork(ctx)
 	}
 
-	// A resumed worktree can already hold edits when cancellation arrives.
-	startingCommit, err := a.Git.Head(context.WithoutCancel(ctx), d.Work.Dir())
+	startingCommit, err := a.Git.Head(ctx, d.Work.Dir())
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		a.Log.Warn("record starting commit for kept work", "issue", n, "err", err)
 		startingCommit = "HEAD"
 	}
@@ -206,8 +206,13 @@ func (r *authorship) startFromKeptWork(ctx context.Context) bool {
 
 func (r *authorship) keepWork(ctx context.Context, startingCommit string) {
 	n, dir, startingTree := r.o.Issue.Number, r.d.Work.Dir(), r.state.StartingTree
-	// Give large snapshots time to finish even after the attempt is cancelled.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	// Save a recoverable snapshot after cancellation. A service hard stop
+	// still bounds this checkpoint during a drain.
+	save := context.WithoutCancel(ctx)
+	if jobs.Draining(ctx) {
+		save = jobs.HardContext(ctx)
+	}
+	ctx, cancel := context.WithTimeout(save, 5*time.Minute)
 	defer cancel()
 	var err error
 	if startingTree == "" {
@@ -291,7 +296,6 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 			turn.Files, turn.Baseline = st.Files, baseline
 			return slot.Ask(ctx, work, rec, turn)
 		},
-		Halt: r.Halt,
 		Check: func() (bool, string, error) {
 			if st.DesignFix != nil {
 				return r.fixDesign(ctx, slot, &fixerFailure)
@@ -395,7 +399,7 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 				Timeout:  cfg.Limits.HandoverTimeout.Duration,
 				Schema:   template.Schema(),
 			})
-			if errors.Is(err, jobs.ErrSuspended) {
+			if jobs.Stopping(ctx, err) {
 				return ledger.Need{}, false, err
 			}
 			if err != nil || reply.Outcome != "" {
@@ -436,15 +440,16 @@ func (r *authorship) fixDesign(ctx context.Context, slot jobs.Slot, failure *str
 			return work.Check(ctx, r.state.Conflicted, true)
 		},
 	})
+	if ctx.Err() != nil {
+		return false, phase.Report, ctx.Err()
+	}
 	if err == nil || !jobs.Stopping(ctx, err) {
 		r.embedded = append(r.embedded, rec)
 	}
 	if err == nil && rec.Outcome != ledger.OutcomeDone {
 		*failure = fmt.Sprintf("the fixer could not make the checks pass: %s", proc.LastLines(rec.Detail, 3))
 	}
-	if !errors.Is(err, jobs.ErrSuspended) {
-		r.state.DesignFix = nil
-	}
+	r.state.DesignFix = nil
 	return rec.Outcome == ledger.OutcomeDone, phase.Report, err
 }
 
@@ -478,7 +483,7 @@ func (r *authorship) validateInvestigation(ctx context.Context, raw json.RawMess
 func (r *authorship) record(ctx context.Context, rec ledger.Attempt, err error) (issue.Update, error) {
 	n := r.o.Issue.Number
 	if jobs.Stopping(ctx, err) {
-		if errors.Is(err, jobs.ErrSuspended) && r.res.Report != "" {
+		if ctx.Err() != nil && r.res.Report != "" {
 			r.Text.WriteLastReport(n, r.res.Report)
 		}
 		return nil, err
@@ -509,22 +514,23 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 		return end(nil)
 	}
 
-	msg, err := commitMessage(ctx, res.Result.CommitSubject, res.Result.CommitBody, n)
+	save := jobs.HardContext(ctx)
+	msg, err := commitMessage(save, res.Result.CommitSubject, res.Result.CommitBody, n)
 	if err != nil {
 		return end(err)
 	}
-	unpublished, err := r.Git.Commit(ctx, work, msg)
+	unpublished, err := r.Git.Commit(save, work, msg)
 	drafts := res.Result.Drafts
 	if err == nil && unpublished == "" && o.Design() && o.PR != nil &&
 		issue.RenderDrafts(rec.Role, issue.AttemptDrafts{Drafts: drafts}) != issue.RenderDrafts(rec.Role, issue.AttemptDrafts{Drafts: o.AuthorDrafts()}) {
-		unpublished, err = r.Git.CommitEmpty(ctx, work, msg)
+		unpublished, err = r.Git.CommitEmpty(save, work, msg)
 	}
 	if err != nil {
 		return end(err)
 	}
 	if unpublished != "" {
 		// Settlement drops kept work only when the ref names the pushed commit.
-		if err := r.Git.SetKept(context.WithoutCancel(ctx), n, unpublished); err != nil {
+		if err := r.Git.SetKept(save, n, unpublished); err != nil {
 			r.Log.Warn("keep work", "issue", n, "err", err)
 		}
 	}
@@ -542,7 +548,7 @@ func (r *authorship) result(ctx context.Context) (update issue.Update, committed
 		}
 		head, rec.Unchanged = st.Expected, true
 	}
-	message, err := r.Git.CommitMessage(ctx, work, head)
+	message, err := r.Git.CommitMessage(save, work, head)
 	if err != nil {
 		return failed(err)
 	}

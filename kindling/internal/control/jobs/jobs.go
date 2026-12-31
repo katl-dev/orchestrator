@@ -18,18 +18,13 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-var (
-	// ErrSuspended ends a job that the loop continues after it switches to a
-	// newer build.
-	ErrSuspended = errors.New("kindling is switching to a newer build")
-	// ErrSpendCap refuses a launch that the issue's spend limits do not admit.
-	ErrSpendCap = errors.New("issue spend cap reached")
-)
+// ErrSpendCap refuses a launch that the issue's spend limits do not admit.
+var ErrSpendCap = errors.New("issue spend cap reached")
 
 // Stopping reports whether err ends a job without a verdict on its work:
-// kindling is stopping or switching builds, or the spend cap refused a launch.
+// kindling is stopping or the spend cap refused a launch.
 func Stopping(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, ErrSuspended) || errors.Is(err, ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve)
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve))
 }
 
 // Job is one bounded piece of work on an issue that needs a model. It
@@ -107,8 +102,8 @@ type Turn struct {
 	// Baseline is what session had used before rec first ran it, when an
 	// earlier attempt started the session.
 	Baseline []agent.Usage
-	// Once returns a slot or switch interruption to the job, which decides
-	// whether it spends the grant.
+	// Once returns a slot interruption to the job, which decides whether it
+	// spends the grant.
 	Once         bool
 	Compactions  *CompactionLimit // nil for no limit
 	Instructions *Instructions    // nil for the role's configured ones

@@ -94,6 +94,9 @@ func (p *Publisher) Pending(ctx context.Context, n int) error {
 // Hold the issue lock through publication and address recording. A write that
 // reached GitHub without recording its address is found by its exact key.
 func (p *Publisher) displays(ctx context.Context, n int, selectDisplays func(*issue.Document, func(*issue.Display))) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	defer p.Store.Lock(n)()
 	doc, err := p.Store.Read(n)
 	if err != nil {

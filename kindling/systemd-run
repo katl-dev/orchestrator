@@ -17,8 +17,8 @@
 # service for anyone who can reach it.
 #
 # KillMode=mixed sends the stop signal to kindling alone, which drains; its
-# children run in their own process groups and finish their attempts. A second
-# SIGTERM cancels the jobs:
+# agent turns finish in their own process groups while other work is cancelled.
+# A second SIGTERM also cancels the turns:
 #   systemctl --user kill --kill-whom=main -s TERM kindling
 # Kindling that fails, as when GitHub is down while it starts, is started again
 # after a minute, on the build it last switched to. A drain exits cleanly and stays stopped.

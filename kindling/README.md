@@ -195,16 +195,17 @@ They show cost per merged pull request, the share of implementer attempts that
 passed their first check among those that reached a check, rounds per pull
 request and fresh implementer starts per pull request.
 
-Stop it with Ctrl+C or SIGTERM. The first signal drains. The resync loop
-stops, kindling finishes the issue passes in hand, and it takes no more issues
-from the queue or admits new jobs. Jobs already admitted can take slots
-to finish their attempts, pushes, pull requests and comments before kindling
-exits 0. Completed attempts retain their normal costs. `status` keeps answering
-and says it is draining. A job that ends while draining is not requeued.
-A drain for a newer build stops jobs before their next turn or check
-([Running a newer build](#running-a-newer-build)).
+Stop it with Ctrl+C or SIGTERM. The first signal drains. Running agent turns
+finish while Kindling cancels checks, commands, builds and GitHub requests.
+Kindling starts no more work. It saves each turn's result and spend and the
+state needed to continue, then exits 0. `kindling status` keeps answering while
+it drains, even if the first sync was cancelled. Start Kindling again with
+`kindling run -config kindling/kindling.toml` for a foreground process, or
+run `kindling/systemd-run` again for the transient user service. Jobs resume in
+their retained worktrees. A finished turn is reused with its recorded spend,
+and pending checks, pushes and GitHub updates run on the new process.
 
-A second signal cancels the jobs. Git command groups receive SIGTERM so Git
+A second signal also cancels running agent turns. Git command groups receive SIGTERM so Git
 can remove its locks, and other children's process groups are killed. If Git
 does not exit within five seconds, it is killed. The operator removes any Git
 lock that remains before restarting. Kindling records each interrupted attempt
@@ -744,7 +745,7 @@ Checks and GitHub operations already in progress run to completion. A p0
 holder keeps its slot. The interrupted job retains its worktree and resumes
 the same round in a fresh session when a slot is available. Reported usage
 counts toward the eventual ledger entry, and the interruption uses no attempt
-or round allowance. A switch suspends the round so its continuation carries
+or round allowance. A drain suspends the round so its continuation carries
 over to the next kindling process.
 After an abrupt exit, recover unpublished edits from the issue worktree before
 kindling replaces it. Published work is recovered from GitHub.
@@ -1029,36 +1030,25 @@ and an issue waits for one of them, no job is running, or 30 minutes have passed
 since kindling first saw a change it lacks. The 30-minute window matches the
 build retry delay and lets a burst of merges share one switch while slots are
 busy. Kindling starts the build when it next checks that an update is due and
-checks again when the build is ready. The drain finishes the issue passes in hand
-and stops taking issues from the queue. Interrupted writing rounds resume in
-their retained worktrees.
+checks again when the build is ready.
 
 1. Kindling writes the default branch's head from its own mirror to
    `<state_dir>/update/source` and builds the flake's `kindling` package from it.
    It keeps working meanwhile and never reads or changes your checkout.
 2. It runs the new binary's `kindling check`, which loads your configuration and
    probes the Nix sandbox and every harness as a start does.
-3. It drains, interrupting running writing harness children immediately unless
-   their attempt was already interrupted by an earlier switch. Read-only
-   children, checks and GitHub writes finish and their results are recorded.
-   A job that reaches another turn or check suspends there, keeping the
-   attempt's reported spend against the spend cap without consuming an
-   additional attempt. The next process
-   resumes in the retained worktree. An interrupted round continues in a
-   fresh session, while a completed turn continues with its pending check or
-   finished result. If the worktree or branch head no longer matches, it
-   starts again from the current state and
-   restores any kept author work.
-   Once the jobs have ended, kindling fetches the default branch.
-   If there are changes under `self.sources` since the checked build, it builds
-   and checks the newer head once. If that build or its check fails, kindling
-   logs the failure and uses the earlier build. It replaces its own process with
-   the selected binary and the same arguments. The process ID stays the same,
-   so the user service or the terminal still owns it.
+3. It drains as on an operator stop. Running agent turns finish, other work
+   is cancelled, and Kindling saves results, spend and pending steps. It then
+   replaces its process with the binary it already checked, using the same
+   arguments and process ID. The new build resumes jobs in their retained
+   worktrees, runs cancelled checks and carries out pending GitHub writes.
+   If the worktree or branch head no longer matches, it starts from the current
+   state and restores any kept author work.
 
 When the initial build or its check fails, kindling keeps running, gives the
 reason in the log and in `kindling status`, and tries again after 30 minutes.
-Stopping kindling abandons the update, including a build after the drain.
+Stopping Kindling during the build or drain abandons the switch and leaves
+the service stopped.
 
 An issue recovering from a diagnosed Kindling fault waits for the update.
 `kindling status` shows the wait reason, and an open pull request shows
@@ -1129,7 +1119,7 @@ still needs a newer build before kindling runs it.
 
 | Considered | Outcome |
 | --- | --- |
-| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor. The switch drain suspends rounds so the next build can run a pending check or use a finished result in the retained worktree. A build that passes the check and then fails at once is started again every minute until you stop the service and install a working one. |
+| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor. The drain waits for running turns and saves what the checked build needs to resume cancelled work. A build that passes the check and then fails at once is started again every minute until you stop the service and install a working one. |
 | Have the service start the installed copy again after a failure | Rejected. That copy falls behind with every update, and may refuse the store or lack what the configuration now sets. |
 | Let kindling edit your configuration when a change needs it | Rejected. The file holds the limits you set on kindling. A change that needs a setting ships its default in the build instead. |
 | A supervisor beside kindling that builds, checks and restarts it | Rejected. It is a second program to build, test and keep working for what kindling can do before it exits. |
@@ -1322,8 +1312,8 @@ way also skip diagnosis. When the fix changes kindling, the issue waits for a
 build that contains it once it
 merges. When ceiling recovery is due, Kindling first rebases a kept pull
 request if the ordinary rebase rule calls for it. It uses the recorded rebase
-to continue recovery on the new head. If a build switch interrupts a replacement,
-Kindling finishes it on the retained worktree first while the pull request head
+to continue recovery on the new head. If a drain suspends a replacement,
+Kindling resumes it on the retained worktree while the pull request head
 still matches, then rebases if needed. If recovery still stops, the Action
 needed statement names the installed fix and the reason for the stop. Remove
 the Action needed labels as described above to continue work.

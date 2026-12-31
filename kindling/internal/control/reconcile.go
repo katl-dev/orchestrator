@@ -28,6 +28,9 @@ const repeatPushTimeout = time.Minute
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
 func (s *Kindling) reconcile(ctx context.Context, n int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	need := sched.NoSlot
 	defer func() { s.sched.Settle(n, need) }()
 
@@ -46,6 +49,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	dependencyWrites := s.dependencyWrites.Load()
 	v, err := s.gh.Observe(ctx, n, issue.BranchName(n))
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	doc, err := s.store.Load(n)
@@ -134,6 +140,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.stepMu.Lock()
 	unlockStep := sync.OnceFunc(s.stepMu.Unlock)
 	defer unlockStep()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if selected != nil && !s.works.Selects(o.Issue) {
 		return nil
 	}
@@ -175,6 +184,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if saved := decide.Retires(o.Facts, act); saved != decide.KeepSaved {
 		if _, err := s.takeSuspended(n, false); err != nil {
 			return err
@@ -384,16 +396,19 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	remainder := o.Ledger.CeilingRemainder() != nil
 	j := &attempt.Job{Issue: n, Slotted: slot, Recovery: act.Recovery, Remainder: remainder, AtCeiling: o.Spend.Outcome == issues.AtCeiling || act.AtCeiling || act.Recovery || act.Restricted || remainder, Stage: decide.ShownStage(o.Facts, act), Kind: kind, Started: time.Now(), Risky: o.SpendRisky, Suspension: issue.SuspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
+	s.inflight.Add(1)
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
 	s.revisit.Forget(n)
 	s.mu.Unlock()
 	s.setStatus(o, act)
 
-	s.inflight.Add(1)
 	go func() {
 		defer s.inflight.Done()
 		err := s.restoreSuspended(ctx, j, o.Suspended)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err == nil {
 			err = run(ctx, j)
 		}
@@ -405,8 +420,9 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		if len(attempts) > 0 && (err != nil || ctx.Err() != nil || resumed) {
 			settle := true
 			outcome, detail := jobs.Disposition(ctx, err)
-			if errors.Is(err, jobs.ErrSuspended) {
-				if suspendErr := s.suspendJob(ctx, j); suspendErr == nil {
+			if hard := jobs.HardContext(ctx); jobs.Draining(ctx) {
+				detail = issue.DrainStopDetail
+				if suspendErr := s.suspendJob(hard, j); suspendErr == nil {
 					settle = false
 				} else {
 					s.log.Warn("save suspended job", "issue", n, "job", kind, "err", suspendErr)

@@ -141,7 +141,7 @@ func blockAfterCommit(t *testing.T, blockAt string) string {
 gate=$KINDLING_TEST_COMMIT_GATE
 block() {
 	: > "$gate/ready" || exit $?
-	exec sleep 30
+	while [ ! -e "$gate/release" ]; do sleep 0.01; done
 }
 if [ ! -f "$gate/ready" ]; then
 	for arg do
@@ -168,6 +168,30 @@ exec "$KINDLING_TEST_GIT" "$@"
 	t.Setenv("KINDLING_TEST_BLOCK_GIT", blockAt)
 	t.Setenv("PATH", gate+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return gate
+}
+
+// Reject cancelling local commit bookkeeping after a passing check or
+// delivering that head before the next pass can observe the push lease.
+func TestDrainStagesCommitForNextPush(t *testing.T) {
+	f, h := setupReplanFixture(newSerialFiling(t), []string{replanDelivery}, "printf delivered > delivery.txt")
+	f.seedReplan("", decidetest.AttemptRow(""))
+	f.drainWork()
+	gate := blockAfterCommit(t, "commit")
+	f.must()
+	waitSwitchMarker(t, gate, "ready")
+	f.s.Stop()
+	releaseSwitchChild(t, gate)
+	f.s.inflight.Wait()
+	head, pending := f.document().PendingHead()
+	if !pending || head == "" || f.document().Push.Error != "" || branchPushed(f) {
+		t.Fatalf("drain did not leave a pending push: %+v", f.document())
+	}
+	f.restartReplan()
+	f.must()
+	got := f.lastAttempt(config.RoleImplementer)
+	if len(h.specs) != 1 || got.Outcome != ledger.OutcomeDone || f.issueBranchHead() != head {
+		t.Fatalf("restart did not push the checked head: %+v, launches %d", got, len(h.specs))
+	}
 }
 
 // stallKeptUpdate makes a selected kept-ref write or delete hold its lock
