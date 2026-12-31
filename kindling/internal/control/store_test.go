@@ -46,7 +46,7 @@ func requireNext(t *testing.T, f *fixture, want decide.ActionKind) {
 func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	ctx := context.Background()
 	t.Run("plan", func(t *testing.T) {
-		f, h := newDesign(t, `{"status":"plan","plan":"Keep the saved plan.","need":{},"risk":[]}`)
+		f, h := newDesign(t, `{"status":"plan","change":"mechanical","owners":[],"plan":"Keep the saved plan.","need":{},"risk":[]}`)
 		f.s.config().Roles[config.RolePlanner] = f.s.config().Roles[config.RoleDesigner]
 		f.removeLabel("kind/design")
 		f.initStore()

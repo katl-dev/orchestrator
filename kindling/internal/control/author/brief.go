@@ -80,7 +80,7 @@ func (a *Briefs) ImplementBrief(ctx context.Context, o issue.Snapshot, fix *issu
 		}
 	}
 	if marker := a.Config().Architecture.Marker; marker != "" && !o.Design() {
-		b.Task("The configured duplication marker is %q.", marker)
+		b.Task("Comments that begin %q record old copies. Use them as search leads for the decision owner.", marker)
 	}
 	if o.ApplyingPlan() || fix != nil {
 		b.CompletedPrerequisites(o)
@@ -91,6 +91,9 @@ func (a *Briefs) ImplementBrief(ctx context.Context, o issue.Snapshot, fix *issu
 	}
 	b.Plan(o.Plan)
 	b.PlanHistory(o.PlanHistory, true)
+	if o.PR != nil && (fix != nil || o.ApplyingPlan()) {
+		b.Ownership(o.Ledger.Ownership(o.PR.Head.SHA))
+	}
 	if fix != nil && !o.ApplyingPlan() {
 		b.AuthorDrafts(o)
 	}
@@ -314,6 +317,9 @@ func (a *Briefs) CheckFixBrief(ctx context.Context, o issue.Snapshot, failure st
 	b.Task("/work holds the change that resolves this issue, and it fails the checks:")
 	b.Task("%s", failure)
 	b.Task("Make the smallest change that makes the checks pass, such as repairing a\nbroken link or a malformed table. Keep what the change decides and says.")
+	if o.PR != nil && !o.Design() && !o.Spike() {
+		b.Ownership(o.Ledger.Ownership(o.PR.Head.SHA))
+	}
 	text, _ = b.Turn()
 	return text, nil
 }

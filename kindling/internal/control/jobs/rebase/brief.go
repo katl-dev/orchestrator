@@ -34,6 +34,7 @@ func (r *rebasing) conflictBrief(ctx context.Context) (string, error) {
 	}
 	b := brief.New(text)
 	b.Conflict(o.PR.Number, r.st.Conflicted)
+	b.Ownership(r.currentOwnership())
 	// Only the author's result carries the drafts; the resolver's has no field
 	// for them.
 	if escalated {
@@ -77,10 +78,18 @@ func (r *rebasing) fixBrief(ctx context.Context, report string) (string, error) 
 	b.Task("Kindling rebased pull request #%d, which implements this issue, onto the\ndefault branch. %s /work holds the result, and it fails the checks:", o.PR.Number, how)
 	b.Task("%s", report)
 	b.Task("Make the smallest change that makes the checks pass while keeping both what\nthe default branch changed and what the pull request does.")
+	b.Ownership(r.currentOwnership())
 	// A design's drafts are its designer's, so the fixer returns none for it.
 	if !o.Design() {
 		b.Drafts(o.FollowUps, addDraftsNote)
 	}
 	text, _ = b.Turn()
 	return text, nil
+}
+
+func (r *rebasing) currentOwnership() *ledger.OwnershipAccount {
+	if r.st.Resolved != nil {
+		return r.st.Resolved.Ownership
+	}
+	return r.o.Ledger.Ownership(r.o.PR.Head.SHA)
 }

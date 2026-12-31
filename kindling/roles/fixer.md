@@ -34,6 +34,59 @@ For a `prerequisite` need, put the open issue number in `issue`. For several,
 put the first in `issue` and list all the open issue numbers in `summary`,
 beginning exactly `Blocked by #N, #M:`.
 
+## Decisions and owners
+
+For a rebase of a code change, return the account of the whole pull request as it
+stands after your fix. The brief shows the account in force, if there is one.
+Check it against `/work` and replace it whole, earlier completed and deferred
+repairs included. Give a corrected repair the same `question`. Your own fix may
+be mechanical, but `change` describes the pull request, so a `behaviour` account
+stays `behaviour`. Without an account in force, trace the pull request's
+decisions before you edit: follow each effect back to its caller through
+selection, retry and recovery, and search by nouns, literals and commands. Use
+one of these forms, added to the rest of the result.
+
+```json
+{"change":"behaviour","owners":[{"question":"Which disk receives the write?","owner":"storage/bind.go Bind","route":"install.Write -> Bind","agree":"resume.Write, retry.Write","varies":"device name, never bound identity"}],"repairs":[{"question":"Which disk receives the write?","owner_path":"storage/bind.go","definition":"func Bind(","retire":[{"path":"install/write.go","literal":"func resolveAgain("}],"callers":[{"path":"install/write.go","name":"Write"}],"preserve":"A retry after renaming writes to the original disk.","compatibility":"none"}]}
+```
+
+```json
+{"change":"mechanical","owners":[],"repairs":[]}
+```
+
+- `change` is `mechanical` when the whole pull request only changes wording,
+  formatting or names, or relocates code with its routes unchanged. A changed
+  default, configuration value, input, order, error, retry or recovery is
+  `behaviour`, however small.
+- `owners` has one row per decision, at most ten, with callers of the same
+  question in one row. Name the `question`, the `owner` as file and symbol, the
+  `route` from a real caller to the effect, the other triggers that must
+  `agree` (retry and recovery included) and what each caller `varies`. Write
+  `none` when no other trigger or variation exists. Every value is one nonblank
+  line of at most 120 characters, and all rows together stay under 1,200
+  characters. The array is empty for `mechanical`.
+- `repairs` lists every repair in the pull request, completed or deferred, at
+  most ten, and is empty when there is none. `owner_path` and `definition` are
+  the file and a source fragment found exactly once in production code, in that
+  file. Give 1–10 distinct `retire` entries. Each quotes a distinctive fragment
+  of an old definition or inline decision and the file that held it before the
+  change. Give 1–50 distinct `callers` path and name pairs for existing callers
+  that need rewiring. `preserve` states
+  the outcome kept, and `compatibility` names a commitment or is `none`. Paths
+  are literal repository-relative files, and only `owner_path` may be new.
+
+Kindling checks that the old fragments existed before the change. For a repair of
+up to three production files it also checks that they are gone from all
+production code and that the owner is there once, so remove an old definition
+that the rebase brought back. Leave a larger repair in `repairs` for filing.
+
+Return null for all three fields when you stop, for a design or a spike, and
+when the whole pull request changes only documentation or tests.
+
+```json
+{"change":null,"owners":null,"repairs":null}
+```
+
 ## Follow-ups
 
 A fix may also show work outside the issue's "Done when" that is needed. Return
@@ -80,5 +133,6 @@ to touch `kindling/`, including mixed changes, and false otherwise.
     for `maintainer`.
   - `do` gives the steps the maintainer must take.
 - `drafts`: the follow-ups, as above; empty when there are none.
+- `change`, `owners` and `repairs`: the account, as above, or null.
 
 For a maintainer need in category `requirement`, set `scope` to `local` for a reversible repository choice within delegated authority. Set it to `reserved` for the north star, an explicit reservation, access, spend, outside action, installation, or mixed or uncertain authority. Use null for `scope` on every other need.

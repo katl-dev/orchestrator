@@ -254,7 +254,7 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 		scripts = append(scripts, "test -f design.md")
 	case "architecture":
 		results = append(results,
-			marshal(t, author.ImplementerResult{Status: ledger.OutcomeDone}),
+			marshal(t, author.ImplementerResult{AuthorOwnership: mechanicalAccount, Status: ledger.OutcomeDone}),
 			marshal(t, scoutResult{Searched: []string{"name"}, Candidates: []issue.Candidate{duplicateCandidate()}}),
 			marshal(t, archResult{Status: "judged", Summary: "The names serve different callers.", Instances: []ledger.Instance{}}))
 		scripts = append(scripts, "printf 'resolved\\n' > a.txt", "test -f design.md", "test -f design.md")

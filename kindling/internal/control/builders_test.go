@@ -3,8 +3,8 @@ package control
 import (
 	"fmt"
 
-	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/plan"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -12,18 +12,6 @@ import (
 // donePush records the outcome a checked push will settle to once it lands.
 func donePush(start, end, attempt int) *issue.PendingPush {
 	return &issue.PendingPush{Start: start, End: end, Attempt: attempt, Outcome: ledger.OutcomeDone}
-}
-
-// plannerResult is what a scripted planner returns.
-//
-// Deliberate duplication: result in jobs/plan decodes the same. Join them if
-// the job's answer is exported.
-type plannerResult struct {
-	ExcludedOutcome string          `json:"excluded_outcome"`
-	Status          string          `json:"status"`
-	Plan            string          `json:"plan"`
-	Need            ledger.Need     `json:"need"`
-	Met             author.MetClaim `json:"met"`
 }
 
 // renderPlan is the comment of a plan that a test seeds.
@@ -45,3 +33,11 @@ type archResult struct {
 	Instances     []ledger.Instance    `json:"instances"`
 	SpreadAnswers []roles.SpreadAnswer `json:"spread_answers"`
 }
+
+// mechanicalAccount is the account of a code change that changes no decision.
+var mechanicalAccount = roles.AuthorOwnership{DecisionOwners: mechanicalOwners, Repairs: []roles.OwnershipRepair{}}
+
+// mechanicalOwners is the account of a plan that changes no decision.
+var mechanicalOwners = roles.DecisionOwners{Change: new(roles.MechanicalChange), Owners: []roles.OwnerRow{}}
+
+type plannerResult = plan.Result

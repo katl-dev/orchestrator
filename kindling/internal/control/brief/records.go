@@ -215,3 +215,19 @@ func (b *Brief) inForce(title string, drafts any, note string) {
 	b.Text("```json\n%s\n```", text)
 	b.Text("%s", note)
 }
+
+// Ownership shows a later author the account its result replaces.
+func (b *Brief) Ownership(account *ledger.OwnershipAccount) {
+	if account == nil {
+		return
+	}
+	b.Section("Decision owners in force")
+	b.Text("This is the current account for the whole pull request. Return the whole account again as it stands after your work, with every completed and deferred repair that still applies. To replace a repair, keep its question unchanged. Kindling keeps and checks omitted repair evidence that still applies.")
+	var data strings.Builder
+	enc := json.NewEncoder(&data)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	// The account holds only strings and slices, written to memory.
+	_ = enc.Encode(account.Reported())
+	b.Text("```json\n%s```", data.String())
+}

@@ -74,29 +74,41 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		rec.Purpose = ledger.PurposeCeilingRemainder
 	}
 
-	var answer result
+	var answer Result
+	var planText string
 	read := func(run jobs.Reply) ([]string, error) {
 		rec.Outcome, rec.Detail = run.Outcome, run.Detail
 		if run.Outcome != "" {
 			return nil, nil
 		}
-		answer = result{}
+		answer = Result{}
 		switch err := json.Unmarshal(run.Result, &answer); {
 		case err != nil:
 			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+err.Error()
 		case answer.Status == ledger.OutcomeStopped:
 			problems := answers.ValidateNeed(rec.Role, answer.Need)
+			if err := answer.Validate(false); err != nil {
+				problems = append(problems, answers.Problems(err)...)
+			}
 			if len(problems) == 0 {
 				rec.Stop(answer.Need)
 			}
 			return problems, nil
 		case answer.Status == ledger.OutcomeMet:
+			if err := answer.Validate(false); err != nil {
+				return answers.Problems(err), nil
+			}
 			return nil, j.met.Check(ctx, work.Dir(), answer.Met, &rec)
 		case answer.Status != "plan" || strings.TrimSpace(answer.Plan) == "":
 			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "returned no plan"
 		case ceilingRemainder && !issues.SameOutcome(answer.ExcludedOutcome, o.Replan.Triage.MovedOutcome):
 			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "The replacement plan must exclude the recorded moved outcome."
 		default:
+			text, problems := planWithOwners(answer)
+			if len(problems) > 0 {
+				return problems, nil
+			}
+			planText = text
 			rec.Outcome = ledger.OutcomeDone
 		}
 		return nil, nil
@@ -113,7 +125,11 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 			return err
 		}
 		repairing = true
-		return jobs.AskRepair(ctx, slot, work, &rec, turn, "result", reply, problems, read)
+		what := "result"
+		if answer.Status == "plan" {
+			what = "plan"
+		}
+		return jobs.AskRepair(ctx, slot, work, &rec, turn, what, reply, problems, read)
 	})
 	if err != nil {
 		if repairing {
@@ -124,7 +140,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	if rec.Outcome != ledger.OutcomeDone {
 		return issue.Completed{rec}, nil
 	}
-	plan := issue.Plan{Started: rec.Started, Profile: rec.Profile, Text: answer.Plan, Base: base, ExcludedOutcome: answer.ExcludedOutcome}
+	plan := issue.Plan{Started: rec.Started, Profile: rec.Profile, Text: planText, Base: base, Owners: &answer.DecisionOwners, ExcludedOutcome: answer.ExcludedOutcome}
 	if ceilingRemainder {
 		// Preserve the recorded quote for the scope check in remainderAction.
 		plan.ExcludedOutcome = o.Replan.Triage.MovedOutcome

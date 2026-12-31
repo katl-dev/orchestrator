@@ -17,7 +17,13 @@ import (
 // process started with, which lacks the tools the agent was told it has.
 func TestReplayedReloadRestoresTheShell(t *testing.T) {
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RoleResolver: {Profiles: []string{"two/c/low"}}}}
-	m := &author.Mechanic{Config: func() *config.Config { return cfg }, CanResume: func(string) bool { return true }, Halt: func() error { return nil }}
+	m := &author.Mechanic{
+		Config:    func() *config.Config { return cfg },
+		Base:      func() string { return "base" },
+		Git:       jobstest.UnchangedTree{},
+		CanResume: func(string) bool { return true },
+		Halt:      func() error { return nil },
+	}
 	c := &jobstest.Context{Answer: func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
 		return jobs.Reply{Result: json.RawMessage(`{"status":"done"}`), Progress: &issue.RoundProgress{Max: 1, ReloadedResult: new("reloaded")}}, nil
 	}}

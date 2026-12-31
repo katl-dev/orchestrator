@@ -1210,7 +1210,7 @@ func TestCeilingClosureStands(t *testing.T) {
 func TestCeilingRemainderReview(t *testing.T) {
 	approval := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 	results := []string{
-		marshal(t, plannerResult{Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}),
+		marshal(t, plannerResult{DecisionOwners: mechanicalOwners, Status: "plan", Plan: newPlanText, ExcludedOutcome: "malformed leases are rejected."}),
 		replanDelivery,
 	}
 	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("replacement.txt", 1, issue.GroundDoneWhen, 0))

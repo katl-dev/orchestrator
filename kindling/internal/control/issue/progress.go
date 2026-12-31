@@ -1,6 +1,7 @@
 package issue
 
 import (
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/review/spread"
 )
 
@@ -15,4 +16,6 @@ type RoundProgress struct {
 	ReloadLimit        int                     `json:"reload_limit,omitempty"`
 	ReloadedResult     *string                 `json:"reloaded_result,omitempty"`
 	DecisionAccount    *spread.DecisionAccount `json:"decision_account,omitempty"`
+	OwnershipSource    string                  `json:"ownership_source,omitempty"`
+	OwnershipRepairs   []ledger.RepairEvidence `json:"ownership_repairs,omitempty"`
 }

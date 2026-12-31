@@ -409,7 +409,7 @@ func briefsFor(s *Kindling) *author.Briefs {
 }
 
 func mechanicFor(s *Kindling) *author.Mechanic {
-	return &author.Mechanic{Config: s.config, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
+	return &author.Mechanic{Config: s.config, Base: s.id.defaultRef, Git: s.ws, CanResume: s.attempts.CanResume, Halt: s.switchHalt, Drafts: s.filer, Text: s}
 }
 
 func authorFor(s *Kindling, mechanic *author.Mechanic, met *author.MetChecker, text authorText) *author.Author {

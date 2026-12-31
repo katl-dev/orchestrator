@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 type fakeHead struct{}
@@ -55,7 +56,7 @@ func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
 		Tools:   []string{},
 	}
 
-	c, doc := run(t, result{Status: "stopped", Need: need})
+	c, doc := run(t, Result{Status: "stopped", Need: need})
 
 	if len(c.Turns) != 2 {
 		t.Fatalf("got %d calls, want a planner and a repair turn", len(c.Turns))
@@ -72,7 +73,7 @@ func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
 func TestPlannerLengthDoesNotTriggerSplit(t *testing.T) {
 	text := strings.Repeat("Extend the queue.\n", 500)
 
-	_, doc := run(t, result{Status: "plan", Plan: text})
+	_, doc := run(t, Result{DecisionOwners: roles.DecisionOwners{Change: new(roles.MechanicalChange), Owners: []roles.OwnerRow{}}, Status: "plan", Plan: text})
 
 	got := doc.LatestPlan()
 	if doc.Ledger.Last().Outcome != ledger.OutcomeDone || got == nil || got.Text != text {

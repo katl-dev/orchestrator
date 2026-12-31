@@ -112,7 +112,7 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
 	}
-	wantSchema, err := author.WithConsolidated(implementerTemplate(t).Schema())
+	wantSchema, err := author.ImplementerSchema(implementerTemplate(t).Schema())
 	if err != nil {
 		t.Fatal(err)
 	}

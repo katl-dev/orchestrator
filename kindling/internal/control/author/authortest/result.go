@@ -57,7 +57,9 @@ func Render(r author.ImplementerResult) (string, error) {
 	if err := Template().Validate(b, roles.Context{}); err != nil {
 		return "", fmt.Errorf("fixture is not in the template's shape: %w\n%s", err, b)
 	}
-	return string(b), nil
+	out["change"], out["owners"], out["repairs"] = r.Change, r.Owners, r.Repairs
+	b, err = json.Marshal(out)
+	return string(b), err
 }
 
 func templateNeedOf(n ledger.Need) map[string]any {

@@ -35,7 +35,7 @@ func TestRoleSchemaKeys(t *testing.T) {
 		config.RoleChecker:          "",
 		config.RolePlanner:          "planner",
 		config.RoleResolver:         "resolver",
-		config.RoleFixer:            "drafting",
+		config.RoleFixer:            "fixer",
 		config.RoleRechecker:        "rechecker",
 		config.RoleDesigner:         "drafting",
 		config.RoleRequirementJudge: "",
