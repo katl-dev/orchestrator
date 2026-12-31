@@ -237,17 +237,10 @@ func (r reviewController) judgeReview(ctx context.Context, finder controlplane.A
 		Findings:     make([]recordedFinding, len(found.Findings)),
 	}
 	for i, check := range checks {
-		f := found.Findings[i]
-		facts := f.facts()
 		entry := &rv.Findings[i]
-		entry.Reported = reportedFindingFacts{
-			Question:    facts.Question,
-			Origin:      facts.Origin,
-			Trigger:     facts.Trigger,
-			Consequence: facts.Consequence,
-			HasEdit:     len(f.Edit) > 0,
-			Elsewhere:   f.Elsewhere,
-		}
+		f := found.Findings[i]
+		entry.Reported = f.reportedFacts()
+		facts := entry.Reported.facts()
 		if check.Holds == "no" {
 			entry.ReportedDisposition = review.Decide(facts).Disposition
 			continue

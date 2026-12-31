@@ -130,6 +130,7 @@ type MergeFigure struct {
 
 // Figures holds sums only, so that a ratio is divided after any aggregation.
 type Figures struct {
+	Reviews       ReviewFigures
 	MergeHeads    map[Window]MergeFigure
 	QueueRemovals map[RemovalKey]int
 	// PRDollars holds the PRs merged in the 28-day window. A PR that no attempt
@@ -173,6 +174,7 @@ func Compute(r Records, now time.Time) (Figures, error) {
 		return Figures{}, err
 	}
 	f := Figures{
+		Reviews:              computeReviews(r.Reviews, now),
 		MergeHeads:           map[Window]MergeFigure{},
 		QueueRemovals:        map[RemovalKey]int{},
 		PRDollars:            map[PRRole]float64{},

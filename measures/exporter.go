@@ -146,6 +146,9 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range descs {
 		ch <- d.Desc
 	}
+	for _, d := range reviewDescs {
+		ch <- d.Desc
+	}
 }
 
 // Collect implements prometheus.Collector.
@@ -157,6 +160,7 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	gauge := func(d *descriptor, value float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(d.Desc, prometheus.GaugeValue, value, labels...)
 	}
+	collectReviews(f.Reviews, gauge)
 	for _, runner := range runners {
 		gauge(runnerRemovalFailuresDesc, float64(runner.RemovalFailures), runner.Name)
 		for owner, bytes := range runner.DiskBytes {

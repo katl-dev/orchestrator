@@ -299,7 +299,23 @@ func TestUpdateReplacesSeries(t *testing.T) {
 
 func TestDashboard(t *testing.T) {
 	exporter := measures.NewExporter()
-	if err := exporter.Update(exampleRecords(), now); err != nil {
+	records := exampleRecords()
+	profiles := measures.ReviewProfiles{Finder: "fixture/finder/high", Checker: "fixture/checker/low"}
+	records.Reviews = measures.ReviewRecords{
+		Sequences: []measures.ReviewSequence{{
+			Issue: 7,
+			PR:    8,
+			End:   measures.ReviewMerged,
+			Rounds: []measures.ReviewRound{{
+				Generation:     2,
+				Role:           "risky-reviewer",
+				ReviewProfiles: profiles,
+				Findings:       []measures.ReviewFinding{{Holds: true}},
+			}},
+		}},
+		RiskyMerges: []measures.RiskyMerge{{PR: 8, Merged: now.AddDate(0, 0, -90), ReviewProfiles: profiles}},
+	}
+	if err := exporter.Update(records, now); err != nil {
 		t.Fatal(err)
 	}
 	status, contentType, body := get(t, exporter, "/grafana/measures.json")

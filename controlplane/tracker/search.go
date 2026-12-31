@@ -81,6 +81,26 @@ func (r *Reader) lock(ctx context.Context) error {
 
 func (r *Reader) unlock() { <-r.access }
 
+func (r *Reader) unlockAfterRefresh(refreshed bool) {
+	r.unlock()
+	if refreshed && r.corpusRefreshed != nil {
+		r.corpusRefreshed()
+	}
+}
+
+// Snapshot returns the issues and pull requests from the last corpus refresh.
+// The returned issue and pull request values are read-only.
+func (r *Reader) Snapshot(ctx context.Context) (map[int]github.Issue, map[int]github.PR, error) {
+	if err := r.lock(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer r.unlock()
+	if r.corpus.issues == nil {
+		return nil, nil, ErrNotReady
+	}
+	return maps.Clone(r.corpus.issues), maps.Clone(r.corpus.prs), nil
+}
+
 type changes struct {
 	issues              []github.Issue
 	prs                 []github.PR
@@ -111,7 +131,8 @@ func (r *Reader) refresh(ctx context.Context, full bool, start time.Time) error 
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
-	defer r.unlock()
+	refreshed := false
+	defer func() { r.unlockAfterRefresh(refreshed) }()
 	if full {
 		r.corpus.issues = make(map[int]github.Issue, len(all.issues))
 		r.corpus.prs = make(map[int]github.PR, len(all.prs))
@@ -122,6 +143,7 @@ func (r *Reader) refresh(ctx context.Context, full bool, start time.Time) error 
 	} else if err := r.catchUp(ctx); err != nil {
 		return err
 	}
+	refreshed = true
 	return r.prepareScorer(ctx)
 }
 
@@ -222,7 +244,8 @@ func (r *Reader) SearchIssues(ctx context.Context, req SearchRequest) (string, e
 	if err := r.lock(ctx); err != nil {
 		return "", err
 	}
-	defer r.unlock()
+	refreshed := false
+	defer func() { r.unlockAfterRefresh(refreshed) }()
 	_, _, configured := r.store.Target()
 	// A successful background preparation is part of startup readiness.
 	if !configured || r.corpus.scorer == nil {
@@ -235,6 +258,7 @@ func (r *Reader) SearchIssues(ctx context.Context, req SearchRequest) (string, e
 		if err := r.catchUp(ctx); err != nil {
 			return "", err
 		}
+		refreshed = true
 		if err := r.prepareScorer(ctx); err != nil {
 			return "", err
 		}

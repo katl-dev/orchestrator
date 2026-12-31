@@ -67,6 +67,7 @@ type trackerThreads struct {
 	editedIssue     atomic.Bool
 	removeVouch     atomic.Bool
 	failCatchUp     atomic.Bool
+	closedPR        atomic.Bool
 	large           atomic.Bool
 }
 
@@ -127,6 +128,9 @@ func (s *trackerThreads) pr(number int) graphNode {
 	case 11:
 	case 12:
 		state, title, branch = "OPEN", "tracker forged published text", workitem.Branch(6)
+		if s.closedPR.Load() {
+			state = "CLOSED"
+		}
 	case 13:
 		state = "OPEN" // Same branch and text as #11, with a different number.
 	default:
@@ -366,6 +370,41 @@ func noPrivateMetadata(t *testing.T, got string) {
 		workitem.Branch(3), workitem.Branch(6), "private/repo")
 }
 
+// Reject missing or premature corpus notifications on startup and catch-up.
+func TestTrackerNotifiesAfterCorpusRefresh(t *testing.T) {
+	source := &trackerThreads{stamp: time.Now().UTC().Truncate(time.Second)}
+	f := setup(t, &fakeGitHub{threads: source}, maintainer)
+	f.configureTracker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	states := make(chan string, 2)
+	f.reader = tracker.New(f.github, f.cache, f.policy, f.store, workitem.NewTrackerRecords(f.store), func() {
+		_, prs, err := f.reader.Snapshot(ctx)
+		if err != nil {
+			t.Errorf("snapshot on refresh notification: %v", err)
+		}
+		states <- prs[12].State
+	})
+	f.startTracker(t)
+	waitForState := func(want string) {
+		t.Helper()
+		select {
+		case got := <-states:
+			if got != want {
+				t.Fatalf("notified of state %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("no refresh notification for %s: %v", want, ctx.Err())
+		}
+	}
+	waitForState("OPEN")
+	source.closedPR.Store(true)
+	if _, err := f.reader.SearchIssues(ctx, tracker.SearchRequest{Query: "tracker"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForState("CLOSED")
+}
+
 // Reject partial startup results, fallback after a failed catch-up, indexing
 // withheld documents, and reusing admission decisions after changes.
 func TestSearchIssuesFreshAdmittedCorpus(t *testing.T) {
@@ -374,7 +413,8 @@ func TestSearchIssuesFreshAdmittedCorpus(t *testing.T) {
 		secondPage:  make(chan struct{}, 1),
 		releasePage: make(chan struct{}),
 	}
-	f := setup(t, &fakeGitHub{threads: source}, maintainer)
+	fake := &fakeGitHub{threads: source}
+	f := setup(t, fake, maintainer)
 	record := f.grant(t)
 	ctx := as(t.Context(), "holder-token")
 	req := searchRequest(record, "tracker", "")
@@ -394,10 +434,22 @@ func TestSearchIssuesFreshAdmittedCorpus(t *testing.T) {
 		t.Fatal("initial full read did not request its second PR page")
 	}
 	assertUnavailable()
+	if issues, prs, err := f.reader.Snapshot(ctx); !errors.Is(err, tracker.ErrNotReady) || issues != nil || prs != nil {
+		t.Fatalf("snapshot during full read = %v, %v, %v; want no partial results", issues, prs, err)
+	}
 	close(source.releasePage)
 	baseline := f.search(t, req, true)
 	hasText(t, baseline, "#3 issue open", "#4 issue closed", "#6 issue open", "#11 pull merged", "1 withheld items")
 	lacksText(t, baseline, "#12", "forged published text")
+	// Measures need the complete corpus without another GitHub read or search admission.
+	calls := fake.calls.Load()
+	issues, prs, err := f.reader.Snapshot(ctx)
+	if err != nil || issues[4].State != "CLOSED" || prs[11].State != "MERGED" || prs[12].Number != 12 {
+		t.Fatalf("snapshot issues and PRs = %v, %v, %v; want closed issue 4, merged PR 11 and withheld PR 12", issues, prs, err)
+	}
+	if fake.calls.Load() != calls {
+		t.Fatal("snapshot sent another GitHub request")
+	}
 	closed := f.search(t, searchRequest(record, "tracker", "closed"), false)
 	hasText(t, closed, "#4 issue closed", "#11 pull merged")
 	lacksText(t, closed, "#3", "#6")

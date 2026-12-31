@@ -182,12 +182,27 @@ func siteLocations(sites []resultSite) []field.Location {
 }
 
 func (f findingResult) facts() review.Facts {
-	return review.Facts{
+	return f.reportedFacts().facts()
+}
+
+func (f findingResult) reportedFacts() reportedFindingFacts {
+	return reportedFindingFacts{
 		Question:    review.Question(f.Question),
 		Origin:      review.Origin(f.Origin),
 		Trigger:     review.Trigger(f.Trigger),
 		Consequence: review.Consequence(f.Consequence),
-		Elsewhere:   siteLocations(f.Elsewhere),
+		HasEdit:     len(f.Edit) > 0,
+		Elsewhere:   f.Elsewhere,
+	}
+}
+
+func (reported reportedFindingFacts) facts() review.Facts {
+	return review.Facts{
+		Question:    reported.Question,
+		Origin:      reported.Origin,
+		Trigger:     reported.Trigger,
+		Consequence: reported.Consequence,
+		Elsewhere:   siteLocations(reported.Elsewhere),
 	}
 }
 

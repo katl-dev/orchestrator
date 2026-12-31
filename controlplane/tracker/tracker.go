@@ -54,17 +54,20 @@ type Reader struct {
 	access   chan struct{}
 	corpus   corpus
 
-	catchUpsBegun atomic.Uint64
+	corpusRefreshed func()
+	catchUpsBegun   atomic.Uint64
 }
 
-func New(client *github.Client, cache *github.Cache, admitter materialAdmission, store *controlplane.Store, records Records) *Reader {
+// New accepts an optional enqueue callback for when a corpus refresh is visible.
+func New(client *github.Client, cache *github.Cache, admitter materialAdmission, store *controlplane.Store, records Records, corpusRefreshed func()) *Reader {
 	return &Reader{
-		client:   client,
-		cache:    cache,
-		admitter: admitter,
-		store:    store,
-		records:  records,
-		access:   make(chan struct{}, 1),
+		client:          client,
+		cache:           cache,
+		admitter:        admitter,
+		store:           store,
+		records:         records,
+		access:          make(chan struct{}, 1),
+		corpusRefreshed: corpusRefreshed,
 	}
 }
 

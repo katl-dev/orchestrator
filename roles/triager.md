@@ -216,7 +216,10 @@ its own scope and state the problem, the work and observable acceptance
 criteria. Leave the attempt history in the source issue. For a defect in
 merged code, state the root cause and the evidence for it, or what is needed
 to find it. If the merged pull request that introduced the defect is known,
-cite it on a line of its own in the draft body before the acceptance section.
+put `**Introduced by:** #<number>` on a line of its own in the draft body before
+the acceptance section. For example
+
+**Introduced by:** #123
 
 A task that changes an operator workflow carries a workflow, including a
 defect task, either part of a split and a direct task. Every other task carries
