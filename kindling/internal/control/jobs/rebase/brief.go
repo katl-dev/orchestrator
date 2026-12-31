@@ -38,6 +38,10 @@ func (r *rebasing) conflictBrief(ctx context.Context) (string, error) {
 	// for them.
 	if escalated {
 		b.CompletedPrerequisites(o)
+		if jobs := o.Ledger.CarriedGroupFailures(o.PR.Head.SHA, r.st.GroupFailed); len(jobs) > 0 {
+			b.Section("CI failures")
+			r.text.WriteCarriedGroupFailures(ctx, b, jobs)
+		}
 		if o.Review != nil && o.Review.Head == o.PR.Head.SHA && o.Review.Verdict != ledger.OutcomeApprove {
 			b.Section("Review findings")
 			b.Review(o.Review)

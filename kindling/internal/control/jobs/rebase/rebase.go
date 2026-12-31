@@ -18,10 +18,12 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
@@ -67,6 +69,7 @@ type tree interface {
 type issueText interface {
 	IssueText(ctx context.Context, o issue.Snapshot) (string, error)
 	InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error)
+	WriteCarriedGroupFailures(ctx context.Context, b *brief.Brief, jobs []github.Job)
 }
 
 // New returns the rebase. base names the ref a change is rebased onto.
@@ -82,14 +85,15 @@ const stateKey = "rebase"
 // Once the resolver has committed, the fixer must continue from that commit
 // without replaying the resolution. Its original tree detects fixer edits.
 type state struct {
-	Clean      bool              `json:"clean"`
-	Escalated  bool              `json:"escalated"`
-	Conflicted []string          `json:"conflicted,omitempty"`
-	Brief      string            `json:"brief,omitempty"`
-	Files      map[string]string `json:"files,omitempty"`
-	Resolved   *ledger.Attempt   `json:"resolved,omitempty"`
-	FixerBrief string            `json:"fixer_brief,omitempty"`
-	FixerTree  string            `json:"fixer_tree,omitempty"`
+	Clean       bool              `json:"clean"`
+	Escalated   bool              `json:"escalated"`
+	GroupFailed []github.Job      `json:"group_failed,omitempty"`
+	Conflicted  []string          `json:"conflicted,omitempty"`
+	Brief       string            `json:"brief,omitempty"`
+	Files       map[string]string `json:"files,omitempty"`
+	Resolved    *ledger.Attempt   `json:"resolved,omitempty"`
+	FixerBrief  string            `json:"fixer_brief,omitempty"`
+	FixerTree   string            `json:"fixer_tree,omitempty"`
 }
 
 // purpose is the grant purpose that the rebase's own attempts must carry, or ""
@@ -127,6 +131,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 	// The loop sends a conflict the resolver gave up on to the author.
 	r := &rebasing{Job: j, c: c, o: o, work: work, st: &state{Escalated: o.Ledger.ResolverGaveUp(from)}}
 	if !c.Resume(stateKey, r.st) {
+		r.st.GroupFailed = o.RealGroupFailures
 		if err := r.replay(ctx); err != nil {
 			return nil, err
 		}
@@ -248,6 +253,7 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	if rec.Started.IsZero() {
 		return false, err // no slot, so no attempt
 	}
+	rec.GroupFailed = r.st.GroupFailed
 	if err == nil && rec.Outcome == ledger.OutcomeDone {
 		if rec.Head, err = r.git.Commit(ctx, work.Dir(), message); err == nil && rec.Head == "" {
 			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "resolved without changing any file"
@@ -355,7 +361,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	}
 	recs := r.recs
 	if st.Clean {
-		row := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRebased, Head: r.rebased, From: from, Started: time.Now()}
+		row := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRebased, Head: r.rebased, From: from, Started: time.Now(), GroupFailed: st.GroupFailed}
 		if writer := o.Ledger.Writer(from); writer != nil {
 			row.Profile = *writer
 		}

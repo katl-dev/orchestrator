@@ -46,6 +46,8 @@ type Snapshot struct {
 	LandedSplits  int          // applied splits whose parts are closed as completed
 	Prerequisites []MergedPrerequisite
 
+	RealGroupFailures []github.Job // failed jobs from a real failure in a current merge group
+
 	Scout         *ledger.Attempt
 	ScoutReport   *ScoutReport // pending reports with locations in the current head
 	LatestJudged  *ledger.Attempt

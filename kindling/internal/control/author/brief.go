@@ -160,15 +160,16 @@ func (a *Briefs) writeFix(ctx context.Context, b *brief.Brief, o issue.Snapshot,
 			b.Task("The review's comments on lines of the diff are not shown here. Read them with the tracker's `read_issue` tool, passing `reviews`.")
 		}
 	}
-	if len(fix.CI) > 0 || len(fix.Interrupted) > 0 || fix.Repair != nil {
+	carried := slices.DeleteFunc(o.Ledger.CarriedGroupFailures(fix.Head, o.RealGroupFailures), func(job github.Job) bool {
+		return slices.ContainsFunc(fix.CI, func(current github.Job) bool { return current.Name == job.Name })
+	})
+	if len(fix.CI) > 0 || len(carried) > 0 || len(fix.Interrupted) > 0 || fix.Repair != nil {
 		b.Section("CI failures")
 		if fix.Group {
 			b.Text("%s", issue.MergeGroupEvidence)
 		}
-		for _, job := range fix.CI {
-			b.Subsection("%s: %s", job.Name, job.Conclusion)
-			b.Text("%s", a.Facts.CIExcerpt(ctx, job.ID))
-		}
+		a.writeFailedJobs(ctx, b, fix.CI)
+		a.WriteCarriedGroupFailures(ctx, b, carried)
 		var interrupted strings.Builder
 		a.Facts.WriteInterruptedJobs(ctx, &interrupted, fix.Interrupted, math.MaxInt)
 		b.Text("%s", interrupted.String())
@@ -189,6 +190,22 @@ func (a *Briefs) writeFix(ctx context.Context, b *brief.Brief, o issue.Snapshot,
 		}
 	}
 	return nil
+}
+
+// WriteCarriedGroupFailures adds evidence from groups that ran before the rebase.
+func (a *Briefs) WriteCarriedGroupFailures(ctx context.Context, b *brief.Brief, jobs []github.Job) {
+	if len(jobs) == 0 {
+		return
+	}
+	b.Text("These jobs failed in the merge group before the rebase and may already be fixed.")
+	a.writeFailedJobs(ctx, b, jobs)
+}
+
+func (a *Briefs) writeFailedJobs(ctx context.Context, b *brief.Brief, jobs []github.Job) {
+	for _, job := range jobs {
+		b.Subsection("%s: %s", job.Name, job.Conclusion)
+		b.Text("%s", a.Facts.CIExcerpt(ctx, job.ID))
+	}
 }
 
 func (a *Briefs) InvestigateBrief(ctx context.Context, o issue.Snapshot, fix *issue.Fix, profile string) (string, []int, error) {

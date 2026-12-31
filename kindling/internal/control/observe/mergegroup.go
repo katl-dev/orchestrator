@@ -221,6 +221,9 @@ func (rd *Reader) observeMergeGroup(ctx context.Context, o *Observation, records
 		}
 	}
 	o.GroupInterrupted = group.interrupted
+	if group.realFailure {
+		o.RealGroupFailures = group.failed
+	}
 	if group.realFailure || ownCause {
 		o.GroupFailed = group.failed
 		o.GroupOwnCause = ownCause

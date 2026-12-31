@@ -713,6 +713,12 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 				base = "a.txt"
 			}
 			f.repo.Commit("main", map[string]string{base: "main"}, "advance base")
+			f.s.config().Merge.Queue = true
+			f.edit(func(st *githubtest.State) {
+				removedWithMergeGroup(st, "failure")
+				st.Behind = 1
+				st.BehindHeads = map[string]int{st.MergeGroupRuns[0].HeadSHA: 0}
+			})
 
 			start := func() {
 				t.Helper()
@@ -739,6 +745,7 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 				t.Fatalf("fixer's check started during the switch: %v", err)
 			}
 
+			f.edit(func(st *githubtest.State) { st.MergeGroupRuns = nil })
 			f.restartReplan()
 			t.Cleanup(f.s.inflight.Wait)
 			start()
@@ -755,6 +762,10 @@ func TestSwitchResumesRebaseFixer(t *testing.T) {
 			}
 			if content := f.repo.Run(f.repo.Origin, "show", pushed+":repair.txt"); content != "fixed" {
 				t.Fatalf("pushed fixer edit = %q, want fixed", content)
+			}
+			failed := []github.Job{{Name: "Group integration"}}
+			if !doc.Ledger.RebasedForGroupFailure(pushed, failed) {
+				t.Fatal("the delivered rebase lost the failed merge-group job during the build switch")
 			}
 		})
 	}

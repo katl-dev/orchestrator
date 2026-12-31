@@ -1,10 +1,12 @@
 package ledger
 
 import (
+	"iter"
 	"slices"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // FixerFailed reports whether the fixer was run on head since the issue was last
@@ -48,11 +50,15 @@ func (l Ledger) FailedRebaseRepair(head string) *Attempt {
 // produce a head that passed the checks.
 func (l Ledger) ResolverGaveUp(head string) bool {
 	for _, a := range l.Current() {
-		if a.Role == config.RoleResolver && a.From == head && a.Outcome != OutcomeDone && a.Class().Active(KindMechanical) {
+		if a.failedResolution(head) {
 			return true
 		}
 	}
 	return false
+}
+
+func (a Attempt) failedResolution(head string) bool {
+	return a.Role == config.RoleResolver && a.From == head && a.Outcome != OutcomeDone && a.Class().Active(KindMechanical)
 }
 
 // OwesCodeReview reads the latest delivered author's requirement across the
@@ -122,12 +128,65 @@ func (l Ledger) RebasedTo(head string) bool {
 // RewriteOf reports whether head was produced from reviewed by one or more
 // rebases that did not change what the PR does.
 func (l Ledger) RewriteOf(head, reviewed string) bool {
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := l.Attempts[i]; a.Head == head && a.Rewrote() && a.From != head {
-			return a.From == reviewed || l.RewriteOf(a.From, reviewed)
+	for a := range l.rewriteLineage(head) {
+		if a.From == reviewed {
+			return true
 		}
 	}
 	return false
+}
+
+// rewriteLineage walks delivered rewrites back to the author's head, including
+// rewrites from before a deferral or release.
+func (l Ledger) rewriteLineage(head string) iter.Seq[Attempt] {
+	return func(yield func(Attempt) bool) {
+		for _, a := range slices.Backward(l.Attempts) {
+			if a.Head == head && a.Rewrote() && a.From != head {
+				if !yield(a) {
+					return
+				}
+				head = a.From
+			}
+		}
+	}
+}
+
+// RebasedForGroupFailure reports whether a failing job already led to a rebase
+// of this change. A new run of the same job has a different ID.
+func (l Ledger) RebasedForGroupFailure(head string, failed []github.Job) bool {
+	for a := range l.rewriteLineage(head) {
+		for _, job := range a.GroupFailed {
+			if slices.ContainsFunc(failed, func(now github.Job) bool { return now.Name == job.Name }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CarriedGroupFailures prefers current evidence, then the newest rewrite
+// that carried each job. A failed resolution can also pass evidence to the author.
+func (l Ledger) CarriedGroupFailures(head string, current []github.Job) []github.Job {
+	var jobs []github.Job
+	seen := make(map[string]bool)
+	add := func(failed []github.Job) {
+		for _, job := range failed {
+			if !seen[job.Name] {
+				seen[job.Name] = true
+				jobs = append(jobs, job)
+			}
+		}
+	}
+	add(current)
+	for a := range l.rewriteLineage(head) {
+		add(a.GroupFailed)
+	}
+	for _, a := range slices.Backward(l.Attempts) {
+		if a.failedResolution(head) {
+			add(a.GroupFailed)
+		}
+	}
+	return jobs
 }
 
 // KeptChange follows rewrites known to have preserved the scouted change.

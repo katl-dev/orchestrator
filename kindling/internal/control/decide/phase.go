@@ -702,11 +702,13 @@ func (c Cascade) step(o Facts, limits config.Limits) Action {
 		// A pending recovery review or the author's answer to a rejection
 		// belongs on the reviewed head, before a resolver can rewrite it.
 		return c.rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.PR.Number))
-	case o.CI == issue.CIFailure && o.Behind && !rejected && !o.Rereview && !failedRepair:
+	case o.CI == issue.CIFailure && o.Behind && !rejected && !o.Rereview && !failedRepair &&
+		!o.Ledger.RebasedForGroupFailure(head, o.CIFailed):
 		// The old base may have caused the failure. For a rejected head,
 		// ciFix decides whether the author needs a rebase before retrying.
 		// A pending recovery review must precede the rebase.
 		// A rebase that already failed its repair goes to the author.
+		// So does a rebase whose merge-group failure recurs on head CI.
 		return c.rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", issue.ShortSHA(head)))
 	case o.CI == issue.CIFailure && !o.Rereview:
 		// Fixing CI would change the head before its owed recovery review.
@@ -861,24 +863,29 @@ func (c Cascade) fixReview(o Facts, limits config.Limits, fix *issue.Fix, reason
 // Check the author's allowance before substituting a rebase for a retry.
 func (c Cascade) implementOrRebase(o Facts, limits config.Limits, fix *issue.Fix, reason string) Action {
 	act := c.implement(o, limits, fix, reason)
-	if act.Kind == ActImplement && o.shouldRebaseAfterCheckFailure(fix.Head) {
+	if act.Kind != ActImplement || !o.canRebaseBeforeAuthor(fix.Head) {
+		return act
+	}
+	if !o.Spike() && o.rejectionOn(fix.Head) != nil && o.Ledger.AuthorEndedAfterFailedCheck(fix.Head, o.AuthorRole()) {
 		return c.rebase(o, limits, fmt.Sprintf("the last author attempt ended on failing checks and %s is behind the default branch", issue.ShortSHA(fix.Head)))
+	}
+	if fix.Group && len(o.RealGroupFailures) > 0 && o.AuthorRole() == config.RoleImplementer &&
+		fix.Review == nil && !o.Rereview && !o.Ledger.RebasedForGroupFailure(fix.Head, fix.CI) {
+		return c.rebase(o, limits, fmt.Sprintf("the merge group failed and %s is behind the default branch", issue.ShortSHA(fix.Head)))
 	}
 	return act
 }
 
-func (o Facts) shouldRebaseAfterCheckFailure(head string) bool {
-	if !o.Behind || o.Spike() || o.rejectionOn(head) == nil {
+func (o Facts) canRebaseBeforeAuthor(head string) bool {
+	if !o.Behind {
 		return false
 	}
 	if job := o.Suspended; job != nil && job.Kind == ActImplement.String() && job.Expected == head {
 		return false
 	}
 	_, grants := o.Ledger.CeilingFault()
-	if started, _, _ := issue.RecoveryResult(grants); started {
-		return false
-	}
-	return o.Ledger.AuthorEndedAfterFailedCheck(head, o.AuthorRole())
+	started, _, _ := issue.RecoveryResult(grants)
+	return !started
 }
 
 // rebase first leaves a conflict to the resolver, which costs no author

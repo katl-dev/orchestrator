@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -86,6 +87,7 @@ type Attempt struct {
 	Head           string               `json:"head,omitempty"`          // commit pushed or reviewed
 	From           string               `json:"from,omitempty"`          // rebased or mechanical: the head it rewrote
 	RebaseRepair   *time.Time           `json:"rebase_repair,omitempty"` // rebase delivery: failed fixer's identity, zero if none, nil for older records
+	GroupFailed    []github.Job         `json:"group_failed,omitempty"`  // merge-group jobs that failed on From before this rebase
 	EnvID          string               `json:"env,omitempty"`
 	Turns          []ExecutionEvidence  `json:"turns,omitempty"` // one entry per launch of the attempt
 	Cost           float64              `json:"cost"`
