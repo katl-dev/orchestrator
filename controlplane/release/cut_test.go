@@ -185,6 +185,134 @@ func TestReleaseDoesNotSpendVersionWithoutGreenHead(t *testing.T) {
 	}
 }
 
+const cutWaitEvent = "release cut waiting for a green head"
+
+func redCutFixture(t *testing.T) (*fixture, controlplane.Key) {
+	t.Helper()
+	f, key := cutFixture(t)
+	f.api.CheckRuns["root"] = []githubtest.TestCheckRun{ciRun(1, "github-actions", "failure")}
+	f.addRedCutHead("older", "root")
+	f.addRedCutHead("tip", "older")
+	return f, key
+}
+
+func (f *fixture) addRedCutHead(head, parent string) {
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	f.api.BranchHeads["main"] = head
+	f.api.CommitParents[head] = []string{parent}
+	f.api.Comparisons[parent+"..."+head] = githubtest.TestComparison{Paths: []string{"src/red.go"}}
+	f.api.CheckRuns[head] = []githubtest.TestCheckRun{ciRun(1, "github-actions", "failure")}
+}
+
+func (f *fixture) succeedCutCheck(commit string) {
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	f.api.CheckRuns[commit] = []githubtest.TestCheckRun{ciRun(2, "github-actions", "success")}
+}
+
+func (f *fixture) passCheckingCutCommits(key controlplane.Key, want ...string) {
+	f.t.Helper()
+	before := len(f.api.CommitReads)
+	f.pass(key)
+	if got := f.api.CommitReads[before:]; !slices.Equal(got, want) {
+		f.t.Fatalf("history visited %v, want %v", got, want)
+	}
+}
+
+// Reject repeating the full walk every pass or recording an event per walk or head.
+func TestReleaseBoundsRepeatedCutWaits(t *testing.T) {
+	f, key := redCutFixture(t)
+	f.resync()
+	f.passCheckingCutCommits(key, "tip", "older", "root")
+	f.assertRunEvent(key, cutWaitEvent, `branch "main" at tip. No first-parent commit passed its CI gates (3 checked)`)
+	for range 3 {
+		f.advance(time.Minute)
+		f.passCheckingCutCommits(key, "tip")
+	}
+	f.addRedCutHead("new-tip", "tip")
+	f.passCheckingCutCommits(key, "new-tip", "tip", "older", "root")
+	f.advance(12 * time.Minute)
+	f.passCheckingCutCommits(key, "new-tip")
+	f.advance(3 * time.Minute)
+	f.passCheckingCutCommits(key, "new-tip", "tip", "older", "root")
+	f.advance(time.Minute)
+	f.passCheckingCutCommits(key, "new-tip")
+	f.assertRunEvent(key, cutWaitEvent, "")
+	if rec := f.release(Working); rec.Version != "" || rec.CutRevision != "" {
+		t.Fatalf("spent a version while waiting for a green head: %+v", rec)
+	}
+}
+
+// Reject skipping new check results on an unchanged head during the wait.
+func TestReleaseCutsWhenWaitingHeadTurnsGreen(t *testing.T) {
+	f, key := redCutFixture(t)
+	f.resync()
+	f.passCheckingCutCommits(key, "tip", "older", "root")
+	f.succeedCutCheck("tip")
+	f.advance(time.Minute)
+	f.passCheckingCutCommits(key, "tip")
+	if rec := f.release(Cutting); rec.CutRevision != "tip" || rec.CutWait != nil {
+		t.Fatalf("release after the head passed = %+v, want cut at tip with no wait", rec)
+	}
+}
+
+// Reject letting head-only passes push the full recheck further into the future.
+func TestReleaseRechecksOlderCutCommitsOnSchedule(t *testing.T) {
+	f, key := redCutFixture(t)
+	f.resync()
+	f.passCheckingCutCommits(key, "tip", "older", "root")
+	f.succeedCutCheck("older")
+	for range 14 {
+		f.advance(time.Minute)
+		f.passCheckingCutCommits(key, "tip")
+		if rec := f.release(Working); rec.Version != "" || rec.CutRevision != "" {
+			t.Fatalf("cut before the recheck: %+v", rec)
+		}
+	}
+	f.advance(time.Minute)
+	f.passCheckingCutCommits(key, "tip", "older")
+	if got := f.release(Cutting).CutRevision; got != "older" {
+		t.Fatalf("cut revision = %q, want older", got)
+	}
+}
+
+// Reject waiting for the full recheck interval after the default head moves.
+func TestReleaseRechecksOlderCutCommitsWhenHeadMoves(t *testing.T) {
+	f, key := redCutFixture(t)
+	f.resync()
+	f.passCheckingCutCommits(key, "tip", "older", "root")
+	f.succeedCutCheck("older")
+	f.addRedCutHead("new-tip", "tip")
+	f.advance(time.Minute)
+	f.passCheckingCutCommits(key, "new-tip", "tip", "older")
+	if got := f.release(Cutting).CutRevision; got != "older" {
+		t.Fatalf("cut revision = %q, want older", got)
+	}
+}
+
+// Reject keeping the wait only in Working or losing it when the cut resumes.
+func TestReleaseResumesCutWaitingForGreenHead(t *testing.T) {
+	f, key := redCutFixture(t)
+	f.changeRelease(key, func(rec *Record) { rec.Version = runVersion })
+	f.passCheckingCutCommits(key, "tip", "older", "root")
+	f.assertRunEvent(key, cutWaitEvent, "")
+	for range 3 {
+		f.advance(time.Minute)
+		f.passCheckingCutCommits(key, "tip")
+		if rec := f.release(Cutting); rec.Version != runVersion || rec.CutRevision != "" {
+			t.Fatalf("release while waiting = %+v, want version %s without a revision", rec, runVersion)
+		}
+	}
+	f.succeedCutCheck("tip")
+	f.advance(time.Minute)
+	f.passCheckingCutCommits(key, "tip")
+	if rec := f.release(Cutting); rec.Version != runVersion || rec.CutRevision != "tip" || rec.CutWait != nil {
+		t.Fatalf("resumed release = %+v, want version %s at tip with no wait", rec, runVersion)
+	}
+	f.assertRunEvent(key, cutWaitEvent, "")
+}
+
 // Reject picking the latest final by text, accepting draft and pre-release
 // tags, moving an early due date, and moving a past date again on replay.
 func TestReleaseDefersOnlyPassedDueWithoutNewChanges(t *testing.T) {
