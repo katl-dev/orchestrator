@@ -13,6 +13,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -117,15 +120,89 @@ const (
 	EventCompaction
 	EventResult
 	EventEnd
+	EventTools
 )
 
 type Event struct {
 	Kind    EventKind
-	Session string          // EventSession
-	Usage   Usage           // EventUsage
-	Result  json.RawMessage // EventResult
-	Failed  bool            // EventEnd: the harness reported an error
-	Message string          // EventEnd: the harness's error text
+	Session string            // EventSession
+	Usage   Usage             // EventUsage
+	Result  json.RawMessage   // EventResult
+	Failed  bool              // EventEnd: the harness reported an error
+	Message string            // EventEnd: the harness's error text
+	Tools   *ToolObservations // EventTools
+}
+
+// ToolObservations describes the reported tool activity of one launch. An
+// absent observation means the stream is unavailable or the adapter does not
+// support it. ReadPaths is sorted and distinct. Nil means the adapter cannot
+// observe explicit reads, while an empty slice means it observed none.
+type ToolObservations struct {
+	Calls     int      `json:"calls"`
+	ReadPaths []string `json:"read_paths"`
+}
+
+type toolObserver struct {
+	available bool
+	calls     map[string]struct{}
+	readPaths map[string]struct{} // nil when explicit reads are unsupported
+}
+
+func (o *toolObserver) call(id string) {
+	if id != "" {
+		o.available = true
+		o.calls[id] = struct{}{}
+	}
+}
+
+// worktreeReadPath normalises a reported path in the sandbox's path space.
+// There is no filesystem lookup because the decoder may replay a stream.
+func worktreeReadPath(name string) string {
+	if name == "" || strings.ContainsRune(name, 0) {
+		return ""
+	}
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(WorkDir, name)
+	}
+	rel, err := filepath.Rel(WorkDir, name)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// decode emits the reduction before End, or at EOF for a partial stream that
+// reported activity. Session and End also establish an observed zero.
+func (o *toolObserver) decode(stream io.Reader, emit func(Event) error, decode func([]byte, func(Event) error) error) error {
+	var reported bool
+	report := func() error {
+		if !o.available || reported {
+			return nil
+		}
+		reported = true
+		tools := &ToolObservations{Calls: len(o.calls)}
+		if o.readPaths != nil {
+			tools.ReadPaths = slices.AppendSeq([]string{}, maps.Keys(o.readPaths))
+			slices.Sort(tools.ReadPaths)
+		}
+		return emit(Event{Kind: EventTools, Tools: tools})
+	}
+	emitEvent := func(e Event) error {
+		switch e.Kind {
+		case EventSession:
+			o.available = true
+		case EventEnd:
+			o.available = true
+			if err := report(); err != nil {
+				return err
+			}
+		}
+		return emit(e)
+	}
+	if err := decodeLines(stream, func(raw []byte) error { return decode(raw, emitEvent) }); err != nil {
+		return err
+	}
+	return report()
 }
 
 // Usage is cumulative for the whole session, including earlier runs of a

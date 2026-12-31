@@ -97,6 +97,7 @@ type codexLine struct {
 	Type     string `json:"type"`
 	ThreadID string `json:"thread_id"`
 	Item     struct {
+		ID   string `json:"id"`
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"item"`
@@ -113,7 +114,10 @@ type codexLine struct {
 
 func (c *Codex) Decode(stream io.Reader, emit func(Event) error) error {
 	var lastMessage string
-	return decodeLines(stream, func(raw []byte) error {
+	// The exec stream reports commands and other tool items but has no
+	// explicit file-read item. Command text never establishes a read path.
+	tools := toolObserver{calls: map[string]struct{}{}}
+	return tools.decode(stream, emit, func(raw []byte, emit func(Event) error) error {
 		var l codexLine
 		if err := json.Unmarshal(raw, &l); err != nil {
 			return nil
@@ -121,8 +125,12 @@ func (c *Codex) Decode(stream io.Reader, emit func(Event) error) error {
 		switch l.Type {
 		case "thread.started":
 			return emit(Event{Kind: EventSession, Session: l.ThreadID})
-		case "item.completed":
-			if l.Item.Type == "agent_message" {
+		case "item.started", "item.updated", "item.completed":
+			switch l.Item.Type {
+			case "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search":
+				tools.call(l.Item.ID)
+			}
+			if l.Type == "item.completed" && l.Item.Type == "agent_message" {
 				lastMessage = l.Item.Text
 			}
 		case "turn.completed":

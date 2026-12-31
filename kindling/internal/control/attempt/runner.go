@@ -42,6 +42,8 @@ type Result struct {
 	Progress       *issue.RoundProgress // restored when resuming a suspended round
 	Compactions    int
 	Turns          []ledger.ExecutionEvidence
+	// Tools holds reduced activity observed for this launch, when available.
+	Tools *agent.ToolObservations
 }
 
 // AddRun accumulates the runs billed to one ledger line. Its baseline follows
@@ -480,6 +482,8 @@ func decodeRun(h agent.Harness, stream io.Reader, profileModel, resume string, b
 			}
 		case agent.EventResult:
 			run.Result = e.Result
+		case agent.EventTools:
+			run.Tools = e.Tools
 		case agent.EventEnd:
 			ended, failed, message = true, e.Failed, e.Message
 		}

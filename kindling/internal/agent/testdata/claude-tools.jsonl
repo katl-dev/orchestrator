@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","session_id":"s","cwd":"/work"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read-z","name":"Read","input":{"file_path":"/work/z.txt"}},{"type":"tool_use","id":"read-a-1","name":"Read","input":{"file_path":"/work/dir/../a.txt"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read-a-1","name":"Read","input":{"file_path":"/work/dir/../a.txt"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read-z","content":"private contents"},{"type":"tool_result","tool_use_id":"read-a-1","content":"other contents"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read-a-2","name":"Read","input":{"file_path":"./a.txt"}},{"type":"tool_use","id":"outside","name":"Read","input":{"file_path":"/work-other/private.txt"}},{"type":"tool_use","id":"escape","name":"Read","input":{"file_path":"../outside.txt"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read-a-2","content":"other contents"},{"type":"tool_result","tool_use_id":"outside","content":"private contents"},{"type":"tool_result","tool_use_id":"escape","content":"private contents"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"failed","name":"Read","input":{"file_path":"/work/missing.txt"}},{"type":"tool_use","id":"interrupted","name":"Read","input":{"file_path":"/work/incomplete.txt"}},{"type":"tool_use","id":"shell","name":"Bash","input":{"command":"printf '%s' unread.txt"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"failed","is_error":true,"content":"file missing"},{"type":"tool_result","tool_use_id":"shell","content":"unread.txt"}]}}
