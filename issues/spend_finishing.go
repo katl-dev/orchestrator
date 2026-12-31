@@ -21,6 +21,9 @@ func (h SpendHistory) assessFinishing(request SpendRequest, first int) SpendAdmi
 	stop := SpendAdmission{Path: SpendCeilingPath, Sequence: step.Sequence, Member: step.Member}
 	switch {
 	case h.FinishingStop != "":
+		if request.WithoutModel {
+			return spendWithoutModel(SpendSequence{})
+		}
 		stop.Reason = h.FinishingStop
 	case request.ConfirmedBlocker:
 		stop.Reason = "A confirmed review blocker remains."
@@ -40,12 +43,19 @@ func (h SpendHistory) assessFinishing(request SpendRequest, first int) SpendAdmi
 		}
 	}
 	stop.Sequence = sequence
+	anchor := sequence.Anchor
+	if first >= 0 {
+		anchor = h.Grants[first].Step.Sequence.Anchor
+	}
+	approval, rejected := h.finishingApproval(anchor, first >= 0)
+	if request.WithoutModel && rejected {
+		return spendWithoutModel(SpendSequence{})
+	}
 	if sequence.Route != ApprovedDelivery || sequence.Anchor == "" ||
 		first >= 0 && h.Grants[first].Step.Sequence != sequence {
 		stop.Reason = "The finishing allowance is bound to its original approval."
 		return stop
 	}
-	approval := h.finishingApproval(sequence.Anchor, first >= 0)
 	if approval == nil {
 		stop.Reason = "No current substantive delivery approval qualifies."
 		return stop
@@ -65,11 +75,7 @@ func (h SpendHistory) assessFinishing(request SpendRequest, first int) SpendAdmi
 		return stop
 	}
 	if request.WithoutModel {
-		return SpendAdmission{
-			Path:     SpendWithoutModel,
-			Sequence: sequence,
-			Reason:   "Ordinary delivery is ready without another model attempt.",
-		}
+		return spendWithoutModel(sequence)
 	}
 	if step.Slot <= request.Slots && state.accepts(step) &&
 		(!rebaseTurn(step.Member.Stage) || state.rebase.State == SpendInFlight) &&
@@ -86,34 +92,39 @@ func (h SpendHistory) assessFinishing(request SpendRequest, first int) SpendAdmi
 	return stop
 }
 
-func (h SpendHistory) finishingApproval(id string, active bool) *SpendVerdict {
+// finishingApproval checks the anchor and reports whether a later rejection
+// ended the pass.
+func (h SpendHistory) finishingApproval(id string, active bool) (*SpendVerdict, bool) {
 	i := slices.IndexFunc(h.Verdicts, func(v SpendVerdict) bool { return v.ID == id })
 	if i < 0 {
-		return nil
+		return nil, false
 	}
 	approval := &h.Verdicts[i]
 	if !spendApproval(approval) || approval.MoveCount < 0 || approval.MoveCount > len(h.Moves) ||
 		!active && approval != h.latestSpendVerdict() {
-		return nil
+		return nil, false
 	}
 	// Once the pass has started, a rejection ends it even if another
 	// approval subsequently appears. A new approval never changes its anchor.
 	for _, v := range h.Verdicts[i+1:] {
-		if v.Verdict == "" {
+		switch v.Verdict {
+		case "":
 			continue
+		case review.Changes, review.Design:
+			return nil, true
 		}
 		if !spendApproval(&v) || v.MoveCount < approval.MoveCount || v.MoveCount > len(h.Moves) {
-			return nil
+			return nil, false
 		}
 		binding := approval.Binding
 		if v.MoveCount > approval.MoveCount {
 			binding.Head = h.Moves[v.MoveCount-1].Head
 		}
 		if v.Binding != binding {
-			return nil
+			return nil, false
 		}
 	}
-	return approval
+	return approval, false
 }
 
 func spendApproval(v *SpendVerdict) bool {
@@ -197,12 +208,14 @@ func (s *spendSequenceState) followFinishingMove(move SpendHeadMove, active bool
 		if active || move.GrantID == "" || move.CIFailure == "" {
 			return false
 		}
+		s.recheckable = false
 	case SpendRebaseMove:
 		if active && (s.rebase == nil || s.rebased || s.rebase.ID != move.GrantID ||
 			s.rebase.Push == nil || s.rebase.Push.Head != move.Head || !s.applyRebase()) {
 			return false
 		}
 		s.nitMove = nil
+		s.recheckable = true
 	case SpendNitMove:
 		if s.nitMove != nil || active && !s.hasNitEdit(move.GrantID) {
 			return false
@@ -217,7 +230,6 @@ func (s *spendSequenceState) followFinishingMove(move SpendHeadMove, active bool
 		return false
 	}
 	s.binding.Head = move.Head
-	s.recheckable = move.Kind == SpendRebaseMove
 	return true
 }
 

@@ -121,7 +121,7 @@ func AssessSpendAdmission(request SpendRequest, history SpendHistory) SpendAdmis
 		return history.assessFinishing(request, first)
 	}
 	if request.WithoutModel {
-		return SpendAdmission{Path: SpendWithoutModel, Reason: "Ordinary delivery is ready without another model attempt."}
+		return spendWithoutModel(SpendSequence{})
 	}
 	if request.Spend == BelowLimits {
 		return SpendAdmission{Path: SpendOrdinary, Reason: "Spend is below both limits."}
@@ -130,4 +130,12 @@ func AssessSpendAdmission(request SpendRequest, history SpendHistory) SpendAdmis
 		return history.assessFinishing(request, first)
 	}
 	return SpendAdmission{Path: SpendCeilingPath, Reason: "The due step has no remaining ceiling allowance."}
+}
+
+func spendWithoutModel(sequence SpendSequence) SpendAdmission {
+	return SpendAdmission{
+		Path:     SpendWithoutModel,
+		Sequence: sequence,
+		Reason:   "Ordinary delivery is ready without another model attempt.",
+	}
 }

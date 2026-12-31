@@ -366,6 +366,46 @@ func TestSpendAdmissionSelectsFinishing(t *testing.T) {
 	}
 }
 
+// A rejected pass must stop model grants at the ceiling while an ordinary
+// approval can still make a later delivery ready to merge.
+func TestSpendAdmissionModelFreeAfterFinishingStops(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop string
+	}{
+		{"recorded stop", "The delivery review rejected the change."},
+		{"replayed rejection", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := finishingFixture(1237)
+			f.grant("finishing risk judgment", f.request(SpendRisk), SpendSucceeded)
+			f.history.Verdicts = append(f.history.Verdicts, SpendVerdict{
+				ID:      "rejection",
+				Binding: f.binding,
+				Verdict: review.Changes,
+			})
+			f.history.FinishingStop = tc.stop
+			fix := f.request(SpendAuthor)
+			fix.Spend, fix.Step.Sequence = AssessSpend(6, 10, 40), SpendSequence{}
+			f.requirePath(t, fix, SpendOrdinary)
+			f.grant("ordinary fix", fix, SpendSucceeded)
+			f.move(SpendUnrelatedMove, "fixed head", "ordinary fix")
+			f.approve("independent approval")
+
+			f.requirePath(t, f.startRebase(), SpendCeilingPath)
+			ready := f.request(SpendOther)
+			ready.Spend, ready.WithoutModel = AssessSpend(10.5, 10, 40), true
+			f.requirePath(t, ready, SpendWithoutModel)
+			ready.Step.Sequence = SpendSequence{}
+			f.requirePath(t, ready, SpendWithoutModel)
+			ready.ResolutionPending = true
+			f.requirePath(t, ready, SpendCeilingPath)
+			ready.ResolutionPending, ready.ConfirmedBlocker = false, true
+			f.requirePath(t, ready, SpendCeilingPath)
+		})
+	}
+}
+
 // A later rejection ends finishing, but can independently support a
 // verified narrowing if the ordinary triage was granted below the ceiling.
 func TestSpendAdmissionNarrowingAfterFinishing(t *testing.T) {
@@ -504,4 +544,32 @@ func TestSpendAdmissionFinishingNits(t *testing.T) {
 			f.requirePath(t, nits, SpendCeilingPath)
 		})
 	}
+}
+
+// Restoring the rebased head preserves the prior re-check and leaves the
+// pass's own rebase available.
+func TestSpendAdmissionFinishingAfterNitRestore(t *testing.T) {
+	f := finishingFixture(1237)
+	job := f.startRebase()
+	job.Spend = BelowLimits
+	push := verifiedSpendPush(job)
+	f.grant("ordinary rebase", job, SpendSucceeded).Push = &push
+	f.move(SpendRebaseMove, push.Head, "ordinary rebase")
+
+	recheck := f.request(SpendRechecker)
+	recheck.Spend = BelowLimits
+	f.grant("re-check holds", recheck, SpendSucceeded)
+	nits := f.request(SpendNits)
+	nits.Spend = BelowLimits
+	f.grant("nit edit", nits, SpendSucceeded)
+	f.move(SpendNitMove, "nit head", "nit edit")
+	f.move(SpendNitRestore, push.Head, "nit edit")
+
+	next := f.startRebase()
+	f.requirePath(t, next, SpendException)
+	if !AssessSpendAdmission(next, f.history).StartFinishing {
+		t.Fatal("the earlier ordinary rebase must leave the finishing pass available")
+	}
+	recheck.Spend = AtCeiling
+	f.requirePath(t, recheck, SpendCeilingPath)
 }
