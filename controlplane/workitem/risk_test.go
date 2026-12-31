@@ -71,8 +71,8 @@ func TestWorkItemRiskClass(t *testing.T) {
 				t.Fatalf("risky = %t, want %t", facts.risky(), tc.risky)
 			}
 			reads := f.repo.diffReads
-			if cap, ok, err := SpendCap(f.store, f.repo)(t.Context(), issueNumber); err != nil || !ok || cap != wantCap || f.repo.diffReads != reads {
-				t.Fatalf("SpendCap = %v, %v, %v, comparisons = %d, want cap %v and %d comparisons", cap, ok, err, f.repo.diffReads, wantCap, reads)
+			if terms, err := SpendTerms(f.store, f.repo)(t.Context(), issueNumber); err != nil || !terms.HasCap || terms.Cap != wantCap || f.repo.diffReads != reads {
+				t.Fatalf("SpendTerms = %+v, %v, comparisons = %d, want cap %v and %d comparisons", terms, err, f.repo.diffReads, wantCap, reads)
 			}
 			if tc.risky {
 				riskyApproval := Review{Generation: 4, Head: approval.Head, Verdict: review.Approve, Risky: true}

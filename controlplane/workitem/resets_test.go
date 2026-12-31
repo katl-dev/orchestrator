@@ -56,8 +56,8 @@ func TestWorkItemResetRestartsSpendCap(t *testing.T) {
 	f.setupStopHolds()
 	agents := fixtureAgents(false)
 	b, err := budget.New(f.store, agents, f.decisions, budget.Config{
-		Now: func() time.Time { return f.now },
-		Cap: SpendCap(f.store, f.repo),
+		Now:        func() time.Time { return f.now },
+		SpendTerms: SpendTerms(f.store, f.repo),
 	})
 	if err != nil {
 		t.Fatal(err)

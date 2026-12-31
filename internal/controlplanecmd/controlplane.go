@@ -272,7 +272,7 @@ func newDecisionServices(store *controlplane.Store, cfg Config, cache *github.Ca
 			log.Error("start decisions service", "error", err)
 		} else {
 			holds = service
-			budgetConfig.Cap = workitem.SpendCap(store, cache)
+			budgetConfig.SpendTerms = workitem.SpendTerms(store, cache)
 		}
 	}
 	pacing, err := budget.New(store, cfg.agents, holds, budgetConfig)
@@ -283,6 +283,7 @@ func newDecisionServices(store *controlplane.Store, cfg Config, cache *github.Ca
 		ControlPlaneBuild: cfg.Build,
 		WorldHold:         cfg.worldHold,
 		Admit:             pacing.Admits,
+		SpendTerms:        budgetConfig.SpendTerms,
 		ReadingsDue:       pacing.ReadingsDue,
 		RecordReading:     pacing.RecordReading,
 		Rate:              pacing.UsageRate,

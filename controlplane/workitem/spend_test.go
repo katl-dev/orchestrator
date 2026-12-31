@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 type spendIssueSource struct {
@@ -129,13 +130,13 @@ func TestSpendCap(t *testing.T) {
 			}
 			// A completed item must avoid an individual lookup after cache
 			// eviction, while an item with no observed closure can fetch.
-			if tc.closedObserved {
+			if tc.noItem || tc.closedObserved {
 				source.err = unexpectedRead
 			} else {
 				source.knownErr = unexpectedRead
 			}
-			cap := SpendCap(store, source)
-			got, ok, err := cap(t.Context(), number)
+			terms, err := SpendTerms(store, source)(t.Context(), number)
+			got, ok := terms.Cap, terms.HasCap
 			if got != tc.want || ok != tc.ok || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("cap = %v, %v, %v, want %v, %v, %v", got, ok, err, tc.want, tc.ok, tc.wantErr)
 			}
@@ -159,7 +160,7 @@ func TestRiskClassSpendHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pacing, err := budget.New(f.store, fixtureAgents(false), holds, budget.Config{Cap: SpendCap(f.store, f.repo)})
+	pacing, err := budget.New(f.store, fixtureAgents(false), holds, budget.Config{SpendTerms: SpendTerms(f.store, f.repo)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,4 +235,71 @@ func TestRiskClassSpendHold(t *testing.T) {
 	if gh.LastID != 1 || gh.LabelAdds != 1 {
 		t.Fatalf("closed work received a spend hold: comments=%v labels=%v", gh.Posted, gh.IssueLabels)
 	}
+}
+
+// Reject rebinding a WorkItem's ceiling to a later plan or using its cap
+// outcome in place of the fixed-ceiling outcome.
+func TestWorkItemSpendAcrossPlans(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	terms := SpendTerms(f.store, f.repo)
+	leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{SpendTerms: terms})
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
+		WorkItem: f.key.ID,
+		Role:     implementer,
+		Profile:  "fixture/write/medium",
+		Charged:  []int{issueNumber},
+		Rates:    map[string]agent.Price{"write-model": {Input: 1}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := leases.Sync(ctx, "worker", controlplane.SyncReport{Labels: []string{"fixture"}})
+	if err != nil || len(answer.Granted) != 1 {
+		t.Fatalf("first grant = %+v, %v", answer.Granted, err)
+	}
+	grant := answer.Granted[0]
+	if _, err := leases.RecordUsage(ctx, "worker", grant.ID, grant.Generation, controlplane.UsageSnapshot{
+		Sequence: 1,
+		Usage:    map[string]agent.Tokens{"write-model": {Input: 6_000_000}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(ceiling float64, outcome issues.SpendOutcome) {
+		t.Helper()
+		limit, err := terms(ctx, issueNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spends, err := f.store.AssessIssueSpend(ctx, map[int]controlplane.SpendTerms{issueNumber: limit})
+		spend := spends[issueNumber]
+		if err != nil || spend.Dollars != 6 || spend.Outcome != outcome || spend.Ceiling == nil || spend.Ceiling.Amount != ceiling ||
+			spend.Ceiling.FirstGrant != grant.ID || spend.Ceiling.InitialAmount != 5 || spend.Ceiling.InitialRisky {
+			t.Fatalf("spend = %+v, ceiling = %+v, err = %v, want $6 with ceiling $%g and outcome %v", spend, spend.Ceiling, err, ceiling, outcome)
+		}
+	}
+	recordPlan := func(plan Plan) {
+		t.Helper()
+		row, err := f.store.Get(ctx, f.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item itemRecord
+		if err := json.Unmarshal(row.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		item.Plans = append(item.Plans, plan)
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.Write(ctx, f.key, controlplane.Change{ExpectedRevision: row.Revision, Phase: row.Phase, Data: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordPlan(Plan{Generation: 1})
+	expect(5, issues.AtCeiling)
+	recordPlan(Plan{Generation: 2, Risk: []PlanRisk{{Category: "security", Reason: "parses registry input"}}})
+	expect(10, issues.BelowLimits)
+	recordPlan(Plan{Generation: 3})
+	expect(10, issues.BelowLimits)
 }
