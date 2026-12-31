@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -27,8 +28,10 @@ func (s *Kindling) considerPlanningTrial(ctx context.Context, o *observe.Observa
 
 	var siteExclusion string
 	if exclusion == "" {
-		siteExclusion = s.trialSiteExclusion(ctx, source.Origin.At, cfg.Risk.Paths)
-		if err := ctx.Err(); err != nil {
+		var err error
+		siteExclusion, err = s.trialSiteExclusion(ctx, source.Origin.At, cfg.Risk.Paths)
+		if err != nil {
+			// An unread site leaves no trial decision, and the failed pass holds dispatch.
 			return err
 		}
 	}
@@ -96,8 +99,6 @@ func trialSource(records []issue.FiledReviewFollowUp) (issue.FiledReviewFollowUp
 			case source.SourcePR <= 0 || source.Key == "" || source.Revision.Title == "" || source.Revision.Body == "" ||
 				origin.Head == "" || origin.Round <= 0 || origin.Finding <= 0 || origin.At.Path == "" || origin.At.Line <= 0:
 				reason = "missing-review-provenance"
-			case origin.AdditionalSites != 0 || len(origin.CoveredSites) != 0:
-				reason = "additional-sites"
 			default:
 				return source, ""
 			}
@@ -111,29 +112,30 @@ func trialSource(records []issue.FiledReviewFollowUp) (issue.FiledReviewFollowUp
 
 const trialSiteTimeout = 15 * time.Second
 
-func (s *Kindling) trialSiteExclusion(ctx context.Context, at ledger.Location, paths []string) string {
+func (s *Kindling) trialSiteExclusion(ctx context.Context, at ledger.Location, paths []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, trialSiteTimeout)
 	defer cancel()
 	if err := s.ws.Sync(ctx); err != nil {
-		return "site-unavailable"
+		return "", fmt.Errorf("fetch default branch for planning trial: %w", err)
 	}
-	base, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "rev-parse", "--verify", s.id.defaultRef()+"^{commit}")
+	ref := s.id.defaultRef()
+	base, err := s.ws.Git(ctx, s.ws.Mirror(), nil, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
-		return "site-unavailable"
+		return "", fmt.Errorf("resolve default branch %s for planning trial: %w", ref, err)
 	}
 	lines, found, err := s.ws.BlobLines(ctx, base, at.Path)
 	if err != nil {
-		return "site-unavailable"
+		return "", fmt.Errorf("read planning trial site %s:%d: %w", at.Path, at.Line, err)
 	}
 	if !found || at.Line > len(lines) {
-		return "site-missing"
+		return "site-missing", nil
 	}
 	risky, err := s.ws.TreePathMatches(ctx, base, at.Path, paths)
 	if err != nil {
-		return "site-unavailable"
+		return "", fmt.Errorf("match planning trial site %s against risk paths: %w", at.Path, err)
 	}
 	if risky {
-		return "risk-path"
+		return "risk-path", nil
 	}
-	return ""
+	return "", nil
 }

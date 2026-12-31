@@ -2,6 +2,8 @@ package control
 
 import (
 	"math/rand/v2"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,11 +136,11 @@ func TestPlanningTrialEligibility(t *testing.T) {
 			"site-missing",
 		},
 		{
-			"unavailable evidence",
-			func(f *fixture, _ *issue.Document, _ *config.Config) {
-				f.s.id.defaultBranch = "absent"
+			"additional sites recorded at filing",
+			func(_ *fixture, d *issue.Document, _ *config.Config) {
+				d.FiledReviewFollowUps[0].Origin.Exclusion = "additional-sites"
 			},
-			"site-unavailable",
+			"additional-sites",
 		},
 		{
 			"incomplete provenance",
@@ -204,6 +206,50 @@ func TestPlanningTrialEligibility(t *testing.T) {
 				t.Fatalf("ineligible issue used a trial place: %+v", o.Trial.State)
 			}
 		})
+	}
+}
+
+// Reject recording a fetch failure as an exclusion or dispatching a planner
+// while the trial decision is still missing.
+func TestPlanningTrialRetriesUnreadSiteBeforeDispatch(t *testing.T) {
+	f, source := trialFixture(t)
+	f.seed(func(d *issue.Document) { d.FiledReviewFollowUps = []issue.FiledReviewFollowUp{source} })
+	if err := f.s.store.ActivatePlanningTrial(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.s.config().Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"fixture"}}
+	f.s.setSlots(1)
+	mirror := f.repo.WS.Mirror()
+	f.repo.Run(mirror, "config", "remote.origin.url", filepath.Join(t.TempDir(), "missing-origin"))
+	err := f.s.reconcile(t.Context(), 7)
+	if err == nil || !strings.Contains(err.Error(), "fetch default branch for planning trial") {
+		t.Fatalf("reconcile with missing origin = %v, want trial fetch error", err)
+	}
+	o, err := f.s.reader.Read(t.Context(), 7)
+	if err != nil || o.Trial.Decision != nil || o.Trial.State.Next != 0 {
+		t.Fatalf("trial after fetch failure = %+v, %v", o.Trial, err)
+	}
+	counts, err := f.s.store.TrialExclusions()
+	if err != nil || len(counts) != 0 {
+		t.Fatalf("exclusions after fetch failure = %v, %v", counts, err)
+	}
+	f.s.mu.Lock()
+	running := f.s.running[7] != nil
+	f.s.mu.Unlock()
+	doc := f.document()
+	if running || len(doc.Running) != 0 || len(doc.Ledger.Attempts) != 0 {
+		t.Fatalf("work after fetch failure: job running = %t, running attempts = %v, ledger = %v", running, doc.Running, doc.Ledger.Attempts)
+	}
+
+	f.repo.Run(mirror, "config", "remote.origin.url", f.repo.Origin)
+	// Keep the recovered pass at assignment without running a planner.
+	f.s.setSlots(0)
+	if err := f.s.reconcile(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	o, err = f.s.reader.Read(t.Context(), 7)
+	if err != nil || o.Trial.Decision == nil || o.Trial.Decision.Arm == "" || o.Trial.Decision.Position != 1 || o.Trial.State.Next != 1 {
+		t.Fatalf("assignment after fetch recovery = %+v, %v", o.Trial, err)
 	}
 }
 
