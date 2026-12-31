@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const recentWindow = 30 * 24 * time.Hour
@@ -335,7 +336,14 @@ func (f *Filer) withoutFiledWorkflow(ctx context.Context, batchID, key, body str
 		return "", err
 	}
 	if rec := filed.Drafts[key]; rec != nil && rec.Match == 0 && rec.Workflow != nil && !rec.Create.IntentAt.IsZero() {
-		body = strings.TrimPrefix(body, rec.Workflow.Markdown())
+		body = WithoutWorkflow(body, *rec.Workflow)
 	}
 	return body, nil
+}
+
+// WithoutWorkflow removes the prefix filing puts before an original draft's
+// text to display its workflow. A prefix edited since filing is current issue
+// text, so it stays.
+func WithoutWorkflow(body string, filed roles.OperatorWorkflow) string {
+	return strings.TrimPrefix(body, filed.Markdown())
 }

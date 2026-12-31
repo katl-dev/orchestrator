@@ -48,7 +48,6 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 	facts := LabelFacts{
 		Defect:     hasAnyLabel(labels, l.Bug),
 		UserFacing: hasAnyLabel(labels, l.UserFacing),
-		NoPlan:     labelIndex(labels, NoPlanLabel) >= 0,
 		Excluded:   hasAnyLabel(labels, l.Exclude),
 	}
 	switch {
@@ -60,6 +59,7 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 		facts.Kind = kindDesign
 	default:
 		facts.Kind = kindTask
+		facts.NoPlan = hasAnyLabel(labels, []string{NoPlanLabel})
 	}
 	for _, label := range labels {
 		if HasLabelPrefix(label, l.AreaPrefix) {

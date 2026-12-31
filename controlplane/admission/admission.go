@@ -237,11 +237,25 @@ func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) 
 	if err != nil {
 		return Material{}, err
 	}
+	return a.issueMaterial(ctx, issue, readyLabel, t)
+}
+
+// IssueMaterialFromSnapshot applies admission to the caller's live issue read
+// so its routing decision and brief refer to the same revision.
+func (a *Admitter) IssueMaterialFromSnapshot(ctx context.Context, issue github.Issue, readyLabel string) (Material, error) {
+	t, err := a.trust(ctx)
+	if err != nil {
+		return Material{}, err
+	}
+	return a.issueMaterial(ctx, issue, readyLabel, t)
+}
+
+func (a *Admitter) issueMaterial(ctx context.Context, issue github.Issue, readyLabel string, t trust) (Material, error) {
 	admitted, _, err := a.evaluateIssue(ctx, issue, readyLabel, t)
 	if err != nil || !admitted {
 		return Material{}, err
 	}
-	comments, err := a.client.IssueComments(ctx, n)
+	comments, err := a.client.IssueComments(ctx, issue.Number)
 	if err != nil {
 		return Material{}, err
 	}

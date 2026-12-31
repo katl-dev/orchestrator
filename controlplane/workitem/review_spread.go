@@ -337,7 +337,7 @@ func (r reviewController) architectureJob(ctx context.Context, key controlplane.
 		BriefPR:     f.PR.Number,
 		BriefPRHead: f.PR.Head,
 	}
-	brief, admitted, err := r.brief(ctx, item, f, &grant, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
+	brief, admitted, err := r.brief(ctx, item, f, &grant, nil, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
 	if err != nil || !admitted {
 		return controlplane.Job{}, false, err
 	}

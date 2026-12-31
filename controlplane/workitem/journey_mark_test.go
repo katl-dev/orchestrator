@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/roles/rolestest"
 )
 
 const journeyLabels = `user_facing = ["workflow", "interface"]`
@@ -43,17 +46,123 @@ func TestJourneyMarkInAuthorBriefs(t *testing.T) {
 				t.Fatalf("repeat observation advanced revision from %d to %d", before.Revision, after.Revision)
 			}
 			plan := f.grant(planner, 1)
-			if !strings.Contains(plan.Brief, want) {
-				t.Fatalf("planner brief = %q, want %q", plan.Brief, want)
+			c := plan.ResultContext
+			if c == nil || c.Marked != marked {
+				t.Fatalf("planner result context = %+v, want marked = %t", c, marked)
 			}
-			reportPlan(f, plan, planText)
+			planWant := want
+			if !marked {
+				planWant = "A journey is required if this plan supplies a workflow."
+			}
+			if !strings.Contains(plan.Brief, planWant) || !marked && strings.Contains(plan.Brief, want) {
+				t.Fatalf("planner brief = %q, want %q", plan.Brief, planWant)
+			}
+			fields := map[string]any{}
+			if marked {
+				fields["workflow"] = workflowRoute("start")
+				fields["journey"] = json.RawMessage(plannedJourney)
+			}
+			result := harnessResult(t, rolestest.Planner(fields))
+			template, err := roles.Load(planner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := template.Validate(result.Body, roles.Context{
+				RequestKind:    c.RequestKind,
+				MarkConfigured: c.MarkConfigured,
+				Marked:         c.Marked,
+				HasWorkflow:    c.HasWorkflow,
+			}); err != nil {
+				t.Fatalf("planner result failed validation against its lease: %v", err)
+			}
+			f.uploadPlan(plan, planText)
+			f.sync(controlplane.AttemptReport{ID: plan.ID, Generation: plan.Generation, Result: result})
 			f.pass()
 			f.pass()
 			author := f.grant(implementer, 2)
+			if c := author.ResultContext; c == nil || c.Marked != marked || c.HasWorkflow != marked {
+				t.Fatalf("implementer result context = %+v, want marked and workflow = %t", c, marked)
+			}
 			if !strings.Contains(author.Brief, want) {
 				t.Fatalf("implementer brief = %q, want %q", author.Brief, want)
 			}
 		})
+	}
+}
+
+// Reject briefing a direct author from an unmarked cache entry when the issue
+// is already marked. A done result must fail validation under the lease facts.
+func TestJourneyMarkOnLiveIssueBeforeDirectDispatch(t *testing.T) {
+	f := setup(t, journeyLabels)
+	f.repo.cachedLabels = map[string]github.Attribution{issues.NoPlanLabel: {}}
+	f.repo.liveLabels = map[string]github.Attribution{issues.NoPlanLabel: {}, "workflow": {}}
+	f.rejectStaleIssuePass("admitted")
+	f.pass()
+	if !f.storedItem().JourneyRequired {
+		t.Fatal("the live issue mark was not recorded")
+	}
+	author := f.grant(implementer, 1)
+	c := author.ResultContext
+	if c == nil || !c.Marked || !c.MarkConfigured || c.HasWorkflow ||
+		!strings.Contains(author.Brief, "A journey is required.") ||
+		!strings.Contains(author.Brief, "No operator workflow is in force.") {
+		t.Fatalf("author did not receive the live mark and missing workflow: %+v", author)
+	}
+	template, err := roles.Load(implementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invalid *roles.Invalid
+	result := harnessResult(t, rolestest.Implementer(nil))
+	err = template.Validate(result.Body, roles.Context{Marked: c.Marked, MarkConfigured: c.MarkConfigured, HasWorkflow: c.HasWorkflow})
+	if !errors.As(err, &invalid) || !slices.ContainsFunc(invalid.Problems, func(problem roles.Problem) bool {
+		return problem.Path == "workflow"
+	}) {
+		t.Fatalf("validation error = %v, want refusal on workflow", err)
+	}
+}
+
+// Reject copying the user-facing mark before checking the live issue for a hold.
+func TestWorkItemChecksLiveIssueBeforeCopyingJourneyMark(t *testing.T) {
+	f := setup(t, journeyLabels)
+	f.openCIHead()
+	f.repo.cachedLabels = map[string]github.Attribution{"workflow": {}}
+	f.repo.liveLabels = map[string]github.Attribution{"workflow": {}, issues.ActionNeededLabel: {}}
+	f.repo.beforeEnsureLabel = func(label string) { t.Fatalf("attempted to copy %q to a held PR", label) }
+	f.rejectStaleIssuePass("admitted")
+	f.pass()
+	f.phase(WaitMaintainer)
+	f.noGrant()
+}
+
+// Reject queueing a journey-only Planner from the cached issue while the live
+// issue is held, even when the existing PR already has the mark.
+func TestWorkItemChecksLiveIssueBeforeRequestingJourneySpec(t *testing.T) {
+	f := setup(t, journeyLabels)
+	f.markedHead(false)
+	f.pass()
+	f.phase(WaitChecks)
+	if f.storedItem().JourneyRequest == nil {
+		t.Fatal("missing spec did not create a Planner request")
+	}
+	f.repo.cachedLabels = map[string]github.Attribution{}
+	f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+	f.rejectStaleIssuePass(WaitChecks)
+	f.pass()
+	f.phase(WaitMaintainer)
+	f.noGrant()
+}
+
+// Copying the mark and requesting a spec use the same issue confirmation.
+func TestWorkItemConfirmsIssueOnceForJourneyMarkAndSpec(t *testing.T) {
+	f := setup(t, journeyLabels)
+	f.openCIHead()
+	f.repo.liveLabels = map[string]github.Attribution{"workflow": {}}
+	f.pass()
+	grant := f.grant(planner, 1)
+	if c := grant.ResultContext; c == nil || c.RequestKind != "journey" || f.repo.freshReads != 1 ||
+		!slices.Equal(f.repo.writes, []string{"label:workflow"}) {
+		t.Fatalf("result context = %+v, live reads = %d, label writes = %v", c, f.repo.freshReads, f.repo.writes)
 	}
 }
 

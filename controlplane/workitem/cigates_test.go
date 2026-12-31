@@ -465,6 +465,7 @@ func TestCIGateLargeFixLeaseFitsSyncReply(t *testing.T) {
 		comments = append(comments, fmt.Sprintf("Comment %d\n%s", i, strings.Repeat("context\n", 7680)))
 	}
 	client := materialClient(t, comments...)
+	f.repo.issueAuthor = github.Actor{ID: 7}
 	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
 	if err := f.store.RecordBranchActivity(t.Context(), []controlplane.ActivityEntry{{
 		ID:      1,

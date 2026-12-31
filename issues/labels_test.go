@@ -46,6 +46,28 @@ func TestReadLabelFacts(t *testing.T) {
 	}
 }
 
+// Only a full label on a task can skip planning.
+func TestReadNoPlan(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		issueType string
+		labels    []string
+		want      bool
+	}{
+		{"task", "", []string{"kind/task", "KINDLING/NO-PLAN"}, true},
+		{"design", "", []string{"kind/design", NoPlanLabel}, false},
+		{"spike", "", []string{"kind/spike", NoPlanLabel}, false},
+		{"epic", "Epic", []string{NoPlanLabel}, false},
+		{"partial match", "", []string{NoPlanLabel + "-extra"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := testLabels.Read(tt.labels, tt.issueType).NoPlan; got != tt.want {
+				t.Errorf("NoPlan = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 // Reject default names, case-sensitive or partial matches, and changes to other facts.
 func TestReadUserFacing(t *testing.T) {
 	names := []string{"operator-workflow", "visible-change"}
