@@ -43,6 +43,7 @@ type tree interface {
 	answers.BlobReader
 	Diff(ctx context.Context, dir, base string) (string, error)
 	ChangesSince(ctx context.Context, dir, prev string) (string, error)
+	ChangeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error)
 }
 
 // issueText is what the briefs take from the loop's view of the issue and the
@@ -91,6 +92,7 @@ type reviewing struct {
 
 	diff, changes  string                  // changes is set when haveChanges
 	added          map[string]map[int]bool // lines added since the earlier review
+	own            map[string]map[int]bool // lines the pull request adds to the default branch
 	haveChanges    bool
 	fileFollowUps  bool
 	archDrafts     []issue.Draft
@@ -139,7 +141,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return issue.Completed{r.rec}, nil
 	}
 	if len(result.Findings) == 0 {
-		return r.verdict(judgeReview(result, nil, o.Review, r.added, r.fileFollowUps, o.HeadFollowUps)), nil
+		return r.verdict(judgeReview(result, nil, o.Review, r.added, r.own, r.fileFollowUps, o.HeadFollowUps)), nil
 	}
 	return r.check(ctx, result)
 }
@@ -176,6 +178,15 @@ func (r *reviewing) prepare(ctx context.Context) (string, map[string]string, err
 			r.changes = changes
 			r.haveChanges = true
 			r.added = gitws.AddedLines(changes)
+			own, err := r.git.ChangeAdded(ctx, work.Dir(), r.base())
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", nil, err
+				}
+				r.log.Warn("read the pull request's own diff without capping findings", "issue", n, "head", head, "err", err)
+			} else {
+				r.own = own
+			}
 		}
 	}
 	return r.brief(ctx, r.o, r.haveChanges)
@@ -267,7 +278,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		if len(problems) > 0 {
 			return problems, nil
 		}
-		review = judgeReview(result, checks, o.Review, r.added, r.fileFollowUps, o.HeadFollowUps)
+		review = judgeReview(result, checks, o.Review, r.added, r.own, r.fileFollowUps, o.HeadFollowUps)
 		for _, d := range followUpDrafts(review.Findings) {
 			if len(d.Body) > issue.MaxDraftBody {
 				problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/github/githubtest"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 // scriptedReviewer returns the next scripted result on each run and reports a
@@ -232,6 +234,103 @@ while :; do sleep 0.05; done`, repairStarted),
 	reviews := f.postedReviews()
 	if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Ground != issue.GroundRegression {
 		t.Errorf("posted reviews %+v, want one with the repaired finding", reviews)
+	}
+}
+
+// Reject using the finder's origin, capping on origin alone, ignoring carries,
+// or treating every line in a file that main changed as having the same origin.
+func TestLaterRoundAfterRebaseUsesOwnAddedLines(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		path            string
+		line, carries   int
+		finder, checker reviewpolicy.Origin
+		capped          bool
+	}{
+		{"main added an untouched file's line", "b.txt", 1, 0, reviewpolicy.Change, reviewpolicy.Main, true},
+		{"the change breaks main's new line", "b.txt", 1, 0, reviewpolicy.Main, reviewpolicy.Change, false},
+		{"main's new line carries a block", "b.txt", 1, 1, reviewpolicy.Change, reviewpolicy.Main, false},
+		{"the later fix adds a line", "a.go", 5, 0, reviewpolicy.Change, reviewpolicy.Main, false},
+		{"the conflict resolution adds a line", "a.txt", 1, 0, reviewpolicy.Change, reviewpolicy.Main, false},
+		{"main adds a line away from the conflict", "a.txt", 12, 0, reviewpolicy.Change, reviewpolicy.Main, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finding := jobstest.BlockingAt(tc.path, tc.line, issue.GroundDoneWhen, tc.carries)
+			raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, finding)
+			if tc.finder == reviewpolicy.Main {
+				raw = strings.Replace(raw, `"origin":"change"`, `"origin":"main"`, 1)
+			}
+			checks := jobstest.ReviewChecks(raw)
+			if checks[0].Origin != tc.finder {
+				t.Fatalf("finder reports origin %q, want %q", checks[0].Origin, tc.finder)
+			}
+			checks[0].Origin = tc.checker
+			h := &scriptedReviewer{results: []string{jobstest.ReviewResultJSON(ledger.OutcomeApprove), raw, jobstest.CheckResultJSON(checks...)}}
+			f, _ := reviewFixture(t, h, false, "")
+			r, branch := f.repo, issue.BranchName(7)
+			middle := strings.Repeat("middle\n", 10)
+			r.Commit("main", map[string]string{"a.txt": "base first\n" + middle + "base last\n"}, "prepare two separate hunks")
+			// Base the pull request's edit on the version with both hunks.
+			r.Run(r.Origin, "checkout", "-q", branch)
+			r.Run(r.Origin, "rebase", "-q", "main")
+			r.Run(r.Origin, "checkout", "-q", "main")
+			earlier := r.Commit(branch, map[string]string{"a.txt": "branch first\n" + middle + "base last\n"}, "change the first line")
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = earlier })
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != earlier || reviews[0].Verdict != ledger.OutcomeApprove {
+				t.Fatalf("first review = %+v, want approval of %s", reviews, earlier)
+			}
+			if tc.carries != 0 {
+				prior := jobstest.BlockingAt(tc.path, tc.line, issue.GroundDoneWhen, 0)
+				prior.Disposition = reviewpolicy.Block
+				f.seedReview(issue.Review{Head: earlier, Verdict: ledger.OutcomeChanges, Profile: "two/c/low", Findings: []issue.Finding{prior}})
+			}
+
+			r.Commit("main", map[string]string{
+				"a.txt": "main first\n" + middle + "main last\n",
+				"b.txt": "new line on main\nb\n",
+			}, "move main")
+			r.Run(r.Origin, "checkout", "-q", branch)
+			out, err := exec.Command("git", "-C", r.Origin, "rebase", "main").CombinedOutput()
+			if err == nil || r.Run(r.Origin, "diff", "--name-only", "--diff-filter=U") != "a.txt" {
+				t.Fatalf("rebase = %v, want a conflict in a.txt\n%s", err, out)
+			}
+			if err := os.WriteFile(filepath.Join(r.Origin, "a.txt"), []byte("resolved first\n"+middle+"main last\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r.Run(r.Origin, "add", "a.txt")
+			r.Run(r.Origin, "-c", "core.editor=true", "rebase", "--continue")
+			r.Run(r.Origin, "checkout", "-q", "main")
+			lines := r.Run(r.Origin, "show", branch+":a.go") + "\n"
+			head := r.Commit(branch, map[string]string{"a.go": strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)}, "later fix")
+			f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+
+			wantVerdict, wantDisposition := ledger.OutcomeChanges, reviewpolicy.Block
+			if tc.capped {
+				wantVerdict, wantDisposition = ledger.OutcomeApprove, reviewpolicy.FollowUp
+			}
+			reviews := f.postedReviews()
+			got := reviews[len(reviews)-1]
+			if got.Head != head || got.Verdict != wantVerdict || len(got.Findings) != 1 {
+				t.Fatalf("later review = %+v, want %s of %s with one finding", got, wantVerdict, head)
+			}
+			fd := got.Findings[0]
+			if fd.Location != finding.Location || fd.Verified == nil || fd.Verified.Origin != tc.checker ||
+				fd.Carries != tc.carries || fd.Disposition != wantDisposition ||
+				fd.Capped != tc.capped || fd.CappedOutsideChange != tc.capped || (fd.Draft != nil) != tc.capped {
+				t.Errorf("finding = %+v, want %s at %v with verified origin %s and capped = %t", fd, wantDisposition, finding.Location, tc.checker, tc.capped)
+			}
+			if tc.capped {
+				comments := f.state().Comments[70]
+				body := comments[len(comments)-1].Body
+				briefHas(t, body, []string{"capped because it carries no earlier block, its verified origin is main, and this pull request's own diff does not add its line"}, []string{"unchanged line"})
+			}
+		})
 	}
 }
 

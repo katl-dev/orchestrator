@@ -154,11 +154,12 @@ still apply, including earlier follow-ups. For each finding you repeat, set
 `carries` to its earlier number as a decimal string. New findings have
 `carries` set to null.
 
-The review can only shrink what blocks. Code uses the diff between the two
-heads to identify newly added lines. A finding that would block becomes a
-follow-up if it lies outside those lines, unless it carries an earlier
-blocking finding; carrying an earlier follow-up does not lift that limit.
-If the diff cannot be read, that limit does not apply. A replacement plan
+A finding that would block and carries no earlier block becomes a follow-up
+if its line is outside the diff since the earlier head, or if its line is in
+that diff but outside the head's own diff from its merge base with the default
+branch and the checker verified its origin as `main`. A would-be block with
+verified origin `change` still blocks on any line in the diff since the earlier
+head. If either diff cannot be read, nothing is capped. A replacement plan
 starts a fresh review cycle, even if the head stays the same.
 
 ## Cosmetic edits

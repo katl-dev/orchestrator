@@ -279,7 +279,7 @@ func (r reviewController) judgeReview(ctx context.Context, finder controlplane.A
 					added = review.DiffUnreadable
 				}
 			}
-			d = review.LaterRound(d, carriesBlock, added)
+			d = review.LaterRound(d, judgement.Verified.Origin, carriesBlock, added)
 		}
 		rv.Dispositions[i] = d.Disposition
 		if d.Capped {

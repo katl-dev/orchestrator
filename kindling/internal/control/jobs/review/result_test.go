@@ -39,22 +39,34 @@ func ruleResult(t *testing.T) string {
 // Losing the diff must not cap a verified block.
 func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
 	earlier := &issue.Review{}
-	result, problems := decodeReviewer(loadTemplate(t, "reviewer"), []byte(ruleResult(t)), reviewContext(earlier))
+	// A rule finding on main is a follow-up in any round, so this one is about Done-when.
+	raw := strings.Replace(ruleResult(t), `"question":"rule"`, `"question":"done_when"`, 1)
+	result, problems := decodeReviewer(loadTemplate(t, "reviewer"), []byte(raw), reviewContext(earlier))
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
 	c := reviewContext(earlier)
 	c.Elsewhere = append(c.Elsewhere, nil)
-	checked := `{"checks":[{"finding":"1","holds":"yes","reason":"The code shows the behaviour.","origin":"change","trigger":"ordinary","consequence":"wrong_result","confirmed":[],"duplicate":null,"group":null}]}`
+	checked := `{"checks":[{"finding":"1","holds":"yes","reason":"The code shows the behaviour.","origin":"main","trigger":"ordinary","consequence":"wrong_result","confirmed":[],"duplicate":null,"group":null}]}`
 	checks, problems := decodeChecker(loadTemplate(t, "checker"), []byte(checked), c)
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
 
-	got := judgeReview(result, checks, earlier, nil, true, nil)
-
-	if got.Verdict != ledger.OutcomeChanges || got.Findings[0].Capped {
-		t.Errorf("judged %+v, want the block kept", got)
+	empty := map[string]map[int]bool{}
+	for _, tc := range []struct {
+		name       string
+		added, own map[string]map[int]bool
+	}{
+		{"earlier head diff unavailable", nil, empty},
+		{"pull request diff unavailable", empty, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := judgeReview(result, checks, earlier, tc.added, tc.own, true, nil)
+			if got.Verdict != ledger.OutcomeChanges || got.Findings[0].Disposition != reviewpolicy.Block || got.Findings[0].Capped {
+				t.Errorf("judged %+v, want the block kept", got)
+			}
+		})
 	}
 }
 

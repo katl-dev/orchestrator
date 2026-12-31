@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
@@ -88,6 +89,12 @@ func newRun(t *testing.T, replies ...string) *reviewRun {
 
 func (r *reviewRun) ChangesSince(context.Context, string, string) (string, error) {
 	return r.changes, nil
+}
+
+// ChangeAdded treats every line of the changes as the pull request's own, so a
+// fake review caps only what the diff since the earlier head decides.
+func (r *reviewRun) ChangeAdded(context.Context, string, string) (map[string]map[int]bool, error) {
+	return gitws.AddedLines(r.changes), nil
 }
 
 func (*reviewRun) IssueText(context.Context, issue.Snapshot) (string, error) { return "", nil }

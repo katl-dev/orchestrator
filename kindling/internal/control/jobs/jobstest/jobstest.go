@@ -90,6 +90,10 @@ type Head struct{}
 func (Head) Diff(context.Context, string, string) (string, error)         { return "", nil }
 func (Head) ChangesSince(context.Context, string, string) (string, error) { return "", nil }
 
+func (Head) ChangeAdded(context.Context, string, string) (map[string]map[int]bool, error) {
+	return map[string]map[int]bool{}, nil
+}
+
 func (Head) BlobLines(context.Context, string, string) ([]string, bool, error) {
 	return strings.SplitAfter(strings.Repeat("line\n", 100), "\n")[:100], true, nil
 }

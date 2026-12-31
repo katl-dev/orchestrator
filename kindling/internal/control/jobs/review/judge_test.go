@@ -56,7 +56,7 @@ func TestJudgedDraftEvidenceNamesLostText(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			finding, check := trialFinding()
 			tc.lose(&finding)
-			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, true, nil)
+			r := judgeReview(reviewerResult{Findings: []finderFinding{finding}}, []findingCheck{check}, nil, nil, nil, true, nil)
 			if got := r.Findings[0].DraftEvidence; got == nil || got.Members != 1 || got.Exclusion != tc.exclusion {
 				t.Errorf("evidence = %+v, want exclusion %q", got, tc.exclusion)
 			}
