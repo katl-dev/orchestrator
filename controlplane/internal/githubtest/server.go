@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const AppID = 42
@@ -100,6 +102,8 @@ type Server struct {
 	LoseCommentResponse bool
 	HideIssueLookup     bool
 	HideParent          bool
+	HiddenSubIssue      int
+	DropEpicType        bool
 	CorpusScans         int
 	NextComment         int64
 	AfterWrite          func(string)
@@ -111,6 +115,12 @@ type Server struct {
 	HideNextLink        bool
 	hiddenWaiting       int
 	RefuseLink          bool
+	BlockerOnRefusal    int
+	RaceLink            bool
+	LinkAttempts        int
+	RaceParent          bool
+	ParentRefusal       string
+	ParentAttempts      int
 	PageSize            int
 }
 
@@ -293,6 +303,8 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(request.Query, "query Blockers("):
 		response["issue"] = map[string]any{"blockedBy": g.blockerPage(n, request.Variables.After)}
+	case strings.HasPrefix(request.Query, "query SubIssues("):
+		response["issue"] = map[string]any{"subIssues": g.subIssuePage(n, request.Variables.After)}
 	case strings.HasPrefix(request.Query, "query Dependants("):
 		var nodes []map[string]any
 		for _, issue := range g.Issues {
@@ -317,11 +329,7 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 		}
 		response["issues"] = map[string]any{"nodes": nodes}
 	case strings.HasPrefix(request.Query, "query IssueParent("):
-		var parent any
-		if ref := g.Parents[n]; ref.Number != 0 {
-			parent = map[string]any{"number": ref.Number, "repository": map[string]string{"nameWithOwner": ref.Repository}}
-		}
-		response["issue"] = map[string]any{"parent": parent}
+		response["issue"] = map[string]any{"parent": refNode(g.Parents[n])}
 	case strings.HasPrefix(request.Query, "query IssueComments("):
 		var nodes []map[string]any
 		for _, c := range g.Comments[n] {
@@ -359,6 +367,8 @@ func (g *Server) issueNode(issue TestIssue) map[string]any {
 		"issueFieldValues": map[string]any{"nodes": values},
 		"blockedBy":        g.blockerPage(n, ""),
 		"labels":           map[string]any{"nodes": labelNodes(issue.Labels, g.Labels[n])},
+		"parent":           refNode(g.Parents[n]),
+		"subIssues":        g.subIssuePage(n, ""),
 		"title":            issue.Title,
 		"body":             issue.Body,
 		"state":            issue.State,
@@ -391,7 +401,24 @@ func (g *Server) blockerPage(n int, after string) map[string]any {
 	}
 	var nodes []map[string]any
 	for _, ref := range refs {
-		nodes = append(nodes, map[string]any{"number": ref.Number, "repository": map[string]string{"nameWithOwner": ref.Repository}})
+		nodes = append(nodes, refNode(ref))
+	}
+	return g.page(nodes, after)
+}
+
+func refNode(ref github.IssueRef) map[string]any {
+	if ref.Number == 0 {
+		return nil
+	}
+	return map[string]any{"number": ref.Number, "repository": map[string]string{"nameWithOwner": ref.Repository}}
+}
+
+func (g *Server) subIssuePage(n int, after string) map[string]any {
+	var nodes []map[string]any
+	for _, child := range slices.Sorted(maps.Keys(g.Parents)) {
+		if child != g.HiddenSubIssue && g.Parents[child] == (github.IssueRef{Number: n, Repository: "o/r"}) {
+			nodes = append(nodes, refNode(github.IssueRef{Number: child, Repository: "o/r"}))
+		}
 	}
 	return g.page(nodes, after)
 }
@@ -576,18 +603,32 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 		g.wrote(fmt.Sprintf("priority-%d", n))
 		g.reply(w, nil)
 	case "POST dependencies/blocked_by":
+		g.LinkAttempts++
 		var request struct {
 			ID int `json:"issue_id"`
 		}
 		g.decode(r, &request)
 		if g.RefuseLink {
+			if g.BlockerOnRefusal != 0 && len(g.Blockers[n]) < issues.RelationLimit {
+				g.Blockers[n] = append(g.Blockers[n], github.IssueRef{Number: g.BlockerOnRefusal, Repository: repoPath})
+			}
 			w.WriteHeader(http.StatusUnprocessableEntity)
+			g.reply(w, map[string]string{"message": "This dependency cannot be added"})
 			return
 		}
 		blocker := request.ID - 1000
 		ref := github.IssueRef{Number: blocker, Repository: repoPath}
 		if !slices.Contains(g.Blockers[n], ref) {
+			if len(g.Blockers[n]) >= issues.RelationLimit {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
 			g.Blockers[n] = append(g.Blockers[n], ref)
+		}
+		if g.RaceLink {
+			g.RaceLink = false
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
 		}
 		if g.HideNextLink {
 			g.HideNextLink = false
@@ -600,6 +641,7 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 	case "GET ":
 		g.reply(w, map[string]int{"id": 1000 + n})
 	case "POST sub_issues":
+		g.ParentAttempts++
 		var request struct {
 			ID      int  `json:"sub_issue_id"`
 			Replace bool `json:"replace_parent"`
@@ -611,8 +653,28 @@ func (g *Server) issueRoute(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
+		if g.ParentRefusal != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			g.reply(w, map[string]string{"message": g.ParentRefusal})
+			return
+		}
+		count := 0
+		for _, parent := range g.Parents {
+			if parent == (github.IssueRef{Number: n, Repository: repoPath}) {
+				count++
+			}
+		}
+		if count >= issues.RelationLimit {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
 		if !g.HideParent {
 			g.Parents[child] = github.IssueRef{Number: n, Repository: repoPath}
+		}
+		if g.RaceParent {
+			g.RaceParent = false
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
 		}
 		g.wrote(fmt.Sprintf("parent-%d", child))
 		g.reply(w, nil)
@@ -688,6 +750,7 @@ func (g *Server) patchIssue(w http.ResponseWriter, r *http.Request, n int) {
 		DuplicateID int    `json:"duplicate_issue_id"`
 		Milestone   json.RawMessage
 		Body        *string
+		Type        string
 	}
 	g.decode(r, &request)
 	i := slices.IndexFunc(g.Issues, func(issue TestIssue) bool { return issue.Number == n })
@@ -713,6 +776,13 @@ func (g *Server) patchIssue(w http.ResponseWriter, r *http.Request, n int) {
 	case request.Body != nil:
 		issue.Body = *request.Body
 		g.wrote(fmt.Sprintf("body-%d", n))
+	case request.Type != "":
+		if !g.DropEpicType {
+			issue.IssueType = request.Type
+		}
+		g.wrote(fmt.Sprintf("type-%d", n))
+		g.reply(w, map[string]any{"type": map[string]string{"name": request.Type}})
+		return
 	case request.State == "closed":
 		issue.State = "CLOSED"
 		issue.StateReason = request.StateReason

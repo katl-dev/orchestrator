@@ -65,11 +65,18 @@ strong_floor = 1.0
 	api.Mu.Lock()
 	api.Parents[source] = github.IssueRef{Number: 19, Repository: repo}
 	api.Milestones = []githubtest.TestMilestone{{Number: 9, Title: "next"}}
-	api.Issues = []githubtest.TestIssue{{
-		PostedIssue: githubtest.PostedIssue{Number: source, Title: "Control", Labels: []string{"area/core"}, Milestone: 9},
-		State:       "OPEN",
-		AuthorID:    githubtest.AppID,
-	}}
+	api.Issues = []githubtest.TestIssue{
+		{
+			PostedIssue: githubtest.PostedIssue{Number: source, Title: "Control", Labels: []string{"area/core"}, Milestone: 9},
+			State:       "OPEN",
+			AuthorID:    githubtest.AppID,
+		},
+		{
+			PostedIssue: githubtest.PostedIssue{Number: 19, Title: "Architecture epic"},
+			State:       "OPEN",
+			IssueType:   issues.EpicType,
+		},
+	}
 	api.Mu.Unlock()
 	holds, err := decisions.New(store, decisions.NewAppGitHub(client, func(int) string { return "" }), nil, decisions.Config{Prefix: issues.ToolPrefix})
 	if err != nil {

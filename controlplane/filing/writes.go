@@ -3,11 +3,13 @@ package filing
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -165,41 +167,187 @@ func (p *pass) issueBody(submitted string, rec *draftRecord) string {
 	return body.String()
 }
 
-func (p *pass) settleParents(ctx context.Context) error {
+func (p *pass) settleTypes(ctx context.Context) (string, error) {
 	for _, draft := range p.batch.Drafts {
 		rec := p.Drafts[draft.Key]
-		if rec.Standing == 0 || rec.Match != 0 || rec.ParentSettled {
+		if rec.Standing == 0 || !rec.Epic || rec.TypeSettled {
 			continue
 		}
-		if p.Parent.Number != 0 {
-			if err := p.settleParent(ctx, rec.Standing); err != nil {
-				return err
-			}
+		issue, err := p.filer.cache.RefreshIssue(ctx, rec.Standing)
+		if errors.Is(err, github.ErrNotFound) {
+			return fmt.Sprintf("Issue #%d no longer stands for epic draft %s because it is missing.", rec.Standing, field.CodeSpan(draft.Key)), nil
 		}
-		rec.ParentSettled = true
+		if err != nil {
+			return "", err
+		}
+		if !strings.EqualFold(issue.Type, issues.EpicType) {
+			if rec.Match != 0 || issue.Type != "" {
+				return fmt.Sprintf("Issue #%d stands for epic draft %s but no longer has the Epic type.", rec.Standing, field.CodeSpan(draft.Key)), nil
+			}
+			// A repeat observes the type before setting it again.
+			writeErr := p.filer.gh.SetEpicType(ctx, rec.Standing)
+			if writeErr != nil && !github.WriteRefused(writeErr) {
+				return "", writeErr
+			}
+			issue, err = p.filer.cache.RefreshIssue(ctx, rec.Standing)
+			if err != nil {
+				return "", err
+			}
+			if !strings.EqualFold(issue.Type, issues.EpicType) {
+				return fmt.Sprintf("GitHub did not confirm the Epic type for #%d. Verify that the App has push access and the Epic type is available.", rec.Standing), nil
+			}
+			p.filer.cache.InvalidateIssue(rec.Standing)
+		}
+		rec.TypeSettled = true
 		if err := p.save(ctx, Filing, ""); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return "", nil
 }
 
-func (p *pass) settleParent(ctx context.Context, child int) error {
-	parent, err := p.filer.gh.IssueParent(ctx, child)
-	if err != nil || parent.Number != 0 {
-		return err
+func (p *pass) settleParents(ctx context.Context) (bool, string, error) {
+	prior := make(map[int][]issues.IssueRef)
+	for _, draft := range p.batch.Drafts {
+		rec := p.Drafts[draft.Key]
+		if rec.Standing == 0 || rec.Match != 0 {
+			continue
+		}
+		plan := rec.Relations
+		if !rec.ParentSettled {
+			full, why, err := p.placeDraft(ctx, rec.Standing, plan, prior[plan.Parent.Number])
+			if errors.Is(err, github.ErrNotFound) {
+				return false, fmt.Sprintf("Cannot place #%d under #%d because the child issue is missing.", rec.Standing, plan.Parent.Number), nil
+			}
+			if why != "" || err != nil {
+				return false, why, err
+			}
+			if full {
+				pending := PendingPlacement{DraftKey: draft.Key, Parent: plan.Parent.Number, Child: rec.Standing}
+				if p.Pending == nil || *p.Pending != pending || p.row.Phase != string(Filing) {
+					p.Pending = &pending
+					if err := p.save(ctx, Filing, "epic placement pending"); err != nil {
+						return false, "", err
+					}
+				}
+				return true, "", nil
+			}
+			if p.Pending != nil && p.Pending.DraftKey == draft.Key {
+				p.Pending = nil
+			}
+			rec.ParentSettled = true
+			if err := p.save(ctx, Filing, ""); err != nil {
+				return false, "", err
+			}
+		}
+		if plan != nil && plan.ParentObserved {
+			prior[plan.Parent.Number] = append(prior[plan.Parent.Number], p.localRef(rec.Standing))
+		}
 	}
-	// The initial read finds a link whose checkpoint was lost. GitHub
-	// refuses to replace a parent that appeared between the read and write.
-	if err := p.filer.gh.AddSubIssue(ctx, p.Parent, child); err != nil {
-		return fmt.Errorf("add #%d under %s#%d: %w", child, p.Parent.Repository, p.Parent.Number, err)
+	return false, "", nil
+}
+
+func (p *pass) placeDraft(ctx context.Context, child int, plan *draftRelations, prior []issues.IssueRef) (bool, string, error) {
+	if plan.Parent.Number == 0 || plan.Parent.Number == child {
+		return false, "", nil
 	}
-	parent, err = p.filer.gh.IssueParent(ctx, child)
-	if err != nil {
-		return err
+	observe := func() (bool, error) {
+		parent, err := p.filer.gh.IssueParent(ctx, child)
+		plan.ParentObserved = err == nil && parent.Number == plan.Parent.Number && strings.EqualFold(parent.Repository, plan.Parent.Repository)
+		return parent.Number != 0, err
 	}
-	if parent.Number == 0 {
-		return fmt.Errorf("parent of #%d is not visible after linking", child)
+	if attached, err := observe(); attached || err != nil {
+		return false, "", err
 	}
-	return nil
+	capacity := func() ([]issues.IssueRef, bool, string, error) {
+		children, full, why, err := p.parentCapacity(ctx, plan.Parent, child, prior)
+		if full && plan.ParentRejection != nil {
+			// An observed full list supersedes the refusal. A later pass can
+			// place the child once that same list shows room.
+			plan.ParentRejection = nil
+			err = p.save(ctx, Filing, "")
+		}
+		return children, full, why, err
+	}
+	children, full, why, err := capacity()
+	if full || why != "" || err != nil {
+		return full, why, err
+	}
+	if plan.ParentRejection != nil && plan.ParentRejection.Full {
+		moved := slices.ContainsFunc(plan.ParentRejection.Members, func(ref issues.IssueRef) bool {
+			present, _ := issues.RelationCapacity(children, ref, issues.RelationLimit)
+			return !present
+		})
+		if !moved {
+			return true, "", nil
+		}
+		// A split can free a place while leaving the visible count unchanged.
+		// Once a previously listed child is gone and there is room, try again.
+		plan.ParentRejection = nil
+	}
+	if plan.ParentRejection == nil {
+		// A repeat reads the child's parent before writing, and this add
+		// cannot replace a parent that appeared after the read.
+		if err := p.filer.gh.AddSubIssue(ctx, plan.Parent, child); err != nil {
+			rejection := github.RejectedRelation(err)
+			if rejection == nil {
+				return false, "", err
+			}
+			plan.ParentRejection = &placementRejection{RelationRejection: *rejection}
+			if rejection.Full {
+				plan.ParentRejection.Members = children
+			}
+			if err := p.save(ctx, Filing, ""); err != nil {
+				return false, "", err
+			}
+		}
+		if attached, err := observe(); attached || err != nil {
+			return false, "", err
+		}
+	}
+	if plan.ParentRejection != nil {
+		_, full, why, err := capacity()
+		if full || why != "" || err != nil {
+			return full, why, err
+		}
+		if plan.ParentRejection.Full {
+			return true, "", nil
+		}
+		return false, fmt.Sprintf("GitHub refused to place #%d under #%d (%s).", child, plan.Parent.Number, plan.ParentRejection.Detail()), nil
+	}
+	return false, "", fmt.Errorf("parent of #%d is not visible after linking", child)
+}
+
+func (p *pass) parentCapacity(ctx context.Context, parent github.IssueRef, child int, prior []issues.IssueRef) ([]issues.IssueRef, bool, string, error) {
+	if !strings.EqualFold(parent.Repository, p.localRef(0).Repository) {
+		return nil, false, fmt.Sprintf("Cannot place #%d under an epic outside this repository.", child), nil
+	}
+	epic, why, err := p.openEpic(ctx, parent.Number)
+	if why != "" || err != nil {
+		return nil, false, why, err
+	}
+	var attached []issues.IssueRef
+	for _, ref := range prior {
+		if present, _ := issues.RelationCapacity(epic.SubIssues, ref, issues.RelationLimit); present {
+			continue
+		}
+		// A missing member can be a stale list entry or space freed by the
+		// split. Count the earlier placement only if it is still here.
+		current, err := p.filer.gh.IssueParent(ctx, ref.Number)
+		if errors.Is(err, github.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, false, "", err
+		}
+		if current.Number == parent.Number && strings.EqualFold(current.Repository, parent.Repository) {
+			attached = append(attached, ref)
+		}
+	}
+	children := issues.WithObservedRelations(epic.SubIssues, attached)
+	present, fits := issues.RelationCapacity(children, p.localRef(child), issues.RelationLimit)
+	if present {
+		return nil, false, "", fmt.Errorf("#%d is listed under #%d but its parent is not yet visible", child, parent.Number)
+	}
+	return children, !fits, "", nil
 }

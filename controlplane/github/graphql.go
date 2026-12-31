@@ -44,7 +44,8 @@ const issueFields = `
 		}
 	}
 	blockedBy(first: 100) ` + blockerFields + `
-	subIssues(first: 100) { nodes { number repository { nameWithOwner } } }
+	subIssues(first: 100) ` + blockerFields + `
+	parent { number repository { nameWithOwner } }
 	timelineItems(` + timelineArgs + `) ` + timelineFields + `
 	titleHistory: timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) {
 		nodes { ... on RenamedTitleEvent { ` + renameFields + ` } }
@@ -59,6 +60,12 @@ const blockerFields = `{
 const blockersQuery = `query Blockers($owner: String!, $repo: String!, $number: Int!, $after: String!) {
 	repository(owner: $owner, name: $repo) {
 		issue(number: $number) { blockedBy(first: 100, after: $after) ` + blockerFields + ` }
+	}
+}`
+
+const subIssuesQuery = `query SubIssues($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+	repository(owner: $owner, name: $repo) {
+		issue(number: $number) { subIssues(first: 100, after: $after) ` + blockerFields + ` }
 	}
 }`
 
@@ -283,6 +290,7 @@ type graphIssue struct {
 	Labels                             connection[graphLabel]
 	IssueFieldValues                   *connection[graphIssueFieldValue]
 	BlockedBy, SubIssues               connection[graphIssueRef]
+	Parent                             *graphIssueRef
 	TimelineItems, TitleHistory        connection[graphEvent]
 	IncludesCreatedEdit                bool
 	UserContentEdits                   *connection[*graphBodyEdit]
@@ -381,6 +389,33 @@ func issueRefs(items []graphIssueRef) []IssueRef {
 	return refs
 }
 
+// issueRelations includes closed endpoints and follows every page.
+func (c *Client) issueRelations(ctx context.Context, number int, page connection[graphIssueRef], query string) ([]IssueRef, error) {
+	refs := issueRefs(page.Nodes)
+	cursors := make(map[string]bool)
+	for page.PageInfo.HasNextPage {
+		after, err := nextPage(page.PageInfo, cursors)
+		if err != nil {
+			return nil, err
+		}
+		data, err := graphQuery[struct {
+			Issue *struct{ BlockedBy, SubIssues connection[graphIssueRef] }
+		}](ctx, c, query, map[string]any{"number": number, "after": after})
+		if err != nil {
+			return nil, err
+		}
+		if data.Issue == nil {
+			return nil, ErrNotFound
+		}
+		page = data.Issue.BlockedBy
+		if query == subIssuesQuery {
+			page = data.Issue.SubIssues
+		}
+		refs = append(refs, issueRefs(page.Nodes)...)
+	}
+	return refs, nil
+}
+
 func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, error) {
 	if node.IssueFieldValues == nil {
 		return Issue{}, fmt.Errorf("GitHub issue #%d has unreadable issue field values", node.Number)
@@ -398,8 +433,6 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 		ClosedAt:    node.ClosedAt,
 		Author:      node.Author.actor(),
 		BodyEdit:    Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
-		BlockedBy:   issueRefs(node.BlockedBy.Nodes),
-		SubIssues:   issueRefs(node.SubIssues.Nodes),
 		Labels:      make(map[string]Attribution, len(node.Labels.Nodes)),
 		FieldValues: make(map[string]string),
 	}
@@ -411,29 +444,17 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	}
 	// A page of completed blockers cannot establish readiness while another
 	// page remains. The inline page covers issues with at most 100 links.
-	if node.BlockedBy.PageInfo.HasNextPage {
-		cursors := make(map[string]bool)
-		page := node.BlockedBy
-		for {
-			after, err := nextPage(page.PageInfo, cursors)
-			if err != nil {
-				return Issue{}, err
-			}
-			if after == nil {
-				break
-			}
-			data, err := graphQuery[struct {
-				Issue *struct{ BlockedBy connection[graphIssueRef] }
-			}](ctx, c, blockersQuery, map[string]any{"number": node.Number, "after": after})
-			if err != nil {
-				return Issue{}, err
-			}
-			if data.Issue == nil {
-				return Issue{}, ErrNotFound
-			}
-			page = data.Issue.BlockedBy
-			issue.BlockedBy = append(issue.BlockedBy, issueRefs(page.Nodes)...)
-		}
+	if node.Parent != nil {
+		issue.Parent = node.Parent.ref()
+	}
+	var err error
+	issue.BlockedBy, err = c.issueRelations(ctx, node.Number, node.BlockedBy, blockersQuery)
+	if err != nil {
+		return Issue{}, err
+	}
+	issue.SubIssues, err = c.issueRelations(ctx, node.Number, node.SubIssues, subIssuesQuery)
+	if err != nil {
+		return Issue{}, err
 	}
 	for _, assignee := range node.Assignees.Nodes {
 		issue.Assignees = append(issue.Assignees, assignee.actor())

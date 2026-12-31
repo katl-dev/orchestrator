@@ -36,3 +36,15 @@ func relationLimit(limit int) int {
 	}
 	return limit
 }
+
+// WithObservedRelations includes earlier verified links that a later read may
+// temporarily omit. Visible links count once and neither input is changed.
+func WithObservedRelations(relations, observed []IssueRef) []IssueRef {
+	combined := relations[:len(relations):len(relations)]
+	for _, ref := range observed {
+		if !slices.ContainsFunc(combined, ref.same) {
+			combined = append(combined, ref)
+		}
+	}
+	return combined
+}

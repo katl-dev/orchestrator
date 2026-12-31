@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -45,6 +47,57 @@ func (c *Client) SetIssueMilestone(ctx context.Context, n, milestone int) error 
 	}
 	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]*int{"milestone": value}, nil)
 	return err
+}
+
+// SetEpicType requests the Epic type. The caller reads the live type before
+// writing and after the write, since GitHub can drop the value.
+func (c *Client) SetEpicType(ctx context.Context, n int) error {
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]string{"type": issues.EpicType}, nil)
+	return err
+}
+
+var relationLimitMessage = regexp.MustCompile(`(?:maximum|limit|at most|more than)[^0-9]*` + strconv.Itoa(issues.RelationLimit) + `\b`)
+
+// RelationRejection preserves a definitive write refusal across the read-back
+// that distinguishes a concurrent success, a full relation and other errors.
+type RelationRejection struct {
+	Reason string `json:"reason"`
+	Full   bool   `json:"full,omitempty"`
+}
+
+// Detail renders a bounded diagnostic for the filing or dependency hold.
+func (r RelationRejection) Detail() string {
+	reason := []rune(strings.Join(strings.Fields(r.Reason), " "))
+	if len(reason) > field.LineCap {
+		reason = append(reason[:field.LineCap-1], '…')
+	}
+	return field.CodeSpan(string(reason))
+}
+
+// RejectedRelation distinguishes permanent API refusals from failed or
+// unconfirmed requests. A status code by itself does not establish capacity.
+func RejectedRelation(err error) *RelationRejection {
+	if !WriteRefused(err) {
+		return nil
+	}
+	var status *StatusError
+	errors.As(err, &status)
+	rejection := &RelationRejection{Reason: status.Error()}
+	if status.Message != "" {
+		rejection.Reason += ": " + status.Message
+	}
+	if status.Status != http.StatusUnprocessableEntity {
+		return rejection
+	}
+	for line := range strings.SplitSeq(strings.ToLower(status.Message), "\n") {
+		if relationLimitMessage.MatchString(line) &&
+			(strings.Contains(line, "sub-issue") || strings.Contains(line, "sub_issue") || strings.Contains(line, "blocker") ||
+				strings.Contains(line, "blocked by") || strings.Contains(line, "blocked_by") || strings.Contains(line, "dependenc")) {
+			rejection.Full = true
+			break
+		}
+	}
+	return rejection
 }
 
 // SetIssueBody replaces the issue body. The caller compares the live body

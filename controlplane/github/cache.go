@@ -61,6 +61,7 @@ type Issue struct {
 	Labels                                map[string]Attribution
 	FieldValues                           map[string]string
 	BlockedBy, SubIssues                  []IssueRef
+	Parent                                IssueRef
 	CreatedAt, UpdatedAt, ClosedAt        time.Time
 	Author                                Actor
 	TitleEdit, BodyEdit                   Attribution

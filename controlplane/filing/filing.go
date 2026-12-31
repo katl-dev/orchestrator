@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,15 +90,20 @@ func batchSource(id string) (int, error) {
 }
 
 type Draft struct {
-	Key       string
-	Title     field.Line
-	Body      field.Prose
-	Kind      string
-	Defect    bool
-	Areas     []string
-	Priority  string
-	Decisions []issues.Decision
-	Workflow  *roles.OperatorWorkflow
+	Key         string
+	Title       field.Line
+	Body        field.Prose
+	Kind        string
+	Defect      bool
+	Areas       []string
+	Priority    string
+	Decisions   []issues.Decision
+	Workflow    *roles.OperatorWorkflow
+	Parent      int
+	ParentDraft string   // Key of an earlier epic draft.
+	After       []string // Keys of earlier drafts this draft waits on.
+	BlockedBy   []int
+	Blocks      []int
 	// NoPlan is set for direct tasks, including tasks drafted by the Designer.
 	NoPlan bool
 }
@@ -115,6 +121,14 @@ type Result struct {
 	State     State
 	Issues    []int  // The standing issue for each draft in order, or zero if pending or over limit.
 	OverLimit []bool // Whether each draft was left unfiled by the release limit.
+	Pending   *PendingPlacement
+}
+
+// PendingPlacement identifies the next child that needs room in an epic.
+type PendingPlacement struct {
+	DraftKey string `json:"draft_key"`
+	Parent   int    `json:"parent"`
+	Child    int    `json:"child"`
 }
 
 // The store indexes standing, match and create.intent_at, and reads found and
@@ -127,6 +141,9 @@ type draftRecord struct {
 	Create        github.KeyedCreate      `json:"create"`
 	Standing      int                     `json:"standing,omitempty"`
 	ParentSettled bool                    `json:"parent_settled,omitempty"`
+	Relations     *draftRelations         `json:"relations,omitempty"`
+	Epic          bool                    `json:"epic,omitempty"`
+	TypeSettled   bool                    `json:"type_settled,omitempty"`
 	Workflow      *roles.OperatorWorkflow `json:"workflow,omitempty"`
 	Write         *draftWrite             `json:"write,omitempty"`
 	Found         *foundDraft             `json:"found,omitempty"`
@@ -153,7 +170,9 @@ type hold struct {
 
 type record struct {
 	Drafts          map[string]*draftRecord `json:"drafts,omitempty"`
-	Parent          github.IssueRef         `json:"parent"`
+	Parent          github.IssueRef         `json:"parent"` // Saved default for older drafts without a placement plan.
+	Pending         *PendingPlacement       `json:"pending,omitempty"`
+	Links           []filingLink            `json:"links,omitempty"`
 	Hold            *hold                   `json:"hold,omitempty"`
 	HoldSequence    int                     `json:"hold_sequence,omitempty"`
 	RefusalReleased bool                    `json:"refusal_released,omitempty"`
@@ -197,6 +216,11 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 	if p.row.Phase == string(Refused) {
 		return p.result(Refused), 0, nil
 	}
+	// Callers share a row for the source. Let the batch that owns the child
+	// resume its placement before another batch advances that row.
+	if p.Pending != nil && p.pendingForBatch() == nil {
+		return p.result(Filing), placementRecheck, nil
+	}
 	if p.Hold != nil {
 		released, after, err := p.stepHold(ctx)
 		if err != nil || !released {
@@ -233,8 +257,15 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 			}
 			if p.batch.spreadReview != "" {
 				// Finish placement and field read-back for earlier drafts.
-				if err := p.settle(ctx); err != nil {
+				pending, why, err := p.settle(ctx)
+				if err != nil {
 					return p.result(Filing), 0, err
+				}
+				if pending {
+					return p.result(Filing), placementRecheck, nil
+				}
+				if why != "" {
+					return p.refuse(ctx, hold{What: why})
 				}
 			}
 			return p.refuse(ctx, hold{What: what, DraftKey: draft.Key})
@@ -243,10 +274,18 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 			return p.result(Filing), after, nil
 		}
 	}
-	if err := p.settle(ctx); err != nil {
+	pending, why, err := p.settle(ctx)
+	if err != nil {
 		return p.result(Filing), 0, err
 	}
-	if len(p.batch.Drafts) != 0 && p.row.Phase != string(Filed) {
+	if why != "" {
+		return p.refuse(ctx, hold{What: why})
+	}
+	if pending {
+		return p.result(Filing), controlplane.Sooner(after, placementRecheck), nil
+	}
+	if len(p.batch.Drafts) != 0 && (p.row.Phase != string(Filed) || p.RefusalReleased) {
+		p.RefusalReleased = false
 		if err := p.save(ctx, Filed, "batch filed"); err != nil {
 			return p.result(Filing), 0, err
 		}
@@ -254,11 +293,22 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 	return p.result(Filed), after, nil
 }
 
-func (p *pass) settle(ctx context.Context) error {
-	if err := p.settleParents(ctx); err != nil {
-		return err
+const placementRecheck = 30 * time.Second
+
+func (p *pass) settle(ctx context.Context) (pending bool, refusal string, err error) {
+	if err := p.resolveStanding(ctx); err != nil {
+		return false, "", err
 	}
-	return p.settlePriorities(ctx)
+	if why, err := p.settleTypes(ctx); why != "" || err != nil {
+		return false, why, err
+	}
+	if pending, why, err := p.settleParents(ctx); pending || why != "" || err != nil {
+		return pending, why, err
+	}
+	if why, err := p.settleLinks(ctx); why != "" || err != nil {
+		return false, why, err
+	}
+	return false, "", p.settlePriorities(ctx)
 }
 
 func (p *pass) markerKey(key string) string {
@@ -293,11 +343,21 @@ func (p *pass) activeState() State {
 	return Filing
 }
 
+func (p *pass) pendingForBatch() *PendingPlacement {
+	if p.Pending != nil && slices.ContainsFunc(p.batch.Drafts, func(d Draft) bool { return d.Key == p.Pending.DraftKey }) {
+		return p.Pending
+	}
+	return nil
+}
+
 func (p *pass) result(state State) Result {
 	result := Result{
 		State:     state,
 		Issues:    make([]int, len(p.batch.Drafts)),
 		OverLimit: make([]bool, len(p.batch.Drafts)),
+	}
+	if state == Filing {
+		result.Pending = p.pendingForBatch()
 	}
 	for i, draft := range p.batch.Drafts {
 		if rec := p.Drafts[draft.Key]; rec != nil {
@@ -363,6 +423,14 @@ func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
 	}
 	if gate.DraftKey == "" {
 		p.RefusalReleased = true
+		for _, rec := range p.Drafts {
+			if rec.Relations != nil {
+				rec.Relations.ParentRejection = nil
+			}
+		}
+		for i := range p.Links {
+			p.Links[i].Rejection = nil
+		}
 	} else {
 		p.Drafts[gate.DraftKey].Create.Release()
 	}

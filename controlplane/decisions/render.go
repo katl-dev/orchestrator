@@ -116,9 +116,9 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 		release = "to release the item and check the settings again"
 	case HoldFiling:
 		heading = "issue filing refused"
-		reason = "The batch failed validation before filing."
-		steps = "If the batch still fails validation when released, filing stops. File by hand any drafts that should become issues."
-		release = "to validate the batch once more"
+		reason = "Filing could not finish the batch."
+		steps = "Correct the problem described above. If filing still fails after release, it stops. File by hand any drafts that should become issues, and complete missing links and placements."
+		release = "to check the filing once more"
 		if r.Unconfirmed {
 			heading = "issue filing outcome is unknown"
 			reason = "GitHub did not confirm the create and the lookups found no issue with its marker. A second issue could still appear."
