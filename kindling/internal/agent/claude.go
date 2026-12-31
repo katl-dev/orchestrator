@@ -125,6 +125,7 @@ type claudeLine struct {
 	IsError          bool            `json:"is_error"`
 	Result           string          `json:"result"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
+	Message          json.RawMessage `json:"message"`
 	ModelUsage       map[string]struct {
 		InputTokens              int64 `json:"inputTokens"`
 		OutputTokens             int64 `json:"outputTokens"`
@@ -134,7 +135,9 @@ type claudeLine struct {
 }
 
 func (c *Claude) Decode(stream io.Reader, emit func(Event) error) error {
-	return decodeLines(stream, func(raw []byte) error {
+	tools := toolObserver{calls: map[string]struct{}{}, readPaths: map[string]struct{}{}}
+	reads := map[string]string{}
+	return tools.decode(stream, emit, func(raw []byte, emit func(Event) error) error {
 		var l claudeLine
 		if err := json.Unmarshal(raw, &l); err != nil {
 			return nil
@@ -144,11 +147,51 @@ func (c *Claude) Decode(stream io.Reader, emit func(Event) error) error {
 			return emit(Event{Kind: EventSession, Session: l.SessionID})
 		case l.Type == "system" && l.Subtype == "compact_boundary":
 			return emit(Event{Kind: EventCompaction})
+		case l.Type == "assistant" || l.Type == "user":
+			observeClaudeTools(l, &tools, reads)
 		case l.Type == "result":
 			return c.decodeResult(l, emit)
 		}
 		return nil
 	})
+}
+
+func observeClaudeTools(l claudeLine, tools *toolObserver, reads map[string]string) {
+	var message struct {
+		Content []struct {
+			Type      string          `json:"type"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Input     json.RawMessage `json:"input"`
+			ToolUseID string          `json:"tool_use_id"`
+			IsError   bool            `json:"is_error"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(l.Message, &message); err != nil {
+		return
+	}
+	for _, block := range message.Content {
+		switch {
+		case l.Type == "assistant" && (block.Type == "tool_use" || block.Type == "server_tool_use"):
+			tools.call(block.ID)
+			if block.Name == "Read" && block.ID != "" {
+				var input struct {
+					FilePath string `json:"file_path"`
+				}
+				if json.Unmarshal(block.Input, &input) == nil {
+					if name := worktreeReadPath(input.FilePath); name != "" {
+						reads[block.ID] = name
+					}
+				}
+			}
+		case l.Type == "user" && block.Type == "tool_result" && !block.IsError:
+			// A reported Read counts as a call even if it failed. Only a
+			// successful result is evidence that the file was opened.
+			if name := reads[block.ToolUseID]; name != "" {
+				tools.readPaths[name] = struct{}{}
+			}
+		}
+	}
 }
 
 // decodeResult handles the final line. modelUsage is cumulative over the

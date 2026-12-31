@@ -1,7 +1,10 @@
 package attempt
 
 import (
+	"encoding/json"
+	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +14,34 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
+
+type observationStream struct {
+	agent.Harness
+	tools *agent.ToolObservations
+}
+
+func (s observationStream) Decode(_ io.Reader, emit func(agent.Event) error) error {
+	if s.tools != nil {
+		if err := emit(agent.Event{Kind: agent.EventTools, Tools: s.tools}); err != nil {
+			return err
+		}
+	}
+	if err := emit(agent.Event{Kind: agent.EventResult, Result: json.RawMessage(`{"done":true}`)}); err != nil {
+		return err
+	}
+	return emit(agent.Event{Kind: agent.EventEnd})
+}
+
+// Reject dropping the reduction at the shared turn boundary or replacing an
+// absent observation with a known zero.
+func TestDecodeRunCarriesToolObservations(t *testing.T) {
+	for _, tools := range []*agent.ToolObservations{nil, {Calls: 2}, {Calls: 0, ReadPaths: []string{}}} {
+		run, completed, _, err := decodeRun(observationStream{tools: tools}, strings.NewReader(""), "model", "", nil, nil, nil, nil)
+		if err != nil || !completed || string(run.Result) != `{"done":true}` || !reflect.DeepEqual(run.Tools, tools) {
+			t.Errorf("run = %+v, tools = %+v, completed = %v, error = %v, want tools %+v and a completed run", run, run.Tools, completed, err, tools)
+		}
+	}
+}
 
 // Pricing must subtract only the matching baseline, honor a model's own
 // configured rate (even zero), and identify when the profile rate was used.

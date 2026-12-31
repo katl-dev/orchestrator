@@ -28,6 +28,7 @@ func TestConformance(t *testing.T) {
 				{Kind: EventSession, Session: "11b70ecf-ae2c-4d2a-aba6-fc4c651a87e3"},
 				{Kind: EventUsage, Usage: Usage{Model: "claude-haiku-5-5", Input: 4, Output: 456, CacheRead: 32826, CacheWrite: 33147}},
 				{Kind: EventResult, Result: json.RawMessage(`{"answer":"hi"}`)},
+				{Kind: EventTools, Tools: &ToolObservations{Calls: 2, ReadPaths: []string{"a.txt"}}},
 				{Kind: EventEnd},
 			},
 		},
@@ -41,6 +42,7 @@ func TestConformance(t *testing.T) {
 				{Kind: EventSession, Session: "11b70ecf-ae2c-4d2a-aba6-fc4c651a87e3"},
 				{Kind: EventUsage, Usage: Usage{Model: "claude-haiku-5-5", Input: 6, Output: 508, CacheRead: 65973, CacheWrite: 33379}},
 				{Kind: EventResult, Result: json.RawMessage(`{"answer":"again"}`)},
+				{Kind: EventTools, Tools: &ToolObservations{Calls: 1, ReadPaths: []string{}}},
 				{Kind: EventEnd},
 			},
 		},
@@ -52,6 +54,7 @@ func TestConformance(t *testing.T) {
 				{Kind: EventSession, Session: "01a23cc5-a297-79f2-9993-e9211bc07e1d"},
 				{Kind: EventUsage, Usage: Usage{Input: 19185, Output: 28}},
 				{Kind: EventResult, Result: json.RawMessage(`{"answer":"I can’t access ` + "`a.txt`" + ` in this read-only workspace."}`)},
+				{Kind: EventTools, Tools: &ToolObservations{}},
 				{Kind: EventEnd},
 			},
 		},
@@ -65,6 +68,7 @@ func TestConformance(t *testing.T) {
 				{Kind: EventSession, Session: "01a23cc5-a297-79f2-9993-e9211bc07e1d"},
 				{Kind: EventUsage, Usage: Usage{Input: 57621 - 25856, Output: 48, CacheRead: 25856}},
 				{Kind: EventResult, Result: json.RawMessage(`{"answer":"three"}`)},
+				{Kind: EventTools, Tools: &ToolObservations{}},
 				{Kind: EventEnd},
 			},
 		},
@@ -83,6 +87,38 @@ func TestConformance(t *testing.T) {
 	}
 }
 
+// Reject counting event lines instead of call IDs, counting one path for each
+// read, or retaining arguments, result text, and non-worktree paths.
+func TestRecordedToolObservations(t *testing.T) {
+	for _, tt := range []struct {
+		harness Harness
+		want    string
+	}{
+		{&Claude{}, `{"calls":8,"read_paths":["a.txt","z.txt"]}`},
+		{&Codex{}, `{"calls":5,"read_paths":null}`},
+	} {
+		t.Run(tt.harness.Name(), func(t *testing.T) {
+			var got []string
+			for _, e := range decodeFixture(t, tt.harness, tt.harness.Name()+"-tools.jsonl") {
+				if e.Kind != EventTools {
+					continue
+				}
+				data, err := json.Marshal(e.Tools)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, string(data))
+			}
+			if !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("tool observations = %v, want %s", got, tt.want)
+			}
+			if got := decodeString(t, tt.harness, "unavailable stream\n"); len(got) != 0 {
+				t.Errorf("unavailable stream produced events: %+v", got)
+			}
+		})
+	}
+}
+
 func TestDecodeFailures(t *testing.T) {
 	claudeErr := `{"type":"system","subtype":"init","session_id":"s"}
 {"type":"result","subtype":"error_max_turns","is_error":true,"result":"stopped","structured_output":{"x":1},"modelUsage":{}}
@@ -90,6 +126,7 @@ func TestDecodeFailures(t *testing.T) {
 	got := decodeString(t, &Claude{}, claudeErr)
 	want := []Event{
 		{Kind: EventSession, Session: "s"},
+		{Kind: EventTools, Tools: &ToolObservations{ReadPaths: []string{}}},
 		{Kind: EventEnd, Failed: true, Message: "error_max_turns: stopped"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -103,6 +140,7 @@ not json from a diagnostic
 	got = decodeString(t, &Codex{}, codexErr)
 	want = []Event{
 		{Kind: EventSession, Session: "t"},
+		{Kind: EventTools, Tools: &ToolObservations{}},
 		{Kind: EventEnd, Failed: true, Message: "usage limit"},
 	}
 	if !reflect.DeepEqual(got, want) {
