@@ -53,6 +53,10 @@ type Review struct {
 	Concluded    bool                 `json:"concluded,omitempty"`
 	CarriedFrom  int64                `json:"carried_from,omitempty"` // Generation of the direct review.
 
+	// OpenIssuesAtFiling freezes cited issue openness before the batch starts.
+	// Nil means it has not been observed. A non-nil empty list means none are open.
+	OpenIssuesAtFiling []int `json:"open_issues_at_filing,omitzero"`
+
 	// Findings are in the reviewer's order, so entry i is finding i+1.
 	// An empty non-nil slice means the review had no findings. Nil means the
 	// record has no entries, as in an older review or a carried approval.

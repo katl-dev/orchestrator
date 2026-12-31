@@ -30,7 +30,11 @@ func checkerLeaseContext(t *testing.T) *controlplane.ResultContext {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &controlplane.ResultContext{Elsewhere: [][]field.Location{{site}, nil, nil}, FollowUpKeys: []string{"fix-parser"}}
+	return &controlplane.ResultContext{
+		Elsewhere:    [][]field.Location{{site}, nil, nil},
+		OpenIssues:   [][]int{nil, {123}},
+		FollowUpKeys: []string{"fix-parser"},
+	}
 }
 
 func checkedFinding(number, confirmed, duplicate string) string {
@@ -93,6 +97,8 @@ func TestRunnerValidatesWithLeaseResultContext(t *testing.T) {
 		{"missing finding", "checker", checkerBody(first, second), checker, measures.OutcomeFailed},
 		{"out-of-range finding", "checker", checkerBody(first, second, third, checkedFinding("4", "[]", "null")), checker, measures.OutcomeFailed},
 		{"site belongs to another finding", "checker", checkerBody(first, checkedFinding("2", checkedSite, "null"), third), checker, measures.OutcomeFailed},
+		{"issue listed for this finding", "checker", checkerBody(first, checkedFinding("2", "[]", `"#123"`), third), checker, measures.OutcomeDone},
+		{"issue listed for another finding", "checker", checkerBody(checkedFinding("1", checkedSite, `"#123"`), second, third), checker, measures.OutcomeFailed},
 		{"unknown follow-up key", "checker", checkerBody(checkedFinding("1", checkedSite, `"unknown"`), second, third), checker, measures.OutcomeFailed},
 		{"later review carries an earlier finding", "reviewer", reviewerBody(`"2"`), later, measures.OutcomeDone},
 		{"later review carries an out-of-range finding", "reviewer", reviewerBody(`"3"`), later, measures.OutcomeFailed},
@@ -259,6 +265,14 @@ func TestRunnerRejectsMalformedLeaseResultContext(t *testing.T) {
 			"elsewhere[0].sites[0]",
 			&apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{
 				{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 0}}},
+			}},
+		},
+		{
+			"zero open issue",
+			"elsewhere[1].open_issues[1]",
+			&apiv1.ResultContext{Elsewhere: []*apiv1.ResultContext_Finding{
+				{},
+				{OpenIssues: []int64{123, 0}},
 			}},
 		},
 		{"empty follow-up key", "follow_up_keys[1]", &apiv1.ResultContext{FollowUpKeys: []string{"fix-parser", ""}}},

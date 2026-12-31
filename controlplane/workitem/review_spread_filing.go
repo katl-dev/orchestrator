@@ -35,7 +35,13 @@ type spreadFilingOutcome struct {
 	DuplicateKey string
 }
 
-func (r reviewController) fileHeadArchitecture(ctx context.Context, key controlplane.Key, issue int, pr github.PR, duplicates []filing.Draft, filed filing.Result) (bool, time.Duration, error) {
+type spreadDuplicate struct {
+	text  issues.Text
+	draft int // One-based index in the combined filing batch.
+	issue int // Existing issue accepted by the checker and open at filing.
+}
+
+func (r reviewController) fileHeadArchitecture(ctx context.Context, key controlplane.Key, issue int, pr github.PR, drafts []filing.Draft, filed filing.Result, duplicates []spreadDuplicate) (bool, time.Duration, error) {
 	var record headArchitecture
 	var row gateCheckRow
 	if err := row.load(ctx, r.store, architectureKey(key, pr.Number), &record); err != nil {
@@ -91,7 +97,7 @@ func (r reviewController) fileHeadArchitecture(ctx context.Context, key controlp
 	if err != nil {
 		return false, 0, err
 	}
-	corpus := spreadDuplicateCorpus(duplicates, filed)
+	corpus, standing := spreadDuplicateCorpus(drafts, filed, duplicates)
 	survivors := make(map[architectureCitation][]string)
 	for id, citation := range merge.Active {
 		survivors[citation] = merge.DecisionPaths[id]
@@ -128,12 +134,8 @@ func (r reviewController) fileHeadArchitecture(ctx context.Context, key controlp
 				return false, 0, err
 			}
 			if duplicate != 0 {
-				outcome := spreadFilingOutcome{
-					DuplicateKey:  duplicates[duplicate-1].Key,
-					SpreadOutcome: filing.SpreadOutcome{State: filing.SpreadCovered, Issue: filed.Issues[duplicate-1]},
-				}
 				for _, c := range answer.Candidates {
-					outcomes[c.Candidate] = outcome
+					outcomes[c.Candidate] = standing[duplicate]
 				}
 				continue
 			}
@@ -259,15 +261,26 @@ func (r reviewController) readMergedSpread(ctx context.Context, pr github.PR, me
 	return r.readSpreadHead(ctx, &merge.Read, &merge.Started)
 }
 
-func spreadDuplicateCorpus(duplicates []filing.Draft, filed filing.Result) map[int]issues.Text {
-	// Only a selected duplicate with a standing issue can cover a correction.
+func spreadDuplicateCorpus(drafts []filing.Draft, filed filing.Result, duplicates []spreadDuplicate) (map[int]issues.Text, map[int]spreadFilingOutcome) {
+	// A citation can name an existing issue directly. A draft only covers a
+	// correction after filing has assigned it a standing issue.
 	corpus := make(map[int]issues.Text)
-	for i, draft := range duplicates {
-		if draft.Key != "" && i < len(filed.Issues) && filed.Issues[i] != 0 {
-			corpus[i+1] = issues.Text{Title: draft.Title.Markdown(), Body: draft.Body.Markdown()}
+	standing := make(map[int]spreadFilingOutcome)
+	for i, duplicate := range duplicates {
+		number := duplicate.issue
+		var key string
+		if draft := duplicate.draft; draft > 0 && draft <= len(filed.Issues) {
+			number, key = filed.Issues[draft-1], drafts[draft-1].Key
+		}
+		if number != 0 {
+			corpus[i+1] = duplicate.text
+			standing[i+1] = spreadFilingOutcome{
+				SpreadOutcome: filing.SpreadOutcome{State: filing.SpreadCovered, Issue: number},
+				DuplicateKey:  key,
+			}
 		}
 	}
-	return corpus
+	return corpus, standing
 }
 
 func (record headArchitecture) hasCorrections(active map[string]architectureCitation) bool {

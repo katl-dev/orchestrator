@@ -5839,6 +5839,7 @@ func (x *PauseResponse) GetUrl() string {
 type ResultContext_Finding struct {
 	state         protoimpl.MessageState        `protogen:"open.v1"`
 	Sites         []*ResultContext_Finding_Site `protobuf:"bytes,1,rep,name=sites,proto3" json:"sites,omitempty"`
+	OpenIssues    []int64                       `protobuf:"varint,2,rep,packed,name=open_issues,json=openIssues,proto3" json:"open_issues,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5876,6 +5877,13 @@ func (*ResultContext_Finding) Descriptor() ([]byte, []int) {
 func (x *ResultContext_Finding) GetSites() []*ResultContext_Finding_Site {
 	if x != nil {
 		return x.Sites
+	}
+	return nil
+}
+
+func (x *ResultContext_Finding) GetOpenIssues() []int64 {
+	if x != nil {
+		return x.OpenIssues
 	}
 	return nil
 }
@@ -6411,7 +6419,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\aprofile\x18\x02 \x01(\tR\aprofile\"<\n" +
 	"\fJourneySetup\x12\x14\n" +
 	"\x05nodes\x18\x01 \x01(\x05R\x05nodes\x12\x16\n" +
-	"\x06config\x18\x02 \x01(\tR\x06config\"\xea\v\n" +
+	"\x06config\x18\x02 \x01(\tR\x06config\"\x8c\f\n" +
 	"\rResultContext\x12\x1f\n" +
 	"\vlater_round\x18\x01 \x01(\bR\n" +
 	"laterRound\x12)\n" +
@@ -6429,9 +6437,11 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\farchitecture\x18\f \x01(\v2+.orchestrator.v1.ResultContext.ArchitectureR\farchitecture\x12-\n" +
 	"\x12release_candidates\x18\r \x03(\x03R\x11releaseCandidates\x12)\n" +
 	"\x10release_capacity\x18\x0e \x01(\x03R\x0freleaseCapacity\x12\x18\n" +
-	"\arefusal\x18\x0f \x01(\bR\arefusal\x1a|\n" +
+	"\arefusal\x18\x0f \x01(\bR\arefusal\x1a\x9d\x01\n" +
 	"\aFinding\x12A\n" +
-	"\x05sites\x18\x01 \x03(\v2+.orchestrator.v1.ResultContext.Finding.SiteR\x05sites\x1a.\n" +
+	"\x05sites\x18\x01 \x03(\v2+.orchestrator.v1.ResultContext.Finding.SiteR\x05sites\x12\x1f\n" +
+	"\vopen_issues\x18\x02 \x03(\x03R\n" +
+	"openIssues\x1a.\n" +
 	"\x04Site\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\x03R\x04line\x1a\xd1\x05\n" +

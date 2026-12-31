@@ -122,7 +122,12 @@ func (r reviewController) publishReview(ctx context.Context, key controlplane.Ke
 		if err != nil {
 			return progress, err
 		}
-		progress, err = r.keepRecordedReview(ctx, key, rv.PR, rv.Reviewer, reviewOutput(cfg, *rv, found, checks), &rv.Post, checkpoints,
+		author, waiting, err := r.authorFollowUps(ctx, f.Attempts, rv.Head)
+		if err != nil || waiting {
+			return progress, err
+		}
+		// KeepReview recovers a pending or submitted review by its attempt marker.
+		progress, err = r.keepRecordedReview(ctx, key, rv.PR, rv.Reviewer, reviewOutput(cfg, *rv, found, checks, authorFollowUpKeys(author)), &rv.Post, checkpoints,
 			func(ctx context.Context) error { return row.write(ctx, r.store, row.phase, record) })
 		if err != nil || !rv.Post.Submitted {
 			return progress, err

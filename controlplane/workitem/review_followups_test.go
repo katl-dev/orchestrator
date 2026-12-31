@@ -15,21 +15,30 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/target"
 )
 
 type reviewBatchRecorder struct {
-	batches []filing.Batch
-	state   filing.State
-	after   time.Duration
-	err     error
+	batches  []filing.Batch
+	state    filing.State
+	after    time.Duration
+	err      error
+	matches  [][]issues.Issue
+	previews []filing.Batch
 }
 
 func (r *reviewBatchRecorder) File(_ context.Context, batch filing.Batch) (filing.Result, time.Duration, error) {
 	r.batches = append(r.batches, batch)
 	return filing.Result{State: r.state}, r.after, r.err
+}
+
+func (r *reviewBatchRecorder) StrongOpenIssues(_ context.Context, batch filing.Batch) ([][]issues.Issue, error) {
+	r.previews = append(r.previews, batch)
+	return r.matches, nil
 }
 
 func (*reviewBatchRecorder) Workflows(context.Context, int) (filing.IssueWorkflows, error) {
@@ -405,11 +414,26 @@ func TestReviewFollowupsIgnoreUnsupportedDuplicateMarks(t *testing.T) {
 			cfg.Intake.RequiredSection = "Done when"
 			rv := Review{Generation: 1, Dispositions: []review.Disposition{review.FollowUp, review.FollowUp}}
 			found := reviewerResult{Findings: distinctReviewFindings(2)}
-			planned, duplicates := planReviewFollowups(cfg, rv, found, []checkedFinding{{Holds: "yes"}, {Holds: "yes", Duplicate: mark}})
+			planned, duplicates := planReviewFollowups(cfg, rv, found, []checkedFinding{{Holds: "yes"}, {Holds: "yes", Duplicate: mark}}, nil)
 			if len(planned) != 2 || len(duplicates) != 0 {
 				t.Fatalf("planned %d issues and duplicates %v, want two issues", len(planned), duplicates)
 			}
 		})
+	}
+}
+
+// The spike checker sees Investigator keys. Even a matching implementer
+// key cannot make an Investigator draft part of the review batch.
+func TestReviewFollowupsDoesNotSuppressInvestigatorDraftCitation(t *testing.T) {
+	cfg := target.Config{}
+	cfg.Intake.RequiredSection = "Done when"
+	rv := Review{Generation: 1, Spike: true, Dispositions: []review.Disposition{review.FollowUp}}
+	found := reviewerResult{Findings: distinctReviewFindings(1)}
+	planned, duplicates := planReviewFollowups(cfg, rv, found, []checkedFinding{
+		{Holds: "yes", Duplicate: "parser-metrics"},
+	}, []string{"parser-metrics"})
+	if len(planned) != 1 || len(duplicates) != 0 {
+		t.Fatalf("planned %d issues and duplicates %v, want one issue", len(planned), duplicates)
 	}
 }
 
@@ -521,7 +545,7 @@ func TestReviewFollowupsRecordRefusal(t *testing.T) {
 	f.reviewFollowupsRecorded(true)
 	events, err := f.store.Events(t.Context(), f.key)
 	if err != nil || len(r.batches) != 1 || !slices.ContainsFunc(events, func(event controlplane.Event) bool {
-		return strings.Contains(event.Cause, "review follow-up filing refused for #42")
+		return strings.Contains(event.Cause, "follow-up filing refused for #42")
 	}) {
 		t.Fatalf("filing calls = %+v, events = %+v (error %v)", r.batches, events, err)
 	}
@@ -564,5 +588,361 @@ func TestReviewFollowupsRenderWithinBodyCap(t *testing.T) {
 	if title := decision.Title.Markdown(); utf8.RuneCountInString(title) > field.LineCap || !strings.HasPrefix(title, "Decide: ") ||
 		!issues.HasSection(decision.Body.Markdown(), cfg.Intake.RequiredSection) || decision.Priority != "p2" {
 		t.Fatalf("unexpected long decision draft: %+v", decision)
+	}
+}
+
+func (f *reviewFixture) pushAuthorFollowUp(head, key string) {
+	f.t.Helper()
+	result := fmt.Sprintf(`{"status":"done","follow_ups":[{"key":%q,"kind":"task","title":"Improve parser metrics","body":"Track malformed input.\n\n**Done when:** Invalid input increments a counter.","areas":["core"]}]}`, key)
+	f.pushReviewHead(controlplane.Grant{Role: implementer, Profile: "fixture/write/medium"}, head, result)
+}
+
+// Rejects previewing only reported follow-ups, rescanning on every pass or
+// validating the checker against new matches instead of its granted ones.
+func TestCheckerBriefAndSettlementUseIntakeSnapshot(t *testing.T) {
+	f := setupReview(t)
+	f.pushAuthorFollowUp("authored", "parser-metrics")
+	r := f.recordReviewBatches()
+	r.matches = [][]issues.Issue{{{
+		Number: 123,
+		Text: issues.Text{
+			Title: "Handle empty input",
+			Body:  "## Problem\n\nEmpty input fails.\nAdd coverage.\n\n## Done when\nInput succeeds.",
+		},
+	}}}
+	f.reviewPass()
+	finder := f.grant(reviewer, 2)
+	found := strings.Replace(foundDefect, `"trigger":"operator"`, `"trigger":"ordinary"`, 1)
+	found = strings.Replace(found, `[{"path":"main.go","line":3},{"path":"runner.go","line":1}]`, "[]", 1)
+	f.endReview(finder, found)
+	f.reviewPass()
+	f.reviewPass()
+	check := f.grant(checker, 3)
+	for _, want := range []string{"parser-metrics (task)", "Track malformed input.", "#123 Handle empty input", "Empty input fails. Add coverage.", "Finding 1: #123"} {
+		if !strings.Contains(check.Brief, want) {
+			t.Errorf("checker brief lacks %q: %s", want, check.Brief)
+		}
+	}
+	if strings.Contains(check.Brief, "## Problem") || strings.Contains(check.Brief, "## Done when") {
+		t.Errorf("checker brief quotes issue headings: %s", check.Brief)
+	}
+	if len(r.previews) != 1 || len(r.previews[0].Drafts) != 1 ||
+		r.previews[0].Drafts[0].Title.Markdown() != "Handle empty input" {
+		t.Fatalf("intake previews = %+v", r.previews)
+	}
+	if check.ResultContext == nil || !reflect.DeepEqual(check.ResultContext.OpenIssues, [][]int{{123}}) ||
+		!slices.Equal(check.ResultContext.FollowUpKeys, []string{"parser-metrics"}) {
+		t.Fatalf("checker context = %+v", check.ResultContext)
+	}
+
+	r.matches = [][]issues.Issue{{{Number: 124}}}
+	result := strings.Replace(confirmedBlock(), `"duplicate":null`, `"duplicate":"#123"`, 1)
+	f.endReview(check, result)
+	f.reviewPass()
+	if a := f.requireState(check, measures.StateSettled); a.Settlement != measures.SettlementApplied {
+		t.Fatalf("checker settled as %s, want applied", a.Settlement)
+	}
+	if len(r.previews) != 1 {
+		t.Fatalf("checker validation reran intake: %+v", r.previews)
+	}
+}
+
+// Unbounded previews prevent the sync reply from carrying the checker lease.
+// Cutting the brief alone would allow citations the checker never saw.
+func TestCheckerBriefFitsWithManyIntakeMatches(t *testing.T) {
+	f := setupReview(t)
+	r := f.recordReviewBatches()
+	matches := make([]issues.Issue, 1800)
+	for i := range matches {
+		matches[i] = issues.Issue{
+			Number: 100 + i,
+			Text:   issues.Text{Title: "Handle empty input", Body: strings.Repeat("界", 600)},
+		}
+	}
+	r.matches = [][]issues.Issue{matches}
+	_, check := f.beginRound(1, foundDefect)
+	if !apiserver.LeaseFits(check) {
+		t.Fatal("checker lease does not fit in a sync reply")
+	}
+	if check.ResultContext == nil || len(check.ResultContext.OpenIssues) != 1 {
+		t.Fatal("checker lease lacks per-finding issue matches")
+	}
+	numbers := check.ResultContext.OpenIssues[0]
+	if len(numbers) == 0 || len(numbers) >= len(matches) {
+		t.Fatalf("checker got %d of %d matches, want a bounded prefix", len(numbers), len(matches))
+	}
+	_, displayed, ok := strings.Cut(check.Brief, "\nFinding 1: ")
+	if !ok {
+		t.Fatal("checker brief lacks finding citations")
+	}
+	refs, _, _ := strings.Cut(displayed, "\n")
+	var want []string
+	for i, number := range numbers {
+		if number != matches[i].Number {
+			t.Fatalf("match %d = %d, want %d", i, number, matches[i].Number)
+		}
+		want = append(want, fmt.Sprintf("#%d", number))
+	}
+	if !slices.Equal(strings.Fields(refs), want) {
+		t.Fatalf("displayed citations differ from the result context: %s", refs)
+	}
+}
+
+func TestAuthorFollowUpsStayWithImplementerDelivery(t *testing.T) {
+	f := setupReview(t)
+	f.pushAuthorFollowUp("first", "old-draft")
+	f.pushAuthorFollowUp("second", "new-draft")
+	f.moveReviewHead(controlplane.RebaseRole, "rebased")
+	f.moveReviewHead(debugger, "repaired")
+
+	unpushed, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
+		Runner:       "worker",
+		WorkItem:     f.key.ID,
+		Role:         implementer,
+		WritesBranch: true,
+		Branch:       Branch(issueNumber),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ExpireAttempt(t.Context(), unpushed.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.pushReviewHead(controlplane.Grant{Role: implementer}, "empty", `{"status":"done","follow_ups":[]}`)
+	attempts, err := f.store.WorkItemAttempts(t.Context(), f.key.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for head, want := range map[string][]string{
+		"first":    {"old-draft"},
+		"second":   {"new-draft"},
+		"rebased":  {"new-draft"},
+		"repaired": {"new-draft"},
+		"empty":    nil,
+	} {
+		drafts, waiting, err := f.reviews.authorFollowUps(t.Context(), attempts, head)
+		if err != nil || waiting || !slices.Equal(authorFollowUpKeys(drafts), want) {
+			t.Errorf("author's set at %s = %+v, waiting %t, error %v; want %v", head, drafts, waiting, err, want)
+		}
+	}
+	// When an external move is untracked, the unpushed attempt still cannot
+	// displace the latest delivery preceding it.
+	drafts, waiting, err := f.reviews.authorFollowUps(t.Context(), attempts[:len(attempts)-1], "untracked")
+	if err != nil || waiting || !slices.Equal(authorFollowUpKeys(drafts), []string{"new-draft"}) {
+		t.Fatalf("untracked head adopted the unpushed attempt: %+v, %t, %v", drafts, waiting, err)
+	}
+}
+
+func TestReviewFollowupsFilesAuthorsWithoutReview(t *testing.T) {
+	for _, fromClosure := range []bool{false, true} {
+		t.Run(fmt.Sprint(fromClosure), func(t *testing.T) {
+			f := setupReview(t)
+			f.pushAuthorFollowUp("authored", "parser-metrics")
+			f.mergeReviewedPR()
+			if fromClosure {
+				// Only the stored closure identifies the merged PR.
+				f.repo.hideBranchPRs = true
+			}
+			r := f.recordReviewBatches()
+			f.reviewPass()
+			f.reviewPass()
+			f.reviewFollowupsRecorded(true)
+			if len(r.batches) != 1 || len(r.batches[0].Drafts) != 1 || r.batches[0].Drafts[0].Key != "parser-metrics" {
+				t.Fatalf("unreviewed head filed %+v", r.batches)
+			}
+		})
+	}
+}
+
+func TestReviewFollowupsCombinesAuthorAndReviewWithoutKeyCollision(t *testing.T) {
+	f := setupReview(t)
+	f.pushAuthorFollowUp("authored", "old-metrics")
+	f.pushAuthorFollowUp("latest", "review-3-finding-1")
+	r := f.recordReviewBatches()
+	_, c := f.beginRound(3, foundDefect)
+	f.endReview(c, confirmedDefect)
+	f.reviewPass()
+	f.mergeReviewedPR()
+	r.state = filing.Held
+	f.reviewPass()
+	r.state = filing.Filed
+	f.reviewPass()
+	f.reviewPass()
+	if len(r.batches) != 2 || !reflect.DeepEqual(r.batches[0], r.batches[1]) {
+		t.Fatalf("expected one stable combined batch, got %+v", r.batches)
+	}
+	drafts := r.batches[0].Drafts
+	if len(drafts) != 2 || drafts[0].Key != "review-3-finding-1" || drafts[1].Key != "review-3-finding-1-2" ||
+		drafts[0].Title.Markdown() != "Improve parser metrics" || !slices.Equal(drafts[0].Areas, []string{"core"}) {
+		t.Fatalf("expected author first and a distinct review key: %+v", drafts)
+	}
+}
+
+// A stored journey key must not stand for a different author draft or for a
+// review finding whose duplicate citation relies on that draft being filed.
+func TestReviewFollowupsKeepAuthorKeysSeparateFromJourneyKeys(t *testing.T) {
+	f := setupReview(t)
+	api := f.useRealFiler()
+	f.reviews.filer = f.filer
+	const draftKey = "journey-4-surprise-1"
+	result, _, err := f.filer.File(t.Context(), filing.Batch{
+		Source: 42,
+		Home:   issueNumber,
+		Drafts: []filing.Draft{{
+			Key:   draftKey,
+			Kind:  "task",
+			Title: reviewLine("Fix VM shutdown"),
+			Body:  reviewProse("**Done when:** The VM shuts down."),
+		}},
+	})
+	if err != nil || result.State != filing.Filed {
+		t.Fatalf("file journey draft = %+v, %v", result, err)
+	}
+	f.pushAuthorFollowUp("authored", draftKey)
+	_, c := f.beginRound(2, foundDefect)
+	f.endReview(c, strings.Replace(confirmedDefect, `"duplicate":null`, fmt.Sprintf(`"duplicate":%q`, draftKey), 1))
+	f.reviewPass()
+	f.requirePostedFollowUps([]github.ReviewFollowUp{{Finding: 1, DuplicateKey: draftKey}})
+	f.mergeReviewedPR()
+	f.reviewPass()
+	f.reviewPass()
+	f.reviewFollowupsRecorded(true)
+	if len(api.Created) != 2 || api.Created[1].Title != "Improve parser metrics" {
+		t.Fatalf("filed issues = %+v, want journey and author drafts only", api.Created)
+	}
+	marker, ok := issues.MarkerKey(api.Created[1].Body, issues.ToolPrefix, filing.OriginKind)
+	if !ok || !strings.HasSuffix(marker, "/"+draftKey) {
+		t.Fatalf("author's issue marker = %q, want original draft key %s", marker, draftKey)
+	}
+}
+
+// Repairing a closed citation must keep the finding. An issue closing after
+// the first filing pass must leave the held batch unchanged.
+func TestReviewFollowupsUsesFirstFilingOpenness(t *testing.T) {
+	for _, tc := range []struct {
+		name, citation, state string
+		wantKeys              []string
+		post                  github.ReviewFollowUp
+	}{
+		{"open issue", "#123", "OPEN", []string{"parser-metrics"}, github.ReviewFollowUp{Finding: 1, DuplicateIssue: 123}},
+		{"closed issue", "#123", "CLOSED", []string{"parser-metrics", "review-2-finding-1"}, github.ReviewFollowUp{Finding: 1, DuplicateIssue: 123}},
+		{"author key", "parser-metrics", "", []string{"parser-metrics"}, github.ReviewFollowUp{Finding: 1, DuplicateKey: "parser-metrics"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupReview(t)
+			f.pushAuthorFollowUp("authored", "parser-metrics")
+			f.repo.blockerIssues = map[int]github.Issue{123: {Number: 123, State: tc.state}}
+			r := f.recordReviewBatches()
+			r.matches = [][]issues.Issue{{{Number: 123}}}
+			_, check := f.beginRound(2, foundDefect)
+			result := strings.Replace(confirmedDefect, `"duplicate":null`, fmt.Sprintf(`"duplicate":%q`, tc.citation), 1)
+			f.endReview(check, result)
+			f.reviewPass()
+			f.requirePostedFollowUps([]github.ReviewFollowUp{tc.post})
+			f.mergeReviewedPR()
+			r.state = filing.Held
+			f.reviewPass()
+			f.reviewFollowupsRecorded(false)
+
+			// Reverse the issue's state and restart the review reconciler.
+			state := "CLOSED"
+			if tc.state == state {
+				state = "OPEN"
+			}
+			f.repo.blockerIssues[123] = github.Issue{Number: 123, State: state}
+			f.reviews = reviewController{newReconciler(f.store, f.leases, f.budget, f.repo, f.repo, f.material, nil)}
+			f.reviews.filer = r
+			r.state = filing.Filed
+			f.reviewPass()
+			f.reviewPass()
+			f.reviewFollowupsRecorded(true)
+			if len(r.batches) != 2 || !reflect.DeepEqual(r.batches[0], r.batches[1]) {
+				t.Fatalf("filing changed batch after the hold: %+v", r.batches)
+			}
+			var keys []string
+			for _, draft := range r.batches[0].Drafts {
+				keys = append(keys, draft.Key)
+			}
+			if !slices.Equal(keys, tc.wantKeys) {
+				t.Fatalf("draft keys = %v, want %v", keys, tc.wantKeys)
+			}
+		})
+	}
+}
+
+// Manual merge can land before the push outcome or the result is settled.
+func TestReviewFollowupsWaitsForPushedAuthor(t *testing.T) {
+	f := setupReview(t)
+	f.pushAuthorFollowUp("earlier", "old-metrics")
+	r := f.recordReviewBatches()
+	ctx := t.Context()
+	pr := &f.repo.prs[0]
+	a, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		Runner:       "worker",
+		WorkItem:     f.key.ID,
+		Role:         implementer,
+		WritesBranch: true,
+		Branch:       Branch(issueNumber),
+		StartHead:    pr.HeadOID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = "delivered"
+	if _, move, err := f.store.RecordPush(ctx, controlplane.Push{
+		AttemptID:   a.ID,
+		Number:      1,
+		Commit:      head,
+		Replaces:    pr.HeadOID,
+		Kind:        controlplane.PushPassing,
+		Environment: "shell",
+	}); err != nil || !move {
+		t.Fatalf("push = %t, %v", move, err)
+	}
+	pr.HeadOID, pr.State = head, "MERGED"
+	f.reviewPass()
+	f.reviewFollowupsRecorded(false)
+	if len(r.batches) != 0 {
+		t.Fatalf("filed while the merged head's push outcome was pending: %+v", r.batches)
+	}
+	if err := f.store.RecordPushOutcome(ctx, a.ID, 1, controlplane.PushMoved); err != nil {
+		t.Fatal(err)
+	}
+
+	result := controlplane.AttemptResult{
+		Outcome: measures.OutcomeDone,
+		Body: []byte(
+			`{"follow_ups":[{"key":"parser-metrics","kind":"task","title":"Improve parser metrics","body":"**Done when:** Invalid input increments a counter."}]}`,
+		),
+	}
+	if _, apply, err := f.store.EndAttempt(ctx, a.ID, result); err != nil || !apply {
+		t.Fatalf("end author = %t, %v", apply, err)
+	}
+	f.reviewPass()
+	f.reviewFollowupsRecorded(false)
+	if _, err := f.store.SettleApplied(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.reviewPass()
+	f.reviewPass()
+	f.reviewFollowupsRecorded(true)
+	if len(r.batches) != 1 || len(r.batches[0].Drafts) != 1 || r.batches[0].Drafts[0].Key != "parser-metrics" {
+		t.Fatalf("settled delivery filed %+v", r.batches)
+	}
+}
+
+func TestCheckerSettlementRefusesUnlistedIssue(t *testing.T) {
+	f := setupReview(t)
+	r := f.recordReviewBatches()
+	r.matches = [][]issues.Issue{{{Number: 123}}}
+	_, check := f.beginRound(1, foundDefect)
+	// A current match cannot authorise a citation absent from the grant.
+	r.matches = [][]issues.Issue{{{Number: 124}}}
+	result := strings.Replace(confirmedDefect, `"duplicate":null`, `"duplicate":"#124"`, 1)
+	f.endReview(check, result)
+	f.reviewPass()
+	a := f.requireState(check, measures.StateSettled)
+	if a.Outcome != measures.OutcomeFailed || len(f.recordedRounds()) != 0 {
+		t.Fatalf("unlisted citation applied: %+v", a)
 	}
 }

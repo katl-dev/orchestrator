@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	journeyjudge "github.com/katl-dev/orchestrator/controlplane/judge"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
 )
@@ -204,6 +205,10 @@ type removalIntake struct {
 	issueByKey map[string]int
 	titles     map[string]int
 	creates    int
+}
+
+func (*removalIntake) StrongOpenIssues(context.Context, filing.Batch) ([][]issues.Issue, error) {
+	return nil, nil
 }
 
 func (*removalIntake) Workflows(context.Context, int) (filing.IssueWorkflows, error) {

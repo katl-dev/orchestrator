@@ -555,6 +555,7 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 		LaterRound:        true,
 		EarlierFindings:   3,
 		Elsewhere:         [][]field.Location{{site}, nil},
+		OpenIssues:        [][]int{{123}, nil},
 		FollowUpKeys:      []string{"fix-parser"},
 		SpikeDependants:   []int{12},
 		SpikeFiledByLoop:  true,
@@ -574,6 +575,8 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 	resultContext.EarlierFindings = 0
 	resultContext.Elsewhere[0][0] = field.Location{}
 	resultContext.Elsewhere[1] = []field.Location{site}
+	resultContext.OpenIssues[0][0] = 124
+	resultContext.OpenIssues[1] = []int{125}
 	resultContext.FollowUpKeys[0] = "changed"
 	resultContext.SpikeDependants[0] = 13
 	resultContext.ReleaseCandidates[0] = 22
@@ -594,7 +597,7 @@ func TestSyncCarriesLeaseResultContext(t *testing.T) {
 		ReleaseCandidates: []int64{18, 14},
 		ReleaseCapacity:   3,
 		Refusal:           true,
-		Elsewhere:         []*apiv1.ResultContext_Finding{{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 2}}}, {}},
+		Elsewhere:         []*apiv1.ResultContext_Finding{{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 2}}, OpenIssues: []int64{123}}, {}},
 	}
 	if got := granted[0].GetResultContext(); !proto.Equal(got, want) {
 		t.Errorf("result context = %v, want %v", got, want)

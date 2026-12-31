@@ -443,3 +443,36 @@ func TestFilingDecisionsUseTypedReasons(t *testing.T) {
 		})
 	}
 }
+
+// The checker uses the same configured floor and corpus as filing and
+// previewing those matches leaves the batch and GitHub untouched.
+func TestStrongOpenIssuesUsesFilingCorpus(t *testing.T) {
+	f := setup(t, 0)
+	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop when the deadline expires.")
+	weak := makeDraft(t, "weak", "Gateway timeout", "HTTP requests stop when the deadline expires and retries use the background queue.")
+	f.seed(20, draft, 1, time.Time{})
+	f.seed(21, weak, 1, time.Time{})
+	f.seed(22, draft, 1, f.now.Add(-time.Hour))
+	f.seed(23, draft, 2, time.Time{})
+	for _, n := range []int{home, epic, source} {
+		f.seed(n, draft, 1, time.Time{})
+	}
+	targetConfig := filingTargetConfig + "\nstrong_floor = 0.95\n"
+	if err := f.store.RecordTarget([]byte(targetConfig), "review-config"); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := f.filer.StrongOpenIssues(t.Context(), batch(draft))
+	if err != nil || len(matches) != 1 || len(matches[0]) != 1 || matches[0][0].Number != 20 ||
+		matches[0][0].Title != draft.Title.Markdown() || matches[0][0].Body != draft.Body.Markdown() {
+		t.Fatalf("preview = %+v, error %v; want only the admitted strong open issue #20", matches, err)
+	}
+	row, err := f.store.Get(t.Context(), controlplane.Key{Kind: controlplane.Filing, ID: batch(draft).id()})
+	if err != nil || row.Revision != 0 {
+		t.Fatalf("preview saved a batch: %+v, %v", row, err)
+	}
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if len(f.api.Writes) != 0 {
+		t.Fatalf("preview wrote to GitHub: %v", f.api.Writes)
+	}
+}

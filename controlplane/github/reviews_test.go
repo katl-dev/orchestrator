@@ -586,6 +586,8 @@ func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
 			{Finding: 3, With: []int{2}, SplitFrom: []int{4}},
 			{Finding: 4, SplitFrom: []int{2, 3}},
 			{Finding: 5, Duplicate: 3},
+			{Finding: 6, DuplicateIssue: 123},
+			{Finding: 7, DuplicateKey: "parser-metrics"},
 		},
 	}
 	for i := range output.Findings {
@@ -605,6 +607,8 @@ func TestKeepReviewDropsWholeSectionsForMaximumEdits(t *testing.T) {
 		"**Finding 2**\n\nWill be filed in one issue with finding 3. Split from finding 4 to fit the issue body limit.",
 		"**Finding 4**\n\nWill be filed on its own. Split from finding 2, finding 3 to fit the issue body limit.",
 		"**Finding 5**\n\nWill not be filed because it duplicates finding 3.",
+		"**Finding 6**\n\nWill not be filed while #123 is open because it covers the same work.",
+		"**Finding 7**\n\nWill not be filed because it duplicates the author's follow-up "+field.CodeSpan("parser-metrics")+".",
 		"### Finding 1 (follow-up)", "Sections left out: Finding")
 	if len(body) > TextLimit || !strings.Contains(body, "Sections left out: Finding") ||
 		!strings.Contains(body, "Finding 30 (nit).") || strings.Contains(body, "### Finding 30") ||

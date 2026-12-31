@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -79,6 +80,12 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 		return interval, err
 	}
 	settled, stepErr := r.applyReviews(ctx, key, item, f)
+	if snapshot, ok := r.reviewMatches[key.ID]; ok {
+		finder, exists := reviewAttempt(f.Attempts, snapshot.finder)
+		if settled || !exists || !heldReviewResult(finder) || !reviewStillCurrent(f, finder) {
+			delete(r.reviewMatches, key.ID)
+		}
+	}
 	var wanted bool
 	if stepErr == nil && !settled {
 		wanted, stepErr = r.stepReview(ctx, key, item, f, cfg, configCommit)
@@ -87,7 +94,7 @@ func (r reviewController) reconcile(ctx context.Context, key controlplane.Key) (
 		r.leases.WithdrawReview(key.ID)
 	}
 	after, postErr := r.publishReviews(ctx, key, f, cfg)
-	filingAfter, filingErr := r.stepReviewFollowups(ctx, key, item.Issue, cfg, f.Attempts)
+	filingAfter, filingErr := r.stepReviewFollowups(ctx, key, item, cfg, f)
 	return controlplane.Sooner(controlplane.Sooner(interval, after), filingAfter), errors.Join(stepErr, postErr, filingErr)
 }
 
@@ -173,7 +180,7 @@ func (r reviewController) recheckSource(ctx context.Context, key controlplane.Ke
 	}) {
 		return recheckInput{}, nil
 	}
-	a, push, err := r.movedHead(ctx, f.Attempts, pr.Head)
+	a, push, err := r.headPush(ctx, f.Attempts, pr.Head, false)
 	if err != nil || a.Role != controlplane.RebaseRole {
 		return recheckInput{}, err
 	}
@@ -207,7 +214,7 @@ func (r reviewController) recheckSource(ctx context.Context, key controlplane.Ke
 	return input, nil
 }
 
-func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config, role, reviewAttempt string, current reviewerResult, recheck recheckInput) (bool, error) {
+func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, cfg target.Config, role, heldFinder string, current reviewerResult, recheck recheckInput) (bool, error) {
 	var author *controlplane.AttemptRecord
 	var authorProfile *string
 	var err error
@@ -253,7 +260,7 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		StartHead:     f.PR.Head,
 		BriefPR:       f.PR.Number,
 		BriefPRHead:   f.PR.Head,
-		ReviewAttempt: reviewAttempt,
+		ReviewAttempt: heldFinder,
 		ReviewedHead:  recheck.source.Head,
 	}
 	brief, admitted, err := r.brief(ctx, item, f, &grant, nil, generation, cfg.Work.ReadyLabel, cfg.Intake.RequiredSection)
@@ -280,6 +287,28 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		brief += section
 	}
 	brief += reviewFindingsBrief(earlier, verified, current)
+	var followUpKeys []string
+	var matches reviewMatchSnapshot
+	if role == checker {
+		finder, ok := reviewAttempt(f.Attempts, heldFinder)
+		if !ok {
+			return false, fmt.Errorf("missing held review attempt %q", heldFinder)
+		}
+		batch := filing.Batch{Source: f.PR.Number, Home: item.Issue}
+		if !f.Spike {
+			drafts, waiting, err := r.authorFollowUps(ctx, f.before(finder.Generation).Attempts, f.PR.Head)
+			if err != nil || waiting {
+				return false, err
+			}
+			brief += authorFollowUpBrief(drafts)
+			followUpKeys = authorFollowUpKeys(drafts)
+			batch.AuthorFollowUps = len(drafts) != 0
+		}
+		matches, err = r.checkerMatches(ctx, key, batch, cfg, finder, current)
+		if err != nil {
+			return false, err
+		}
+	}
 	var files map[string][]byte
 	var instructions string
 	var resultContext *controlplane.ResultContext
@@ -291,8 +320,13 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 			return false, err
 		}
 		resultContext = reviewResultContext(role, earlier, verified, current, investigation)
+		if role == checker {
+			if !f.Spike {
+				resultContext.FollowUpKeys = followUpKeys
+			}
+		}
 	}
-	err = r.leases.Want(controlplane.Job{
+	job := controlplane.Job{
 		Grant:         grant,
 		Owner:         controlplane.Review,
 		P0:            f.P0,
@@ -302,7 +336,20 @@ func (r reviewController) wantReview(ctx context.Context, key controlplane.Key, 
 		Files:         files,
 		TrimFileTails: true,
 		ResultContext: resultContext,
-	})
+	}
+	if matches.brief != "" {
+		job.Brief = brief + matches.brief + instructions
+		resultContext.OpenIssues = matches.numbers
+		lease := r.leases.Assemble(job)
+		// Require room for the patch entry. Sync can trim the patch itself.
+		patch := files["review.patch"]
+		lease.Files = map[string][]byte{"review.patch": patch[:min(1, len(patch))]}
+		if !apiserver.LeaseFits(lease) {
+			job.Brief = brief + instructions
+			resultContext.OpenIssues = nil
+		}
+	}
+	err = r.leases.Want(job)
 	return err == nil, err
 }
 
@@ -331,7 +378,7 @@ func (r reviewController) reviewAuthor(ctx context.Context, f Facts) (*controlpl
 	head := f.PR.Head
 	attempts := f.Attempts
 	for len(attempts) != 0 {
-		a, push, err := r.movedHead(ctx, attempts, head)
+		a, push, err := r.headPush(ctx, attempts, head, false)
 		if err != nil || a.ID == "" {
 			return nil, err
 		}
@@ -347,7 +394,7 @@ func (r reviewController) reviewAuthor(ctx context.Context, f Facts) (*controlpl
 	return nil, nil
 }
 
-func (r reviewController) movedHead(ctx context.Context, attempts []controlplane.AttemptRecord, head string) (controlplane.AttemptRecord, controlplane.PushRecord, error) {
+func (r reviewController) headPush(ctx context.Context, attempts []controlplane.AttemptRecord, head string, includePending bool) (controlplane.AttemptRecord, controlplane.PushRecord, error) {
 	for _, a := range slices.Backward(attempts) {
 		if !a.WritesBranch {
 			continue
@@ -357,7 +404,8 @@ func (r reviewController) movedHead(ctx context.Context, attempts []controlplane
 			return controlplane.AttemptRecord{}, controlplane.PushRecord{}, err
 		}
 		for _, push := range slices.Backward(pushes) {
-			if push.Commit == head && push.Outcome == controlplane.PushMoved {
+			if push.Commit == head && (push.Outcome == controlplane.PushMoved ||
+				includePending && push.Kind == controlplane.PushPassing && push.Outcome == controlplane.PushPending) {
 				return a, push, nil
 			}
 		}

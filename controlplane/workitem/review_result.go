@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/target"
@@ -240,14 +241,14 @@ func (f findingResult) output(at field.Location, capped bool) github.ReviewFindi
 	return out
 }
 
-func reviewOutput(cfg target.Config, rv Review, found reviewerResult, checks []checkedFinding) github.ReviewOutput {
+func reviewOutput(cfg target.Config, rv Review, found reviewerResult, checks []checkedFinding, authorKeys []string) github.ReviewOutput {
 	output := github.ReviewOutput{
 		Verdict:      rv.Verdict,
 		Risky:        rv.Risky,
 		Summary:      reviewProse(found.Summary),
 		OpenDecision: reviewProse(found.OpenDecision),
 	}
-	planned, duplicates := planReviewFollowups(cfg, rv, found, checks)
+	planned, duplicates := planReviewFollowups(cfg, rv, found, checks, authorKeys)
 	for _, issue := range planned {
 		for i, number := range issue.members {
 			output.FollowUps = append(output.FollowUps, github.ReviewFollowUp{
@@ -258,7 +259,12 @@ func reviewOutput(cfg target.Config, rv Review, found reviewerResult, checks []c
 		}
 	}
 	for number, duplicate := range duplicates {
-		output.FollowUps = append(output.FollowUps, github.ReviewFollowUp{Finding: number, Duplicate: duplicate})
+		output.FollowUps = append(output.FollowUps, github.ReviewFollowUp{
+			Finding:        number,
+			Duplicate:      duplicate.Finding,
+			DuplicateIssue: duplicate.Issue,
+			DuplicateKey:   duplicate.Key,
+		})
 	}
 	slices.SortFunc(output.FollowUps, func(a, b github.ReviewFollowUp) int { return a.Finding - b.Finding })
 	for i, finding := range found.Findings {
@@ -296,7 +302,9 @@ func readSpikeInvestigation(author *controlplane.AttemptRecord) (*spikeInvestiga
 		if err := json.Unmarshal(draft, &followUp); err != nil {
 			return nil, fmt.Errorf("decode Investigator follow-up key: %w", err)
 		}
-		result.followUpKeys = append(result.followUpKeys, followUp.Key)
+		if issues.ValidDraftKey(followUp.Key) {
+			result.followUpKeys = append(result.followUpKeys, followUp.Key)
+		}
 	}
 	return &result, nil
 }

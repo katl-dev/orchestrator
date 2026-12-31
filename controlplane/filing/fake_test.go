@@ -73,19 +73,7 @@ func setup(t *testing.T, cap int) *fixture {
 	return f
 }
 
-func (f *fixture) reopen(cap int) {
-	f.t.Helper()
-	if f.store != nil {
-		if err := f.store.Close(); err != nil {
-			f.t.Fatal(err)
-		}
-	}
-	store, err := controlplane.Open(f.t.Context(), f.path, testRepo)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.store = store
-	const config = `
+const filingTargetConfig = `
 [commands]
 check = ["test"]
 timeout = "1m"
@@ -103,9 +91,22 @@ area_prefix = "area/"
 [intake]
 required_section = "Done when"
 `
-	targetConfig := config
+
+func (f *fixture) reopen(cap int) {
+	f.t.Helper()
+	if f.store != nil {
+		if err := f.store.Close(); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	store, err := controlplane.Open(f.t.Context(), f.path, testRepo)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.store = store
+	targetConfig := filingTargetConfig
 	if f.userFacing {
-		targetConfig = strings.Replace(config, "[labels]", "[labels]\nuser_facing = [\"operator-change\", \"legacy-ux\"]", 1)
+		targetConfig = strings.Replace(filingTargetConfig, "[labels]", "[labels]\nuser_facing = [\"operator-change\", \"legacy-ux\"]", 1)
 	}
 	if err := store.RecordTarget([]byte(targetConfig+f.targetExtra), "config"); err != nil {
 		f.t.Fatal(err)

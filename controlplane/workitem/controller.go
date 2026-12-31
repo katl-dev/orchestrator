@@ -90,24 +90,26 @@ type repository interface {
 }
 
 type draftFiler interface {
+	StrongOpenIssues(context.Context, filing.Batch) ([][]issues.Issue, error)
 	File(context.Context, filing.Batch) (filing.Result, time.Duration, error)
 	Workflows(context.Context, int) (filing.IssueWorkflows, error)
 }
 
 type reconciler struct {
-	filer       draftFiler
-	store       *controlplane.Store
-	leases      *controlplane.Leases
-	budget      *budget.Budget
-	issues      issueSource
-	repo        repository
-	material    materialSource
-	admitSource func(context.Context, github.Issue, string) (bool, admission.ReadinessApplication, error)
-	editSource  func(context.Context, int, string) error
-	decisions   *decisions.Decisions
-	moveBranch  func(context.Context, controlplane.Key) (time.Duration, error)
-	now         func() time.Time
-	ciReports   map[string]ciReport
+	filer         draftFiler
+	store         *controlplane.Store
+	leases        *controlplane.Leases
+	budget        *budget.Budget
+	issues        issueSource
+	repo          repository
+	material      materialSource
+	admitSource   func(context.Context, github.Issue, string) (bool, admission.ReadinessApplication, error)
+	editSource    func(context.Context, int, string) error
+	decisions     *decisions.Decisions
+	moveBranch    func(context.Context, controlplane.Key) (time.Duration, error)
+	now           func() time.Time
+	ciReports     map[string]ciReport
+	reviewMatches map[string]reviewMatchSnapshot
 }
 
 // NewController creates the controller for admitted WorkItems.
@@ -122,15 +124,16 @@ func NewController(store *controlplane.Store, leases *controlplane.Leases, pacin
 
 func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource, holds *decisions.Decisions) reconciler {
 	r := reconciler{
-		store:     store,
-		leases:    leases,
-		budget:    pacing,
-		repo:      repo,
-		issues:    issues,
-		material:  material,
-		decisions: holds,
-		now:       time.Now,
-		ciReports: make(map[string]ciReport),
+		store:         store,
+		leases:        leases,
+		budget:        pacing,
+		repo:          repo,
+		issues:        issues,
+		material:      material,
+		decisions:     holds,
+		now:           time.Now,
+		ciReports:     make(map[string]ciReport),
+		reviewMatches: make(map[string]reviewMatchSnapshot),
 	}
 	r.moveBranch = controlplane.NewBranchStep(store, repo, r.labelBeforeMove)
 	return r

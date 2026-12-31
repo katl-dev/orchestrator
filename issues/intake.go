@@ -141,6 +141,17 @@ func (in *Intake) strongMatches(d Draft, ranked []Match) []Match {
 	return strong
 }
 
+// StrongOpenIssues returns the draft's strong open matches, strongest first.
+func (in *Intake) StrongOpenIssues(d Draft) []Issue {
+	var open []Issue
+	for _, match := range in.strongMatches(d, in.scorer.Rank(d.Text, -1)) {
+		if issue := in.issues[match.Number]; !issue.Closed {
+			open = append(open, issue)
+		}
+	}
+	return open
+}
+
 // Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
 func issueFamily(parent int, target Issue) bool {
 	return parent != 0 && (parent == target.Number || parent == target.Parent)
@@ -326,6 +337,22 @@ var (
 	issueBoldLabel = regexp.MustCompile(`^\*\*[^*]+:\*\*`)
 	issueListItem  = regexp.MustCompile(`^(?:[-*+]|[0-9]+[.)])(?:[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?|$)`)
 )
+
+// FirstParagraph returns the first paragraph after any leading headings.
+func FirstParagraph(body string) string {
+	var lines []string
+	for line := range strings.Lines(body) {
+		line = strings.TrimSpace(line)
+		if line == "" || issueHeading.MatchString(line) {
+			if len(lines) != 0 {
+				break
+			}
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, " ")
+}
 
 // HasSection reports whether the named section has content outside fenced code.
 // Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.

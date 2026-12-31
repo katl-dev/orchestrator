@@ -57,6 +57,9 @@ type Batch struct {
 	Source int
 	Home   int  // The issue whose parent the drafts inherit and where holds go. Zero for a window.
 	Found  bool // Apply the release's limits for work no open issue waits on.
+	// AuthorFollowUps gives the merged batch a separate key space from other
+	// filings sourced from the PR, including journeys and queue removals.
+	AuthorFollowUps bool
 	// Investigation scopes a spike's batch to the attempt that delivered its report.
 	Investigation string
 	Drafts        []Draft
@@ -75,6 +78,9 @@ func (b Batch) id() string {
 	source := strconv.Itoa(b.Source)
 	if b.spreadReview != "" {
 		return source + "-" + b.spreadReview
+	}
+	if b.AuthorFollowUps {
+		return source + "-followups"
 	}
 	if b.Investigation != "" {
 		return source + "-" + b.Investigation
@@ -212,25 +218,33 @@ type pass struct {
 // delay, including after Filed while a repeated comment is watched for strays.
 // Use the calling controller's backoff after an error.
 func (f *Filer) File(ctx context.Context, batch Batch) (Result, time.Duration, error) {
+	p, err := f.loadPass(ctx, batch)
+	if err != nil {
+		return Result{}, 0, err
+	}
+	return p.step(ctx)
+}
+
+func (f *Filer) loadPass(ctx context.Context, batch Batch) (*pass, error) {
 	if batch.Source <= 0 || batch.Home < 0 || batch.Home == 0 && batch.spreadReview == "" {
-		return Result{}, 0, errors.New("filing requires positive source and home numbers")
+		return nil, errors.New("filing requires positive source and home numbers")
 	}
 	id := batch.id()
 	if _, err := batchSource(id); err != nil {
-		return Result{}, 0, err
+		return nil, err
 	}
 	key := controlplane.Key{Kind: controlplane.Filing, ID: id}
 	row, err := f.store.Get(ctx, key)
 	if err != nil {
-		return Result{}, 0, err
+		return nil, err
 	}
 	p := pass{filer: f, batch: batch, now: f.cfg.Now(), key: key, row: row}
 	if row.Revision != 0 {
 		if err := json.Unmarshal(row.Data, &p.record); err != nil {
-			return Result{}, 0, err
+			return nil, err
 		}
 	}
-	return p.step(ctx)
+	return &p, nil
 }
 
 func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {

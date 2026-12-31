@@ -751,7 +751,11 @@ func TestValidateChecker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := Context{Elsewhere: [][]field.Location{{site}, nil, nil}, FollowUpKeys: []string{"fix-parser"}}
+	ctx := Context{
+		Elsewhere:    [][]field.Location{{site}, nil, nil},
+		OpenIssues:   [][]int{nil, {123}},
+		FollowUpKeys: []string{"fix-parser", "123"},
+	}
 	check := func(number, confirmed, duplicate string) string {
 		return fmt.Sprintf(`{"finding":%q,"holds":"yes","reason":"I verified the code.","origin":"change","trigger":"ordinary","consequence":"wrong_result","confirmed":%s,"duplicate":%s,"group":null}`, number, confirmed, duplicate)
 	}
@@ -776,6 +780,9 @@ func TestValidateChecker(t *testing.T) {
 		{name: "duplicates a later finding", result: result(first, check("2", "[]", `"3"`), third), paths: []string{"checks[1].duplicate"}},
 		{name: "duplicates an unknown key", result: result(first, check("2", "[]", `"unknown"`), third), paths: []string{"checks[1].duplicate"}},
 		{name: "duplicates an earlier numbered finding", result: result(check("2", "[]", `"1"`), first, third)},
+		{name: "duplicates a listed issue", result: result(first, check("2", "[]", `"#123"`), third)},
+		{name: "issue listed for another finding", result: result(check("1", "[]", `"#123"`), second, third), paths: []string{"checks[0].duplicate"}},
+		{name: "a bare decimal never names an issue or key", result: result(first, check("2", "[]", `"123"`), third), paths: []string{"checks[1].duplicate"}},
 		{name: "duplicates an author follow-up", result: result(first, check("2", "[]", `"fix-parser"`), third)},
 	}
 	for _, tc := range cases {

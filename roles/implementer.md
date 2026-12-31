@@ -222,6 +222,8 @@ Needing a module or reading a page is never a reason to stop.
 
 ## Follow-ups
 
+A follow-up body uses the exact acceptance marker supplied in the brief, when present. Copy it onto its own line and follow it with the observable criteria.
+
 A follow-up task that changes an operator workflow carries a workflow,
 including a defect task and a direct task. Every other
 task carries null, as does every design, spike or epic. Judge each follow-up on
