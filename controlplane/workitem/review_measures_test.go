@@ -247,6 +247,37 @@ func TestReviewMeasuresFromStore(t *testing.T) {
 	}
 }
 
+// GitHub can report the same whole second in which the store recorded the
+// approval. Comparing the nanosecond timestamp directly would drop both profiles.
+func TestReviewMeasuresIncludeApprovalInMergeSecond(t *testing.T) {
+	f := setupReview(t, "[risk]\nlabel = \"risk/change\"")
+	f.repo.prs[0].Labels = []string{"risk/change"}
+	finder, checker := f.beginRound(1, foundDefect)
+	f.endReview(checker, confirmedDefect)
+	f.reviewPass()
+
+	ctx := t.Context()
+	events, err := f.store.Events(ctx, reviewKey(f.key, finder.Generation))
+	if err != nil || len(events) == 0 {
+		t.Fatalf("read approval events: %v, %v", events, err)
+	}
+	f.repo.prs[0].MergedAt = events[0].RecordedAt.Truncate(time.Second)
+	f.mergeReviewedPR()
+	pr := f.repo.prs[0]
+	records, err := ReviewMeasures(f.store, measureCorpus{prs: map[int]github.PR{pr.Number: pr}})(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := measures.RiskyMerge{
+		PR:             pr.Number,
+		Merged:         pr.MergedAt,
+		ReviewProfiles: measures.ReviewProfiles{Finder: finder.Profile, Checker: checker.Profile},
+	}
+	if len(records.RiskyMerges) != 1 || records.RiskyMerges[0] != want {
+		t.Errorf("risky merges = %+v, want %+v", records.RiskyMerges, want)
+	}
+}
+
 // A checker that approves after a manual merge may still produce follow-ups,
 // but its review did not cover the change when it shipped.
 func TestReviewMeasuresExcludeLateApproval(t *testing.T) {

@@ -96,7 +96,7 @@ func ReviewMeasures(store *controlplane.Store, source reviewCorpus) func(context
 			for _, rv := range rows {
 				pr := prs[rv.PR]
 				at := recorded[reviewKey(key, rv.Generation).ID]
-				if reviewPREnd(pr) == measures.ReviewMerged && !at.IsZero() && !at.After(pr.MergedAt) {
+				if reviewPREnd(pr) == measures.ReviewMerged && reviewRecordedByMerge(at, pr.MergedAt) {
 					mergedRows[rv.PR] = append(mergedRows[rv.PR], rv)
 				}
 			}
@@ -125,6 +125,17 @@ func ReviewMeasures(store *controlplane.Store, source reviewCorpus) func(context
 		}
 		return records, nil
 	}
+}
+
+func reviewRecordedByMerge(recorded, merged time.Time) bool {
+	if recorded.IsZero() || merged.IsZero() {
+		return false
+	}
+	if merged.Nanosecond() == 0 {
+		// GitHub's whole-second timestamp cannot order events within that second.
+		recorded = recorded.Truncate(time.Second)
+	}
+	return !recorded.After(merged)
 }
 
 // A review can be recorded after a manual merge. Its first phase event
@@ -250,13 +261,7 @@ func measureRound(rv Review, attempts map[string]controlplane.AttemptRecord) mea
 	}
 	for _, finding := range rv.Findings {
 		record := measures.ReviewFinding{
-			Reported: review.Facts{
-				Question:    finding.Reported.Question,
-				Origin:      finding.Reported.Origin,
-				Trigger:     finding.Reported.Trigger,
-				Consequence: finding.Reported.Consequence,
-				Elsewhere:   siteLocations(finding.Reported.Elsewhere),
-			},
+			Reported:            finding.Reported.facts(),
 			Holds:               finding.Holds,
 			ReportedDisposition: finding.ReportedDisposition,
 			CheckedDisposition:  finding.CheckedDisposition,
