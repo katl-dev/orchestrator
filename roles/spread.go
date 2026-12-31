@@ -55,8 +55,10 @@ type SpreadCorrection struct {
 	PlanningReason string `json:"planning_reason"`
 }
 
+const spreadNonblank = "Must contain non-whitespace text."
+
 // SpreadAnswersSchema is the shared structured-output property for judgments.
-const SpreadAnswersSchema = `{
+var SpreadAnswersSchema = `{
  "type":"array","items":{
  "type":"object","additionalProperties":false,
  "required":["candidates","decision","reason","obligation","next_edit","cost","covered_by","correction"],
@@ -64,10 +66,24 @@ const SpreadAnswersSchema = `{
  "candidates":{"type":"array","items":{"type":"object","additionalProperties":false,
  "required":["candidate","evidence"],"properties":{"candidate":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}}}},
  "decision":{"type":"string","enum":["leave","issue"]},
- "reason":{"type":"string"},"obligation":{"type":"string"},"next_edit":{"type":"string"},"cost":{"type":"string"},
+ "reason":{"type":"string","description":` + spreadTextDescription(lineType, spreadNonblank) + `},
+ "obligation":{"type":"string","description":` + spreadTextDescription(lineType, spreadNonblank) + `},
+ "next_edit":{"type":"string","description":` + spreadTextDescription(proseType, spreadNonblank) + `},
+ "cost":{"type":"string","description":` + spreadTextDescription(proseType, spreadNonblank) + `},
  "covered_by":{"type":["integer","null"]},
  "correction":{"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
  "required":["title","kind","change","acceptance","planning","planning_reason"],
- "properties":{"title":{"type":"string"},"kind":{"type":"string","enum":["task","design"]},
- "change":{"type":"string"},"acceptance":{"type":"string"},"planning":{"type":"string","enum":["","plan","direct"]},"planning_reason":{"type":"string"}}}]}
+ "properties":{
+ "title":{"type":"string","description":` +
+	spreadTextDescription(lineType, spreadNonblank+" The limit also holds after code neutralises mentions and issue references, which can add characters.") + `},
+ "kind":{"type":"string","enum":["task","design"]},
+ "change":{"type":"string","description":` + spreadTextDescription(proseType, spreadNonblank) + `},
+ "acceptance":{"type":"string","description":` + spreadTextDescription(proseType, spreadNonblank) + `},
+ "planning":{"type":"string","enum":["","plan","direct"]},
+ "planning_reason":{"type":"string","description":` +
+	spreadTextDescription(lineType, "For planning direct, must contain non-whitespace text. Otherwise an empty string.") + `}}}]}
  }}}`
+
+func spreadTextDescription(typ, doc string) string {
+	return string(schemaJSON(Entry{Type: typ, Doc: doc}.description()))
+}

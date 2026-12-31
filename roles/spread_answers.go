@@ -28,16 +28,23 @@ func ValidateSpreadAnswers(candidates []SpreadEvidence, answers []SpreadAnswer, 
 	seen := map[string]bool{}
 	var problems []string
 	for i, a := range answers {
-		bad := func(message string) { problems = append(problems, fmt.Sprintf("spread_answers[%d]: %s", i, message)) }
-		line := func(name, value string) {
-			if _, err := field.NewLine(value, field.LineCap); err != nil || strings.TrimSpace(value) == "" {
-				bad(name + " needs nonempty Line text")
+		path := fmt.Sprintf("spread_answers[%d]", i)
+		bad := func(message string) { problems = append(problems, path+": "+message) }
+		checkText := func(name, value string, err error) {
+			switch {
+			case err != nil:
+				problems = append(problems, path+"."+name+": "+err.Error())
+			case strings.TrimSpace(value) == "":
+				problems = append(problems, path+"."+name+": must contain non-whitespace text")
 			}
 		}
+		line := func(name, value string) {
+			_, err := field.NewLine(value, field.LineCap)
+			checkText(name, value, err)
+		}
 		prose := func(name, value string) {
-			if _, err := field.NewProse(value, field.ProseCap); err != nil || strings.TrimSpace(value) == "" {
-				bad(name + " needs nonempty Prose text")
-			}
+			_, err := field.NewProse(value, field.ProseCap)
+			checkText(name, value, err)
 		}
 		line("reason", a.Reason)
 		line("obligation", a.Obligation)
@@ -93,16 +100,16 @@ func ValidateSpreadAnswers(candidates []SpreadEvidence, answers []SpreadAnswer, 
 			bad("decision must be leave or issue")
 		}
 		if c := a.Correction; c != nil {
-			line("title", c.Title)
-			prose("change", c.Change)
-			prose("acceptance", c.Acceptance)
+			line("correction.title", c.Title)
+			prose("correction.change", c.Change)
+			prose("correction.acceptance", c.Acceptance)
 			switch c.Kind {
 			case "task":
 				if c.Planning != "plan" && c.Planning != "direct" {
 					bad("task planning must be plan or direct")
 				}
 				if c.Planning == "direct" {
-					line("planning_reason", c.PlanningReason)
+					line("correction.planning_reason", c.PlanningReason)
 				} else if c.PlanningReason != "" {
 					bad("plan has no planning_reason")
 				}
