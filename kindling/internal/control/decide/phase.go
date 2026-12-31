@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -127,6 +128,7 @@ type Action struct {
 	Restricted bool
 	Recovery   bool
 	AtCeiling  bool
+	ReviewStop bool              // the step answers a checked rejection
 	Statement  *ledger.Statement // actEscalate: what to tell the maintainer
 }
 
@@ -229,7 +231,9 @@ func (c Cascade) spendGated(o Facts, limits config.Limits) Action {
 			// Respect existing holds and finish delivery and recorded unblock
 			// decisions before raising a spend hold.
 		case ActEscalate:
-			if act.Statement.Category == ledger.CategoryRequirement {
+			if last := o.DeliveryLedger().Last(); act.Statement.Category == ledger.CategoryRequirement ||
+				act.Statement.Cause == ledger.CauseNeed && last != nil && last.Role == config.RoleDiagnoser &&
+					last.CeilingDiagnosis != nil && last.CeilingDiagnosis.Scope != nil {
 				return act
 			}
 			return spendHold(o.Spend)
@@ -237,11 +241,23 @@ func (c Cascade) spendGated(o Facts, limits config.Limits) Action {
 			return spendHold(o.Spend)
 		}
 	}
-	return c.ceilingAction(o, act, limits)
+	act = c.ceilingAction(o, act, limits)
+	if o.EarlyScope != nil && act.ReviewStop && !c.Rules.NoDiagnoser {
+		d := ceilingStop(o, act)
+		d.Early, d.Scope = true, o.EarlyScope
+		st := FixedStatement(ledger.CauseBudget, act.Reason)
+		return Action{
+			Kind:      ActDiagnose,
+			Reason:    "assess the reviewed delivery before " + act.Reason,
+			Statement: &st,
+			Job:       c.Jobs.Diagnose.With(diagnose.Order{Stop: st, Diagnosis: d}),
+		}
+	}
+	return act
 }
 
 func (c Cascade) deriveNext(o Facts, limits config.Limits) Action {
-	o.Ledger = o.Ledger.WithoutSpentDiagnosis()
+	o.Ledger = o.DeliveryLedger()
 	closure, assessment := o.PendingClosure()
 	switch {
 	case o.Issue.State != "open" && (issue.IsEpic(o.Issue) || !o.UnfinishedFiling()):
@@ -351,7 +367,9 @@ func (c Cascade) deriveNext(o Facts, limits config.Limits) Action {
 	// need already names the action.
 	case act.Kind == ActEscalate && act.Statement.Cause != ledger.CauseHarness && act.Statement.Cause != ledger.CauseRefused &&
 		act.Statement.Cause != ledger.CauseDelivery && act.Statement.Cause != ledger.CauseNeed && act.Statement.Cause != ledger.CauseDesignReview:
-		return c.ordinaryTriageStep(o, limits, act.Reason)
+		next := c.ordinaryTriageStep(o, limits, act.Reason)
+		next.ReviewStop = act.ReviewStop
+		return next
 	case merging && len(o.Own) > 0 && o.MaintainerApproved:
 		// A trusted login approved this change: merge it as any other.
 		return act
@@ -840,7 +858,8 @@ func (c Cascade) plan(o Facts, limits config.Limits) Action {
 // over for an ordinary change when the round limit is reached or the latest
 // rejection asks for a design. The designer can settle an open decision within
 // the same round limit and goes directly to Action needed on exhaustion.
-func (c Cascade) fixReview(o Facts, limits config.Limits, fix *issue.Fix, reason string) Action {
+func (c Cascade) fixReview(o Facts, limits config.Limits, fix *issue.Fix, reason string) (act Action) {
+	defer func() { act.ReviewStop = true }()
 	count, latest := o.Ledger.Rejections(o.PlanScope(), o.AuthorRole())
 	switch {
 	case latest == ledger.OutcomeDesign && !o.Design():
@@ -934,7 +953,9 @@ func (c Cascade) ciFix(o Facts, limits config.Limits, head string, jobs []github
 	if !group {
 		fix.Repair = o.Ledger.FailedRebaseRepair(head)
 	}
-	return c.implementOrRebase(o, limits, fix, reason)
+	act := c.implementOrRebase(o, limits, fix, reason)
+	act.ReviewStop = fix.Review != nil && fix.Review.Head == head
+	return act
 }
 
 func (o Facts) rejectionOn(head string) *issue.Review {
@@ -1190,6 +1211,9 @@ func diagnosed(o Facts) Action {
 		return Action{Kind: ActUnblock, Reason: "diagnosed: " + t.Reason}
 	}
 	st := maintainerStatement(*last.Statement, t)
+	if last.CeilingDiagnosis != nil && last.CeilingDiagnosis.Scope != nil {
+		st.Cause = ledger.CauseNeed
+	}
 	st.Blocks = t.Reason + "\n\nKindling stopped because: " + st.Blocks
 	return Action{Kind: ActEscalate, Reason: "diagnosed: " + t.Reason, Statement: &st}
 }

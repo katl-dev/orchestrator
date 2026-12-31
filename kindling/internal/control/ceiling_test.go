@@ -154,7 +154,7 @@ func TestCeilingDiagnosedReview(t *testing.T) {
 			affected = append(affected, a.Started)
 		}
 	}
-	h.results = append([]string{fmt.Sprintf(`{"action":"existing","reason":"The cap promotes follow-ups","blocked_by":[41],"affected_attempts":%s}`, marshal(t, affected))}, h.results...)
+	h.results = append([]string{fmt.Sprintf(`{"action":"seter","reason":"The cap promotes follow-ups","blocked_by":[41],"affected_attempts":%s,"fix_action":"existing","component":"control-plane","scope_verdict":"unknown","scope_reason":"The small diff is known, but the checked finding identities are missing and the spend does not establish a division."}`, marshal(t, affected))}, h.results...)
 	f.record(attempts...)
 	f.replanStep(decide.ActDiagnose)
 	f.restartReplan()
@@ -1013,7 +1013,9 @@ func ceilingSplitFixtureWithSetup(t *testing.T, withPR bool, setup func(*fixture
 	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.seedReplan(verdict, decidetest.AttemptRow(""))
+	if head := f.seedReplan(verdict, decidetest.AttemptRow("")); head != "" {
+		scriptReviewedCeilingScope(f, h, head)
+	}
 	f.edit(func(st *githubtest.State) {
 		st.Issue.Body = filingtest.FormBody("Read leases and expire them.", decision.MovedOutcome+" the queue expires leases.")
 	})
@@ -1022,6 +1024,29 @@ func ceilingSplitFixtureWithSetup(t *testing.T, withPR bool, setup func(*fixture
 	}
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
 	return f, h
+}
+
+// The restricted-triage fixtures start after review. Give their scripted
+// diagnosis a checked blocker and a diff from that same delivery to cite.
+func scriptReviewedCeilingScope(f *fixture, h *scriptedReviewer, head string) {
+	at := time.Now().Add(-time.Minute)
+	f.seed(func(d *issue.Document) {
+		review := &d.Ledger.Attempts[len(d.Ledger.Attempts)-1]
+		review.Started, review.PR = at, 70
+		d.EditPR(70, func(p *issue.PullRequestRecords) {
+			r := &p.Reviews[len(p.Reviews)-1].Value
+			r.Started = at
+			r.Findings = []issue.Finding{{
+				Location:    ledger.Location{Path: "old-pr.txt", Line: 1},
+				Number:      1,
+				Severity:    issue.SeverityBlocking,
+				Disposition: reviewpolicy.Block,
+				Verified:    &issue.VerifiedFinding{},
+				Body:        "Parsing a malformed lease and expiring a stored lease are independent behaviours.",
+			}}
+		})
+	})
+	h.results[0] = fmt.Sprintf(`{"action":"scope","reason":"Two independent outcomes","affected_attempts":[],"scope_verdict":"divide","scope_reason":"The diff couples parsing to expiry, and the checked blocker identifies why parsing needs separate tests. Review spend alone gives no boundary.","scope_outcomes":["Parse leases","Expire stored leases"],"scope_findings":[%q],"scope_diff":%q}`, at.Format(time.RFC3339Nano)+"/1", head)
 }
 
 // A spent restricted triage must still allow grouping. Dropping the
@@ -1190,7 +1215,7 @@ func TestCeilingClosureStands(t *testing.T) {
 		marshal(t, issue.ClosureResult{Verdict: issue.ClosureStands, Reason: "The issue still needs work."}))
 	f.s.config().Limits = decidetest.SpendLimits()
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
-	f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow(""))
+	scriptReviewedCeilingScope(f, h, f.seedReplan(ledger.OutcomeDesign, decidetest.AttemptRow("")))
 	f.edit(func(st *githubtest.State) { st.Issue.Body = closureSource })
 	f.seed(func(d *issue.Document) { d.Ledger.Attempts[0].Cost = 6 })
 	f.replanStep(decide.ActDiagnose)

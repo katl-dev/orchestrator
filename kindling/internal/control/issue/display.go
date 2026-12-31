@@ -67,7 +67,8 @@ func (p *PullRequestRecords) FindReview(source Review) *DisplayRecord[Review] {
 	for i := len(p.Reviews) - 1; i >= 0; i-- {
 		record := &p.Reviews[i]
 		r := record.Value
-		if r.Head == source.Head && r.Risky == source.Risky && r.PlanStarted.Equal(source.PlanStarted) {
+		if r.Head == source.Head && r.Risky == source.Risky && r.PlanStarted.Equal(source.PlanStarted) &&
+			(source.Started.IsZero() || r.Started.Equal(source.Started)) {
 			return record
 		}
 	}

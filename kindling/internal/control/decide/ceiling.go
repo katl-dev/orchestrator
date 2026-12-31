@@ -86,9 +86,11 @@ func ceilingNeedsModel(act Action) bool {
 
 func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action {
 	d, refused := o.Ledger.LastDiagnosis()
+	scope := o.Ledger.ScopeDiagnosis()
+	scopeBound := scope != nil && (scope.CeilingDiagnosis == nil || o.MatchesDiagnosisScope(*scope.CeilingDiagnosis))
 	fault, grants := o.Ledger.CeilingFault()
 	closure, assessment := o.PendingClosure()
-	if o.Spend.Outcome != issues.AtCeiling && o.Ledger.CeilingTriage() == nil && o.Ledger.CeilingRemainder() == nil && (assessment == nil || assessment.Purpose != ledger.PurposeCeilingClosure) && fault == nil && (d == nil || d.Purpose != ledger.PurposeCeilingDiagnosis) {
+	if o.Spend.Outcome != issues.AtCeiling && o.Ledger.CeilingTriage() == nil && o.Ledger.CeilingRemainder() == nil && (assessment == nil || assessment.Purpose != ledger.PurposeCeilingClosure) && fault == nil && (d == nil || d.Purpose != ledger.PurposeCeilingDiagnosis) && !scopeBound {
 		return act
 	}
 	if o.Issue.State != "open" || o.Held() || o.PR != nil && o.PR.Merged {
@@ -109,9 +111,13 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 		return Action{Kind: ActWait, WaitStage: stage.Queued, Reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
 	}
 	switch act.Kind {
-	case ActRelease, ActRecordHold, ActNone, ActOpenPR, ActAssessEpicSplit, ActApplyRequirement:
+	case ActRelease, ActRecordHold, ActNone, ActAssessEpicSplit, ActApplyRequirement:
 		// Grouping a full epic finishes a recorded filing without starting a new delivery step.
 		return act
+	case ActOpenPR:
+		if fault == nil || fault.CeilingDiagnosis.ScopeVerdict != ledger.ScopeDivide {
+			return act
+		}
 	case ActUnblock:
 		if o.Ledger.CeilingRemainder() == nil {
 			return act
@@ -166,6 +172,12 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 			return awaitBuild(*o.NeedsBuild)
 		}
 		f := fault.CeilingDiagnosis
+		if f.ScopeVerdict == ledger.ScopeDivide {
+			if !o.MatchesDiagnosisScope(*f) {
+				return ceilingRecoveryHold(o, fault, "The reviewed head or scope changed while waiting for the fix.")
+			}
+			return c.restrictedScope(o, limits, f, ceilingInstalledFix(fault))
+		}
 		afterDeferral := ledger.Ledger{Attempts: grants}
 		var head string
 		if o.PR != nil {
@@ -224,12 +236,14 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 	if ceilingNeedsModel(act) && len(o.BlockedBy) > 0 {
 		return awaitBlockers(o)
 	}
-	blockedMerge := d != nil && d.Purpose == ledger.PurposeCeilingDiagnosis && (act.Kind == ActMerge || act.Kind == ActQueue || act.Kind == ActAskMerge)
+	spentAtCeiling := d != nil && (d.Purpose == ledger.PurposeCeilingDiagnosis ||
+		o.Spend.Outcome == issues.AtCeiling && d.CeilingDiagnosis != nil && d.CeilingDiagnosis.Early)
+	blockedMerge := (scopeBound || spentAtCeiling) && (act.Kind == ActMerge || act.Kind == ActQueue || act.Kind == ActAskMerge)
 	if !ceilingNeedsModel(act) && act.Kind != ActEscalate && !blockedMerge {
 		return act
 	}
-	if scope := o.Ledger.ScopeDiagnosis(); scope != nil {
-		return c.triageStep(triage.Order{Restricted: true, AllowFiling: Triageable(o.Snapshot, limits), Reason: scope.Triage.Reason})
+	if scopeBound {
+		return c.restrictedScope(o, limits, scope.CeilingDiagnosis, scope.Triage.Reason)
 	}
 	if d != nil {
 		return CeilingHold(o, "The diagnosis allowance is spent. "+d.Detail+" "+refused)
@@ -240,8 +254,19 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 		Reason:    st.Reason,
 		Statement: st.Statement,
 		AtCeiling: true,
-		Job:       c.Jobs.Diagnose.With(diagnose.Order{Stop: *st.Statement, Ceiling: ceilingStop(o, act)}),
+		Job:       c.Jobs.Diagnose.With(diagnose.Order{Stop: *st.Statement, Diagnosis: ceilingStop(o, act), AtCeiling: true}),
 	}
+}
+
+func (c Cascade) restrictedScope(o Facts, limits config.Limits, d *ledger.CeilingDiagnosis, reason string) Action {
+	if d != nil && d.ScopeReason != "" {
+		reason += "\n\n" + d.ScopeReason + "\n\nIndependent outcomes:"
+		for _, outcome := range d.ScopeOutcomes {
+			reason += "\n- " + outcome
+		}
+		reason += "\n\nChecked blockers: " + strings.Join(d.ScopeFindings, ", ") + "."
+	}
+	return c.triageStep(triage.Order{Restricted: true, AllowFiling: Triageable(o.Snapshot, limits), Reason: reason})
 }
 
 // A legacy diagnosis is relevant only when its own linked deferral still
@@ -259,8 +284,17 @@ func (o Facts) LegacyCeilingFault() (*ledger.Attempt, *ledger.CeilingDiagnosis) 
 	}
 	before := ledger.Ledger{Attempts: history[:i]}
 	d := before.Last()
-	if d == nil || d.Role != config.RoleDiagnoser || d.Outcome != ledger.OutcomeDone ||
-		d.Triage == nil || d.Statement == nil || strings.TrimSpace(d.Statement.Blocks) == "" || strings.TrimSpace(d.Triage.Reason) == "" {
+	if d == nil || d.Role != config.RoleDiagnoser || d.Outcome != ledger.OutcomeDone {
+		return nil, nil
+	}
+	if d.CeilingDiagnosis != nil {
+		if len(d.CeilingDiagnosis.Affected) == 0 {
+			return nil, nil
+		}
+		fault := *d.CeilingDiagnosis
+		return grant, &fault
+	}
+	if d.Triage == nil || d.Statement == nil || strings.TrimSpace(d.Statement.Blocks) == "" || strings.TrimSpace(d.Triage.Reason) == "" {
 		return nil, nil
 	}
 	if c := d.Statement.Cause; OwnsPath(c) || c == ledger.CauseHarness {

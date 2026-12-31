@@ -1275,8 +1275,24 @@ design issue filed that blocks this one, name open issues that already fix the
 cause, try again with guidance, or leave the issue to you with the cause in the
 statement. The label goes on only in that last case, so nothing has to remove it.
 
-An issue gets one diagnosis between your releases, so a second stop comes to
-you, as does a diagnosis that fails or that kindling cannot carry out. An issue
+An issue gets one diagnosis between your releases. After two review rejections
+with new checked blockers, Kindling can use it early when the diff touches at
+least 20 files, changes at least 1,000 lines, or review has used at least half
+the charged spend. The assessment runs before the next repair or replan while
+a split is still available. If it returns `continue` or fails below the
+ceiling, Kindling resumes the interrupted route with the same allowances.
+When Kindling's own update interrupts a diagnosis, it continues the saved
+grant afterwards if the stopped delivery still matches. An early assessment
+is dropped and still counts against the diagnosis allowance.
+
+For a reviewed delivery, the diagnoser judges scope and fault separately.
+When both warrant action, Kindling keeps the PR head while waiting for the
+fix and for the running build to contain it. It then offers restricted triage
+if the reviewed delivery still matches and spend permits. A fault alone
+follows the ordinary fix recovery.
+
+A later stop that needs diagnosis comes to you. So does an unusable diagnosis
+at an ordinary stop or at the ceiling. An issue
 at the end of a chain of triage or diagnosis filings gets none. A design review
 that exhausts its attempts or rounds goes directly to Action needed. An
 attempt's `maintainer` need, drafts with no recorded author and a closure under

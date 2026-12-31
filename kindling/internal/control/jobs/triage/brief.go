@@ -38,7 +38,11 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot) (string, error) {
 		b.Text("Leave pr_disposition empty.")
 	}
 	if order.Restricted {
-		allowed := fmt.Sprintf("One ceiling decision. Spend $%.2f, ceiling $%.2f, cap $%.2f, remaining $%.2f.\n", o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, o.Spend.Cap-o.Spend.Total)
+		decision := "One ceiling decision."
+		if o.Spend.Total < o.Spend.Ceiling {
+			decision = "One restricted scope decision."
+		}
+		allowed := fmt.Sprintf("%s Spend $%.2f, ceiling $%.2f, cap $%.2f, remaining $%.2f.\n", decision, o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, o.Spend.Cap-o.Spend.Total)
 		allowed += "Choose close_issue or maintainer."
 		if order.AllowFiling && o.AuthorRole() == config.RoleImplementer {
 			allowed += " You may also choose split, quoting moved_outcome verbatim from the original Done when. The remainder gets one fresh plan, two author grants and one normal review cycle."

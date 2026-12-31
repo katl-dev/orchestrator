@@ -73,6 +73,8 @@ type Unblocker struct {
 	Publisher    Publisher
 	Git          Git
 	Log          *slog.Logger
+	// CheckDiagnosisSource verifies the reviewed delivery before linking its fix.
+	CheckDiagnosisSource func(context.Context, int, ledger.ScopeSource) error
 	// Append records a completed ledger entry and publishes it.
 	Append func(ctx context.Context, n int, a ledger.Attempt) error
 	// Refresh asks for the backlog to be read again, without waiting for it.
@@ -84,13 +86,19 @@ type Unblocker struct {
 // Apply carries out the decision that o's ledger ends with, or links what its
 // stop names. A decision that cannot be carried out returns a Refusal.
 func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Limits) error {
-	o.Ledger = o.Ledger.WithoutSpentDiagnosis()
+	o.Ledger = o.DeliveryLedger()
 	n, last := o.Issue.Number, o.Ledger.Last()
 	stop := o.PrerequisiteToLink(limits)
 	if pending := o.Ledger.PendingCeilingSplit(); pending != nil {
 		last, stop = pending, nil
 	}
-	ceilingFault := last != nil && last.Role == config.RoleDiagnoser && last.Purpose == ledger.PurposeCeilingDiagnosis && last.CeilingDiagnosis != nil
+	fault := last != nil && last.Role == config.RoleDiagnoser && last.CeilingDiagnosis != nil && len(last.CeilingDiagnosis.Affected) > 0
+	if fault && last.CeilingDiagnosis.Scope != nil {
+		if err := u.CheckDiagnosisSource(ctx, n, last.CeilingDiagnosis.Scope.Source); err != nil {
+			return err
+		}
+	}
+	keepFault := fault && (last.Purpose == ledger.PurposeCeilingDiagnosis || last.CeilingDiagnosis.ScopeVerdict == ledger.ScopeDivide)
 	var t ledger.Triage
 	if stop != nil {
 		t = ledger.Triage{Action: ledger.TriageExisting, BlockedBy: stop.Need.NamedIssues(n), Reason: stop.Need.Summary}
@@ -138,7 +146,7 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 			if stop != nil && b.State == "closed" {
 				continue
 			}
-			if ceilingFault && b.State == "closed" && b.PullRequest == nil && b.StateReason == "completed" {
+			if fault && b.State == "closed" && b.PullRequest == nil && b.StateReason == "completed" {
 				// The fix may have landed while applying this diagnosis.
 				// Preserve its number for the rebuild verification.
 				blockers = append(blockers, number)
@@ -150,7 +158,7 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 			blockers = append(blockers, number)
 			links = append(links, filing.Link{Waiting: o.Issue, Blocker: b})
 		}
-		if len(links) == 0 && (!ceilingFault || len(blockers) == 0) {
+		if len(links) == 0 && (!fault || len(blockers) == 0) {
 			return Refusal(fmt.Sprintf("None of the named prerequisites (%s) is open.", issue.NumberList(named)))
 		}
 		// Released first, since a stale wait on this issue can be what makes a
@@ -226,10 +234,10 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 		if t.Action == ledger.TriageSplit {
 			splitPart = b.Number
 		}
-		if b.State != "open" && t.Action != ledger.TriageSplit && (!ceilingFault || b.StateReason != "completed") {
+		if b.State != "open" && t.Action != ledger.TriageSplit && (!fault || b.StateReason != "completed") {
 			return Refusal(fmt.Sprintf("The decision asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
-		if b.State == "open" || ceilingFault {
+		if b.State == "open" || fault {
 			blockers = []int{b.Number}
 		}
 		// Filing read back each dependant's link to the part, so none is free to
@@ -285,7 +293,10 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 		}
 		text += fmt.Sprintf("\n\nNo longer waiting on this issue: %s.", issue.NumberList(numbers))
 	}
-	if ceilingFault {
+	if fault {
+		if last.CeilingDiagnosis.ScopeVerdict == ledger.ScopeDivide {
+			text += "\n\nWhen the running build contains the fix, Kindling will assess a smaller delivery.\n\n" + issue.Neutralise(last.CeilingDiagnosis.ScopeReason)
+		}
 		text += "\n\nAffected attempts, with their recorded charges:"
 		for _, a := range o.Ledger.SinceRelease() {
 			if slices.ContainsFunc(last.CeilingDiagnosis.Affected, a.Started.Equal) {
@@ -303,7 +314,7 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 	}
 	u.Log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
 	completed := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Detail: detail, Started: time.Now()}
-	if ceilingFault {
+	if keepFault {
 		completed.CeilingDiagnosis = last.CeilingDiagnosis
 	}
 	if stop != nil {

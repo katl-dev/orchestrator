@@ -280,8 +280,15 @@ func (s Snapshot) RejectedAttempts() []ledger.Attempt {
 		return nil
 	}
 	var attempts []ledger.Attempt
+	review := s.LatestReview
 	for _, a := range slices.Backward(s.Ledger.SinceRelease()) {
 		if a.Head != s.PR.Head.SHA || !a.PlanStarted.Equal(s.PlanScope()) {
+			continue
+		}
+		if !review.Started.IsZero() {
+			if a.Started.Equal(review.Started) || a.Started.Equal(review.CheckerStarted) {
+				attempts = append(attempts, a)
+			}
 			continue
 		}
 		if a.Role == config.RoleChecker && len(attempts) == 0 {

@@ -4,7 +4,7 @@ import "github.com/katl-dev/orchestrator/kindling/internal/config"
 
 // RulesFrom is the configuration in force, as the rule reads it.
 func RulesFrom(cfg *config.Config, defaultBranch string) Rules {
-	_, diagnoser := cfg.Roles[config.RoleDiagnoser]
+	diagnoser := len(cfg.Roles[config.RoleDiagnoser].Profiles) > 0
 	return Rules{
 		Limits:             cfg.Limits,
 		QueueConfigured:    cfg.Merge.Queue,

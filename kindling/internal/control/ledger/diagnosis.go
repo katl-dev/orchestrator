@@ -6,10 +6,16 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
+// DiagnosisSpent includes interrupted grants that cannot grant another diagnosis.
+func (l Ledger) DiagnosisSpent() bool {
+	d, _ := l.LastDiagnosis()
+	return d != nil || l.RunsSinceRelease(config.RoleDiagnoser) != 0
+}
+
 // Diagnosed reports whether the ledger ends with a diagnosis to carry out.
 func (l Ledger) Diagnosed() bool {
 	last := l.Last()
-	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == OutcomeDone && last.Triage != nil && last.Statement != nil && last.Triage.Action != DiagnosisScope
+	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == OutcomeDone && last.Triage != nil && last.Statement != nil && last.Triage.Action != DiagnosisScope && last.Triage.Action != DiagnosisContinue
 }
 
 // WithoutSpentDiagnosis drops a final diagnosis that reached a scope conclusion,
@@ -34,7 +40,7 @@ func (l Ledger) WithoutSpentDiagnosis() Ledger {
 func (l Ledger) LastDiagnosis() (diagnosis *Attempt, refused string) {
 	attempts := l.SinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
-		if attempts[i].Role != config.RoleDiagnoser || !attempts[i].Class().Active(KindJudge) && attempts[i].Purpose != PurposeCeilingDiagnosis {
+		if attempts[i].Role != config.RoleDiagnoser || !attempts[i].Class().Active(KindJudge) && attempts[i].CeilingDiagnosis == nil && attempts[i].Purpose != PurposeCeilingDiagnosis {
 			continue
 		}
 		if i+1 < len(attempts) && attempts[i+1].Outcome == OutcomeRefused {

@@ -58,6 +58,7 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 		dispositions = append(dispositions, d.Disposition)
 		finding := issue.Finding{
 			Location:            f.At,
+			Number:              i + 1,
 			Body:                body,
 			Carries:             carries,
 			Capped:              d.Capped,

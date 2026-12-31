@@ -17,16 +17,6 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-func (s *Heads) spreadBase(o issue.Snapshot) string {
-	if o.PR.Merged {
-		return o.PR.MergeCommitSHA + "^"
-	}
-	if o.PR.Base.Ref != "" {
-		return "origin/" + o.PR.Base.Ref
-	}
-	return s.base()
-}
-
 func (s *Heads) measureSpread(ctx context.Context, o issue.Snapshot, selected map[string]bool, accounts ...spread.DecisionAccount) (spread.Head, error) {
 	head := o.PR.Head.SHA
 	if o.PR.Merged {
@@ -39,7 +29,7 @@ func (s *Heads) measureSpread(ctx context.Context, o issue.Snapshot, selected ma
 	if len(cfg.Architecture.Code) == 0 && len(cfg.Architecture.Tests) == 0 {
 		return spread.Head{}, nil
 	}
-	base := s.spreadBase(o)
+	base := o.DiffBase(s.base())
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	git := s.git.LiteralMirrorGit(ctx)

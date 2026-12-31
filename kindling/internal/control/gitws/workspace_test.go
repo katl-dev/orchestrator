@@ -710,6 +710,7 @@ func TestArchitectureAddedGlobs(t *testing.T) {
 // tests, comments or blanks from the pull request size.
 func TestArchitectureChangedLines(t *testing.T) {
 	r := gitwstest.NewRepo(t)
+	fork := r.Run(r.Origin, "rev-parse", "main")
 	r.Commit("topic", map[string]string{"docs/a.md": "\n// scout note\n"}, "scouted head")
 	r.Run(r.Origin, "checkout", "-q", "topic")
 	if err := os.Remove(filepath.Join(r.Origin, "b.txt")); err != nil {
@@ -722,8 +723,8 @@ func TestArchitectureChangedLines(t *testing.T) {
 	base := r.Commit("main", map[string]string{"base-only.txt": "default advances\n"}, "advance default")
 	r.Fetch()
 
-	if got, err := r.WS.Changed(t.Context(), base, head); err != nil || got != 7 {
-		t.Errorf("changed = %d, %v, want 4 additions and 3 deletions", got, err)
+	if common, files, lines, err := r.WS.ChangeCounts(t.Context(), base, head); err != nil || common != fork || files != 4 || lines != 7 {
+		t.Errorf("changed = %s, %d files, %d lines, %v, want %s, 4 files and 7 lines", common, files, lines, err, fork)
 	}
 }
 
@@ -741,11 +742,35 @@ func TestArchitectureChangedLinesWithRename(t *testing.T) {
 	}, "edit moved file")
 	r.Fetch()
 
-	if got, err := r.WS.Changed(t.Context(), base, moved); err != nil || got != 1 {
-		t.Errorf("changed with unchanged rename = %d, %v, want 1", got, err)
+	if _, files, lines, err := r.WS.ChangeCounts(t.Context(), base, moved); err != nil || files != 2 || lines != 1 {
+		t.Errorf("changed with unchanged rename = %d files, %d lines, %v, want 2 files and 1 lines", files, lines, err)
 	}
-	if got, err := r.WS.Changed(t.Context(), base, edited); err != nil || got != 3 {
-		t.Errorf("changed with edited rename = %d, %v, want 3", got, err)
+	if _, files, lines, err := r.WS.ChangeCounts(t.Context(), base, edited); err != nil || files != 2 || lines != 3 {
+		t.Errorf("changed with edited rename = %d files, %d lines, %v, want 2 files and 3 lines", files, lines, err)
+	}
+}
+
+// Binary files contribute no lines. A gitlink update contributes neither a
+// changed file nor the pointer lines Git would otherwise report.
+func TestArchitectureChangedLinesWithBinaryAndSubmodule(t *testing.T) {
+	r := gitwstest.NewRepo(t)
+	first := r.Run(r.Origin, "rev-parse", "HEAD")
+	second := r.Commit("main", map[string]string{"a.txt": "another revision\n"}, "second revision")
+	r.Run(r.Origin, "update-index", "--add", "--cacheinfo", "160000,"+first+",submodule")
+	r.Run(r.Origin, "commit", "-qm", "add submodule pointer")
+	base := r.Run(r.Origin, "rev-parse", "HEAD")
+	r.Run(r.Origin, "checkout", "-qb", "topic")
+	r.Run(r.Origin, "update-index", "--cacheinfo", "160000,"+second+",submodule")
+	r.Run(r.Origin, "commit", "-qm", "update submodule pointer")
+	pointer := r.Run(r.Origin, "rev-parse", "HEAD")
+	binary := r.Commit("topic", map[string]string{"binary": "\x00data\n"}, "add binary file")
+	r.Fetch()
+
+	if _, files, lines, err := r.WS.ChangeCounts(t.Context(), base, pointer); err != nil || files != 0 || lines != 0 {
+		t.Errorf("changed with submodule = %d files, %d lines, %v, want 0 files and 0 lines", files, lines, err)
+	}
+	if _, files, lines, err := r.WS.ChangeCounts(t.Context(), base, binary); err != nil || files != 1 || lines != 0 {
+		t.Errorf("changed with binary = %d files, %d lines, %v, want 1 file and 0 lines", files, lines, err)
 	}
 }
 
@@ -811,7 +836,7 @@ func TestCountChangedLinesForScout(t *testing.T) {
 		{"next file header", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +0,0 @@\n-x\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+// x\n", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := gitws.CountChangedLines(tt.diff, []string{"a", "b"}, []string{"//"}, false); got != tt.want {
+			if got := gitws.CountChangedLines(tt.diff, []string{"a", "b"}, []string{"//"}); got != tt.want {
 				t.Errorf("countChangedLines = %d, want %d", got, tt.want)
 			}
 		})

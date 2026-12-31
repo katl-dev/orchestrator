@@ -15,7 +15,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/lane"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
@@ -175,7 +174,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return nil
 	}
 	act = s.preferReadyOverlap(ctx, o, act)
-	if saved := decide.Retires(o.Suspended, act); saved != decide.KeepSaved {
+	if saved := decide.Retires(o.Facts, act); saved != decide.KeepSaved {
 		if _, err := s.takeSuspended(n, false); err != nil {
 			return err
 		}
@@ -249,7 +248,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return s.handOver(ctx, o, st)
 		}
 		need = sched.JobSlot
-		diagnose := decide.Action{Kind: decide.ActDiagnose, Reason: "find the cause: " + act.Reason, Job: s.jobs.Diagnose.With(diagnose.Order{Stop: st})}
+		diagnose := decide.Action{Kind: decide.ActDiagnose, Reason: "find the cause: " + act.Reason, Job: s.jobs.Diagnose.With(decide.DiagnosisOrder(o.Facts, act, st))}
 		shown = decide.ShownStage(o.Facts, diagnose)
 		return s.start(ctx, o, diagnose, decide.JobName(o.Facts, diagnose.Kind), s.perform(diagnose.Job, o))
 	}
@@ -423,7 +422,7 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.running, n)
-		requeue := err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, errCeilingReobserve)
+		requeue := err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve) || errors.Is(err, errCeilingReobserve)
 		if requeue && o.PR == nil {
 			// Offer the freed slot using the plan in force after the job.
 			doc, err := s.store.Read(n)

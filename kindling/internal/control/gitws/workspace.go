@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -405,7 +406,12 @@ func (w *Workspace) HasCommit(ctx context.Context, rev string) bool {
 
 // Diff returns the change from base to HEAD in dir.
 func (w *Workspace) Diff(ctx context.Context, dir, base string) (string, error) {
-	return w.Git(ctx, dir, nil, "diff", base+"...HEAD")
+	return w.RevisionDiff(ctx, dir, base, "HEAD")
+}
+
+// RevisionDiff returns the read-only patch of a pinned head against its merge base.
+func (w *Workspace) RevisionDiff(ctx context.Context, dir, base, head string) (string, error) {
+	return w.Git(ctx, dir, nil, "diff", "--no-ext-diff", "--no-textconv", base+"..."+head)
 }
 
 // ChangesSince diffs prev and dir's HEAD with zero context, whatever their
@@ -413,8 +419,8 @@ func (w *Workspace) Diff(ctx context.Context, dir, base string) (string, error) 
 // Renames appear as a deletion plus an addition.
 // It fails when prev is no longer in the mirror.
 //
-// Deliberate duplication: reviewJob in kindling/internal/control and the jobs in
-// its jobs/scout and jobs/architecture each launch changes.patch with their own ancestry
+// Deliberate duplication: jobs/review, jobs/scout and jobs/architecture
+// each launch changes.patch with their own ancestry
 // and error handling. Share that launch setup if a fourth job needs the patch
 // or its name or format changes.
 func (w *Workspace) ChangesSince(ctx context.Context, dir, prev string) (string, error) {
@@ -696,23 +702,16 @@ func AddedLines(diff string) map[string]map[int]bool {
 // Deliberate duplication: AddedLines (called by Workspace.ChangeAdded) also
 // reads added lines from a patch. countChangedLines uses the text to filter lines
 // for the scout threshold. Parse locations and text together if a caller needs
-// both results from the same patch. With allChanges it instead counts every
-// added and deleted line on every path, which is the pull request's size.
-func countChangedLines(diff string, paths, comments []string, allChanges bool) int {
+// both results from the same patch.
+func countChangedLines(diff string, paths, comments []string) int {
 	total := 0
 	for hunk := range gitdiff.Hunks(diff) {
 		// Even literal pathspecs include descendants if a file becomes a
 		// directory. Count only the paths selected by the architecture globs.
-		if !allChanges && !slices.Contains(paths, hunk.New.Path) {
+		if !slices.Contains(paths, hunk.New.Path) {
 			continue
 		}
 		for _, line := range hunk.Lines {
-			if allChanges {
-				if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") {
-					total++
-				}
-				continue
-			}
 			if !strings.HasPrefix(line, "+") {
 				continue
 			}
@@ -809,29 +808,69 @@ func (w *Workspace) Added(ctx context.Context, base, head string, code, tests, c
 	if err != nil {
 		return 0, err
 	}
-	return countChangedLines(diff, paths, comments, false), nil
+	return countChangedLines(diff, paths, comments), nil
 }
 
 // Changed counts textual additions and deletions since the merge base.
 func (w *Workspace) Changed(ctx context.Context, base, head string) (int, error) {
-	diff, _, err := w.branchPatch(ctx, base, head, nil)
+	_, _, lines, err := w.ChangeCounts(ctx, base, head)
+	return lines, err
+}
+
+// ChangeCounts measures files and textual additions and deletions since the merge base.
+func (w *Workspace) ChangeCounts(ctx context.Context, base, head string) (common string, files, lines int, err error) {
+	common, err = w.Git(ctx, w.Mirror(), nil, "merge-base", base, head)
 	if err != nil {
-		return 0, err
+		return "", 0, 0, err
 	}
-	return countChangedLines(diff, nil, nil, true), nil
+	stat, err := gitdiff.Numstat(w.LiteralMirrorGit(ctx), common, head)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	files, lines, err = numstatCounts(stat)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	return common, files, lines, nil
+}
+
+// With -z, a rename has an empty name in the header and two following
+// NUL-delimited paths. Binary entries have "-" in both line fields.
+func numstatCounts(stat string) (files, lines int, err error) {
+	for stat != "" {
+		entry, rest, ok := strings.Cut(stat, "\x00")
+		fields := strings.SplitN(entry, "\t", 3)
+		if !ok || len(fields) != 3 {
+			return 0, 0, errors.New("malformed git numstat entry")
+		}
+		if fields[2] == "" {
+			for range 2 {
+				var path string
+				path, rest, ok = strings.Cut(rest, "\x00")
+				if !ok || path == "" {
+					return 0, 0, errors.New("missing rename path in git numstat")
+				}
+			}
+		}
+		files++
+		if fields[0] != "-" || fields[1] != "-" {
+			added, addErr := strconv.Atoi(fields[0])
+			deleted, delErr := strconv.Atoi(fields[1])
+			if addErr != nil || delErr != nil || added < 0 || deleted < 0 || added > math.MaxInt-lines || deleted > math.MaxInt-lines-added {
+				return 0, 0, errors.New("invalid line count in git numstat")
+			}
+			lines += added + deleted
+		}
+		stat = rest
+	}
+	return files, lines, nil
 }
 
 // branchPatch restricts the merge-base diff to paths selected by include.
-// A nil predicate requests the whole diff with rename detection for PR sizing.
 func (w *Workspace) branchPatch(ctx context.Context, base, head string, include func(string) bool) (string, []string, error) {
 	common, err := w.Git(ctx, w.Mirror(), nil, "merge-base", base, head)
 	if err != nil {
 		return "", nil, err
-	}
-	git := w.LiteralMirrorGit(ctx)
-	if include == nil {
-		diff, err := gitdiff.PatchWithRenames(git, common, head)
-		return diff, nil, err
 	}
 	paths, err := w.Changes(ctx, common, head, nil)
 	if err != nil {
@@ -841,7 +880,7 @@ func (w *Workspace) branchPatch(ctx context.Context, base, head string, include 
 	if len(paths) == 0 {
 		return "", nil, nil
 	}
-	diff, err := gitdiff.Patch(git, common, head, paths...)
+	diff, err := gitdiff.Patch(w.LiteralMirrorGit(ctx), common, head, paths...)
 	return diff, paths, err
 }
 

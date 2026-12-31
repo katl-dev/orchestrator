@@ -234,7 +234,19 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 	raw := jobstest.ReviewResultJSON(ledger.OutcomeApprove)
 	results := []string{
 		designDeferralResult(t),
-		marshal(t, ledger.Triage{Action: ledger.TriageRetry, Reason: "Read the now-merged decision."}),
+		`{
+			"action": "retry",
+			"reason": "Read the now-merged decision.",
+			"guidance": "Review the change with the design decision in the checkout.",
+			"affected_attempts": [],
+			"scope_verdict": "keep",
+			"scope_reason": "The diff and rejection concern one behaviour. The recorded spend gives no evidence of another outcome.",
+			"scope_outcomes": null,
+			"scope_findings": null,
+			"scope_diff": null,
+			"fix_action": null,
+			"component": null
+		}`,
 	}
 	scripts := []string{"", ""}
 	switch variant {
@@ -288,6 +300,9 @@ func testDiagnosedResumeWithMergedPrerequisite(t *testing.T, variant string) {
 		decidetest.TriageRow(ledger.Triage{Action: ledger.TriageMaintainer, Reason: "The author still cannot see the design."}))...)
 	f.s.config().Roles[config.RoleDiagnoser] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 	f.replanStep(decide.ActEscalate) // diagnosis precedes the hold
+	if d := f.lastAttempt(config.RoleDiagnoser); d.CeilingDiagnosis == nil || d.CeilingDiagnosis.ScopeVerdict != "keep" {
+		t.Fatalf("diagnosis did not record a separate scope verdict: %+v", d)
+	}
 	f.replanStep(decide.ActUnblock)
 	f.restartReplan()
 	switch variant {

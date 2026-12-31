@@ -127,6 +127,12 @@ func (l Launches) Grant(a ledger.Attempt, limits config.Limits, risky bool) erro
 			denied = jobs.ErrSpendCap
 			return false
 		}
+		if a.Role == config.RoleDiagnoser && !d.HasRunning(a.Started) &&
+			(d.Ledger.DiagnosisSpent() || slices.ContainsFunc(d.Running, func(prior ledger.Attempt) bool { return prior.Role == config.RoleDiagnoser }) ||
+				a.CeilingDiagnosis != nil && a.CeilingDiagnosis.Early && Of(*d, limits, risky).Outcome == issues.AtCeiling) {
+			denied = issue.ErrDiagnosisReobserve
+			return false
+		}
 		if a.Role == config.RoleRequirementJudge && !d.HasRunning(a.Started) {
 			stop := d.Ledger.Last()
 			if a.Requirement == nil || !answers.LocalRequirementStop(stop) || !stop.Started.Equal(a.Requirement.Stop) ||

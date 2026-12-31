@@ -29,7 +29,7 @@ type Job struct {
 
 // differ is the Git that the rechecker reads.
 type differ interface {
-	Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
+	RevisionDiff(ctx context.Context, dir, base, head string) (string, error)
 	Diff(ctx context.Context, dir, base string) (string, error)
 	Interdiff(ctx context.Context, dir, base, reviewed, head string) (string, error)
 }
@@ -60,7 +60,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		return nil, err
 	}
 	rec := ledger.Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: work.EnvID(), Started: started, PlanStarted: o.PlanScope()}
-	before, err := j.git.Git(ctx, work.Dir(), nil, "diff", j.base()+"..."+reviewed)
+	before, err := j.git.RevisionDiff(ctx, work.Dir(), j.base(), reviewed)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

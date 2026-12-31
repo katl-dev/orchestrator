@@ -388,7 +388,8 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.jobs.Implement = implement.New(s.config, s.id.defaultRef, s.attempts.CanResume, s.log, writer, s.ws, asked)
 	s.jobs.Rebase = rebase.New(s.config, s.id.defaultRef, s.attempts.CanResume, s.log, mechanic, writer, s.ws, asked)
 	s.jobs.Risk = risk.New(s.config, s.id.defaultRef, s.ws, s.facts)
-	s.jobs.Diagnose = diagnose.New(s.config, s.id.defaultRef, chooser.Family, s.ws, s.updates, s.facts)
+	s.unblocker.CheckDiagnosisSource = s.reader.CheckDiagnosisSource
+	s.jobs.Diagnose = diagnose.New(s.config, s.id.defaultRef, chooser.Family, s.ws, s.updates, s.facts, s.reader, s.switchHalt)
 	s.warnConfig(cfg)
 	return s
 }

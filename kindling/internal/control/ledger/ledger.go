@@ -199,6 +199,14 @@ func (l Ledger) SincePlan(planStarted time.Time, match func(Attempt) bool) int {
 }
 
 func (l Ledger) Rejections(planStarted time.Time, author string) (count int, latest string) {
+	rounds, latest := l.RejectionRounds(planStarted, author, 0)
+	return len(rounds), latest
+}
+
+// RejectionRounds returns the review attempts counted by convergence policy.
+// A legacy attempt without a PR number needs its matching review on that PR
+// before its findings can establish scope evidence.
+func (l Ledger) RejectionRounds(planStarted time.Time, author string, pr int) (rounds []Attempt, latest string) {
 	answered := true // The first rejection uses a round of its own.
 	if fault, grants := l.CeilingFault(); fault != nil {
 		// A ceiling fault consumes no new review cycle. Keep the earlier
@@ -229,19 +237,21 @@ func (l Ledger) Rejections(planStarted time.Time, author string) (count int, lat
 				replaced != nil && a.Started.Equal(replaced.Started)
 		})
 	}
-	count = l.SincePlan(planStarted, func(a Attempt) bool {
+	l.SincePlan(planStarted, func(a Attempt) bool {
 		if Authored(a, author) && a.Outcome == OutcomeDone && a.Head != "" {
 			answered = true
 		}
-		if !a.Class().Active(KindReviewAttempt) || a.Plan || (a.Outcome != OutcomeChanges && a.Outcome != OutcomeDesign) {
+		if !a.Class().Active(KindReviewAttempt) || a.Plan || pr != 0 && a.PR != 0 && a.PR != pr || (a.Outcome != OutcomeChanges && a.Outcome != OutcomeDesign) {
 			return false
 		}
-		counted := answered
+		if answered {
+			rounds = append(rounds, a)
+		}
 		answered = false
 		latest = a.Outcome
-		return counted
+		return false
 	})
-	return count, latest
+	return rounds, latest
 }
 
 // LastDesigned returns the latest attempt in the whole ledger, not only the

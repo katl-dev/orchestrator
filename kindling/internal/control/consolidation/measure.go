@@ -59,7 +59,7 @@ func (m *spreadMeasurement) measure(ctx context.Context, revision string) (sprea
 	}
 
 	cfg := m.s.config()
-	git, base := m.s.git.LiteralMirrorGit(ctx), m.s.spreadBase(m.o)
+	git, base := m.s.git.LiteralMirrorGit(ctx), m.o.DiffBase(m.s.base())
 	var h spread.Head
 	for _, rev := range append(revisions, revision) {
 		if cached, seen := m.heads[rev]; seen {
