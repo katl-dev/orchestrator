@@ -690,7 +690,7 @@ func TestGroomSpikeApprovalAndManualClose(t *testing.T) {
 	g.pr.Merged = false
 	facts := g.facts()
 	facts.Reviews = []Review{{Generation: 2, Head: g.pr.Head, Verdict: review.Approve}}
-	facts.ChecksPassed, facts.NitsSettled = true, true
+	facts.ChecksPassed = true
 	if phase, _ := Compute(facts); phase == Grooming {
 		t.Fatal("approval entered grooming")
 	}

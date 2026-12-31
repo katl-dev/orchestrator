@@ -61,7 +61,7 @@ func TestWorkItemRiskClass(t *testing.T) {
 			if err := RecordReview(t.Context(), f.store, issueNumber, approval); err != nil {
 				t.Fatal(err)
 			}
-			wantPhase, wantCap := MakeNits, 3.0
+			wantPhase, wantCap := ReadyToMerge, 3.0
 			if tc.risky {
 				wantPhase, wantCap = WaitChecks, 9.0
 			}
@@ -80,7 +80,7 @@ func TestWorkItemRiskClass(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.pass()
-				f.phase(MakeNits)
+				f.phase(ReadyToMerge)
 				reviews, err := itemReviews(t.Context(), f.store, f.key)
 				contains := func(want Review) bool {
 					return slices.ContainsFunc(reviews, func(got Review) bool { return reflect.DeepEqual(got, want) })
@@ -99,7 +99,7 @@ func TestWorkItemRiskChangeDoesNotReviveApproval(t *testing.T) {
 	f.openCIHead()
 	f.approveCIHead()
 	f.pass()
-	f.phase(MakeNits)
+	f.phase(ReadyToMerge)
 
 	f.repo.prs[0].Labels = []string{"risk/change"}
 	f.pass()
@@ -168,9 +168,8 @@ func TestWorkItemRiskComparisonFailure(t *testing.T) {
 	f.openCIHead()
 	f.approveCIHead()
 	f.pass()
-	_, item := f.phase(MakeNits)
+	_, item := f.phase(ReadyToMerge)
 	facts := f.ciFacts(item)
-	facts.NitsSettled = true
 	if pr, head := readyHead(facts); pr == 0 || head == "" {
 		t.Fatalf("approval before the base move did not cover the head: #%d %q", pr, head)
 	}

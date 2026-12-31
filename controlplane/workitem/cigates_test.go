@@ -58,6 +58,41 @@ func (f *fixture) ciFacts(item itemRecord) Facts {
 	return facts
 }
 
+// An approval must wait for CI. After CI passes, only verified nits hold
+// readiness, even when the review has follow-ups or refuted findings.
+func TestCIGateApprovalNitSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name, found, checks string
+		phase               Phase
+		pr                  int
+		head                string
+	}{
+		{name: "no findings", phase: ReadyToMerge, pr: 42, head: "head"},
+		{name: "follow-up only", found: foundDefect, checks: confirmedDefect, phase: ReadyToMerge, pr: 42, head: "head"},
+		{name: "refuted only", found: foundDefect, checks: `{"checks":[` + refutedDefect + `]}`, phase: ReadyToMerge, pr: 42, head: "head"},
+		{name: "verified nit", found: foundNit, checks: `{"checks":[` + confirmedNit + `]}`, phase: MakeNits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupReview(t, ciConfig)
+			f.repo.checkRuns = []github.MergeCheckRun{{ID: 7, Name: "CI", AppSlug: "github-actions", Status: "queued"}}
+			if tc.found == "" {
+				f.approveHead()
+			} else {
+				_, c := f.beginRound(1, tc.found)
+				f.endReview(c, tc.checks)
+				f.reviewPass()
+			}
+			f.pass()
+			f.requireMergeState(WaitChecks, 0, "")
+
+			f.repo.checkRuns[0].Status = "completed"
+			f.repo.checkRuns[0].Conclusion = "success"
+			f.pass()
+			f.requireMergeState(tc.phase, tc.pr, tc.head)
+		})
+	}
+}
+
 // Rejects accepting another App's result, taking an older failure over a
 // queued rerun, holding review, and refusing a success after the timeout.
 func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
@@ -108,7 +143,7 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 	f.noGrant()
 
 	// A resync after a missed webhook sees the late success and the same
-	// approval. The phase will remain MakeNits until nit settlement exists.
+	// approval, so the head becomes ready.
 	f.now = f.now.Add(2 * time.Hour)
 	activityReads := f.repo.activityReads
 	f.repo.checkRuns = append(f.repo.checkRuns, github.MergeCheckRun{
@@ -119,7 +154,7 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 		URL:        "https://example.test/check/45",
 	})
 	f.pass()
-	_, item = f.phase(MakeNits)
+	_, item = f.phase(ReadyToMerge)
 	f.noGrant()
 	if f.repo.activityReads != activityReads {
 		t.Fatal("concluded check depended on the activity feed")
@@ -127,10 +162,8 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 	if len(item.Checks.Gates) != 1 || item.Checks.Gates[0].URL != "https://example.test/check/45" || item.Checks.Gates[0].Result != ciPass {
 		t.Fatalf("head evidence = %+v", item.Checks)
 	}
-	facts := f.ciFacts(item)
-	facts.NitsSettled = true
-	if pr, head := readyHead(facts); pr != 24 || head != "ci-head" {
-		t.Fatalf("ready head = %d %q", pr, head)
+	if pr, head, err := f.mergeReady(t.Context(), f.key); err != nil || pr != 24 || head != "ci-head" {
+		t.Fatalf("merge readiness = %d %q, %v", pr, head, err)
 	}
 
 	// The merge path repeats the read instead of taking the stored pass.
@@ -149,21 +182,8 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 		}
 		f.run(initialGateHead, "vm", "pass")
 		r := reconciler{store: f.store, repo: f.client, issues: &fakeRepository{state: "OPEN"}, now: time.Now}
-		if _, _, err := r.mergeReady(ctx, f.key); err != nil {
-			t.Fatal(err)
-		}
-		// Readiness still waits for nits. Check the gate facts independently.
-		cfg, _, _ := f.store.Target()
-		facts := Facts{
-			PR:      &PRFact{Number: f.api.pr, BaseOID: runnerGateBase, Head: initialGateHead},
-			Reviews: []Review{{Head: initialGateHead, Generation: 1, Verdict: review.Approve}},
-		}
-		checks := headChecks{Head: initialGateHead}
-		if _, err := r.observeChecks(ctx, f.key, cfg, Branch(issueNumber), &checks, &facts); err != nil {
-			t.Fatal(err)
-		}
-		if !facts.ChecksPassed || len(checks.Gates) != 1 || checks.Gates[0].Result != ciPass {
-			t.Fatalf("readiness gate evidence = %+v, checks passed = %t", checks.Gates, facts.ChecksPassed)
+		if pr, head, err := r.mergeReady(ctx, f.key); err != nil || pr != f.api.pr || head != initialGateHead {
+			t.Fatalf("merge readiness = %d %q, %v, want %d %q", pr, head, err, f.api.pr, initialGateHead)
 		}
 	})
 }
@@ -191,7 +211,7 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 	}
 	f.reconciler = newReconciler(f.store, f.leases, f.budget, newGateClient(t, api), f.repo, fakeMaterial(true), nil)
 	f.pass()
-	_, item := f.phase(MakeNits)
+	_, item := f.phase(ReadyToMerge)
 	if item.Checks.Head != api.head || len(item.Checks.Gates) != 1 || item.Checks.Gates[0].URL != link {
 		t.Fatalf("head evidence = %+v", item.Checks)
 	}
@@ -636,7 +656,7 @@ timeout = "1h"
 	f.approveCIHead()
 	f.repo.changedPaths.Paths = []string{"docs/readme.md"}
 	f.pass()
-	f.phase(MakeNits)
+	f.phase(ReadyToMerge)
 	if f.repo.diffReads != 1 || f.repo.checkReads != 0 {
 		t.Fatalf("non-matching change read diff %d times, checks %d times", f.repo.diffReads, f.repo.checkReads)
 	}

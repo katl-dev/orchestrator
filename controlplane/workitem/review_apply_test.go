@@ -17,6 +17,12 @@ import (
 
 const refutedDefect = `{"finding":"1","holds":"no","reason":"The caller accepts empty input.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}`
 
+const (
+	cosmeticFinding = `{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"ordinary","consequence":"cosmetic","effect":"The name is unclear.","on_main":"The name describes its purpose.","elsewhere":[],"evidence":"The temporary name hides its purpose.","edit":null,"title":"Clarify the temporary name","done_when":"The name describes its purpose.","carries":null}`
+	confirmedNit    = `{"finding":"1","holds":"yes","reason":"The name is unclear.","origin":"change","trigger":"ordinary","consequence":"cosmetic","confirmed":[],"duplicate":null,"group":null}`
+	foundNit        = `{"summary":"Found unclear wording.","findings":[` + cosmeticFinding + `],"open_decision":null}`
+)
+
 func (f *reviewFixture) beginRound(generation int64, result string) (controlplane.LeaseGrant, controlplane.LeaseGrant) {
 	f.t.Helper()
 	f.reviewPass()
@@ -357,7 +363,7 @@ func TestReviewStopBriefIncludesVerifiedFindings(t *testing.T) {
 	}
 }
 
-// Resuming a session must carry the same verified blockers and failed
+// Resuming a session must carry the same verified blockers, nits and failed
 // checks as a fresh brief, and omit the finder's refuted claims.
 func TestReviewFixBriefIncludesFindingsAndFailedChecks(t *testing.T) {
 	f := setupReview(t, ciConfig)
@@ -378,6 +384,9 @@ func TestReviewFixBriefIncludesFindingsAndFailedChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	found, checks := reviewWithRefutedFinding()
+	found = strings.Replace(found, `],"open_decision"`, ","+cosmeticFinding+`],"open_decision"`, 1)
+	nit := strings.Replace(confirmedNit, `"finding":"1"`, `"finding":"3"`, 1)
+	checks = strings.TrimSuffix(checks, `]}`) + "," + nit + `]}`
 	_, c := f.beginRound(2, found)
 	f.repo.checkRuns = []github.MergeCheckRun{{ID: 7, Name: "CI", AppSlug: "github-actions", Conclusion: "failure"}}
 	f.endReview(c, checks)
@@ -389,6 +398,7 @@ func TestReviewFixBriefIncludesFindingsAndFailedChecks(t *testing.T) {
 	}
 	for _, text := range []string{fix.Brief, fix.ResumeBrief} {
 		if !strings.Contains(text, "The changed parser rejects <empty> input.") ||
+			!strings.Contains(text, "The temporary name hides its purpose.") ||
 			!strings.Contains(text, "## Failed checks") || !strings.Contains(text, "Gate ci, check CI (failure)") ||
 			strings.Contains(text, "Refuted claim.") {
 			t.Fatalf("fix brief = %s", text)

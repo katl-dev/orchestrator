@@ -371,13 +371,13 @@ func TestRunnerGateContributesToPhase(t *testing.T) {
 				}
 				return
 			}
-			phase(MakeNits)
+			phase(ReadyToMerge)
 			f.changeAPI(func(api *runnerGateAPI) { api.head = firstGateHead })
 			approve(2, firstGateHead)
 			f.pass()
 			f.check(firstGateHead, "vm", "success", "gate report", initialGateHead)
 			f.pass()
-			phase(MakeNits)
+			phase(ReadyToMerge)
 			f.grant("", "")
 		})
 	}
@@ -498,9 +498,9 @@ func TestRunnerGateResultSurvivesBaseMove(t *testing.T) {
 		carry, retarget          bool
 		phase                    Phase
 	}{
-		{name: "direct pass", status: "pass", conclusion: "success", phase: MakeNits},
+		{name: "direct pass", status: "pass", conclusion: "success", phase: ReadyToMerge},
 		{name: "direct failure", status: "fail", conclusion: "failure", phase: ToFix},
-		{name: "carried pass with retarget", status: "pass", conclusion: "success", carry: true, retarget: true, phase: MakeNits},
+		{name: "carried pass with retarget", status: "pass", conclusion: "success", carry: true, retarget: true, phase: ReadyToMerge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := setupRunnerGate(t, runnerGatePaths+ciConfig, "shell", "shell")

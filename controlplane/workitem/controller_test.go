@@ -832,7 +832,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts.ChecksPassed, facts.NitsSettled = true, true
+	facts.ChecksPassed = true
 	// Required-check collection belongs to the gate controller. Seed the
 	// latest head's results after observing the store and GitHub.
 	if _, err := f.advance(ctx, f.key, row, item, facts, target.Config{}, "", nil); err != nil {
@@ -1444,7 +1444,6 @@ func TestReadyHeadUsesComputedFacts(t *testing.T) {
 	f := Facts{
 		PR:           &PRFact{Number: 24, Head: "current"},
 		ChecksPassed: true,
-		NitsSettled:  true,
 		ReviewRounds: 3,
 		Reviews:      []Review{{Generation: 1, Head: "current", Verdict: review.Approve}},
 	}
@@ -1454,7 +1453,9 @@ func TestReadyHeadUsesComputedFacts(t *testing.T) {
 	for _, change := range []func(*Facts){
 		func(f *Facts) { f.IssueClosed = true },
 		func(f *Facts) { f.Hold = true },
-		func(f *Facts) { f.NitsSettled = false },
+		func(f *Facts) {
+			f.Reviews = []Review{{Generation: 1, Head: "current", Verdict: review.Approve, Dispositions: []review.Disposition{review.Nit}}}
+		},
 		func(f *Facts) { f.ChecksPassed = false },
 		func(f *Facts) { f.PR = &PRFact{Number: 24, Head: "other"} },
 	} {
@@ -1513,7 +1514,7 @@ func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			facts.ChecksPassed, facts.NitsSettled = true, true
+			facts.ChecksPassed = true
 			phase, _ := Compute(facts)
 			number, head := readyHead(facts)
 			if phase != test.want || (number != 0 && head != "") != (test.want == ReadyToMerge) {
