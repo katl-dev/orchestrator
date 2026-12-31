@@ -42,6 +42,8 @@ func (r reconciler) planTriageWaits(ctx context.Context, source int, choice tria
 		if issue.State == "OPEN" {
 			transfers = append(transfers, triageTransfer{Waiting: source, Successor: number})
 			endpoints = append(endpoints, issue)
+		} else if filesTriagePrerequisite(choice.Action) {
+			return nil, nil, closedTriagePrerequisite(number)
 		}
 	}
 	if len(transfers) == 0 {
@@ -92,7 +94,7 @@ func (t triageTransfer) done() bool {
 	return t.SuccessorVerified && (t.Old == 0 || t.OldUnlinked)
 }
 
-func (r reconciler) preflightTriageEffects(ctx context.Context, d triageDecision) error {
+func (r reconciler) preflightTriageEffects(ctx context.Context, d triageDecision, requireOpen bool) error {
 	for _, part := range d.Progress.Parts {
 		if err := part.validateWorkflow(); err != nil {
 			return triageRefusal(fmt.Sprintf("Invalid workflow for replacement part %q: %v", part.Key, err))
@@ -102,7 +104,10 @@ func (r reconciler) preflightTriageEffects(ctx context.Context, d triageDecision
 		if err := t.validate(); err != nil {
 			return err
 		}
-		if _, err := r.readTransferEndpoints(ctx, t); err != nil {
+		if requireOpen && t.done() {
+			continue
+		}
+		if _, err := r.readTransferEndpoints(ctx, t, requireOpen); err != nil {
 			return err
 		}
 	}
@@ -149,21 +154,29 @@ func (t triageTransfer) checkCycle(cycle bool, err error) error {
 	return err
 }
 
-func (r reconciler) readTransferEndpoints(ctx context.Context, t triageTransfer) (github.Issue, error) {
-	for _, number := range []int{t.Successor, t.Old} {
-		if number == 0 {
-			continue
-		}
-		endpoint, err := r.readTriageEndpoint(ctx, number)
-		if err != nil {
+func closedTriagePrerequisite(number int) triageRefusal {
+	return triageRefusal(fmt.Sprintf("Prerequisite #%d is no longer open.", number))
+}
+
+func (r reconciler) readTransferEndpoints(ctx context.Context, t triageTransfer, requireOpen bool) (github.Issue, error) {
+	successor, err := r.readTriageEndpoint(ctx, t.Successor)
+	if err != nil {
+		return github.Issue{}, err
+	}
+	if successor.State != "OPEN" &&
+		(successor.State != "CLOSED" || t.RequireCompleted && successor.StateReason != "COMPLETED") {
+		return github.Issue{}, triageRefusal(fmt.Sprintf("Successor #%d closed without satisfying its delivery wait.", t.Successor))
+	}
+	if t.Old != 0 {
+		if _, err := r.readTriageEndpoint(ctx, t.Old); err != nil {
 			return github.Issue{}, err
 		}
-		if number == t.Successor && endpoint.State != "OPEN" &&
-			(endpoint.State != "CLOSED" || t.RequireCompleted && endpoint.StateReason != "COMPLETED") {
-			return github.Issue{}, triageRefusal(fmt.Sprintf("Successor #%d closed without satisfying its delivery wait.", number))
-		}
 	}
-	return r.readTriageWaitingIssue(ctx, t.Waiting)
+	waiting, err := r.readTriageWaitingIssue(ctx, t.Waiting)
+	if err == nil && requireOpen && !t.SuccessorVerified && successor.State != "OPEN" && !r.hasBlocker(waiting, t.Successor) {
+		return github.Issue{}, closedTriagePrerequisite(t.Successor)
+	}
+	return waiting, err
 }
 
 func (r reconciler) readTriageWaitingIssue(ctx context.Context, number int) (github.Issue, error) {
@@ -176,10 +189,15 @@ func (r reconciler) readTriageWaitingIssue(ctx context.Context, number int) (git
 
 // transferTriageWait advances a recorded transfer. The successor wait and
 // settlement of the old stored wait share a checkpoint before any unlink.
-func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, check checkTriageTarget, save triageSave) error {
+func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, requireOpen bool, check checkTriageTarget, save triageSave) error {
+	// For a filed prerequisite, verification is durable even if closure
+	// removes the wait before Scope observes it.
+	if requireOpen && t.done() {
+		return nil
+	}
 	key := fmt.Sprintf("wait-%d-%d-%d", t.Waiting, t.Old, t.Successor)
 	read := func() (github.Issue, error) {
-		return r.readTransferEndpoints(ctx, *t)
+		return r.readTransferEndpoints(ctx, *t, requireOpen)
 	}
 	cycle, err := r.dependencies().ClosesCycle(ctx, dependency.Link{Waiting: t.Waiting, Blocker: t.Successor}, nil)
 	if err := t.checkCycle(cycle, err); err != nil {
@@ -202,7 +220,16 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 				return err
 			}
 		}
-		added, why, err := r.ensureBlockedBy(ctx, t.Waiting, t.Successor)
+		var beforeAdd func(context.Context) (bool, error)
+		if requireOpen {
+			beforeAdd = func(ctx context.Context) (bool, error) {
+				// Check again after recording intent and checking cycles.
+				// A live edge also recovers a response lost before verification.
+				waiting, err := r.readTransferEndpoints(ctx, *t, requireOpen)
+				return err == nil && !r.hasBlocker(waiting, t.Successor), err
+			}
+		}
+		added, why, err := r.ensureBlockedBy(ctx, t.Waiting, t.Successor, beforeAdd)
 		if err != nil {
 			return err
 		}

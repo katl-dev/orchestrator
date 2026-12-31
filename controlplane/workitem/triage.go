@@ -41,10 +41,10 @@ func (r reconciler) fileTriagePrerequisite(ctx context.Context, source int, deci
 	// before prerequisite filing was available.
 	var result triageResult
 	if err := json.Unmarshal(decision.Result, &result); err != nil {
-		return filing.Result{}, 0, err
+		return filing.Result{}, 0, triageRefusal("The recorded prerequisite draft could not be read.")
 	}
-	if result.Draft == nil || (result.Action != "task" && result.Action != "design") {
-		return filing.Result{}, 0, errors.New("triage decision has no prerequisite draft")
+	if result.Draft == nil || !filesTriagePrerequisite(result.Action) {
+		return filing.Result{}, 0, triageRefusal("The recorded triage decision has no prerequisite draft.")
 	}
 	if err := decision.checkTriageBounds(result.Action); err != nil {
 		return filing.Result{}, 0, err
@@ -52,8 +52,9 @@ func (r reconciler) fileTriagePrerequisite(ctx context.Context, source int, deci
 	p := result.Draft
 	draft, err := p.filingDraft(fmt.Sprintf("triage-%d-prerequisite", decision.Generation), result.Action)
 	if err != nil {
-		return filing.Result{}, 0, err
+		return filing.Result{}, 0, triageRefusal(fmt.Sprintf("The recorded prerequisite draft is invalid: %v", err))
 	}
+	draft.BlockedBy = p.BlockedBy
 	draft.NoPlan = result.Mode == "direct"
 	draft.Defect = p.Defect != "none"
 	if p.Defect == "fails_check" {
@@ -62,6 +63,9 @@ func (r reconciler) fileTriagePrerequisite(ctx context.Context, source int, deci
 	batch := filing.Batch{Source: source, Home: source, Drafts: []filing.Draft{draft}, Action: issues.FilePrerequisite}
 	if decision.Input != nil && decision.Input.Limits != nil {
 		batch.SourceOrigin = decision.Input.Limits.Origin
+	}
+	if r.filer == nil {
+		return filing.Result{}, 0, errors.New("triage prerequisite filing is unavailable")
 	}
 	return r.filer.File(ctx, batch)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -100,6 +101,14 @@ type triageChoice struct {
 	ReleaseDependants []int     `json:"release_dependants"`
 }
 
+func filesTriagePrerequisite(action string) bool {
+	return action == "task" || action == "design"
+}
+
+func (c triageChoice) linksPrerequisites() bool {
+	return c.Action == "existing" || filesTriagePrerequisite(c.Action)
+}
+
 func (d triageDecision) choice() (triageChoice, error) {
 	var choice triageChoice
 	err := json.Unmarshal(d.Result, &choice)
@@ -133,7 +142,8 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		return r.checkTriageDecision(ctx, key, *d, f, choice)
 	}
 	direct := choice.Action == "retry" || choice.Action == "maintainer"
-	existing := choice.Action == "existing"
+	links := choice.linksPrerequisites()
+	files := filesTriagePrerequisite(choice.Action)
 	checkTarget := func(ctx context.Context) (github.PR, string, error) {
 		pr, branch, err := r.checkTriagePR(ctx, item, *d)
 		if err != nil {
@@ -143,6 +153,58 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 			return github.PR{}, "", err
 		}
 		return pr, branch, nil
+	}
+	file := func() (int, time.Duration, error) {
+		result, next, err := r.fileTriagePrerequisite(ctx, item.Issue, *d, cfg.Priority)
+		if err != nil {
+			return 0, next, err
+		}
+		switch result.State {
+		case filing.Filing, filing.Held:
+			return 0, controlplane.Sooner(next, interval), nil
+		case filing.Refused:
+			// Intake already raised and released the filing hold. Its stored
+			// refusal can be recovered even if this checkpoint was interrupted.
+			d.Progress.Refusal = "Intake refused the prerequisite after the filing hold was released."
+			d.Progress.Superseded = true
+			return 0, time.Millisecond, save(ctx, "superseded")
+		case filing.Filed:
+			if len(result.Issues) == 1 && result.Issues[0] > 0 {
+				return result.Issues[0], next, nil
+			}
+			return 0, next, triageRefusal("Filing did not provide a standing prerequisite issue.")
+		default:
+			return 0, next, fmt.Errorf("unexpected triage prerequisite filing state %q", result.State)
+		}
+	}
+	prepareWaits := func() (time.Duration, error) {
+		if _, _, err := checkTarget(ctx); err != nil {
+			return 0, err
+		}
+		wait := choice
+		var next time.Duration
+		if files {
+			number, after, err := file()
+			if err != nil || number == 0 {
+				return after, err
+			}
+			wait.BlockedBy = []int{number}
+			wait.ReleaseDependants = nil
+			next = after
+		}
+		var err error
+		d.Progress.Transfers, d.Progress.Releases, err = r.planTriageWaits(ctx, item.Issue, wait)
+		return next, err
+	}
+	// The filer owns this hold and its release. While it is active, wait for
+	// the filer before checking the target again or staging the source link.
+	if decodeErr == nil && files && f.sourceFilingHold && len(d.Progress.Transfers) == 0 {
+		number, next, err := file()
+		if err == nil && number > 0 {
+			r.issues.InvalidateIssue(item.Issue)
+			next = time.Millisecond
+		}
+		return next, err
 	}
 	// Holds are maintained even if the pull request used for this grant closed.
 	// After release the checks run again against the same decision and intents.
@@ -154,7 +216,7 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		steps := "Resolve the stated conflict on GitHub, then release the hold to recheck the recorded decision."
 		if direct || decodeErr != nil || d.checkTriageChoice(choice.Action) != nil {
 			steps = "Leave guidance on the issue. Releasing the hold resumes work without this decision."
-		} else if existing {
+		} else if links {
 			steps = "Fix the stated conflict on GitHub, then release the hold to apply the decision. If it still cannot be applied, work resumes without it."
 		}
 		why := d.Progress.Refusal
@@ -181,16 +243,27 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		}
 		r.issues.InvalidateIssue(item.Issue)
 		_, err = check()
-		if err == nil && existing {
-			err = r.recheckTriageExisting(ctx, item.Issue, *d, choice, checkTarget)
+		var step string
+		if err == nil && links {
+			if len(d.Progress.Transfers) == 0 {
+				next, err = prepareWaits()
+				if err == nil {
+					if len(d.Progress.Transfers) == 0 {
+						return next, nil
+					}
+					step = "waits-staged"
+				}
+			} else {
+				err = r.recheckTriageWaits(ctx, *d, files, checkTarget)
+			}
 		}
 		var refusal triageRefusal
 		switch {
-		case errors.As(err, &refusal), existing && errors.Is(err, errTriageMerged):
+		case errors.As(err, &refusal), links && errors.Is(err, errTriageMerged):
 			d.Progress.Superseded = true
 			return time.Millisecond, save(ctx, "superseded")
-		case existing && errors.Is(err, errTriagePaused):
-			return interval, nil
+		case links && errors.Is(err, errTriagePaused):
+			return controlplane.Sooner(next, interval), nil
 		case err != nil:
 			return 0, err
 		}
@@ -198,7 +271,7 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		if disposal := d.Progress.Disposal; disposal != nil {
 			disposal.Post.Release()
 		}
-		return time.Millisecond, save(ctx, "")
+		return time.Millisecond, save(ctx, step)
 	}
 	if observed := d.effectObserved(f, choice.Action); observed {
 		return time.Millisecond, d.completeTriage(ctx, func(context.Context) (bool, error) {
@@ -212,7 +285,7 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 	// newly merged delivery can supersede even a decision they have yet to stage.
 	rewrite := item.issueRewrite(d.Generation)
 	shared := rewrite != nil || d.Progress.Disposal != nil || len(d.Progress.Releases) != 0 || len(d.Progress.Transfers) != 0
-	if !direct && !existing && !shared && (f.PR == nil || !f.PR.Merged) && d.checkTriageChoice(choice.Action) == nil {
+	if !direct && !links && !shared && (f.PR == nil || !f.PR.Merged) && decodeErr == nil && d.checkTriageChoice(choice.Action) == nil {
 		return interval, nil
 	}
 
@@ -225,16 +298,14 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		role, err = check()
 		if err == nil {
 			switch {
-			case existing && len(d.Progress.Transfers) == 0:
-				if _, _, err = checkTarget(ctx); err == nil {
-					d.Progress.Transfers, d.Progress.Releases, err = r.planTriageWaits(ctx, item.Issue, choice)
-					if err == nil {
-						return time.Millisecond, save(ctx, "waits-staged")
-					}
+			case links && len(d.Progress.Transfers) == 0:
+				after, err = prepareWaits()
+				if err == nil && len(d.Progress.Transfers) != 0 {
+					return time.Millisecond, save(ctx, "waits-staged")
 				}
 			case !direct || shared:
-				after, err = r.stepTriageEffects(ctx, row, item, d, rewrite, cfg.Work.ReadyLabel, checkTarget, save)
-				if err == nil && after == 0 && existing && d.sharedEffectsObserved() {
+				after, err = r.stepTriageEffects(ctx, row, item, d, rewrite, cfg.Work.ReadyLabel, files, checkTarget, save)
+				if err == nil && after == 0 && links && d.sharedEffectsObserved() {
 					observed, observeErr := r.triageWaitObserved(ctx, item.Issue, d.Progress.Transfers)
 					err = observeErr
 					if err == nil && observed {
@@ -260,7 +331,7 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		d.Progress.Superseded = true
 		return time.Millisecond, save(ctx, "superseded")
 	case errors.Is(err, errTriagePaused):
-		return interval, nil
+		return controlplane.Sooner(after, interval), nil
 	case errors.As(err, &refusal):
 		d.Progress.Refusal = refusal.Error()
 		d.Progress.HoldRound++
@@ -270,7 +341,7 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 	}
 }
 
-func (r reconciler) stepTriageEffects(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, rewrite *admission.IssueRewrite, readyLabel string, check checkTriageTarget, save triageSave) (time.Duration, error) {
+func (r reconciler) stepTriageEffects(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, rewrite *admission.IssueRewrite, readyLabel string, requireOpen bool, check checkTriageTarget, save triageSave) (time.Duration, error) {
 	var after time.Duration
 	var err error
 	if rewrite != nil && rewrite.Result == nil {
@@ -286,7 +357,7 @@ func (r reconciler) stepTriageEffects(ctx context.Context, row *controlplane.Res
 	} else {
 		_, _, err = check(ctx)
 		if err == nil {
-			err = r.preflightTriageEffects(ctx, *d)
+			err = r.preflightTriageEffects(ctx, *d, requireOpen)
 		}
 		if err == nil {
 			for i := range d.Progress.Releases {
@@ -304,7 +375,7 @@ func (r reconciler) stepTriageEffects(ctx context.Context, row *controlplane.Res
 		}
 		if err == nil && after == 0 {
 			for i := range d.Progress.Transfers {
-				err = r.transferTriageWait(ctx, &d.Progress.Transfers[i], check, save)
+				err = r.transferTriageWait(ctx, &d.Progress.Transfers[i], requireOpen, check, save)
 				if err != nil {
 					break
 				}
@@ -314,15 +385,11 @@ func (r reconciler) stepTriageEffects(ctx context.Context, row *controlplane.Res
 	return after, err
 }
 
-func (r reconciler) recheckTriageExisting(ctx context.Context, source int, d triageDecision, choice triageChoice, check checkTriageTarget) error {
+func (r reconciler) recheckTriageWaits(ctx context.Context, d triageDecision, requireOpen bool, check checkTriageTarget) error {
 	if _, _, err := check(ctx); err != nil {
 		return err
 	}
-	if len(d.Progress.Transfers) == 0 {
-		_, _, err := r.planTriageWaits(ctx, source, choice)
-		return err
-	}
-	if err := r.preflightTriageEffects(ctx, d); err != nil {
+	if err := r.preflightTriageEffects(ctx, d, requireOpen); err != nil {
 		return err
 	}
 	if d.releasesObserved() {
@@ -364,6 +431,10 @@ func (r reconciler) checkTriageDecision(ctx context.Context, key controlplane.Ke
 		return "", err
 	}
 	switch choice.Action {
+	case "task":
+		if strings.TrimSpace(choice.Guidance) == "" {
+			return "", triageRefusal("A prerequisite task requires guidance for the next attempt.")
+		}
 	case "retry":
 		if strings.TrimSpace(choice.Guidance) == "" {
 			return "", triageRefusal("Retry requires guidance for the next attempt.")
@@ -481,7 +552,8 @@ func (f Facts) triageGuidance() string {
 			continue
 		}
 		choice, err := d.choice()
-		if err == nil && choice.Action == "retry" && strings.TrimSpace(choice.Guidance) != "" {
+		if err == nil && (choice.Action == "retry" || choice.Action == "task" && d.Progress.Completed) &&
+			strings.TrimSpace(choice.Guidance) != "" {
 			latest = d.Generation
 			guidance = fmt.Sprintf("\n## Triage guidance\n\n%s\n\n%s\n", field.Neutralise(choice.Reason), field.Neutralise(choice.Guidance))
 		}

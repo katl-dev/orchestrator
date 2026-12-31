@@ -59,7 +59,7 @@ func (r reconciler) stepRemovalCause(ctx context.Context, key controlplane.Key, 
 }
 
 func (r reconciler) linkRemovalCause(ctx context.Context, issue, cause int) (string, error) {
-	linked, hold, err := r.ensureBlockedBy(ctx, issue, cause)
+	linked, hold, err := r.ensureBlockedBy(ctx, issue, cause, nil)
 	if err == nil && hold == "" && !linked {
 		err = fmt.Errorf("GitHub has not confirmed that #%d blocks #%d", cause, issue)
 	}
