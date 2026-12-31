@@ -312,24 +312,73 @@ func TestTriageRefusesChangedOrCyclicTargets(t *testing.T) {
 	}
 }
 
+// Reject pinning a merge to the recorded head or superseding a decision after
+// its effects have begun.
 func TestTriageMergeSupersedesOnlyBeforeEffects(t *testing.T) {
-	for _, started := range []bool{false, true} {
-		f := setupTriageProgress(t, true)
-		if started {
-			f.gh.interrupt = "comment"
-			if err := f.apply(); !errors.Is(err, context.Canceled) {
+	for _, tc := range []struct {
+		name        string
+		started     bool
+		changedHead bool
+	}{
+		{name: "recorded head before effects"},
+		{name: "changed head before effects", changedHead: true},
+		{name: "recorded head after effects", started: true},
+		{name: "changed head after effects", started: true, changedHead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupTriageProgress(t, true)
+			var writes []string
+			if tc.started {
+				f.gh.interrupt = "comment"
+				if err := f.apply(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("interrupted comment returned %v", err)
+				}
+				writes = []string{"comment"}
+			}
+			f.gh.prs[0].State = "MERGED"
+			if tc.changedHead {
+				f.gh.prs[0].HeadOID = "changed"
+				f.gh.branch = "changed"
+			}
+			branch := f.gh.branch
+			if err := f.apply(); err != nil {
 				t.Fatal(err)
 			}
-		}
-		f.gh.prs[0].State = "MERGED"
-		if err := f.apply(); err != nil {
-			t.Fatal(err)
-		}
-		_, _, d := f.readDecision()
-		if d.Progress.Completed || d.Progress.Superseded == started ||
-			(d.Progress.Refusal != "") != started || f.gh.branch != "bound" {
-			t.Fatalf("started %t, decision = %+v, branch = %q", started, d.Progress, f.gh.branch)
-		}
+			_, _, d := f.readDecision()
+			if d.Progress.Completed || d.Progress.Superseded == tc.started || f.gh.branch != branch ||
+				(d.Progress.Refusal != "") != tc.started || !slices.Equal(f.gh.writes, writes) {
+				t.Fatalf("decision = %+v, branch = %q, writes = %v", d.Progress, f.gh.branch, f.gh.writes)
+			}
+			if tc.started && !strings.Contains(d.Progress.Refusal, "merged after triage effects began") {
+				t.Fatalf("refusal = %q, want a merge conflict with started effects", d.Progress.Refusal)
+			}
+		})
+	}
+}
+
+// Reject accepting a merge before verifying its base and ownership.
+func TestTriageRefusesMergedPullRequestWithChangedTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*github.PR)
+	}{
+		{"changed base", func(pr *github.PR) { pr.BaseRef = "another-base" }},
+		{"changed author", func(pr *github.PR) { pr.Author.ID = 123 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupTriageProgress(t, true)
+			pr := &f.gh.prs[0]
+			pr.State, pr.HeadOID = "MERGED", "changed"
+			tc.change(pr)
+			if err := f.apply(); err != nil {
+				t.Fatal(err)
+			}
+			_, _, d := f.readDecision()
+			if d.Progress.Completed || d.Progress.Superseded || len(f.gh.writes) != 0 ||
+				!strings.Contains(d.Progress.Refusal, "ownership, branch, base or head changed") {
+				t.Fatalf("decision = %+v, writes = %v", d.Progress, f.gh.writes)
+			}
+		})
 	}
 }
 
