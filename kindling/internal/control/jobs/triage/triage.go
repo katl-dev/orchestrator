@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/answers"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
@@ -23,10 +24,11 @@ import (
 // Job is the triager. It records its decision and what the decision was made
 // on in one attempt.
 type Job struct {
-	cfg  func() *config.Config
-	base func() string
-	text issueText
-	docs documents
+	cfg         func() *config.Config
+	base        func() string
+	text        issueText
+	docs        documents
+	replacement replacementEvidence
 }
 
 type issueText interface {
@@ -49,11 +51,14 @@ func New(cfg func() *config.Config, base func() string, text issueText, docs doc
 
 // Order is what the loop decided about the triage it wants.
 type Order struct {
-	Reason        string // why the issue stopped
-	Final         bool   // the ordinary allowance is spent
-	Restricted    bool   // one decision at the spend ceiling
-	AllowFiling   bool
-	FollowClosure bool // the issue was just found to stand, so it may not be closed
+	Reason            string // why the issue stopped
+	Final             bool   // the ordinary allowance is spent
+	Restricted        bool   // one decision for a diagnosed scope
+	AllowFiling       bool
+	DivisionAllowance issues.DivisionAllowance
+	Direct            bool
+	ScopeDiagnosis    *ledger.CeilingDiagnosis
+	FollowClosure     bool // the issue was just found to stand, so it may not be closed
 }
 
 // With is the triage run on o's terms.
@@ -72,14 +77,18 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	if err != nil {
 		return nil, err
 	}
-	brief, err := j.brief(ctx, o)
+	offer, patch, err := j.reviewedReplacement(ctx, o, work)
+	if err != nil {
+		return nil, err
+	}
+	brief, err := j.brief(ctx, o, offer)
 	if err != nil {
 		return nil, err
 	}
 	rec := ledger.Attempt{Role: config.RoleTriager, Profile: profile, EnvID: work.EnvID(), Started: started, Final: order.Final}
 	if order.Restricted {
 		rec.Purpose = ledger.PurposeCeilingTriage
-		rec.TriageTarget = &ledger.TriageTarget{SourceScope: issue.ClosureScope(o.Issue), Stop: order.Reason, AllowFiling: order.AllowFiling}
+		rec.TriageTarget = &ledger.TriageTarget{SourceScope: issue.ClosureScope(o.Issue), Stop: order.Reason, AllowFiling: order.AllowFiling, SplitForbidden: o.SplitDepth >= issues.MaxSplitDepth, ReviewReplacement: offer}
 		if o.PR != nil && o.PR.State == "open" {
 			rec.TriageTarget.PR, rec.TriageTarget.Head = o.PR.Number, o.PR.Head.SHA
 		}
@@ -95,10 +104,17 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	turn := jobs.Turn{Text: brief}
 	if order.Restricted {
 		actions := `"close_issue", "maintainer"`
-		if order.AllowFiling && o.AuthorRole() == config.RoleImplementer {
+		if order.AllowFiling && !rec.TriageTarget.SplitForbidden && o.AuthorRole() == config.RoleImplementer {
 			actions += `, "split"`
 		}
-		turn.Schema = json.RawMessage(strings.Replace(string(Schema),
+		schema := Schema
+		if offer != nil {
+			actions += `, "replace"`
+			schema = replacementSchema()
+			turn.Files = map[string]string{"diff.patch": patch}
+			turn.Once = true
+		}
+		turn.Schema = json.RawMessage(strings.Replace(string(schema),
 			`"retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"`, actions, 1))
 	}
 	var run jobs.Reply
@@ -116,11 +132,21 @@ func (j ordered) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (iss
 	rec.Outcome, rec.Detail = run.Outcome, run.Detail
 	if run.Outcome == "" {
 		var t ledger.Triage
-		if err := json.Unmarshal(run.Result, &t); err != nil {
-			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+err.Error()
+		resultErr := json.Unmarshal(run.Result, &t)
+		if resultErr == nil && t.Action == ledger.TriageReplace {
+			resultErr = decodeReplacement(run.Result, &t)
+		}
+		if resultErr != nil {
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "result does not match the schema: "+resultErr.Error()
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeDone, t.Action+": "+t.Reason, &t
 			switch {
+			case order.Restricted && t.Action == ledger.TriageReplace:
+				if _, err := answers.ReviewedReplacement(o, &rec); err != nil {
+					rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeFailed, err.Error(), nil
+				}
+			case t.Action == ledger.TriageReplace || t.Supplied():
+				rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeFailed, "The replacement account is only available for an offered replace action.", nil
 			case order.Restricted:
 				if problem := answers.ValidateCeilingChoice(o, &rec); problem != "" {
 					rec.Outcome, rec.Detail, rec.Triage = ledger.OutcomeFailed, problem, nil

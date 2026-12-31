@@ -357,7 +357,7 @@ func newKindling(cfg *config.Config, gh *github.Client, harnesses map[string]age
 	s.jobs.Review = reviewjob.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, heads, s.filer, s.gh)
 	s.jobs.Recheck = recheck.New(s.id.defaultRef, chooser, s.ws, s.facts)
 	s.jobs.ArchReview = architecture.New(s.config, s.id.defaultRef, s.log, chooser, s.ws, s.facts, s.gh, s.id.trusts, s.unitRows)
-	s.jobs.Triage = triage.New(s.config, s.id.defaultRef, told, s.store)
+	s.jobs.Triage = triage.New(s.config, s.id.defaultRef, told, s.store).WithReplacementEvidence(s.reader)
 	s.jobs.Requirement = requirement.New(s.config, s.id.defaultRef, chooser, s.ws, s.gh, told)
 	s.jobs.Grouping = epicsplit.New(s.config, s.id.defaultRef)
 	s.jobs.Closure = closure.New(s.config, s.id.defaultRef, told)

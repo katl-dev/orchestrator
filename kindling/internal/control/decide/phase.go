@@ -49,6 +49,7 @@ const (
 	ActAssessClosure
 	ActAssessEpicSplit
 	ActApplyClosure
+	ActApplyReplacement
 	ActFileDrafts // the pull request merged: file its drafts, then close the issue
 	ActCloseMet   // the default branch already meets the issue's Done-when
 	ActGroom
@@ -87,6 +88,7 @@ func (k ActionKind) String() string {
 		ActAssessClosure:    "assess-closure",
 		ActAssessEpicSplit:  "assess-epic-split",
 		ActApplyClosure:     "apply-closure",
+		ActApplyReplacement: "apply-replacement",
 		ActFileDrafts:       "file-drafts",
 		ActCloseMet:         "close-met",
 		ActGroom:            "groom",
@@ -227,7 +229,7 @@ func (c Cascade) spendGated(o Facts, limits config.Limits) Action {
 	act := c.deriveNext(o, limits)
 	if o.Spend.Outcome == issues.AtCap {
 		switch act.Kind {
-		case ActNone, ActRecordHold, ActRelease, ActOpenPR, ActUnblock, ActApplyClosure, ActApplyRequirement:
+		case ActNone, ActRecordHold, ActRelease, ActOpenPR, ActUnblock, ActApplyClosure, ActApplyReplacement, ActApplyRequirement:
 			// Respect existing holds and finish delivery and recorded unblock
 			// decisions before raising a spend hold.
 		case ActEscalate:
@@ -275,8 +277,12 @@ func (c Cascade) deriveNext(o Facts, limits config.Limits) Action {
 		return Action{Kind: ActNone, Reason: "epic split filing refused after release: " + o.Ledger.Last().Detail}
 	case o.EpicSplit != nil && o.EpicSplit.Groups == nil && o.EpicSplit.Failure == "":
 		return Action{Kind: ActAssessEpicSplit, Reason: "group a full epic", Job: c.Jobs.Grouping}
-	case o.ReplacementPending:
-		return Action{Kind: ActNone, Reason: "waiting for the recorded replacement filing"}
+	case o.ReplacementPending && (o.PR == nil || !o.PR.Merged || o.ReplacementRegistered):
+		return Action{Kind: ActApplyReplacement, Reason: "apply the recorded reviewed replacement"}
+	case o.ReplacementDone && o.Issue.State == "open":
+		return CeilingHold(o, "This source already closed for reviewed replacement. Reconcile it with its recorded parts before reopening work.")
+	case o.DeliveryWaitProblem != "":
+		return CeilingHold(o, o.DeliveryWaitProblem)
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	// An issue that is not an epic is worked whether or not it has sub-issues.
 	case issue.IsParent(o.Issue):

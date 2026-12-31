@@ -47,7 +47,7 @@ func (f *Filer) ApplyLinks(ctx context.Context, links []Link) error {
 
 	prior := map[int64][]github.Issue{}
 	for _, l := range links {
-		if err := f.addLink(ctx, l, prior); err != nil {
+		if err := f.AddLinks(ctx, []Link{l}, prior); err != nil {
 			return err
 		}
 		// GitHub may not show an earlier write to the next reachability walk.
@@ -55,7 +55,7 @@ func (f *Filer) ApplyLinks(ctx context.Context, links []Link) error {
 	}
 	// An accepted write is not proof of a link.
 	for _, l := range links {
-		linked, err := f.linked(ctx, l)
+		linked, err := f.Linked(ctx, l)
 		if err != nil {
 			return err
 		}
@@ -66,36 +66,19 @@ func (f *Filer) ApplyLinks(ctx context.Context, links []Link) error {
 	return nil
 }
 
-// linked reports whether GitHub records l. Issue IDs are compared, since a
+// Linked reports whether GitHub records l. Issue IDs are compared, since a
 // blocker may be another repository's issue with the same number.
-func (f *Filer) linked(ctx context.Context, l Link) (bool, error) {
+func (f *Filer) Linked(ctx context.Context, l Link) (bool, error) {
 	blockers, err := f.gh.BlockedBy(ctx, l.Waiting.Number)
 	return slices.ContainsFunc(blockers, func(b github.Issue) bool { return b.ID == l.Blocker.ID }), err
 }
 
-// addLink records l unless GitHub already does, which detects a repeat, and
-// refuses a link that would close a cycle.
-func (f *Filer) addLink(ctx context.Context, l Link, prior map[int64][]github.Issue) error {
-	return f.AddLinks(ctx, []Link{l}, prior)
-}
-
-// AddLinks checks the whole set before writing any link. All links in a
-// multi-link set have the same waiting issue, so each cycle check is independent.
+// AddLinks checks the whole set before writing any link. Its checks include
+// earlier proposed links, even while GitHub's reads lag a write.
 func (f *Filer) AddLinks(ctx context.Context, links []Link, prior map[int64][]github.Issue) error {
-	var pending []Link
-	planned := make(map[int64][]github.Issue, len(prior))
-	for id, blockers := range prior {
-		planned[id] = slices.Clone(blockers)
-	}
-	for _, l := range links {
-		add, err := f.checkLink(ctx, l, planned)
-		if err != nil {
-			return err
-		}
-		if add {
-			pending = append(pending, l)
-			planned[l.Waiting.ID] = append(planned[l.Waiting.ID], l.Blocker)
-		}
+	pending, err := f.planLinks(ctx, links, prior)
+	if err != nil {
+		return err
 	}
 	for _, l := range pending {
 		// checkLink observes any write from an earlier pass.
@@ -122,6 +105,25 @@ func (f *Filer) AddLinks(ctx context.Context, links []Link, prior map[int64][]gi
 		}
 	}
 	return nil
+}
+
+func (f *Filer) planLinks(ctx context.Context, links []Link, prior map[int64][]github.Issue) ([]Link, error) {
+	var pending []Link
+	planned := make(map[int64][]github.Issue, len(prior))
+	for id, blockers := range prior {
+		planned[id] = slices.Clone(blockers)
+	}
+	for _, l := range links {
+		add, err := f.checkLink(ctx, l, planned)
+		if err != nil {
+			return nil, err
+		}
+		if add {
+			pending = append(pending, l)
+			planned[l.Waiting.ID] = append(planned[l.Waiting.ID], l.Blocker)
+		}
+	}
+	return pending, nil
 }
 
 func (f *Filer) checkLink(ctx context.Context, l Link, prior map[int64][]github.Issue) (bool, error) {
@@ -165,14 +167,14 @@ func (f *Filer) linkCapacity(l Link, blockers, prior []github.Issue) (bool, erro
 // RemoveLink removes l unless GitHub no longer records it, which detects a
 // repeat.
 func (f *Filer) RemoveLink(ctx context.Context, l Link) error {
-	if linked, err := f.linked(ctx, l); err != nil || !linked {
+	if linked, err := f.Linked(ctx, l); err != nil || !linked {
 		return err
 	}
 	if err := f.gh.RemoveBlockedBy(ctx, l.Waiting.Number, l.Blocker.ID); err != nil {
 		return err
 	}
 	// A cycle check that still saw the link would refuse a valid one.
-	linked, err := f.linked(ctx, l)
+	linked, err := f.Linked(ctx, l)
 	if err == nil && linked {
 		err = fmt.Errorf("#%d is still recorded as blocked by #%d", l.Waiting.Number, l.Blocker.Number)
 	}
@@ -228,6 +230,15 @@ func (f *Filer) reaches(ctx context.Context, from, target github.Issue, prior ma
 			b, err := f.recorded(ctx, n)
 			if err != nil {
 				return nil, fmt.Errorf("read recorded blocker #%d of #%d: %w", n, i.Number, err)
+			}
+			if b.State == "open" {
+				blockers = append(blockers, b)
+			}
+		}
+		for _, w := range doc.Ledger.DeliveryWaits {
+			b, err := f.DeliveryBlocker(ctx, w)
+			if err != nil {
+				return nil, err
 			}
 			if b.State == "open" {
 				blockers = append(blockers, b)

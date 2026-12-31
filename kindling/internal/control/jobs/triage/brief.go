@@ -3,17 +3,19 @@ package triage
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
 // brief asks the triager what unblocks the issue, within the actions the order
 // allows.
-func (j ordered) brief(ctx context.Context, o issue.Snapshot) (string, error) {
+func (j ordered) brief(ctx context.Context, o issue.Snapshot, offer *ledger.ReplacementOffer) (string, error) {
 	order := j.Order
 	text, err := j.text.IssueText(ctx, o)
 	if err != nil {
@@ -44,11 +46,20 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot) (string, error) {
 		}
 		allowed := fmt.Sprintf("%s Spend $%.2f, ceiling $%.2f, cap $%.2f, remaining $%.2f.\n", decision, o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, o.Spend.Cap-o.Spend.Total)
 		allowed += "Choose close_issue or maintainer."
-		if order.AllowFiling && o.AuthorRole() == config.RoleImplementer {
+		if order.AllowFiling && o.SplitDepth < issues.MaxSplitDepth && o.AuthorRole() == config.RoleImplementer {
 			allowed += " You may also choose split, quoting moved_outcome verbatim from the original Done when. The remainder gets one fresh plan, two author grants and one normal review cycle."
 		}
 		if !order.AllowFiling {
 			allowed += " Closure may file no new drafts."
+		}
+		if offer != nil {
+			allowed += " You may choose replace if the reviewed change attempted the entire scope and the parts can now be specified in order."
+			writeReplacementBrief(b, o, offer)
+			if slices.ContainsFunc(j.cfg().Issues.UserFacing, func(label string) bool {
+				return o.Issue.HasLabel(label) || o.PR != nil && o.PR.HasLabel(label)
+			}) {
+				b.Text("This source is workflow-marked. Account for its full operator workflow across the parts, with at least one marked task carrying workflow.")
+			}
 		}
 		b.Text("%s\nEvery other action is unavailable.", allowed)
 		var charges []string

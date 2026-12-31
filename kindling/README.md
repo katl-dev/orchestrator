@@ -328,8 +328,8 @@ design reviewer. Other marked heads use the risky-change reviewer. The lower
 crossing is available for scope resolution. When the next step needs a model, Kindling
 first uses the issue's diagnosis allowance. A scope diagnosis grants one
 restricted triage. It may split off an independently testable outcome while
-ordinary filing allowance remains, seek independently assessed closure, or
-raise Action needed. The open PR stays intact during diagnosis and triage.
+ordinary filing allowance remains, replace an eligible reviewed delivery,
+seek independently assessed closure, or raise Action needed. The open PR stays intact during diagnosis and triage.
 While GitHub reports the PR in its merge queue, Kindling waits for it to merge
 or leave the queue before diagnosing, triaging or disposing of it.
 Kindling closes the recorded PR when applying a split. A ready PR can finish
@@ -1276,6 +1276,34 @@ While an issue filed this way is open a newer red commit files
 nothing, since fixing that issue is the work; a closed one stands for its own
 commit only, so the next red commit after it closes gets a new issue. A green,
 running or cancelled head files nothing.
+
+### Reviewed replacement
+
+After a positive scope diagnosis, Kindling can offer restricted triage one
+reviewed replacement in the issue's lifetime. The offer needs an ordinary
+split slot, an eligible filing origin and the full admitted diff of an owned
+implementation with a checked review. The triager accounts for every
+acceptance item and current checked blocker across two to eight ordered tasks.
+It can still choose the single-part split when that action is available.
+
+Kindling closes the recorded PR without merging and retains its pull-request
+ref. It files the tasks in order under the source's open epic or as standalone
+issues. Their verified waits keep each later task behind its predecessor.
+The first task inherits the source's open blockers. Each open dependant keeps
+its original wait until Kindling verifies and records its wait on the last
+task. The closing comment lists the PR and the ordered tasks. The source
+closes as not planned and retains its charges. Each task receives its own
+plan and spend allowance as it becomes ready. Set `issues.user_facing` to the
+repository labels that mark operator workflow changes. If any configured
+label is on the source or its PR, at least one part must describe an operator
+workflow. Kindling applies the first configured label to each such part.
+
+A held endpoint pauses the transfer. If a conflicting edit or a missing
+verified link raises Action needed, check the recorded PR, parts and waits.
+Repair the conflict and remove the Action needed labels to resume the same
+batch. After a restart, Kindling verifies the same waits and closing account
+before it releases the parts. Reopening the source raises Action needed for
+reconciliation with the tasks named in its closing account.
 
 ### Diagnosis
 

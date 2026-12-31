@@ -9,22 +9,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
-// InterruptedIssues lists the issues with a suspended job or a pending
-// completion.
+// InterruptedIssues lists issues with a suspended job, pending completion
+// or a replacement decision still awaiting its effects.
 func (s *Store) InterruptedIssues(ctx context.Context) ([]int, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	if s.db == nil {
 		return nil, errors.New("kindling store is closed")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT number FROM issues
-		WHERE json_type(document, '$.suspended') = 'object' OR json_type(document, '$.completing') = 'object'`)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT number, json_extract(document, '$.ledger'),
+			json_type(document, '$.suspended') = 'object' OR json_type(document, '$.completing') = 'object'
+		FROM issues WHERE json_type(document, '$.suspended') = 'object' OR json_type(document, '$.completing') = 'object'
+			OR EXISTS (SELECT 1 FROM json_each(document, '$.ledger.attempts') a WHERE json_extract(a.value, '$.triage.action') = ?)`,
+		ledger.TriageReplace)
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +38,19 @@ func (s *Store) InterruptedIssues(ctx context.Context) ([]int, error) {
 	var issues []int
 	for rows.Next() {
 		var n int
-		if err := rows.Scan(&n); err != nil {
+		var active sql.NullBool
+		var raw []byte
+		if err := rows.Scan(&n, &raw, &active); err != nil {
 			return nil, err
+		}
+		if !active.Bool {
+			var l ledger.Ledger
+			if err := json.Unmarshal(raw, &l); err != nil {
+				return nil, err
+			}
+			if l.PendingReviewedReplacement() == nil {
+				continue
+			}
 		}
 		issues = append(issues, n)
 	}
@@ -137,4 +154,49 @@ func (s *Store) FiledMerges() ([]FiledMerges, error) {
 		found = append(found, f)
 	}
 	return found, rows.Err()
+}
+
+// RecordedDependants returns the reverse side of waits the ledger retains,
+// including an ordinary prerequisite whose link is absent from GitHub's read.
+func (s *Store) RecordedDependants(ctx context.Context, blocker int) ([]int, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if s.db == nil {
+		return nil, errors.New("kindling store is closed")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT number, json_extract(document, '$.ledger') FROM issues
+		WHERE number != ? AND (EXISTS (
+			SELECT 1 FROM json_each(document, '$.ledger.delivery_waits') w
+			WHERE json_extract(w.value, '$.blocker') = ?
+		) OR EXISTS (
+			SELECT 1 FROM json_each(document, '$.ledger.attempts') a
+			WHERE json_extract(a.value, '$.blocker') = ? OR ? IN (
+				SELECT value FROM json_each(a.value, '$.blockers')
+			) OR json_extract(a.value, '$.replan.blocker') = ? OR ? IN (
+				SELECT value FROM json_each(a.value, '$.replan.blockers')
+			)
+		)) ORDER BY number`, blocker, blocker, blocker, blocker, blocker, blocker)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var numbers []int
+	for rows.Next() {
+		var n int
+		var raw []byte
+		if err := rows.Scan(&n, &raw); err != nil {
+			return nil, err
+		}
+		var l ledger.Ledger
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return nil, err
+		}
+		if slices.Contains(l.HeldBlockers(), blocker) || slices.ContainsFunc(l.DeliveryWaits, func(w ledger.DeliveryWait) bool {
+			return w.Blocker == blocker
+		}) {
+			numbers = append(numbers, n)
+		}
+	}
+	return numbers, rows.Err()
 }

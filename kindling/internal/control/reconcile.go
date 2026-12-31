@@ -300,6 +300,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.holds.Record(ctx, *held)
 	case decide.ActUnblock:
 		return s.applyUnblock(ctx, o, limits)
+	case decide.ActApplyReplacement:
+		return s.applyReplacement(ctx, o)
 	case decide.ActApplyClosure:
 		return s.applyClosure(ctx, o)
 	case decide.ActMerge:

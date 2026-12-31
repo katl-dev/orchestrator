@@ -8,6 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
@@ -93,4 +94,25 @@ func (rd *Reader) scopeEvidence(ctx context.Context, o issue.Snapshot, doc issue
 		e.Observations.Files, e.Observations.ChangedLines = &files, &lines
 	}
 	return e
+}
+
+// ReplacementDiff admits the PR as a whole before exposing its pinned patch.
+func (rd *Reader) ReplacementDiff(ctx context.Context, dir string, n int, evidence *ledger.ScopeEvidence) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	source := evidence.Source
+	if err := rd.CheckDiagnosisSource(ctx, n, source); err != nil {
+		return "", err
+	}
+	pr, err := rd.GitHub.Issue(ctx, source.PR)
+	if github.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if pr.PullRequest == nil || !rd.Trusts(pr.User.Login) || !rd.Git.HasCommit(ctx, source.Head) {
+		return "", nil
+	}
+	return rd.RevisionDiff(ctx, dir, evidence.Base, source.Head)
 }

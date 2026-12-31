@@ -108,7 +108,7 @@ func (c *Closer) Close(ctx context.Context, o issue.Snapshot, decision, assessme
 	if err != nil {
 		return err
 	}
-	deps, err := c.readDirectDependencies(ctx, n)
+	blockers, dependants, err := c.DirectDependencies(ctx, n)
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (c *Closer) Close(ctx context.Context, o issue.Snapshot, decision, assessme
 		for _, f := range filed {
 			destinations = append(destinations, f.Issue)
 		}
-		if err := c.transferLinks(ctx, deps, destinations); err != nil {
+		if err := c.transferLinks(ctx, blockers, dependants, destinations); err != nil {
 			return err
 		}
 		if target.PR != 0 {
@@ -179,11 +179,11 @@ func (c *Closer) Close(ctx context.Context, o issue.Snapshot, decision, assessme
 			}
 			verified = append(verified, i)
 		}
-		deps, err = c.readDirectDependencies(ctx, n)
+		blockers, dependants, err = c.DirectDependencies(ctx, n)
 		if err != nil {
 			return err
 		}
-		if err := c.transferLinks(ctx, deps, verified); err != nil {
+		if err := c.transferLinks(ctx, blockers, dependants, verified); err != nil {
 			return err
 		}
 
@@ -228,27 +228,22 @@ func (c *Closer) destinations(ctx context.Context, moves []issue.ClosureReplacem
 	return destinations, nil
 }
 
-type directDependencies struct {
-	blockers, dependants []github.Issue
-}
-
-func (c *Closer) readDirectDependencies(ctx context.Context, n int) (directDependencies, error) {
-	var deps directDependencies
-	var err error
-	if deps.blockers, err = c.GitHub.BlockedBy(ctx, n); err != nil {
-		return deps, err
+// DirectDependencies reads both sides of a closure's direct GitHub edges.
+func (c *Closer) DirectDependencies(ctx context.Context, n int) (blockers, dependants []github.Issue, err error) {
+	if blockers, err = c.GitHub.BlockedBy(ctx, n); err != nil {
+		return nil, nil, err
 	}
-	deps.dependants, err = c.GitHub.Blocking(ctx, n)
-	return deps, err
+	dependants, err = c.GitHub.Blocking(ctx, n)
+	return blockers, dependants, err
 }
 
-func (c *Closer) transferLinks(ctx context.Context, deps directDependencies, destinations []github.Issue) error {
+func (c *Closer) transferLinks(ctx context.Context, blockers, dependants, destinations []github.Issue) error {
 	var links []filing.Link
 	for _, d := range destinations {
-		for _, b := range deps.blockers {
+		for _, b := range blockers {
 			links = append(links, filing.Link{Waiting: d, Blocker: b})
 		}
-		for _, w := range deps.dependants {
+		for _, w := range dependants {
 			links = append(links, filing.Link{Waiting: w, Blocker: d})
 		}
 	}

@@ -94,6 +94,11 @@ func (p *Publisher) Recover(ctx context.Context, v github.Observation, doc *issu
 	if pending == nil {
 		return nil
 	}
+	if doc.ReplacementBatch.Pending() && pending.Decision.Equal(doc.ReplacementBatch.Grant) {
+		// The replacement verifies the close reason and all recorded
+		// transfers before consuming its completion intent.
+		return nil
+	}
 	n := v.Issue.Number
 	landed := v.Issue.State == "closed"
 	if !landed {

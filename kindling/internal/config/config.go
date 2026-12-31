@@ -102,6 +102,9 @@ var (
 )
 
 type Issues struct {
+	// UserFacing marks a source whose replacement must carry its workflow.
+	UserFacing []string `toml:"user_facing"`
+
 	// Labels an issue must all carry to be worked on.
 	Labels []string `toml:"labels"`
 	// Labels that keep an issue from being worked on, even when it carries

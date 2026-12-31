@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
@@ -162,7 +163,7 @@ func (rd *Reader) Planning(i github.Issue, doc issue.Document) decide.Facts {
 	case planned != nil:
 		o.Plan = doc.LatestPlan(planned.Started)
 	}
-	if o.Plan != nil && o.Ledger.SupersededPlan(o.Plan.Started) {
+	if o.Plan != nil && (o.Ledger.SupersededPlan(o.Plan.Started) || doc.ReplacementBatch != nil && doc.ReplacementBatch.Disposed) {
 		o.Plan = nil
 	}
 	risk := rd.Config().Risk.Label
@@ -178,7 +179,9 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 		return o, err
 	}
 	o.EpicSplit = doc.EpicSplit
-	o.ReplacementPending = doc.ReplacementBatch.Pending()
+	o.ReplacementRegistered = doc.ReplacementBatch.Pending()
+	o.ReplacementPending = o.ReplacementRegistered || doc.Ledger.PendingReviewedReplacement() != nil
+	o.ReplacementDone = doc.ReplacementBatch != nil && doc.ReplacementBatch.Done
 	o.ArchitectureStats = architectureStats(doc)
 	o.Spawned = rd.Trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
 	if o.Spawned {
@@ -251,6 +254,20 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 	if !merged {
 		for _, b := range v.Blockers {
 			o.BlockedBy = append(o.BlockedBy, b.Number)
+		}
+		for _, wait := range doc.Ledger.DeliveryWaits {
+			b, err := rd.Filer.DeliveryBlocker(ctx, wait)
+			var refused filing.Refusal
+			if errors.As(err, &refused) {
+				o.DeliveryWaitProblem = refused.Error()
+				break
+			}
+			if err != nil {
+				return o, err
+			}
+			if b.Number != 0 && !slices.Contains(o.BlockedBy, b.Number) {
+				o.BlockedBy = append(o.BlockedBy, b.Number)
+			}
 		}
 		// An open ancestor's blockers hold the issue as its own do.
 		ancestors, err := rd.Filer.Lineage(ctx, o.Issue.Parent, nil)

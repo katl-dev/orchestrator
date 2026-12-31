@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -578,4 +579,29 @@ func retiredDraftKeys(data []byte) (map[string]bool, map[string]bool, error) {
 		}
 	}
 	return keys, closureKeys, nil
+}
+
+// CancelUnstartedReplacement retires a reservation that has no outside
+// effects. Disposal intent is the fence after which the same batch must resume.
+func (s *Store) CancelUnstartedReplacement(n int, grant time.Time, reason string) error {
+	defer s.Lock(n)()
+	return s.transact(func(tx *sql.Tx) error {
+		doc, err := s.readRow(tx, n)
+		if err != nil {
+			return err
+		}
+		b := doc.ReplacementBatch
+		if b == nil {
+			return nil
+		}
+		if !b.Grant.Equal(grant) || b.DisposalStarted || b.Done || len(b.Creates)+len(b.Verified) != 0 {
+			return fmt.Errorf("issue #%d has a replacement that cannot be cancelled", n)
+		}
+		if _, err := tx.Exec("DELETE FROM filings WHERE source = ? AND home = ? AND batch = ?", n, n, b.Key); err != nil {
+			return err
+		}
+		doc.ReplacementBatch = nil
+		doc.CompleteAttempt(n, issue.RefusedDecision(reason))
+		return writeRow(tx, n, &doc)
+	})
 }
