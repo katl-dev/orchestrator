@@ -15,15 +15,12 @@ const (
 	pushBackoffMax  = 5 * time.Minute
 )
 
-// zeroOID is the expected value of a branch that must not exist yet.
-const zeroOID = "0000000000000000000000000000000000000000"
-
 // branchRefs reads and moves a WorkItem's branch on the target repository.
 type branchRefs interface {
 	// BranchHead returns the commit the branch holds, or "" when it is absent.
 	BranchHead(ctx context.Context, branch string) (string, error)
 	// UpdateBranch moves the branch from before to after in one call, and
-	// creates it when before is all zeros. Its error says nothing about
+	// creates it when before is empty. Its error says nothing about
 	// whether the move landed.
 	UpdateBranch(ctx context.Context, branch, before, after string) error
 }
@@ -187,11 +184,7 @@ func (m *workItemMover) step(ctx context.Context, push PendingPush) (time.Durati
 
 	// The call's error is not read as an outcome: a repeat of a completed
 	// move and a stale compare both fail the same way. Only the read decides.
-	before := expected
-	if expected == "" {
-		before = zeroOID
-	}
-	if err := m.refs.UpdateBranch(ctx, push.Branch, before, push.Commit); err != nil {
+	if err := m.refs.UpdateBranch(ctx, push.Branch, expected, push.Commit); err != nil {
 		slog.Warn("update WorkItem branch", "attempt", push.AttemptID, "push", push.Number, "error", err)
 	}
 	head, err = m.refs.BranchHead(ctx, push.Branch)

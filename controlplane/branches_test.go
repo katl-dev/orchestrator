@@ -37,11 +37,7 @@ func (f *fakeBranches) UpdateBranch(_ context.Context, branch, before, after str
 
 // movesCleanly applies the update as GitHub does when the compare holds.
 func (f *fakeBranches) movesCleanly(branch, before, after string) error {
-	want := before
-	if before == zeroOID {
-		want = ""
-	}
-	if f.heads[branch] != want {
+	if f.heads[branch] != before {
 		return errors.New("Something went wrong while executing your query")
 	}
 	f.heads[branch] = after
@@ -224,8 +220,8 @@ func TestBranchCreatedWhenReplacedHeadIsZeros(t *testing.T) {
 	delete(f.refs.heads, "wi-A")
 	f.report(t, 1, "one", "0000000000000000000000000000000000000000", PushPassing)
 	f.reconcile(t)
-	if f.refs.heads["wi-A"] != "one" || f.refs.updates[0][1] != zeroOID {
-		t.Fatalf("branch = %q after updates %v, want it created with an all-zeros expectation", f.refs.heads["wi-A"], f.refs.updates)
+	if f.refs.heads["wi-A"] != "one" || len(f.refs.updates) != 1 || f.refs.updates[0][1] != "" {
+		t.Fatalf("branch = %q after updates %v, want it created with an empty before value", f.refs.heads["wi-A"], f.refs.updates)
 	}
 }
 
