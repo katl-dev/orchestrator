@@ -158,6 +158,8 @@ func TestLaterRound(t *testing.T) {
 		{"carries an earlier block", block, Change, true, OffAddedLines, block},
 		{"carries an earlier follow-up", block, Change, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
 		{"on an added line", block, Change, false, OnAddedLine, block},
+		{"same failure after a move", block, Change, false, Relocated, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
+		{"moves an earlier block", block, Change, true, Relocated, block},
 		{"already a follow-up", followUp, Change, false, OffAddedLines, followUp},
 		{"main outside the change", block, Main, false, OutsideChange, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
 		{"change outside its own diff", block, Change, false, OutsideChange, block},

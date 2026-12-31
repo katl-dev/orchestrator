@@ -882,9 +882,11 @@ For both reviewers, `at` supplies the finding's location. In a later round,
 A finding that would block and carries no earlier block becomes a follow-up
 if its line is outside the diff since the earlier head, or if its line is in
 that diff but outside the head's own diff from its merge base with the default
-branch and the checker verified its origin as `main`. A would-be block with
-verified origin `change` still blocks on any line in the diff since the earlier
-head. If either diff cannot be read, nothing is capped.
+branch and the checker verified its origin as `main`. In Kindling, an added
+line can also carry an earlier capped follow-up if its old cited line
+disappeared from a different path and the checker verifies the same failure
+after the move. Otherwise a would-be block with verified origin `change`
+still blocks on an added line. If either diff cannot be read, nothing is capped.
 The checker returns one verification per finding. Kindling checks each finding's
 prospective draft before the checker runs, and renders the drafts it files from
 the merged head's last review. A refused finder or checker result gets one

@@ -87,6 +87,7 @@ type Finding struct {
 	Carries             int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
 	Capped              bool                     `json:"capped,omitempty"`  // the later-round rule capped a block to a follow-up
 	CappedOutsideChange bool                     `json:"capped_outside_change,omitempty"`
+	CappedMovedFrom     *ledger.Location         `json:"capped_moved_from,omitempty"`
 	Verified            *VerifiedFinding         `json:"verified,omitempty"`
 	Draft               *Draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
 	DraftEvidence       *ReviewDraftEvidence     `json:"draft_evidence,omitempty"`

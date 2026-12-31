@@ -45,6 +45,9 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 			}
 		}
 		j := reviewpolicy.Judge(f.Facts, check.Check)
+		if check.MovedFrom != nil && (where == reviewpolicy.OnAddedLine || where == reviewpolicy.OutsideChange && j.Verified.Origin != reviewpolicy.Main) {
+			where = reviewpolicy.Relocated
+		}
 		carriesBlock := false
 		if carries > 0 {
 			prior := earlier.Findings[carries-1]
@@ -68,6 +71,9 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 				Title:       f.Title,
 				DoneWhen:    f.DoneWhen,
 			},
+		}
+		if d.Capped && where == reviewpolicy.Relocated {
+			finding.CappedMovedFrom = check.MovedFrom
 		}
 		for _, site := range j.Verified.Elsewhere {
 			finding.Verified.Elsewhere = append(finding.Verified.Elsewhere, ledger.Location{Path: site.Path(), Line: site.Line()})

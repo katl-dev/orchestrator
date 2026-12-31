@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
@@ -92,6 +93,10 @@ func (Head) ChangesSince(context.Context, string, string) (string, error) { retu
 
 func (Head) ChangeAdded(context.Context, string, string) (map[string]map[int]bool, error) {
 	return map[string]map[int]bool{}, nil
+}
+
+func (Head) LineChanges(context.Context, string, string, []string) (gitws.LineChanges, error) {
+	return gitws.LineChanges{}, nil
 }
 
 func (Head) BlobLines(context.Context, string, string) ([]string, bool, error) {

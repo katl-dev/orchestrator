@@ -54,7 +54,7 @@ func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges boo
 		b.Section("Earlier review")
 		b.Text("The review of %s recorded the findings below. This is a later round.", issue.ShortSHA(o.Review.Head))
 		b.Text("For an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Return each earlier follow-up that still applies as a finding that carries it.")
-		b.Text("A finding that would block and carries no earlier block becomes a follow-up if its line is outside the diff since the earlier head, or if its line is in that diff but outside the head's own diff from its merge base with the default branch and the checker verified its origin as `main`. A would-be block with verified origin `change` still blocks on any line in the diff since the earlier head. If either diff cannot be read, nothing is capped.")
+		b.Text("A finding that would block and carries no earlier block becomes a follow-up if its line is outside the diff since the earlier head, or if its line is in that diff but outside the head's own diff from its merge base with the default branch and the checker verified its origin as `main`. An added line can also carry an earlier capped follow-up if its old cited line disappeared from a different path and the checker verifies the same failure after the move. Otherwise a would-be block with verified origin `change` still blocks on an added line. If either diff cannot be read, nothing is capped.")
 		b.Review(o.Review)
 		rounds := o.Reviews
 		if o.Risk.Risky() {
@@ -66,7 +66,7 @@ func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges boo
 	return text, files, nil
 }
 
-func (r *reviewing) checkerBrief(ctx context.Context, o issue.Snapshot, findings []finderFinding, haveChanges bool) (string, map[string]string, error) {
+func (r *reviewing) checkerBrief(ctx context.Context, o issue.Snapshot, findings []finderFinding, haveChanges bool, moves []moveCandidate) (string, map[string]string, error) {
 	text, err := r.text.IssueText(ctx, o)
 	if err != nil {
 		return "", nil, err
@@ -95,6 +95,17 @@ func (r *reviewing) checkerBrief(ctx context.Context, o issue.Snapshot, findings
 		}
 		b.Subsection("Finding %d", i+1)
 		b.Text("```json\n%s\n```", data)
+	}
+	if len(moves) > 0 {
+		b.Section("Compare failures after a move")
+		b.Text("For each candidate below, compare the current failure and trigger with the earlier verified finding and the attached old file. Use `same` if the earlier head already failed this way for this trigger, including when only a narrower remainder still fails. Use `worse` if the move or any other change since the earlier head introduced the failure, widened it or added a trigger. Use `unclear` if the evidence does not settle it.")
+		b.Text("Alongside `checks`, return `moved_failures` in the form `[{\"finding\":\"%d\",\"comparison\":\"same\"}]`. Give exactly one entry per listed candidate using its current finding number as a decimal string. Give an entry even if `holds` is `no`, in which case the comparison is ignored.", moves[0].number)
+		for _, move := range moves {
+			f := findings[move.number-1]
+			name := fmt.Sprintf("moved-%d.txt", move.number)
+			b.File(name, move.file, "holds the earlier file for finding %d.", move.number)
+			b.Text("Finding %d at `%s` carries earlier follow-up %s at `%s` (see `/launch/%s`).", move.number, issue.Located(f.At), *f.Carries, issue.Located(move.from), name)
+		}
 	}
 	text, files := b.Turn()
 	return text, files, nil

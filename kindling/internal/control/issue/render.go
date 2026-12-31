@@ -148,7 +148,9 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
 		}
-		if f.CappedOutsideChange {
+		if f.CappedMovedFrom != nil {
+			fmt.Fprintf(b, " (capped because it carries earlier follow-up %d, its code moved here from `%s`, and the checker verified the same failure)", f.Carries, Neutralise(Located(*f.CappedMovedFrom)))
+		} else if f.CappedOutsideChange {
 			b.WriteString(" (capped because it carries no earlier block, its verified origin is main, and this pull request's own diff does not add its line)")
 		} else if f.Capped {
 			b.WriteString(" (capped because it carries no earlier block and lies on an unchanged line)")
