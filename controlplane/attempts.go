@@ -401,6 +401,15 @@ func (s *Store) WorkItemAttempts(ctx context.Context, workItem string) ([]Attemp
 	`, workItem)
 }
 
+// ChargedAttempts includes attempts owned elsewhere that share this issue's budget.
+func (s *Store) ChargedAttempts(ctx context.Context, issue int) ([]AttemptRecord, error) {
+	return queryAttempts(ctx, s.db, `
+		SELECT data FROM attempts
+		WHERE EXISTS (SELECT 1 FROM json_each(data, '$.charged') WHERE value = ?)
+		ORDER BY json_extract(data, '$.generation'), id
+	`, issue)
+}
+
 type attemptQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }

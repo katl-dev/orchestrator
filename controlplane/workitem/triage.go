@@ -98,11 +98,13 @@ type typedNeed struct {
 	Blocks    string      `json:"blocks"`
 	Why       string      `json:"why"`
 	Issue     json.Number `json:"issue"`
+	Commands  []string    `json:"commands"`
 	Tried     string      `json:"tried"`
 	State     string      `json:"state"`
 	Concluded string      `json:"concluded"`
 	Suggest   string      `json:"suggest"`
 	Category  string      `json:"category"`
+	Scope     string      `json:"scope"`
 	Steps     string      `json:"steps"`
 }
 

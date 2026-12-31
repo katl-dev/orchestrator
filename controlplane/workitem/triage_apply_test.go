@@ -118,6 +118,14 @@ func (g *triageGitHub) CreateComment(ctx context.Context, n int, body string) (i
 	if err != nil {
 		return id, err
 	}
+	// The repository fake records status and its statements independently
+	// of the write log used to interrupt prerequisite and triage effects.
+	if _, ok := issues.MarkerKey(body, issues.ToolPrefix, issues.StatusKind); ok {
+		return id, nil
+	}
+	if _, ok := issues.MarkerKey(body, issues.ToolPrefix, stopStatementKind); ok {
+		return id, nil
+	}
 	return id, g.wrote("comment")
 }
 

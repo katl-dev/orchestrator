@@ -148,6 +148,31 @@ func (c *Client) IssueComments(ctx context.Context, n int) ([]Comment, error) {
 	return c.conversation(ctx, n, false)
 }
 
+// IssueComment reads a checkpointed comment directly, including after a
+// manual edit removes its marker. Only a definitive 404 confirms deletion.
+func (c *Client) IssueComment(ctx context.Context, id int64) (Comment, error) {
+	var response struct {
+		ID      int64
+		Body    string
+		HTMLURL string `json:"html_url"`
+		User    Actor
+	}
+	err := c.getJSON(ctx, c.repoURL(fmt.Sprintf("/issues/comments/%d", id)), &response)
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusNotFound {
+		return Comment{}, ErrNotFound
+	}
+	if err == nil && response.ID != id {
+		return Comment{}, fmt.Errorf("GitHub returned comment %d for checkpoint %d", response.ID, id)
+	}
+	return Comment{ID: response.ID, Body: response.Body, URL: response.HTMLURL, Author: response.User}, err
+}
+
+// IssueCommentHTMLURL links to an issue conversation's checkpointed comment.
+func IssueCommentHTMLURL(repository string, issue int, id int64) string {
+	return fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d", repository, issue, id)
+}
+
 // CreateComment posts an issue comment and returns its database ID.
 //
 // Deliberate duplication: CreateComment in kindling/internal/github/github.go

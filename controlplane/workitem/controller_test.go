@@ -460,6 +460,12 @@ func (g *fakeRepository) CreateComment(_ context.Context, issue int, body string
 
 func (g *fakeRepository) UpdateComment(_ context.Context, id int64, body string) error {
 	g.patches++
+	for i := range g.comments {
+		if g.comments[i].ID == id {
+			g.comments[i].Body = body
+			return nil
+		}
+	}
 	for _, comments := range g.prComments {
 		for i := range comments {
 			if comments[i].ID == id {
@@ -469,6 +475,15 @@ func (g *fakeRepository) UpdateComment(_ context.Context, id int64, body string)
 		}
 	}
 	return &github.StatusError{Status: 404}
+}
+
+func (g *fakeRepository) IssueComment(_ context.Context, id int64) (github.Comment, error) {
+	for _, comment := range g.comments {
+		if comment.ID == id {
+			return comment, nil
+		}
+	}
+	return github.Comment{}, github.ErrNotFound
 }
 
 func (g *fakeRepository) DeleteComment(_ context.Context, id int64) error {

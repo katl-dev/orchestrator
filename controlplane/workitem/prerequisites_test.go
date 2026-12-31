@@ -193,6 +193,13 @@ func TestWorkItemRestartsNamedPrerequisiteLinks(t *testing.T) {
 			f.pass()
 			f.phase(WaitBlockers)
 			f.requirePrerequisiteLinks(successor, secondBlocker)
+			// Scope has published the wait, but its graph still lacks the links.
+			body := statusComment(t, f.repo).Body
+			for _, want := range []string{"- #52 ", "- #54 ", namedStop} {
+				if !strings.Contains(body, want) {
+					t.Errorf("status missing %q after restart:\n%s", want, body)
+				}
+			}
 			f.noGrant()
 		})
 	}

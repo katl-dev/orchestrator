@@ -99,18 +99,20 @@ func TestRenderStatusAttempts(t *testing.T) {
 		Prefix: "seter",
 		Key:    "attempts",
 		Attempts: []Attempt{
-			{Role: "reviewer", Profile: "review-profile", Outcome: measures.OutcomeDone},
-			{Role: "implementer", Profile: "author-profile", Outcome: measures.OutcomeFailed},
-			{Role: "implementer", Profile: "author-profile", Outcome: measures.OutcomeStopped, Need: "prerequisite", Link: "https://example.org/issues/42#need"},
+			{Attempt: measures.Attempt{Role: "reviewer", Profile: "review-profile", Outcome: measures.OutcomeDone}},
+			{Attempt: measures.Attempt{Role: "implementer", Profile: "author-profile", Outcome: measures.OutcomeFailed}},
+			{Attempt: measures.Attempt{Role: "implementer", Profile: "author-profile", Outcome: measures.OutcomeStopped, Need: "prerequisite"}, Link: "https://example.org/issues/42#need"},
 		},
 	})
-	want := "| Role | Profile | Outcome | Need |\n" +
-		"| --- | --- | --- | --- |\n" +
-		"| reviewer | review-profile | done |  |\n" +
-		"| implementer | author-profile | failed |  |\n" +
-		"| implementer | author-profile | stopped | `prerequisite` [statement](https://example.org/issues/42#need) |\n\n<!--"
-	if !strings.Contains(got, want) {
-		t.Errorf("status = %q, want table %q", got, want)
+	for _, want := range []string{
+		"| Generation | Role | Profile | State | Outcome | Need | Granted (UTC) | Ended (UTC) | Tokens | Rates (USD per million) | Issue share (USD) | Spend (USD) |",
+		"| reviewer | review-profile |  | done |",
+		"| implementer | author-profile |  | failed |",
+		"| implementer | author-profile |  | stopped | `prerequisite` [statement](https://example.org/issues/42#need) |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("status = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -120,16 +122,16 @@ func TestRenderStatusRejectsInvalidAttempts(t *testing.T) {
 		name    string
 		attempt Attempt
 	}{
-		{"unknown outcome", Attempt{Outcome: "blocked"}},
-		{"missing link", Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite"}},
-		{"missing need", Attempt{Outcome: measures.OutcomeStopped, Link: link}},
-		{"prose need", Attempt{Outcome: measures.OutcomeStopped, Need: "two words", Link: link}},
-		{"need on done", Attempt{Outcome: measures.OutcomeDone, Need: "prerequisite"}},
-		{"link on failed", Attempt{Outcome: measures.OutcomeFailed, Link: link}},
-		{"relative link", Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite", Link: "/issues/42"}},
-		{"insecure link", Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite", Link: "http://example.org/issues/42"}},
-		{"hostless link", Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite", Link: "https:///issues/42"}},
-		{"link with space", Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite", Link: link + " reason"}},
+		{"unknown outcome", Attempt{Attempt: measures.Attempt{Outcome: "blocked"}}},
+		{"missing link", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite"}}},
+		{"missing need", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped}, Link: link}},
+		{"prose need", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped, Need: "two words"}, Link: link}},
+		{"need on done", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeDone, Need: "prerequisite"}}},
+		{"link on failed", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeFailed}, Link: link}},
+		{"relative link", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite"}, Link: "/issues/42"}},
+		{"insecure link", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite"}, Link: "http://example.org/issues/42"}},
+		{"hostless link", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite"}, Link: "https:///issues/42"}},
+		{"link with space", Attempt{Attempt: measures.Attempt{Outcome: measures.OutcomeStopped, Need: "prerequisite"}, Link: link + " reason"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := RenderStatus(Status{Prefix: "seter", Key: "status", Attempts: []Attempt{tt.attempt}})

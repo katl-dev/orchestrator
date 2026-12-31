@@ -196,6 +196,13 @@ func holdKey(number int, category HoldCategory, cause string) controlplane.Key {
 	return controlplane.Key{Kind: controlplane.Decision, ID: fmt.Sprintf("%s%d/%s/%s", holdPrefix, number, category, cause)}
 }
 
+// StopStatementID finds the statement checkpoint for a stopped attempt.
+func StopStatementID(ctx context.Context, store *controlplane.Store, issue int, attempt string) (int64, error) {
+	var record holdRecord
+	_, err := load(ctx, store, holdKey(issue, HoldStop, attempt), &record)
+	return record.Posts[holdPost].ObjectID, err
+}
+
 // WatchReleasedHold advances comment cleanup without applying a hold or
 // checking its labels. A zero delay means its watch has finished.
 func (d *Decisions) WatchReleasedHold(ctx context.Context, number int, category HoldCategory, cause string) (time.Duration, error) {

@@ -69,6 +69,43 @@ func (a resyncDuringMaterial) IssueMaterial(ctx context.Context, n int, readyLab
 	return material, err
 }
 
+// Reject deriving projection facts only for admitted WorkItems or stopping
+// the ancestry walk at a task that sits between a follow-up and its epic.
+func TestScopeQueuesStatusFactsBeforeAdmission(t *testing.T) {
+	store := recordedStore(t, "")
+	ref := func(n int) github.IssueRef { return github.IssueRef{Number: n, Repository: repository} }
+	source := &fakeSource{open: []github.Issue{
+		{Number: 10, Parent: ref(11), BlockedBy: []github.IssueRef{ref(13)}},
+		{Number: 11, Parent: ref(12), BlockedBy: []github.IssueRef{ref(14)}},
+		{Number: 12, Type: issues.EpicType, BlockedBy: []github.IssueRef{ref(15)}},
+		{Number: 13, Title: "Skipped", Labels: map[string]github.Attribution{selection.SkipLabel: {}}},
+		{Number: 14, Title: "Unadmitted"},
+		{Number: 15, Title: "Held design", Labels: map[string]github.Attribution{"design": {}}},
+	}}
+	r := setupScope(store, source, &fakeAdmitter{cachedDenied: map[int]bool{14: true}})
+	source.prs = []github.PR{{HeadRef: r.branch(15), Labels: []string{issues.ActionNeededLabel}}}
+	var keys []controlplane.Key
+	unsubscribe := store.Subscribe(func(key controlplane.Key) { keys = append(keys, key) })
+	defer unsubscribe()
+	pass(t, r)
+	if got := workItem(t, store, 10); got.Revision != 0 {
+		t.Fatalf("admitted waiting issue: %+v", got)
+	}
+	child := store.Dependencies(10)
+	if !slices.Contains(keys, controlplane.IssueKey(10)) || !child.Selected || !child.Admitted ||
+		!slices.Equal(child.OpenBlockers, []int{13}) || !slices.Equal(child.InheritsFrom, []int{12}) {
+		t.Fatalf("waiting issue facts = %+v, enqueued keys = %v", child, keys)
+	}
+	if epic := store.Dependencies(12); !slices.Equal(epic.OpenBlockers, []int{15}) {
+		t.Fatalf("epic facts = %+v", epic)
+	}
+	skipped, unadmitted, held := store.Dependencies(13), store.Dependencies(14), store.Dependencies(15)
+	if !skipped.Skipped || !unadmitted.Open || unadmitted.Admitted ||
+		!held.Held || held.Kind != "design" || held.Title != "Held design" {
+		t.Fatalf("blocker facts = %+v, %+v, %+v", skipped, unadmitted, held)
+	}
+}
+
 // Reject an unfenced Write and a generation read after refreshing material.
 func TestScopeDoesNotAdmitFromSupersededGraph(t *testing.T) {
 	for _, tc := range []struct {

@@ -36,23 +36,20 @@ type View struct {
 	Foreign   map[int]bool
 	Selected  map[int]bool
 	Milestone int
-}
-
-type scopeIssueKind struct {
-	index int
-	kind  string
+	Snapshots map[int]github.Issue
 }
 
 // Collect reads the open issues and derives selection, hold and ordering facts.
 func Collect(ctx context.Context, cfg target.Config, repository string, open []github.Issue, source issueSource, admitter issueAdmitter, record control.Record, app int64, skipRelease func(github.Issue) bool) (View, error) {
 	scopeIssues := make([]issues.ScopeIssue, 0, len(open))
-	issueKinds := make(map[int]scopeIssueKind, len(open))
+	indexes := make(map[int]int, len(open))
 	order := controlplane.OrderInput{
 		Open:        make([]controlplane.OrderIssue, 0, len(open)),
 		BlockedBy:   make(map[int][]int),
 		TopPriority: cfg.Priority.TopRank(),
 	}
 	foreignBlockers := make(map[int]bool)
+	snapshots := make(map[int]github.Issue, len(open))
 	var milestone int
 	for _, snapshot := range open {
 		// The list can still include a snapshot that a webhook invalidated.
@@ -67,6 +64,7 @@ func Collect(ctx context.Context, cfg target.Config, repository string, open []g
 		if issue.State != "OPEN" {
 			continue
 		}
+		snapshots[issue.Number] = issue
 		if cfg.Scope.Milestone != "" && issue.Milestone.Title == cfg.Scope.Milestone {
 			milestone = issue.Milestone.Number
 		}
@@ -74,7 +72,7 @@ func Collect(ctx context.Context, cfg target.Config, repository string, open []g
 		facts := cfg.Labels.Read(labels, issue.Type)
 		entry, blockers, foreign := orderEntry(cfg, repository, issue, facts)
 		foreignBlockers[issue.Number] = foreign
-		issueKinds[issue.Number] = scopeIssueKind{index: len(scopeIssues), kind: facts.Kind}
+		indexes[issue.Number] = len(scopeIssues)
 		skipped := control.SkipsIssue(record, issue, app) || skipRelease(issue) || facts.Excluded || slices.ContainsFunc(labels, func(label string) bool { return issues.SameLabel(label, SkipLabel) })
 		admitted := false
 		if !skipped {
@@ -90,6 +88,7 @@ func Collect(ctx context.Context, cfg target.Config, repository string, open []g
 		entry.Selected = entry.Selected && admitted && !skipped
 		scopeIssues = append(scopeIssues, issues.ScopeIssue{
 			Number:      issue.Number,
+			Kind:        facts.Kind,
 			Milestone:   issue.Milestone.Number,
 			Selected:    entry.Selected,
 			Admitted:    admitted,
@@ -109,13 +108,14 @@ func Collect(ctx context.Context, cfg target.Config, repository string, open []g
 		Order:     order,
 		Foreign:   foreignBlockers,
 		Milestone: milestone,
-		Selected:  selectBlockingSpikes(scopeIssues, order.Open, issueKinds),
+		Selected:  selectBlockingSpikes(scopeIssues, order.Open, indexes),
+		Snapshots: snapshots,
 	}, nil
 }
 
 // selectBlockingSpikes extends selection through eligible open design and spike blockers.
 // It returns graph selection, including design blockers that do not gain admission.
-func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []controlplane.OrderIssue, issueKinds map[int]scopeIssueKind) map[int]bool {
+func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []controlplane.OrderIssue, indexes map[int]int) map[int]bool {
 	var walk []int
 	seen := make(map[int]bool)
 	for i, issue := range scopeIssues {
@@ -128,20 +128,20 @@ func selectBlockingSpikes(scopeIssues []issues.ScopeIssue, orderIssues []control
 		i := walk[len(walk)-1]
 		walk = walk[:len(walk)-1]
 		for _, n := range scopeIssues[i].Blockers {
-			blocker, open := issueKinds[n]
-			if !open || seen[n] || (blocker.kind != "spike" && blocker.kind != "design") {
+			index, open := indexes[n]
+			if !open || seen[n] {
 				continue
 			}
-			issue := &scopeIssues[blocker.index]
-			if !issue.Admitted || issue.Skipped {
+			issue := &scopeIssues[index]
+			if (issue.Kind != "spike" && issue.Kind != "design") || !issue.Admitted || issue.Skipped {
 				continue
 			}
 			seen[n] = true
-			if blocker.kind == "spike" {
+			if issue.Kind == "spike" {
 				issue.Selected = true
-				orderIssues[blocker.index].Selected = true
+				orderIssues[index].Selected = true
 			}
-			walk = append(walk, blocker.index)
+			walk = append(walk, index)
 		}
 	}
 	return seen

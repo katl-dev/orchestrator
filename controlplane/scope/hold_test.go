@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -140,6 +141,8 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 
 func holdClient(t *testing.T, actor *atomic.Int64, repositoryQuery func(string) (string, bool)) *github.Client {
 	t.Helper()
+	var commentMu sync.Mutex
+	comments := map[string]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body string
 		switch r.URL.Path {
@@ -191,9 +194,41 @@ func holdClient(t *testing.T, actor *atomic.Int64, repositoryQuery func(string) 
 			}
 			body = `{"data":{"repository":{` + data + `}}}`
 		default:
-			t.Errorf("unexpected GitHub path %s", r.URL.Path)
-			http.NotFound(w, r)
-			return
+			if strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/") {
+				commentMu.Lock()
+				defer commentMu.Unlock()
+				var text struct{ Body string }
+				switch {
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments"):
+					if err := json.NewDecoder(r.Body).Decode(&text); err != nil {
+						t.Error(err)
+						http.Error(w, "invalid comment", http.StatusBadRequest)
+						return
+					}
+					id := fmt.Sprint(len(comments) + 100)
+					comments[id] = text.Body
+					body = fmt.Sprintf(`{"id":%s}`, id)
+				case strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/comments/"):
+					id := strings.TrimPrefix(r.URL.Path, "/repos/o/r/issues/comments/")
+					if saved, ok := comments[id]; ok {
+						if r.Method == http.MethodPatch {
+							if err := json.NewDecoder(r.Body).Decode(&text); err != nil {
+								t.Error(err)
+								http.Error(w, "invalid comment", http.StatusBadRequest)
+								return
+							}
+							saved = text.Body
+							comments[id] = saved
+						}
+						body = fmt.Sprintf(`{"id":%s,"body":%q,"user":{"id":%d}}`, id, saved, scope.TestAppID)
+					}
+				}
+			}
+			if body == "" {
+				t.Errorf("unexpected GitHub path %s", r.URL.Path)
+				http.NotFound(w, r)
+				return
+			}
 		}
 		if _, err := io.WriteString(w, body); err != nil {
 			t.Errorf("write fake GitHub response: %v", err)

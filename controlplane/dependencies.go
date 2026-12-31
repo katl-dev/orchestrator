@@ -15,6 +15,11 @@ type DependencyFact struct {
 	Selected bool
 	Cycle    issues.Cycle[int]
 	Raise    string
+	// The rest of the graph observation serves the issue status projection.
+	Title, Kind                   string
+	Open, Admitted, Skipped, Held bool
+	OpenBlockers                  []int
+	InheritsFrom                  []int
 }
 
 // Dependencies returns the last complete Scope observation for this issue.
