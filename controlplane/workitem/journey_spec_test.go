@@ -591,7 +591,7 @@ func TestJourneySpecRequestPreservesDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts.ChecksPassed, facts.NitsSettled = true, true
+	facts.ChecksPassed = true
 	facts.Reviews = []Review{{Generation: 1, Head: deliveryHead, Verdict: review.Approve, Risky: true}}
 	if pr, head := readyHead(facts); pr != 42 || head != deliveryHead {
 		t.Fatalf("spec request blocked merge readiness: %d %q", pr, head)

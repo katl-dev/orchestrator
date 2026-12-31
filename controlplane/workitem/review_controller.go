@@ -185,14 +185,8 @@ func (r reviewController) recheckSource(ctx context.Context, key controlplane.Ke
 	if source.Verdict != review.Approve {
 		return recheckInput{}, nil
 	}
-	if source.CarriedFrom != 0 {
-		i := slices.IndexFunc(f.Reviews, func(rv Review) bool { return rv.Generation == source.CarriedFrom })
-		if i < 0 {
-			return recheckInput{}, nil
-		}
-		source = f.Reviews[i]
-	}
-	if source.PR != pr.Number {
+	source, ok := directReview(f.Reviews, source)
+	if !ok || source.PR != pr.Number {
 		return recheckInput{}, nil
 	}
 	admitted, err := r.material.HeadAdmitted(ctx, key, Branch(issue), source.Head)

@@ -1144,7 +1144,7 @@ func TestJourneyFixRequiresBlockingReal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			facts.ChecksPassed, facts.NitsSettled = true, true
+			facts.ChecksPassed = true
 			pr, head := readyHead(facts)
 			if tc.fix {
 				if pr != 0 || head != "" {
@@ -1226,7 +1226,7 @@ func TestJourneyFixFollowsHead(t *testing.T) {
 	f.pass()
 	f.approveJourneyHead(4)
 	f.pass()
-	f.phase(MakeNits)
+	f.phase(ReadyToMerge)
 	next := f.journeyGrant(4)
 	if next.StartHead != push.Commit || len(next.Files) != 0 {
 		t.Fatalf("journey did not start cleanly on the delivered head: %+v", next)
@@ -1593,7 +1593,7 @@ func TestJourneyRunLeavesDeliveryReady(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		facts.ChecksPassed, facts.NitsSettled = true, true
+		facts.ChecksPassed = true
 		if pr, head := readyHead(facts); pr != 42 || head != a.StartHead {
 			t.Fatalf("ready head during %s journey = #%d %q, want #42 %q", a.State, pr, head, a.StartHead)
 		}

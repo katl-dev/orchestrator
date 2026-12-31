@@ -34,6 +34,59 @@ func (f *reviewFixture) rebaseForRecheck(generation int64) controlplane.LeaseGra
 	return f.grant(rechecker, generation)
 }
 
+// A held recheck must use the source's nits. The carry has no dispositions.
+func TestRecheckCarriesNitSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nit        bool
+		generation int64
+		phase      Phase
+		pr         int
+		head       string
+	}{
+		{name: "no nit", generation: 3, phase: ReadyToMerge, pr: 42, head: "rebased"},
+		{name: "verified nit", nit: true, generation: 4, phase: MakeNits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupReview(t)
+			if tc.nit {
+				_, c := f.beginRound(1, foundNit)
+				f.endReview(c, `{"checks":[`+confirmedNit+`]}`)
+				f.reviewPass()
+			} else {
+				f.approveHead()
+			}
+			recheck := f.rebaseForRecheck(tc.generation)
+			f.endReview(recheck, recheckHolds)
+			f.reviewPass()
+			f.pass()
+			f.requireMergeState(tc.phase, tc.pr, tc.head)
+		})
+	}
+}
+
+// A missing source and a source on a different PR both leave nits unsettled.
+func TestCarriedApprovalRequiresDirectSourceOnSamePR(t *testing.T) {
+	for _, name := range []string{"missing generation", "another pull request"} {
+		t.Run(name, func(t *testing.T) {
+			f := setupReview(t)
+			ctx := t.Context()
+			if name == "another pull request" {
+				source := Review{Generation: 1, PR: 41, Head: "previous", Verdict: review.Approve}
+				if err := RecordReview(ctx, f.store, issueNumber, source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			carry := Review{Generation: 2, PR: 42, Head: "head", Verdict: review.Approve, CarriedFrom: 1}
+			if err := RecordReview(ctx, f.store, issueNumber, carry); err != nil {
+				t.Fatal(err)
+			}
+			f.pass()
+			f.requireMergeState(MakeNits, 0, "")
+		})
+	}
+}
+
 // Reject posting the carry as a round, skipping the new head's check, or
 // comparing against the last rebase instead of the head a reviewer judged.
 func TestRecheckCarriesOriginalApproval(t *testing.T) {
@@ -58,7 +111,7 @@ func TestRecheckCarriesOriginalApproval(t *testing.T) {
 	f.reviewPass()
 	f.noGrant()
 	f.pass()
-	f.phase(MakeNits)
+	f.phase(ReadyToMerge)
 	if checks := f.repo.reviewChecks; len(checks) != 2 || checks[1].Head != recheck.StartHead ||
 		checks[1].Conclusion != "success" || !strings.Contains(checks[1].Summary, f.repo.ReviewHTMLURL(42, 1)) ||
 		len(f.repo.reviewPosts) != 1 || f.repo.checkWrites != 4 {
@@ -97,7 +150,7 @@ func TestRecheckCarriesSpikeApproval(t *testing.T) {
 	f.reviewPass()
 	f.noGrant()
 	f.pass()
-	f.phase(MakeNits)
+	f.phase(ReadyToMerge)
 
 	f.repo.liveLabels = nil
 	f.reviewPass()
@@ -355,7 +408,7 @@ func TestRecheckWaitsForSourceReviewURL(t *testing.T) {
 	publish()
 	f.requireState(g, measures.StateSettled)
 	f.pass()
-	f.phase(MakeNits)
+	f.phase(ReadyToMerge)
 	if checks := f.repo.reviewQueuedChecks; len(checks) != 2 || checks[1].Head != g.StartHead || len(f.repo.reviewChecks) != 0 {
 		t.Fatalf("queued checks = %+v, concluded checks = %+v", checks, f.repo.reviewChecks)
 	}

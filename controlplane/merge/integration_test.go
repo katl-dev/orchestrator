@@ -964,8 +964,8 @@ func (f *removalFixture) startJudging() (*controlplane.Leases, func()) {
 
 func (f *removalFixture) mergePasses(holds *decisions.Decisions) {
 	f.t.Helper()
-	// Supply the checked head once the phase allows it. ChecksPassed and
-	// NitsSettled have no producer in the WorkItem controller yet.
+	// These tests exercise removals and record no approval. Supply the
+	// ready head that live readiness would refuse without that approval.
 	readiness := func(context.Context, controlplane.Key) (int, string, error) {
 		f.api.mu.Lock()
 		defer f.api.mu.Unlock()

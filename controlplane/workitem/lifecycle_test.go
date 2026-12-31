@@ -110,18 +110,10 @@ func TestWorkItemFailedCheckLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart()
-	row, item := f.phase(MakeNits)
-	facts := f.ciFacts(item)
-	// The Review controller owns nit settlement. Seed it with the approval.
-	facts.NitsSettled = true
-	if pr, head := readyHead(facts); pr != f.repo.prs[0].Number || head != fixedHead {
-		t.Fatalf("ready head = %d %q, want %d %q", pr, head, f.repo.prs[0].Number, fixedHead)
-	}
-	cfg, commit, _ := f.store.Target()
-	if _, err := f.advance(ctx, f.key, row, item, facts, cfg, commit, nil); err != nil {
-		t.Fatal(err)
-	}
 	f.phase(ReadyToMerge)
+	if pr, head, err := f.mergeReady(ctx, f.key); err != nil || pr != f.repo.prs[0].Number || head != fixedHead {
+		t.Fatalf("merge readiness = %d %q, %v, want %d %q", pr, head, err, f.repo.prs[0].Number, fixedHead)
+	}
 	f.noGrant()
 	f.repo.prs[0].State = "MERGED"
 	restart()

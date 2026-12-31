@@ -70,6 +70,14 @@ func (f *reviewFixture) requireState(g controlplane.LeaseGrant, state measures.S
 	return attempt
 }
 
+func (f *reviewFixture) requireMergeState(phase Phase, wantPR int, wantHead string) {
+	f.t.Helper()
+	f.phase(phase)
+	if pr, head, err := f.mergeReady(f.t.Context(), f.key); err != nil || pr != wantPR || head != wantHead {
+		f.t.Fatalf("merge readiness = %d %q, %v, want %d %q", pr, head, err, wantPR, wantHead)
+	}
+}
+
 const (
 	noReviewFindings = `{"summary":"Approved.","findings":[],"open_decision":null}`
 	foundDefect      = `{"summary":"Found an error.","findings":[{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"operator","consequence":"wrong_result","effect":"The input fails.","on_main":"The input succeeds.","elsewhere":[{"path":"main.go","line":3},{"path":"runner.go","line":1}],"evidence":"The changed parser rejects <empty> input.","edit":null,"title":"Handle empty input","done_when":"Empty input succeeds.","carries":null}],"open_decision":null}`

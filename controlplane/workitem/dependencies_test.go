@@ -557,9 +557,8 @@ func TestDependencyWaitBlocksMergeReadiness(t *testing.T) {
 	f.approveCIHead()
 	f.repo.checkRuns = []github.MergeCheckRun{{ID: 1, Name: "CI", AppSlug: "github-actions", Conclusion: "success"}}
 	f.pass()
-	_, item := f.phase(MakeNits)
+	_, item := f.phase(ReadyToMerge)
 	facts := f.ciFacts(item)
-	facts.NitsSettled = true
 	if pr, _ := readyHead(facts); pr != 24 {
 		t.Fatalf("fixture head not ready: %+v", facts)
 	}
@@ -571,7 +570,7 @@ func TestDependencyWaitBlocksMergeReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waiting.ChecksPassed, waiting.NitsSettled = true, true
+	waiting.ChecksPassed = true
 	if pr, _ := readyHead(waiting); pr != 0 {
 		t.Fatal("phase allowed waiting head to merge")
 	}

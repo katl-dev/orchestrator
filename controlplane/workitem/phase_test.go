@@ -18,6 +18,11 @@ func TestCompute(t *testing.T) {
 	open := []controlplane.AttemptRecord{{Generation: 1, State: measures.StateOpen}}
 	ended := []controlplane.AttemptRecord{{Generation: 1, State: measures.StateEnded}}
 	approve := []Review{{Head: "a", Generation: 3, Verdict: review.Approve}}
+	approveWithNit := Review{Head: "a", Generation: 3, Verdict: review.Approve, Dispositions: []review.Disposition{review.Nit}}
+	laterApprove := Review{Head: "a", Generation: 4, Verdict: review.Approve}
+	laterApproveWithNit := Review{Head: "a", Generation: 4, Verdict: review.Approve, Dispositions: []review.Disposition{review.Nit}}
+	source := Review{PR: 42, Head: "old", Generation: 1, Verdict: review.Approve}
+	carried := Review{PR: 42, Head: "a", Generation: 2, Verdict: review.Approve, CarriedFrom: 1}
 	changes := []Review{{Head: "a", Generation: 3, Verdict: review.Changes}}
 	design := []Review{{Head: "a", Generation: 3, Verdict: review.Design}}
 	plan := []Plan{{Generation: 1}}
@@ -99,7 +104,7 @@ func TestCompute(t *testing.T) {
 		{"design after retry on nit head", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designRetry}, NitHead: true}, WaitChecks, 17},
 		{"design after existing", Facts{PR: pr, Plans: plan, Reviews: design, releasedStops: []string{"review-3"}, triageDecisions: []triageDecision{designExisting}}, ToFix, 15},
 		{"author after existing", Facts{PR: pr, Attempts: stop, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, ToFix, 15},
-		{"author after existing with approval", Facts{PR: pr, Attempts: stop, Reviews: approve, ChecksPassed: true, NitsSettled: true, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, ReadyToMerge, 16},
+		{"author after existing with approval", Facts{PR: pr, Attempts: stop, Reviews: approve, ChecksPassed: true, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, ReadyToMerge, 16},
 		{"author after existing on nit head", Facts{PR: pr, Attempts: stop, NitHead: true, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{authorExisting}}, WaitChecks, 17},
 		{"author after refused existing", Facts{PR: pr, Attempts: stop, releasedStops: []string{"stop"}, triageDecisions: []triageDecision{refusedExisting}}, ToFix, 15},
 		{"newer author after existing", Facts{PR: pr, Attempts: newerAuthor, triageDecisions: []triageDecision{authorExisting}}, WaitChecks, 17},
@@ -147,21 +152,23 @@ func TestCompute(t *testing.T) {
 		{"later review after release", Facts{PR: pr, Plans: plan, Reviews: []Review{{Head: "a", Generation: 4, Verdict: review.Changes}}, ReviewRounds: 1, releasedStops: []string{"review-3"}}, ToTriage, 14},
 		{"changes", Facts{PR: pr, Reviews: changes}, ToFix, 15},
 		{"failed checks before merge", Facts{PR: pr, Reviews: approve, ChecksFailed: true}, ToFix, 15},
-		{"blocking journey before merge", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true, JourneyFix: true}, ToFix, 15},
+		{"blocking journey before merge", Facts{PR: pr, Reviews: approve, ChecksPassed: true, JourneyFix: true}, ToFix, 15},
 		{"blocking journey on a nit head", Facts{PR: pr, NitHead: true, JourneyFix: true}, ToFix, 15},
 		{"blocking journey while queued", Facts{PR: pr, Queued: true, JourneyFix: true}, Queued, 11},
 		{"blocking journey with pending removal", Facts{PR: pr, Removal: Removal{Unsettled: true}, JourneyFix: true}, SettleRemoval, 12},
 		{"nit head never to fix", Facts{PR: pr, ChecksFailed: true, NitHead: true}, WaitChecks, 17},
 		{"judged flake", Facts{PR: pr, ChecksFailed: true, JudgedFlake: true}, WaitChecks, 17},
-		{"approved with checks", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
-		{"pending nits", Facts{PR: pr, Reviews: approve, ChecksPassed: true}, MakeNits, 16},
+		{"approved with checks", Facts{PR: pr, Reviews: approve, ChecksPassed: true}, ReadyToMerge, 16},
+		{"pending nits", Facts{PR: pr, Reviews: []Review{approveWithNit}, ChecksPassed: true}, MakeNits, 16},
+		{"earlier nit superseded", Facts{PR: pr, Reviews: []Review{approveWithNit, laterApprove}, ChecksPassed: true}, ReadyToMerge, 16},
+		{"latest review has a nit", Facts{PR: pr, Reviews: []Review{approve[0], laterApproveWithNit}, ChecksPassed: true}, MakeNits, 16},
 		{"waiting for review", Facts{PR: pr, ChecksPassed: true}, WaitChecks, 17},
 		{"foreign head", Facts{PR: pr, Reviews: []Review{{Head: "old", Generation: 5, Verdict: review.Approve}}, ChecksPassed: true}, WaitChecks, 17},
-		{"carried review", Facts{PR: pr, CarriedReview: &Review{Head: "old", Generation: 2, Verdict: review.Approve}, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
+		{"carried review", Facts{PR: pr, Reviews: []Review{source}, CarriedReview: &carried, ChecksPassed: true}, ReadyToMerge, 16},
 		{"carried review at other class", Facts{PR: pr, risk: riskMarks{Paths: true}, CarriedReview: &approve[0], ChecksPassed: true}, WaitChecks, 17},
 		{"direct review at other class blocks carry", Facts{PR: pr, Reviews: []Review{{Head: pr.Head, Generation: 5, Verdict: review.Changes, Risky: true}}, CarriedReview: &approve[0], ChecksPassed: true}, WaitChecks, 17},
 		{"current review before carried", Facts{PR: pr, Reviews: changes, CarriedReview: &approve[0], ChecksPassed: true}, ToFix, 15},
-		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
+		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true}, ReadyToMerge, 16},
 		{"current plan", Facts{Plans: plan}, ToImplement, 18},
 		{"direct task", Facts{NoPlan: true}, Ready, 18},
 		{"risk outranks direct mode", Facts{NoPlan: true, risk: riskMarks{Label: true}}, ToPlan, 18},

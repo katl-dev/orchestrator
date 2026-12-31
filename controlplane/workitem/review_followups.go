@@ -125,16 +125,11 @@ func mergedReview(pr github.PR, rounds []Review) (Review, error) {
 			last = rv
 		}
 	}
-	if last.CarriedFrom != 0 {
-		i := slices.IndexFunc(rounds, func(rv Review) bool {
-			return rv.PR == pr.Number && rv.Generation == last.CarriedFrom
-		})
-		if i < 0 {
-			return Review{}, fmt.Errorf("review %d is missing source review %d", last.Generation, last.CarriedFrom)
-		}
-		last = rounds[i]
+	source, ok := directReview(rounds, last)
+	if !ok {
+		return Review{}, fmt.Errorf("review %d is missing source review %d", last.Generation, last.CarriedFrom)
 	}
-	return last, nil
+	return source, nil
 }
 
 func reviewDrafts(cfg target.Config, rv Review, attempts []controlplane.AttemptRecord) (drafts, duplicates []filing.Draft, err error) {

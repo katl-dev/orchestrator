@@ -117,7 +117,6 @@ type Facts struct {
 	ChecksFailed, ChecksPassed, JudgedFlake    bool
 	GateErrorRepeated                          bool
 	NitHead                                    bool
-	NitsSettled                                bool
 	CarriedReview                              *Review
 	ReviewRounds                               int
 }
@@ -192,7 +191,7 @@ func Compute(f Facts) (Phase, int) {
 	case f.JourneyFix || !f.NitHead && (verdict == review.Changes || f.triagedStopNeedsFix(rv, latest) || f.ChecksFailed && !f.JudgedFlake):
 		return ToFix, fixRule
 	case verdict == review.Approve && f.ChecksPassed:
-		if f.NitsSettled {
+		if f.nitsSettled() {
 			return ReadyToMerge, 16
 		}
 		return MakeNits, 16
@@ -325,6 +324,31 @@ func (f Facts) verdictReview() Review {
 		return Review{}
 	}
 	return current
+}
+
+// nitsSettled checks the approval in force. A carry with a missing source is
+// unsettled.
+func (f Facts) nitsSettled() bool {
+	rv := f.verdictReview()
+	if rv.Verdict != review.Approve {
+		return false
+	}
+	source, ok := directReview(f.Reviews, rv)
+	return ok && !slices.Contains(source.Dispositions, review.Nit)
+}
+
+// directReview returns the review itself or the direct review it carries
+// on the same pull request.
+func directReview(rounds []Review, rv Review) (Review, bool) {
+	if rv.CarriedFrom == 0 {
+		return rv, true
+	}
+	for _, source := range rounds {
+		if source.PR == rv.PR && source.Generation == rv.CarriedFrom && source.CarriedFrom == 0 {
+			return source, true
+		}
+	}
+	return Review{}, false
 }
 
 func rejectionCount(reviews []Review, attempts []controlplane.AttemptRecord, planGeneration int64, spike bool) (count int, last Review) {
