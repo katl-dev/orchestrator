@@ -28,7 +28,8 @@ type draftRelations struct {
 
 type placementRejection struct {
 	github.RelationRejection
-	Members []issues.IssueRef `json:"members,omitempty"` // Membership observed before a capacity refusal.
+	Members     []issues.IssueRef `json:"members,omitempty"` // Membership observed before a capacity refusal.
+	LastRemoval string            `json:"last_removal,omitempty"`
 }
 
 func (d Draft) validateRelations(earlier map[string]string) string {

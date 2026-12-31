@@ -61,6 +61,7 @@ type Issue struct {
 	Labels                                map[string]Attribution
 	FieldValues                           map[string]string
 	BlockedBy, SubIssues                  []IssueRef
+	LastSubIssueRemoval                   string // Latest removal event ID on a direct issue read.
 	Parent                                IssueRef
 	CreatedAt, UpdatedAt, ClosedAt        time.Time
 	Author                                Actor

@@ -216,7 +216,14 @@ const targetConfigQuery = `query TargetConfig($owner: String!, $repo: String!, $
 }`
 
 const issueQuery = `query Issue($owner: String!, $repo: String!, $number: Int!) {
-	repository(owner: $owner, name: $repo) { issue(number: $number) { ` + issueFields + ` } }
+	repository(owner: $owner, name: $repo) {
+		issue(number: $number) {
+			` + issueFields + `
+			subIssueRemoval: timelineItems(itemTypes: [SUB_ISSUE_REMOVED_EVENT], last: 1) {
+				nodes { ... on SubIssueRemovedEvent { id } }
+			}
+		}
+	}
 }`
 
 const prQuery = `query PR($owner: String!, $repo: String!, $number: Int!) {
@@ -292,6 +299,7 @@ type graphIssue struct {
 	BlockedBy, SubIssues               connection[graphIssueRef]
 	Parent                             *graphIssueRef
 	TimelineItems, TitleHistory        connection[graphEvent]
+	SubIssueRemoval                    connection[graphEvent]
 	IncludesCreatedEdit                bool
 	UserContentEdits                   *connection[*graphBodyEdit]
 }
@@ -455,6 +463,9 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	issue.SubIssues, err = c.issueRelations(ctx, node.Number, node.SubIssues, subIssuesQuery)
 	if err != nil {
 		return Issue{}, err
+	}
+	if len(node.SubIssueRemoval.Nodes) != 0 {
+		issue.LastSubIssueRemoval = node.SubIssueRemoval.Nodes[0].ID
 	}
 	for _, assignee := range node.Assignees.Nodes {
 		issue.Assignees = append(issue.Assignees, assignee.actor())

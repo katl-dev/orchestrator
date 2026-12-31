@@ -326,7 +326,7 @@ func TestFilingFullEpicResumesSavedPlacement(t *testing.T) {
 		f.api.Parents[200+i] = localIssue(epic)
 	}
 	f.api.PageSize = 30
-	f.api.HiddenSubIssue = 100
+	f.api.HiddenSubIssues = []int{100}
 	f.api.Mu.Unlock()
 
 	b := batch(first, second)
@@ -430,7 +430,7 @@ func TestFilingParentWriteRefusal(t *testing.T) {
 				for i := range issues.RelationLimit - 1 {
 					f.api.Parents[200+i] = localIssue(epic)
 				}
-				f.api.HiddenSubIssue = 200 + issues.RelationLimit - 2
+				f.api.HiddenSubIssues = []int{200 + issues.RelationLimit - 2}
 			}
 			f.api.Mu.Unlock()
 			b := batch(makeDraft(t, "route", "Allocate network routes", "Traffic can reach the new cluster."))
@@ -460,7 +460,7 @@ func TestFilingParentWriteRefusal(t *testing.T) {
 				delete(f.api.Parents, 200)
 				delete(f.api.Parents, 201)
 				f.api.Parents[500] = localIssue(epic)
-				f.api.HiddenSubIssue = 0
+				f.api.HiddenSubIssues = nil
 				f.api.ParentRefusal = ""
 			}
 			f.api.Mu.Unlock()
@@ -471,6 +471,66 @@ func TestFilingParentWriteRefusal(t *testing.T) {
 				if f.api.ParentAttempts != 2 || f.api.Parents[100] != localIssue(epic) {
 					t.Fatalf("resumed placement = %+v after %d attempts", f.api.Parents[100], f.api.ParentAttempts)
 				}
+			}
+		})
+	}
+}
+
+// Rejects waiting for a formerly visible member to disappear when the only
+// members moved or removed were missing from the listing during the refusal.
+func TestFilingReportedFullEpicResumesAfterHiddenChildRemoved(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		t.Run(fmt.Sprintf("group hidden children %t", group), func(t *testing.T) {
+			f := setup(t, 0)
+			f.api.Mu.Lock()
+			// The filing's home is already a direct child.
+			for i := range issues.RelationLimit - 1 {
+				f.api.Parents[200+i] = localIssue(epic)
+			}
+			hidden := []int{200}
+			if group {
+				hidden = append(hidden, 201)
+			}
+			f.api.HiddenSubIssues = hidden
+			f.api.ParentRefusal = fmt.Sprintf("An issue can have at most %d sub-issues", issues.RelationLimit)
+			f.api.IssueEvents[epic] = []github.IssueEvent{{ID: 1, Event: "sub_issue_removed"}}
+			f.api.Mu.Unlock()
+			b := batch(makeDraft(t, "route", "Allocate network routes", "Traffic can reach the new cluster."))
+			for pass := range 2 {
+				if result, after := f.file(b); result.State != Filing || result.Pending == nil || after <= 0 {
+					t.Fatalf("pending placement = %+v, %v", result, after)
+				}
+				if pass == 0 {
+					// A newly omitted child is still attached and does not free room.
+					f.api.Mu.Lock()
+					f.api.HiddenSubIssues = append(slices.Clone(hidden), 202)
+					f.api.Mu.Unlock()
+				}
+				f.reopen(0)
+			}
+			f.api.Mu.Lock()
+			if f.api.ParentAttempts != 1 {
+				t.Errorf("submitted %d writes while the epic was full", f.api.ParentAttempts)
+			}
+			for _, n := range hidden {
+				if group {
+					f.api.Parents[n] = localIssue(500)
+				} else {
+					delete(f.api.Parents, n)
+				}
+				f.api.IssueEvents[epic] = append(f.api.IssueEvents[epic], github.IssueEvent{ID: int64(n), Event: "sub_issue_removed"})
+			}
+			if group {
+				f.api.Parents[500] = localIssue(epic)
+			}
+			f.api.HiddenSubIssues = nil
+			f.api.ParentRefusal = ""
+			f.api.Mu.Unlock()
+			f.until(b, filed)
+			f.api.Mu.Lock()
+			defer f.api.Mu.Unlock()
+			if f.api.ParentAttempts != 2 || f.api.Parents[100] != localIssue(epic) {
+				t.Fatalf("resumed placement = %+v after %d attempts", f.api.Parents[100], f.api.ParentAttempts)
 			}
 		})
 	}

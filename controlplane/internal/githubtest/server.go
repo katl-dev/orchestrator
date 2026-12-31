@@ -102,7 +102,7 @@ type Server struct {
 	LoseCommentResponse bool
 	HideIssueLookup     bool
 	HideParent          bool
-	HiddenSubIssue      int
+	HiddenSubIssues     []int
 	DropEpicType        bool
 	CorpusScans         int
 	NextComment         int64
@@ -297,7 +297,15 @@ func (g *Server) graph(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(request.Query, "query Issue("):
 		for _, issue := range g.Issues {
 			if issue.Number == n {
-				response["issue"] = g.issueNode(issue)
+				node := g.issueNode(issue)
+				events := g.IssueEvents[n]
+				for i := len(events) - 1; i >= 0; i-- {
+					if events[i].Event == "sub_issue_removed" {
+						node["subIssueRemoval"] = map[string]any{"nodes": []map[string]string{{"id": strconv.FormatInt(events[i].ID, 10)}}}
+						break
+					}
+				}
+				response["issue"] = node
 				break
 			}
 		}
@@ -416,7 +424,7 @@ func refNode(ref github.IssueRef) map[string]any {
 func (g *Server) subIssuePage(n int, after string) map[string]any {
 	var nodes []map[string]any
 	for _, child := range slices.Sorted(maps.Keys(g.Parents)) {
-		if child != g.HiddenSubIssue && g.Parents[child] == (github.IssueRef{Number: n, Repository: "o/r"}) {
+		if !slices.Contains(g.HiddenSubIssues, child) && g.Parents[child] == (github.IssueRef{Number: n, Repository: "o/r"}) {
 			nodes = append(nodes, refNode(github.IssueRef{Number: child, Repository: "o/r"}))
 		}
 	}

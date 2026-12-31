@@ -259,30 +259,31 @@ func (p *pass) placeDraft(ctx context.Context, child int, plan *draftRelations, 
 	if attached, err := observe(); attached || err != nil {
 		return false, "", err
 	}
-	capacity := func() ([]issues.IssueRef, bool, string, error) {
-		children, full, why, err := p.parentCapacity(ctx, plan.Parent, child, prior)
-		if full && plan.ParentRejection != nil {
-			// An observed full list supersedes the refusal. A later pass can
-			// place the child once that same list shows room.
-			plan.ParentRejection = nil
+	capacity := func() (parentSpace, string, error) {
+		space, why, err := p.parentCapacity(ctx, plan.Parent, child, prior)
+		if rejection := plan.ParentRejection; space.full && rejection != nil &&
+			(!rejection.Full || len(rejection.Members) < issues.RelationLimit || rejection.LastRemoval != space.lastRemoval) {
+			// The full list takes precedence over other rejection reasons and
+			// gives the next pass a baseline for detecting a freed place.
+			rejection.Full = true
+			rejection.Members = space.children
+			rejection.LastRemoval = space.lastRemoval
 			err = p.save(ctx, Filing, "")
 		}
-		return children, full, why, err
+		return space, why, err
 	}
-	children, full, why, err := capacity()
-	if full || why != "" || err != nil {
-		return full, why, err
+	space, why, err := capacity()
+	if space.full || why != "" || err != nil {
+		return space.full, why, err
 	}
 	if plan.ParentRejection != nil && plan.ParentRejection.Full {
-		moved := slices.ContainsFunc(plan.ParentRejection.Members, func(ref issues.IssueRef) bool {
-			present, _ := issues.RelationCapacity(children, ref, issues.RelationLimit)
-			return !present
-		})
-		if !moved {
+		changed, err := p.parentMembershipChanged(ctx, plan.Parent, space, *plan.ParentRejection)
+		if err != nil {
+			return false, "", err
+		}
+		if !changed {
 			return true, "", nil
 		}
-		// A split can free a place while leaving the visible count unchanged.
-		// Once a previously listed child is gone and there is room, try again.
 		plan.ParentRejection = nil
 	}
 	if plan.ParentRejection == nil {
@@ -295,7 +296,8 @@ func (p *pass) placeDraft(ctx context.Context, child int, plan *draftRelations, 
 			}
 			plan.ParentRejection = &placementRejection{RelationRejection: *rejection}
 			if rejection.Full {
-				plan.ParentRejection.Members = children
+				plan.ParentRejection.Members = space.children
+				plan.ParentRejection.LastRemoval = space.lastRemoval
 			}
 			if err := p.save(ctx, Filing, ""); err != nil {
 				return false, "", err
@@ -306,9 +308,9 @@ func (p *pass) placeDraft(ctx context.Context, child int, plan *draftRelations, 
 		}
 	}
 	if plan.ParentRejection != nil {
-		_, full, why, err := capacity()
-		if full || why != "" || err != nil {
-			return full, why, err
+		space, why, err := capacity()
+		if space.full || why != "" || err != nil {
+			return space.full, why, err
 		}
 		if plan.ParentRejection.Full {
 			return true, "", nil
@@ -318,13 +320,44 @@ func (p *pass) placeDraft(ctx context.Context, child int, plan *draftRelations, 
 	return false, "", fmt.Errorf("parent of #%d is not visible after linking", child)
 }
 
-func (p *pass) parentCapacity(ctx context.Context, parent github.IssueRef, child int, prior []issues.IssueRef) ([]issues.IssueRef, bool, string, error) {
+type parentSpace struct {
+	children    []issues.IssueRef
+	lastRemoval string
+	full        bool
+}
+
+func (p *pass) parentMembershipChanged(ctx context.Context, parent github.IssueRef, space parentSpace, rejection placementRejection) (bool, error) {
+	// A split can remove children that were absent from the pre-write list.
+	if space.lastRemoval != "" && space.lastRemoval != rejection.LastRemoval {
+		return true, nil
+	}
+	for _, ref := range rejection.Members {
+		present, _ := issues.RelationCapacity(space.children, ref, issues.RelationLimit)
+		if present || !strings.EqualFold(ref.Repository, parent.Repository) {
+			continue
+		}
+		// Verify a missing member on the child to distinguish a move from a stale list.
+		current, err := p.filer.gh.IssueParent(ctx, ref.Number)
+		if errors.Is(err, github.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if current.Number != parent.Number || !strings.EqualFold(current.Repository, parent.Repository) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (p *pass) parentCapacity(ctx context.Context, parent github.IssueRef, child int, prior []issues.IssueRef) (parentSpace, string, error) {
 	if !strings.EqualFold(parent.Repository, p.localRef(0).Repository) {
-		return nil, false, fmt.Sprintf("Cannot place #%d under an epic outside this repository.", child), nil
+		return parentSpace{}, fmt.Sprintf("Cannot place #%d under an epic outside this repository.", child), nil
 	}
 	epic, why, err := p.openEpic(ctx, parent.Number)
 	if why != "" || err != nil {
-		return nil, false, why, err
+		return parentSpace{}, why, err
 	}
 	var attached []issues.IssueRef
 	for _, ref := range prior {
@@ -338,7 +371,7 @@ func (p *pass) parentCapacity(ctx context.Context, parent github.IssueRef, child
 			continue
 		}
 		if err != nil {
-			return nil, false, "", err
+			return parentSpace{}, "", err
 		}
 		if current.Number == parent.Number && strings.EqualFold(current.Repository, parent.Repository) {
 			attached = append(attached, ref)
@@ -347,7 +380,7 @@ func (p *pass) parentCapacity(ctx context.Context, parent github.IssueRef, child
 	children := issues.WithObservedRelations(epic.SubIssues, attached)
 	present, fits := issues.RelationCapacity(children, p.localRef(child), issues.RelationLimit)
 	if present {
-		return nil, false, "", fmt.Errorf("#%d is listed under #%d but its parent is not yet visible", child, parent.Number)
+		return parentSpace{}, "", fmt.Errorf("#%d is listed under #%d but its parent is not yet visible", child, parent.Number)
 	}
-	return children, !fits, "", nil
+	return parentSpace{children: children, lastRemoval: epic.LastSubIssueRemoval, full: !fits}, "", nil
 }

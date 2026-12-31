@@ -234,6 +234,52 @@ func TestFilingNewBatchGetsHoldAfterSuccessfulRelease(t *testing.T) {
 	}
 }
 
+// Rejects letting an independent open match consume the refused batch's
+// release, either before the release is read or after it is checkpointed.
+func TestFilingOnlyHeldBatchConsumesRelease(t *testing.T) {
+	f := setup(t, 0)
+	original := batch(makeDraft(t, "first", "Repair restore logs", "The journal records skipped volumes."))
+	other := batch(makeDraft(t, "second", "Allocate network routes", "Traffic can reach the new cluster."))
+	f.seed(31, other.Drafts[0], 1, time.Time{})
+	f.api.Mu.Lock()
+	f.api.ParentRefusal = "Issue nesting depth exceeded"
+	f.api.Mu.Unlock()
+	f.until(original, func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
+	f.removeHold()
+	f.reopen(0)
+	otherWaits := func() {
+		t.Helper()
+		if result, after := f.file(other); result.State != Filing || after <= 0 {
+			t.Fatalf("independent filing = %+v, %v", result, after)
+		}
+	}
+	otherWaits()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := f.store.Subscribe(func(key controlplane.Key) {
+		if key.Kind == controlplane.Filing {
+			cancel()
+		}
+	})
+	_, _, err := f.filer.File(ctx, original)
+	unsubscribe()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop after checkpointing release: %v", err)
+	}
+	f.reopen(0)
+	otherWaits()
+
+	if result, after := f.file(original); result.State != Refused || after != 0 {
+		t.Fatalf("released filing = %+v, %v", result, after)
+	}
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if f.api.ParentAttempts != 2 || len(f.api.Comments[home]) != 1 || len(f.api.Comments[31]) != 0 {
+		t.Fatalf("attempts = %d, comments = %v", f.api.ParentAttempts, f.api.Comments)
+	}
+}
+
 // Rejects rechecking the cap on a partly filed batch or skipping the cap as
 // soon as any draft has a saved decision.
 func TestFilingKeepsDecidedBatchUnderLoweredCap(t *testing.T) {

@@ -168,6 +168,19 @@ type hold struct {
 	DraftKey string `json:"draft_key,omitempty"` // Set only for an unconfirmed create.
 }
 
+type holdBatch struct {
+	Home      int      `json:"home"`
+	DraftKeys []string `json:"draft_keys"`
+}
+
+func (b Batch) holdOwner() holdBatch {
+	keys := make([]string, len(b.Drafts))
+	for i, draft := range b.Drafts {
+		keys[i] = draft.Key
+	}
+	return holdBatch{Home: b.Home, DraftKeys: keys}
+}
+
 type record struct {
 	Drafts          map[string]*draftRecord `json:"drafts,omitempty"`
 	Parent          github.IssueRef         `json:"parent"` // Saved default for older drafts without a placement plan.
@@ -176,6 +189,7 @@ type record struct {
 	Hold            *hold                   `json:"hold,omitempty"`
 	HoldSequence    int                     `json:"hold_sequence,omitempty"`
 	RefusalReleased bool                    `json:"refusal_released,omitempty"`
+	HoldBatch       *holdBatch              `json:"hold_batch,omitempty"` // Owns the hold through the released recheck.
 }
 
 type pass struct {
@@ -220,6 +234,13 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 	// resume its placement before another batch advances that row.
 	if p.Pending != nil && p.pendingForBatch() == nil {
 		return p.result(Filing), placementRecheck, nil
+	}
+	// Only the held batch can spend its release on a recheck or clear it on success.
+	if p.HoldBatch != nil {
+		owner := p.batch.holdOwner()
+		if owner.Home != p.HoldBatch.Home || !slices.Equal(owner.DraftKeys, p.HoldBatch.DraftKeys) {
+			return p.result(Filing), placementRecheck, nil
+		}
 	}
 	if p.Hold != nil {
 		released, after, err := p.stepHold(ctx)
@@ -286,6 +307,7 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 	}
 	if len(p.batch.Drafts) != 0 && (p.row.Phase != string(Filed) || p.RefusalReleased) {
 		p.RefusalReleased = false
+		p.HoldBatch = nil
 		if err := p.save(ctx, Filed, "batch filed"); err != nil {
 			return p.result(Filing), 0, err
 		}
@@ -389,6 +411,8 @@ func (p *pass) save(ctx context.Context, state State, cause string) error {
 
 func (p *pass) raise(ctx context.Context, gate hold) (Result, time.Duration, error) {
 	p.Hold = &gate
+	owner := p.batch.holdOwner()
+	p.HoldBatch = &owner
 	p.HoldSequence++
 	// Persist the cause before asking Decisions to post the statement or set
 	// the label. A restart resumes the same hold rather than raising another.
@@ -403,6 +427,7 @@ func (p *pass) refuse(ctx context.Context, gate hold) (Result, time.Duration, er
 	if p.batch.spreadReview == "" && (gate.DraftKey != "" || !p.RefusalReleased) {
 		return p.raise(ctx, gate)
 	}
+	p.HoldBatch = nil
 	if err := p.save(ctx, Refused, gate.What); err != nil {
 		return p.result(p.activeState()), 0, err
 	}
@@ -423,8 +448,9 @@ func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
 	}
 	if gate.DraftKey == "" {
 		p.RefusalReleased = true
-		for _, rec := range p.Drafts {
-			if rec.Relations != nil {
+		for _, draft := range p.batch.Drafts {
+			if rec := p.Drafts[draft.Key]; rec != nil && rec.Relations != nil &&
+				rec.Relations.ParentRejection != nil && !rec.Relations.ParentRejection.Full {
 				rec.Relations.ParentRejection = nil
 			}
 		}
