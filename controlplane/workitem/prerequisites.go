@@ -140,7 +140,7 @@ func (r reconciler) applyPrerequisiteWaits(ctx context.Context, source int, roun
 		if !slices.Contains(open, transfer.Successor) {
 			continue
 		}
-		if err := r.transferTriageWait(ctx, transfer, check, save); err != nil {
+		if err := r.transferTriageWait(ctx, transfer, false, check, save); err != nil {
 			return err
 		}
 	}

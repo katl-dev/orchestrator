@@ -750,6 +750,12 @@ func (r reconciler) readHolds(ctx context.Context, issue int, f *Facts) error {
 		ownGroom := f.Spike && f.PR != nil && hold.Category == decisions.HoldGrooming && hold.Cause == groomCause(f.PR)
 		if hold.Active() {
 			f.activeHold = true
+			if hold.Category == decisions.HoldFiling && hold.PR == 0 {
+				if suffix, ok := strings.CutPrefix(hold.Cause, strconv.Itoa(issue)+"-"); ok {
+					seq, err := strconv.Atoi(suffix)
+					f.sourceFilingHold = f.sourceFilingHold || err == nil && seq > 0 && strconv.Itoa(seq) == suffix
+				}
+			}
 			if ownFiling || ownGroom {
 				f.groomHolds = append(f.groomHolds, hold)
 			}

@@ -262,7 +262,7 @@ func (r reconciler) groom(ctx context.Context, key controlplane.Key, row control
 				return true, "", nil
 			}
 		}
-		linked, why, err := r.ensureBlockedBy(ctx, waiting, blocker)
+		linked, why, err := r.ensureBlockedBy(ctx, waiting, blocker, nil)
 		if linked {
 			links = append(links, pair)
 		}

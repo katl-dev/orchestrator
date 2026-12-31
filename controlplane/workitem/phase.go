@@ -112,6 +112,7 @@ type Facts struct {
 	raisedStopHolds          []string
 	lastRelease              time.Time
 	activeHold               bool
+	sourceFilingHold         bool
 	manualHold               string
 	manualRelease            time.Time
 	journeyRequestGeneration int64
@@ -223,9 +224,9 @@ func Compute(f Facts) (Phase, int) {
 }
 
 // triagedStopNeedsFix resumes the author under rule 15 once linking or triage
-// has settled the stop. A retry counts when completed. An existing decision also
-// counts when a refusal superseded it, because work then resumes without the
-// links. It must name the design review in force or, on an open pull request
+// has settled the stop. A retry counts when completed. A decision that links
+// prerequisites also counts when a refusal superseded it, so work can resume.
+// It must name the design review in force or, on an open pull request
 // with no approval, the latest applied author stop, so a newer author attempt
 // ends the condition.
 func (f Facts) triagedStopNeedsFix(rv Review, latest controlplane.AttemptRecord) bool {
@@ -245,10 +246,10 @@ func (f Facts) triagedStopNeedsFix(rv Review, latest controlplane.AttemptRecord)
 			return false
 		}
 		designStop := rv.Verdict == review.Design && d.Input.Stop == reviewCause
-		switch choice.Action {
-		case "retry":
+		if choice.Action == "retry" {
 			return d.Progress.Completed && !d.Progress.Superseded && designStop
-		case "existing":
+		}
+		if choice.linksPrerequisites() {
 			matchesAuthor := fixAuthor && d.Input.Stop == latest.ID
 			return (d.Progress.Completed || d.Progress.Superseded && d.Progress.Refusal != "") && (designStop || matchesAuthor)
 		}
