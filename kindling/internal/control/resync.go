@@ -50,8 +50,7 @@ func (s *Kindling) resyncLoop(ctx, jobs context.Context) {
 // resyncs. The read is conditional, so an unchanged head costs no rate limit.
 const headInterval = 15 * time.Second
 
-// resync queues every selected issue. The queue deduplicates, so a resync
-// during a burst of job completions adds no work.
+// resync publishes the current listing and queues the issues that need a pass.
 func (s *Kindling) resync(ctx context.Context) {
 	// Keep poll, triage and manual refreshes in graph-read order so eviction
 	// cannot use an older graph after a newer one has been published.
@@ -219,7 +218,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	first := s.revisit.Await(readyIssues)
 	// Count listed pull requests and recover places for unfinished delivery
 	// before queuing any issue.
-	s.board.Resync(lane.Listing{
+	queue := s.board.Resync(s.viewLocked(), lane.Listing{
 		Open:       openPR,
 		Candidates: capCandidates,
 		WithPR:     withPR,
@@ -231,7 +230,6 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.life.forgetUnselected(selected)
 	sweep := s.revisit.Relist(time.Now())
 	mayWait := map[int]bool{}
-	var queue []int
 	for n := range ready {
 		i := lineages.Issues[n].Issue
 		pr := openPR[n]
@@ -242,7 +240,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		changed := s.revisit.List(n, i, blockersOf[n], pr)
 		if sweep || ((withPR[n] || issue.IsParent(i)) && !issue.Held(i, pr)) || unfinished.Landed[n] || membership.Homes[n] ||
 			(hasPlace && pr == nil && s.running[n] == nil) ||
-			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || s.board.Capped(n) || s.board.PlanHeld(n) || changed {
+			(s.config().IssueStatus.Enabled() && s.running[n] != nil) || changed {
 			queue = append(queue, n)
 		}
 	}

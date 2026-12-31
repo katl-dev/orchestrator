@@ -160,3 +160,55 @@ func TestPlanHeldAfterCapacityFreedWakesAtOnce(t *testing.T) {
 		t.Errorf("woke %v, want [7]", wake)
 	}
 }
+
+// Reject waking every waiter on every resync, or waking only when an entry
+// drops, which misses late cap waits and newly urgent issues.
+func TestResyncWakesCapacityWaitsThatCanProceed(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		dropPR          bool
+		freedBeforeWait bool
+		holdPlan        bool
+		promote         bool
+		notReady        bool
+		want            []int
+	}{
+		{name: "listing drops the counted PR", dropPR: true, holdPlan: true, want: []int{7, 9}},
+		{name: "place freed before the capped pass settled", freedBeforeWait: true, want: []int{7}},
+		{name: "cap remains full", holdPlan: true},
+		{name: "only the newly urgent issue can pass the full cap", promote: true, want: []int{7}},
+		{name: "capped issue is no longer ready", dropPR: true, notReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b Board
+			limits := config.Limits{OpenPRs: 1, PlannedAhead: 1}
+			v := view(limits)
+			b.Note(v, waiting(11, 81, false))
+			if tc.freedBeforeWait {
+				b.Note(v, Sighting{Issue: 7, AwaitingPR: true})
+				b.Note(v, Sighting{Issue: 11})
+			}
+			b.Settle(v, Outcome{Issue: 7, CapWait: true})
+			if tc.holdPlan {
+				if wake := b.Settle(v, Outcome{Issue: 9, PlanWait: true}); len(wake) != 0 {
+					t.Fatalf("plan woke while the cap was full: %v", wake)
+				}
+			}
+			if tc.promote {
+				b.Settle(v, Outcome{Issue: 8, CapWait: true})
+				v = view(limits, backlog.Key{Number: 7, Priority: backlog.P0})
+			}
+
+			v.Selected = map[int]bool{7: true, 8: tc.promote, 9: tc.holdPlan, 11: true}
+			wake := b.Resync(v, Listing{
+				Ready:    map[int]bool{7: !tc.notReady, 8: tc.promote, 9: tc.holdPlan},
+				Selected: v.Selected,
+				WithPR:   map[int]bool{11: !tc.dropPR && !tc.freedBeforeWait},
+			})
+			slices.Sort(wake)
+			if !slices.Equal(wake, tc.want) {
+				t.Errorf("resync woke %v, want %v", wake, tc.want)
+			}
+		})
+	}
+}

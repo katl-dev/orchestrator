@@ -77,12 +77,6 @@ func (b *Board) Entry(n int) (Entry, bool) {
 // Capped reports whether issue n waits for room under the cap.
 func (b *Board) Capped(n int) bool { return b.capped[n] }
 
-// PlanHeld reports whether issue n's first plan is held.
-func (b *Board) PlanHeld(n int) bool {
-	_, held := b.heldPlans[n]
-	return held
-}
-
 // Listed returns issue n's open pull request from the last listing, or nil.
 func (b *Board) Listed(n int) *github.PR { return b.listed[n] }
 
@@ -264,9 +258,9 @@ type Listing struct {
 }
 
 // Resync drops what the listing no longer supports and counts listed pull
-// requests and unfinished deliveries before any issue is queued. It returns no
-// wakeups: the caller queues every waiting issue that is ready.
-func (b *Board) Resync(l Listing) {
+// requests and unfinished deliveries. It returns waiting issues that can
+// proceed under the new listing's capacity and ranks.
+func (b *Board) Resync(v View, l Listing) []int {
 	b.listed = l.Open
 	maps.DeleteFunc(b.entries, func(n int, e Entry) bool {
 		if e.PR == 0 && l.Running(n) {
@@ -288,6 +282,16 @@ func (b *Board) Resync(l Listing) {
 	}
 	maps.DeleteFunc(b.ready, func(n int, _ bool) bool { return !l.Ready[n] || !l.Selected[n] })
 	maps.DeleteFunc(b.heldPlans, func(n int, _ backlog.Priority) bool { return !l.Ready[n] || !l.Selected[n] })
+
+	// Room may have opened before a pass recorded its cap wait, or a waiter
+	// may have become p0 without changing its own issue.
+	var wake []int
+	for n := range b.capped {
+		if l.Ready[n] && l.Selected[n] && !b.place(v, n, backlog.Unprioritised).Full(v.Limits.OpenPRs) {
+			wake = append(wake, n)
+		}
+	}
+	return b.wakePlans(v, wake)
 }
 
 // Overlapping returns the eligible issues, from the entries and the last

@@ -699,6 +699,43 @@ func TestResyncRetriesHeldIssueAfterJobFails(t *testing.T) {
 	assertOutcomes(t, f, "escalated released")
 }
 
+// Reject queueing unchanged capacity waits on every poll, or leaving them
+// waiting when the listing drops the pull request that filled the cap.
+func TestResyncQueuesCapacityWaitsWhenRoomOpens(t *testing.T) {
+	f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
+	f.s.setSlots(0)
+	f.s.config().Limits.PlannedAhead = 1
+	f.listCapPR(11)
+	f.add(githubtest.Labelled(8, issue.LabelTask))
+	f.syncPlanningQueue(ctx)
+	f.requireCapWait(7, 1)
+	f.requirePlanWait(8, 1)
+
+	f.s.resync(ctx)
+	if got := f.s.sched.Snapshot().Queued; !slices.Equal(got, []int{11}) {
+		t.Fatalf("unchanged poll queued %v, want only #11", got)
+	}
+	f.drain()
+
+	f.edit(func(st *githubtest.State) {
+		other := st.Others[11]
+		other.Issue.Labels = append(other.Issue.Labels, github.Label{Name: "kindling/skip"})
+		st.Others[11] = other
+	})
+	f.s.resync(ctx)
+	if !f.s.queued(7) || !f.s.queued(8) {
+		t.Fatalf("poll after deselecting #11 queued %v, want #7 and #8", f.s.sched.Snapshot().Queued)
+	}
+	for f.s.queueLen() > 0 {
+		f.stepCapQueue(ctx)
+	}
+	for _, n := range []int{7, 8} {
+		if !f.s.waitsForSlot(n) {
+			t.Errorf("issue #%d: %+v, want to wait for a slot after the cap freed", n, shown(f.s, n))
+		}
+	}
+}
+
 // Better-ranked issues can return to the queue faster than a pass clears them,
 // since every poll queues each pull request again. Reject handing out by rank
 // alone, which then never reaches the rest: the first sync never ends, so
