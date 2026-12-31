@@ -718,6 +718,57 @@ func TestEditorWithoutAnIDIsNotTheAuthor(t *testing.T) {
 	}
 }
 
+// Reject falling back to creation or using a history entry for attribution
+// when GitHub reports an edit but omits the issue's editor and edit time.
+func TestIssueMaterialWithUnknownBodyEditor(t *testing.T) {
+	edit := func(id string, editor int64, when time.Duration) map[string]any {
+		return map[string]any{"id": id, "editor": person(editor), "editedAt": at(when)}
+	}
+	history := func(count int, nodes ...any) map[string]any {
+		return map[string]any{"totalCount": count, "nodes": nodes}
+	}
+	creation := edit("creation", maintainer, 0)
+	outsiderCreation := edit("creation", outsider, 0)
+	outsiderEdit := edit("revision", outsider, time.Minute)
+	maintainerEdit := edit("revision", maintainer, time.Minute)
+	deletedEdit := edit("deleted", outsider, time.Minute)
+	deletedEdit["deletedAt"] = at(2 * time.Minute)
+
+	for _, test := range []struct {
+		name                string
+		author              int64
+		labeled             bool
+		includesCreatedEdit bool
+		history             map[string]any
+		wantAdmitted        bool
+	}{
+		{"trusted author", maintainer, false, true, history(2, outsiderEdit, creation), false},
+		{"readiness label", outsider, true, true, history(2, outsiderEdit, outsiderCreation), false},
+		{"trusted history editor", maintainer, false, true, history(2, maintainerEdit, creation), false},
+		{"short page", maintainer, false, true, history(2, outsiderEdit), false},
+		{"underreported count with a null entry", maintainer, false, true, history(1, nil, creation), false},
+		{"underreported count with a deleted edit", maintainer, false, true, history(1, deletedEdit, creation), false},
+		{"creation only", maintainer, false, true, history(1, creation), true},
+		{"empty history", maintainer, false, false, history(0, []any{}...), true},
+		{"missing history", maintainer, false, false, nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			e := setup(t)
+			e.issue = issueNode(person(test.author))
+			e.issue["editor"], e.issue["lastEditedAt"] = nil, nil
+			e.issue["includesCreatedEdit"], e.issue["userContentEdits"] = test.includesCreatedEdit, test.history
+			if test.labeled {
+				labels, events := labelEvents(maintainer, ready, 2*time.Minute)
+				e.issue["labels"], e.issue["timelineItems"] = labels, map[string]any{"nodes": events}
+			}
+			m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+			if err != nil || m.Admitted != test.wantAdmitted {
+				t.Fatalf("admitted = %t, error = %v, want admitted = %t", m.Admitted, err, test.wantAdmitted)
+			}
+		})
+	}
+}
+
 // Each of the three comment selections carries its own edit fields, so each
 // gets an edited text that only its own selection can reveal.
 func TestEditsAreSeenInEveryCommentSelection(t *testing.T) {
