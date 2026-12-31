@@ -87,34 +87,44 @@ func matchingPatch(pattern *regexp.Regexp, name string) int {
 	return -1
 }
 
-func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template) error {
+func (r reconciler) releaseMilestone(ctx context.Context, number int) (github.Milestone, []github.Milestone, error) {
+	milestones, err := r.client.AllMilestones(ctx)
+	if err != nil {
+		return github.Milestone{}, nil, fmt.Errorf("list release milestones: %w", err)
+	}
+	index := slices.IndexFunc(milestones, func(m github.Milestone) bool { return m.Number == number })
+	if index < 0 {
+		return github.Milestone{}, nil, fmt.Errorf("release milestone %d not found", number)
+	}
+	return milestones[index], milestones, nil
+}
+
+func (r reconciler) recoverMilestoneVersion(ctx context.Context, rec *storedRelease, title string) (bool, error) {
+	if rec.Version != "" || !versionMilestone.MatchString(title) {
+		return false, nil
+	}
+	return true, r.saveCutVersion(ctx, rec, strings.TrimPrefix(title, "v"), "", "release version read from milestone")
+}
+
+func (r reconciler) takeVersion(ctx context.Context, rec *storedRelease, branch target.Template, milestones []github.Milestone, revision string) error {
 	// A repeat finds the version already checkpointed on the release record.
 	if rec.Version != "" {
 		return nil
 	}
-	milestones, err := r.client.AllMilestones(ctx)
+	version, err := r.nextVersion(ctx, branch, milestones)
 	if err != nil {
-		return fmt.Errorf("list release milestones: %w", err)
+		return err
 	}
-	index := slices.IndexFunc(milestones, func(m github.Milestone) bool { return m.Number == rec.Milestone })
-	// Its title may already hold the version, so taking another could spend two.
-	if index < 0 {
-		return fmt.Errorf("release milestone %d not found", rec.Milestone)
-	}
-	title := milestones[index].Title
-	cause := "release version read from milestone"
-	if matchingPatch(versionMilestone, title) >= 0 {
-		rec.Version = strings.TrimPrefix(title, "v")
-	} else {
-		version, err := r.nextVersion(ctx, branch, milestones)
-		if err != nil {
-			return err
-		}
-		rec.Version = version
-		cause = "release version taken"
-	}
-	if err := rec.save(ctx, r.store, Phase(rec.row.Phase), cause); err != nil {
+	return r.saveCutVersion(ctx, rec, version, revision, "release version taken")
+}
+
+func (r reconciler) saveCutVersion(ctx context.Context, rec *storedRelease, version, revision, cause string) error {
+	priorRevision, priorMoves := rec.CutRevision, rec.CutMoves
+	rec.Version, rec.CutRevision = version, revision
+	rec.enrollCutMoves(true)
+	if err := rec.save(ctx, r.store, Cutting, cause); err != nil {
 		rec.Version = ""
+		rec.CutRevision, rec.CutMoves = priorRevision, priorMoves
 		return err
 	}
 	return nil

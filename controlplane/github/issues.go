@@ -100,13 +100,6 @@ func RejectedRelation(err error) *RelationRejection {
 	return rejection
 }
 
-// SetIssueBody replaces the issue body. The caller compares the live body
-// with the desired text before writing or retrying.
-func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
-	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), map[string]string{"body": body}, nil)
-	return err
-}
-
 // SetIssueField sets one single-select field, preserving all other fields.
 // The caller reads the field before writing and on retry after a lost response.
 //
@@ -251,6 +244,34 @@ func (c *Client) AppIssuesInMilestone(ctx context.Context, milestone int) ([]Iss
 	return c.appIssues(ctx, url.Values{"milestone": {strconv.Itoa(milestone)}})
 }
 
+// OpenMilestoneIssueNumbers lists the open issues currently in a milestone.
+func (c *Client) OpenMilestoneIssueNumbers(ctx context.Context, milestone int) ([]int, error) {
+	query := url.Values{"milestone": {strconv.Itoa(milestone)}, "state": {"open"}}
+	var result []int
+	err := c.listRepositoryIssues(ctx, query, func(item issueRow) {
+		result = append(result, item.Number)
+	})
+	return result, err
+}
+
+type issueRow struct {
+	Number      int
+	Body, State string
+	StateReason string `json:"state_reason"`
+	User        struct{ ID int64 }
+	PullRequest json.RawMessage `json:"pull_request"`
+}
+
+func (c *Client) listRepositoryIssues(ctx context.Context, query url.Values, visit func(issueRow)) error {
+	query.Set("per_page", "100")
+	return readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) bool {
+		if item.PullRequest == nil {
+			visit(item)
+		}
+		return true
+	})
+}
+
 func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, error) {
 	id, slug, err := c.appAccount(ctx)
 	if err != nil {
@@ -258,17 +279,9 @@ func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, erro
 	}
 	query.Set("state", "all")
 	query.Set("creator", appLogin(slug))
-	query.Set("per_page", "100")
-	type issueRow struct {
-		Number      int
-		Body, State string
-		StateReason string `json:"state_reason"`
-		User        struct{ ID int64 }
-		PullRequest json.RawMessage `json:"pull_request"`
-	}
 	var result []Issue
-	err = readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) bool {
-		if item.PullRequest == nil && item.User.ID == id {
+	err = c.listRepositoryIssues(ctx, query, func(item issueRow) {
+		if item.User.ID == id {
 			result = append(result, Issue{
 				Number:      item.Number,
 				Body:        item.Body,
@@ -277,7 +290,6 @@ func (c *Client) appIssues(ctx context.Context, query url.Values) ([]Issue, erro
 				Author:      Actor{ID: id, Bot: true},
 			})
 		}
-		return true
 	})
 	if err != nil {
 		return nil, err
@@ -333,9 +345,22 @@ func (c *Client) ReopenIssue(ctx context.Context, n int) error {
 // EditIssueBody replaces only the body. WorkItem observes the intended output
 // and its App edit before deciding whether a lost response needs a retry.
 func (c *Client) EditIssueBody(ctx context.Context, n int, body string) error {
-	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), struct {
-		Body string `json:"body"`
-	}{body}, nil)
+	return c.editIssue(ctx, n, nil, body)
+}
+
+// EditIssueTitleAndBody updates the title and body together. The caller reads
+// both live fields and compares them with the desired title and body marker
+// before repeating the write.
+func (c *Client) EditIssueTitleAndBody(ctx context.Context, n int, title, body string) error {
+	return c.editIssue(ctx, n, &title, body)
+}
+
+func (c *Client) editIssue(ctx context.Context, n int, title *string, body string) error {
+	request := struct {
+		Title *string `json:"title,omitempty"`
+		Body  string  `json:"body"`
+	}{Title: title, Body: body}
+	_, err := c.restJSON(ctx, http.MethodPatch, c.issueURL(n), request, nil)
 	return err
 }
 

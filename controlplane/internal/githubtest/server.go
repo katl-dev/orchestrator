@@ -78,6 +78,7 @@ type Server struct {
 	Releases            []TestRelease
 	Refs                []string // Full names, including refs/.
 	ListStatus          map[string]int
+	PatchStatus         map[string]int
 	Writes              []string
 	Lookups             []time.Time
 	Created             []PostedIssue
@@ -138,6 +139,7 @@ func New(t *testing.T) (*Server, *github.Client) {
 		FieldValues:       make(map[int]map[string]string),
 		Blockers:          make(map[int][]github.IssueRef),
 		ListStatus:        make(map[string]int),
+		PatchStatus:       make(map[string]int),
 		IssueEvents:       make(map[int][]github.IssueEvent),
 		WorkflowJobs:      make(map[int64][]github.WorkflowJob),
 		WorkflowArtifacts: make(map[int64][]github.WorkflowArtifact),
@@ -171,6 +173,10 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.Mu.Lock()
 	defer g.Mu.Unlock()
 	if status := g.ListStatus[r.URL.Path]; r.Method == http.MethodGet && status != 0 {
+		w.WriteHeader(status)
+		return
+	}
+	if status := g.PatchStatus[r.URL.Path]; r.Method == http.MethodPatch && status != 0 {
 		w.WriteHeader(status)
 		return
 	}
@@ -494,10 +500,18 @@ func (g *Server) milestones(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet || (state != "open" && state != "all") {
 		g.T.Errorf("invalid milestone list request %s %s", r.Method, r.URL)
 	}
-	listed := make([]TestMilestone, 0, len(g.Milestones))
+	type listedMilestone struct {
+		TestMilestone
+		State string `json:"state"`
+	}
+	listed := make([]listedMilestone, 0, len(g.Milestones))
 	for _, milestone := range g.Milestones {
 		if state == "all" || !milestone.Closed {
-			listed = append(listed, milestone)
+			entry := listedMilestone{TestMilestone: milestone, State: "open"}
+			if milestone.Closed {
+				entry.State = "closed"
+			}
+			listed = append(listed, entry)
 		}
 	}
 	if g.PageSize > 0 {
@@ -559,7 +573,8 @@ func (g *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	milestone, _ := strconv.Atoi(query.Get("milestone"))
-	if query.Get("state") != "all" || query.Get("creator") != "seter[bot]" {
+	openMilestone := query.Get("state") == "open" && milestone != 0 && query.Get("creator") == ""
+	if !openMilestone && (query.Get("state") != "all" || query.Get("creator") != "seter[bot]") {
 		g.T.Errorf("invalid lookup query %s", r.URL.RawQuery)
 	}
 	if milestone == 0 {
@@ -575,7 +590,10 @@ func (g *Server) lookupIssues(w http.ResponseWriter, r *http.Request) {
 	ordered := slices.Clone(g.Issues)
 	slices.SortFunc(ordered, func(a, b TestIssue) int { return cmp.Compare(b.Number, a.Number) })
 	for _, issue := range ordered {
-		if milestone != 0 && issue.Milestone != milestone || g.HideIssueLookup && issue.AuthorID == AppID {
+		if milestone != 0 && issue.Milestone != milestone {
+			continue
+		}
+		if openMilestone && issue.State != "OPEN" || !openMilestone && g.HideIssueLookup && issue.AuthorID == AppID {
 			continue
 		}
 		rows = append(rows, map[string]any{
@@ -762,6 +780,7 @@ func (g *Server) patchIssue(w http.ResponseWriter, r *http.Request, n int) {
 		StateReason string `json:"state_reason"`
 		DuplicateID int    `json:"duplicate_issue_id"`
 		Milestone   json.RawMessage
+		Title       *string
 		Body        *string
 		Type        string
 	}
@@ -786,9 +805,16 @@ func (g *Server) patchIssue(w http.ResponseWriter, r *http.Request, n int) {
 			g.appendMilestoneEvent(*issue, "milestoned")
 		}
 		g.wrote(fmt.Sprintf("milestone-%d-to-%d", n, milestone))
-	case request.Body != nil:
-		issue.Body = *request.Body
-		g.wrote(fmt.Sprintf("body-%d", n))
+	case request.Title != nil || request.Body != nil:
+		if request.Body != nil {
+			issue.Body = *request.Body
+		}
+		if request.Title != nil {
+			issue.Title = *request.Title
+			g.wrote(fmt.Sprintf("retitle-%d", n))
+		} else {
+			g.wrote(fmt.Sprintf("body-%d", n))
+		}
 	case request.Type != "":
 		if !g.DropEpicType {
 			issue.IssueType = request.Type

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,6 +38,29 @@ func seedDispatches(t *testing.T, dispatches ...Dispatch) (*fixture, controlplan
 		t.Fatal(err)
 	}
 	return f, rec.key()
+}
+
+// Reject taking the waiting releases from InWork after the next release opens.
+func TestRequeueRunsWakesCutRelease(t *testing.T) {
+	f, cut := seedDispatches(t, finalIntent())
+	f.changeRelease(cut, func(rec *Record) { rec.Version = runVersion })
+	next := storedRelease{Record: Record{Key: "2-0", Milestone: 2, Dispatches: []Dispatch{{Completed: true}}}}
+	if err := next.save(t.Context(), f.store, Planning, "seed planning release"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.release(Planning); rec.Key != "2-0" {
+		t.Fatalf("release in work = %+v", rec)
+	}
+	var queued []controlplane.Key
+	unsubscribe := f.store.Subscribe(func(key controlplane.Key) { queued = append(queued, key) })
+	defer unsubscribe()
+	if err := RequeueRuns(t.Context(), f.store); err != nil || !slices.Equal(queued, []controlplane.Key{cut}) {
+		t.Fatalf("workflow run requeued %v, %v, want %v", queued, err, cut)
+	}
+	f.changeRelease(cut, func(rec *Record) { rec.Version = "" })
+	if _, _, err := InWork(t.Context(), f.store); err == nil {
+		t.Fatal("accepted two releases in work")
+	}
 }
 
 func finalIntent() Dispatch {
@@ -155,6 +179,41 @@ func TestReleaseDispatchLooksUpAppRun(t *testing.T) {
 		query.Query().Get("event") != "workflow_dispatch" || query.Query().Get("branch") != runRef ||
 		query.Query().Get("created") != ">="+intent.LookupSince().Format(time.RFC3339) {
 		t.Fatalf("lookup request = %q, %v", f.api.RunLookups[0], err)
+	}
+}
+
+// A lost reply for the next cut must resolve to its own run even while the
+// previous cut's run is within the lookup's clock-skew window.
+func TestReleaseDispatchSkipsRunOwnedByPreviousCut(t *testing.T) {
+	f, first := cutFixture(t)
+	f.resync()
+	f.pass(first)
+	f.pass(first)
+	f.pass(first)
+	if got := f.releaseRow(first, Cutting).Dispatches[0].Create.ObjectID; got != 101 {
+		t.Fatalf("first cut run = %d, want 101", got)
+	}
+	f.api.WorkflowRuns[0].CreatedAt = f.now()
+	f.issue(runReleaseIssue).State = "CLOSED"
+	f.pass(controlplane.ReleaseKey)
+	f.rowPass()
+	second := controlplane.Key{Kind: controlplane.Release, ID: "2-0"}
+	f.changeRelease(second, func(rec *Record) { rec.Plan = []int{} })
+	f.pass(second)
+	f.pass(second)
+	f.api.DispatchOutcomes = []string{"empty"}
+	delay := f.pass(second)
+	if len(f.api.WorkflowRuns) != 2 || delay <= 0 {
+		t.Fatalf("second dispatch after losing its response: %d runs, retry %v", len(f.api.WorkflowRuns), delay)
+	}
+	f.api.WorkflowRuns[1].CreatedAt = f.now()
+	f.advance(delay)
+	f.pass(second)
+	if got := f.releaseRow(second, Cutting).Dispatches[0].Create.ObjectID; got != 102 {
+		t.Fatalf("second cut run = %d, want 102", got)
+	}
+	if posts, _, _, _ := f.workflowCounts(); posts != 2 {
+		t.Fatalf("workflow POSTs = %d, want 2", posts)
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/control"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
-	"github.com/katl-dev/orchestrator/issues"
 )
 
 const (
@@ -58,6 +57,9 @@ func NewController(store *controlplane.Store, cache *github.Cache, client *githu
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	cfg, head, ok := r.store.Target()
 	configured := ok && cfg.ReleaseCycle()
+	if configured && versionMilestone.MatchString(cfg.Scope.Milestone) {
+		return 0, fmt.Errorf("scope.milestone %q matches a release version", cfg.Scope.Milestone)
+	}
 	if key == controlplane.ReleaseKey {
 		if !configured {
 			return 0, nil
@@ -101,19 +103,49 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 
 	n := int(rec.Issue.ObjectID)
 	issue, err := r.cache.RefreshIssue(ctx, n)
-	if err != nil {
+	missing := errors.Is(err, github.ErrNotFound)
+	if err != nil && (!missing || rec.Version == "") {
 		return after, fmt.Errorf("read release issue #%d: %w", n, err)
 	}
 	held, err := control.Held(ctx, issue, r.admitter.TrustedAccount)
 	if err != nil {
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
+	ended := missing || issue.State == "CLOSED"
 	paused := held || issue.State != "OPEN" || rec.Abandonment != nil
 	if paused && plannerPending {
 		r.withdrawPlanner(rec)
 	}
-	runDelay, runErr := r.stepRuns(ctx, &rec, paused)
+	var milestone github.Milestone
+	var milestones []github.Milestone
+	var cutErr error
+	if rec.Version != "" && (!paused || (ended && rec.Abandonment == nil)) {
+		// An unsent dispatch can already be checkpointed, including in a
+		// store that predates the rename. A closed issue still leaves the
+		// cut's milestone to rename so the next release can open.
+		milestone, _, cutErr = r.releaseMilestone(ctx, rec.Milestone)
+		if cutErr == nil && (rec.CutRevision != "" || ended) {
+			cutErr = r.recordCutOnGitHub(ctx, cfg.Scope.Milestone, &rec, issue, milestone)
+		}
+	}
+	runDelay, runErr := r.stepRuns(ctx, &rec, paused || cutErr != nil)
 	after = controlplane.Sooner(after, runDelay)
+	if cutErr != nil || missing {
+		return after, errors.Join(runErr, cutErr)
+	}
+	if rec.Version == "" {
+		milestone, milestones, err = r.releaseMilestone(ctx, rec.Milestone)
+		if err != nil {
+			return after, errors.Join(runErr, err)
+		}
+		restored, err := r.recoverMilestoneVersion(ctx, &rec, milestone.Title)
+		if err != nil {
+			return after, errors.Join(runErr, err)
+		}
+		if restored && plannerPending {
+			r.withdrawPlanner(rec)
+		}
+	}
 	judgeDelay, judgeErr := r.stepRunFailures(ctx, cfg, &rec, issue, paused)
 	after = controlplane.Sooner(after, judgeDelay)
 	runErr = errors.Join(runErr, judgeErr)
@@ -126,16 +158,22 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 			return after, errors.Join(runErr, err)
 		}
 	}
+	moveDelay, moveErr := r.postCutMoves(ctx, &rec)
+	after = controlplane.Sooner(after, moveDelay)
+	runErr = errors.Join(runErr, moveErr)
 	if paused {
 		return after, runErr
 	}
-	if rec.Plan != nil {
-		return after, errors.Join(runErr, r.cut(ctx, cfg, &rec))
+	if rec.Plan != nil || rec.Version != "" {
+		return after, errors.Join(runErr, r.cut(ctx, cfg, &rec, milestone, milestones))
 	}
 	if !r.cache.HasResynced() {
 		return after, runErr
 	}
 	if _, err := cfg.Priority.CheckFields(r.cache.IssueFields()); err != nil {
+		return after, errors.Join(runErr, err)
+	}
+	if done, err := r.moveCutIssues(ctx, cfg.Priority, rec.Milestone); err != nil || !done {
 		return after, errors.Join(runErr, err)
 	}
 	return after, errors.Join(runErr, r.stepPlanner(ctx, cfg, head, &rec, issue.CreatedAt, attempt, proposal))
@@ -146,13 +184,15 @@ func (r reconciler) allowsWork(ctx context.Context) (bool, error) {
 }
 
 func (r reconciler) open(ctx context.Context, title string, cadence time.Duration) error {
-	inWork, _, err := InWork(ctx, r.store)
-	if err != nil || inWork != nil {
+	releases, err := listReleases(ctx, r.store)
+	if err != nil {
 		return err
 	}
-	allowed, err := r.allowsWork(ctx)
-	if err != nil || !allowed {
-		return err
+	if len(releases) == 0 {
+		allowed, err := r.allowsWork(ctx)
+		if err != nil || !allowed {
+			return err
+		}
 	}
 	now := r.now()
 	milestone, err := r.milestone(ctx, title, now.Add(cadence))
@@ -161,6 +201,16 @@ func (r reconciler) open(ctx context.Context, title string, cadence time.Duratio
 	}
 	if milestone <= 0 {
 		return fmt.Errorf("GitHub returned no number for milestone %q", title)
+	}
+	current, err := inWork(releases)
+	if err != nil || current != nil || slices.ContainsFunc(releases, func(rec storedRelease) bool { return rec.Milestone == milestone }) {
+		return err
+	}
+	if len(releases) != 0 {
+		allowed, err := r.allowsWork(ctx)
+		if err != nil || !allowed {
+			return err
+		}
 	}
 	found, err := r.client.AppIssuesInMilestone(ctx, milestone)
 	if err != nil {
@@ -174,9 +224,7 @@ func (r reconciler) open(ctx context.Context, title string, cadence time.Duratio
 		}
 	}
 	rec := storedRelease{Record: Record{Key: fmt.Sprintf("%d-%d", milestone, count), Milestone: milestone}}
-	if existing := matchingIssues(found, rec.Key); len(existing) != 0 {
-		rec.Issue.Checkpoint(now, existing[0].ID)
-	}
+	checkpointExistingReleaseIssue(found, rec.Key, &rec.Issue, now)
 	// The write enqueues the row. Its fresh intent only creates after the
 	// milestone lookup has checked for an issue left by a previous store.
 	return rec.save(ctx, r.store, phaseFor(rec.Record, false), "release milestone selected")
@@ -214,10 +262,19 @@ func matchingIssues(found []github.Issue, key string) []github.Keyed {
 	return matches
 }
 
+func checkpointExistingReleaseIssue(found []github.Issue, key string, intent *github.KeyedCreate, now time.Time) bool {
+	matches := matchingIssues(found, key)
+	if len(matches) == 0 {
+		return false
+	}
+	intent.Checkpoint(now, matches[0].ID)
+	return true
+}
+
 func (r reconciler) stepIssue(ctx context.Context, rec *storedRelease) (time.Duration, error) {
 	now := r.now()
 	intent := rec.Issue
-	progress, err := intent.Step(ctx, now, issueKind, rec.Key, github.Scope{
+	scope := github.Scope{
 		Repeat: false,
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			found, err := r.client.AppIssuesSince(ctx, intent.LookupSince())
@@ -228,7 +285,7 @@ func (r reconciler) stepIssue(ctx context.Context, rec *storedRelease) (time.Dur
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// The App-only marker lookup finds a POST whose answer was lost.
-			return r.client.CreateIssue(ctx, issueTitle, issues.Marker(issues.ToolPrefix, issueKind, rec.Key), rec.Milestone, nil, nil)
+			return r.client.CreateIssue(ctx, issueTitle, releaseIssueMarker(rec.Key, rec.Version), rec.Milestone, nil, nil)
 		},
 		Delete: func(ctx context.Context, id int64) error {
 			// A fresh state read confirms a close whose response was lost.
@@ -262,6 +319,18 @@ func (r reconciler) stepIssue(ctx context.Context, rec *storedRelease) (time.Dur
 			}
 			return rec.save(ctx, r.store, phase, cause)
 		},
-	})
+	}
+	if intent.ObjectID == 0 && intent.IntentAt.IsZero() {
+		// A backup can contain the row before its first create intent.
+		// Look for the release issue even if the milestone was since renamed.
+		found, err := r.client.AppIssuesInMilestone(ctx, rec.Milestone)
+		if err != nil {
+			return 0, fmt.Errorf("look up release issue %s: %w", rec.Key, err)
+		}
+		if checkpointExistingReleaseIssue(found, rec.Key, &intent, now) {
+			return 0, scope.Save(ctx)
+		}
+	}
+	progress, err := intent.Step(ctx, now, issueKind, rec.Key, scope)
 	return progress.After, err
 }

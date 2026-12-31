@@ -3,6 +3,7 @@ package githubtest
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -27,15 +28,28 @@ type TestCheckRun = github.MergeCheckRun
 func (g *Server) patchMilestone(w http.ResponseWriter, r *http.Request, number string) {
 	n, _ := strconv.Atoi(number)
 	var change struct {
-		Due time.Time `json:"due_on"`
+		Title *string
+		Due   *time.Time `json:"due_on"`
 	}
 	g.decode(r, &change)
+	if change.Title != nil && slices.ContainsFunc(g.Milestones, func(m TestMilestone) bool {
+		return m.Number != n && m.Title == *change.Title
+	}) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
 	for i, milestone := range g.Milestones {
 		if milestone.Number != n {
 			continue
 		}
-		g.Milestones[i].Due = change.Due
-		g.wrote(fmt.Sprintf("milestone-due-%d", n))
+		if change.Title != nil {
+			g.Milestones[i].Title = *change.Title
+			g.wrote(fmt.Sprintf("milestone-title-%d", n))
+		}
+		if change.Due != nil {
+			g.Milestones[i].Due = *change.Due
+			g.wrote(fmt.Sprintf("milestone-due-%d", n))
+		}
 		if g.LoseMilestonePatch {
 			g.LoseMilestonePatch = false
 			w.WriteHeader(http.StatusInternalServerError)

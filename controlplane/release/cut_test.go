@@ -11,6 +11,8 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -63,6 +65,7 @@ func TestReleaseCutRule(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		open       bool
+		openedLate bool
 		priority   string
 		due        string
 		hold       int
@@ -76,6 +79,7 @@ func TestReleaseCutRule(t *testing.T) {
 		{name: "work without a date", open: true, due: "absent"},
 		{name: "due with lower priority work", open: true, priority: "p1", due: "passed", wantCut: true},
 		{name: "due with top priority work", open: true, priority: "p0", due: "passed"},
+		{name: "due with top priority opened since resync", openedLate: true, priority: "p0", due: "passed"},
 		{name: "release held", hold: runReleaseIssue},
 		{name: "control held", hold: controlNumber},
 	} {
@@ -98,6 +102,10 @@ func TestReleaseCutRule(t *testing.T) {
 				f.label(tt.hold, maintainer)
 			}
 			f.resync()
+			if tt.openedLate {
+				f.addCandidate(10, 1, tt.priority)
+				f.cache.InvalidateIssue(10)
+			}
 			if tt.closeIssue {
 				f.issue(10).State = "CLOSED"
 				f.cache.InvalidateIssue(10)
@@ -109,7 +117,7 @@ func TestReleaseCutRule(t *testing.T) {
 			} else if tt.hold == runReleaseIssue {
 				phase = Held
 			}
-			got := f.release(phase)
+			got := f.releaseRow(key, phase)
 			if (got.Version != "" && got.CutRevision == "root") != tt.wantCut {
 				t.Fatalf("release after cut rule = %+v, want cut %v", got, tt.wantCut)
 			}
@@ -141,7 +149,7 @@ func TestReleaseChoosesNewestGreenFirstParent(t *testing.T) {
 	f.api.CheckRuns["side"] = []githubtest.TestCheckRun{ciRun(5, "github-actions", "success")}
 	f.resync()
 	f.pass(key)
-	if got := f.release(Cutting).CutRevision; got != "unscoped" {
+	if got := f.releaseRow(key, Cutting).CutRevision; got != "unscoped" {
 		t.Fatalf("cut revision = %q, want unscoped", got)
 	}
 	if want := []string{"pending", "wrong-app", "red", "unscoped"}; !slices.Equal(f.api.CommitReads, want) {
@@ -252,7 +260,7 @@ func TestReleaseCutsWhenWaitingHeadTurnsGreen(t *testing.T) {
 	f.succeedCutCheck("tip")
 	f.advance(time.Minute)
 	f.passCheckingCutCommits(key, "tip")
-	if rec := f.release(Cutting); rec.CutRevision != "tip" || rec.CutWait != nil {
+	if rec := f.releaseRow(key, Cutting); rec.CutRevision != "tip" || rec.CutWait != nil {
 		t.Fatalf("release after the head passed = %+v, want cut at tip with no wait", rec)
 	}
 }
@@ -272,7 +280,7 @@ func TestReleaseRechecksOlderCutCommitsOnSchedule(t *testing.T) {
 	}
 	f.advance(time.Minute)
 	f.passCheckingCutCommits(key, "tip", "older")
-	if got := f.release(Cutting).CutRevision; got != "older" {
+	if got := f.releaseRow(key, Cutting).CutRevision; got != "older" {
 		t.Fatalf("cut revision = %q, want older", got)
 	}
 }
@@ -286,7 +294,7 @@ func TestReleaseRechecksOlderCutCommitsWhenHeadMoves(t *testing.T) {
 	f.addRedCutHead("new-tip", "tip")
 	f.advance(time.Minute)
 	f.passCheckingCutCommits(key, "new-tip", "tip", "older")
-	if got := f.release(Cutting).CutRevision; got != "older" {
+	if got := f.releaseRow(key, Cutting).CutRevision; got != "older" {
 		t.Fatalf("cut revision = %q, want older", got)
 	}
 }
@@ -300,14 +308,14 @@ func TestReleaseResumesCutWaitingForGreenHead(t *testing.T) {
 	for range 3 {
 		f.advance(time.Minute)
 		f.passCheckingCutCommits(key, "tip")
-		if rec := f.release(Cutting); rec.Version != runVersion || rec.CutRevision != "" {
+		if rec := f.releaseRow(key, Cutting); rec.Version != runVersion || rec.CutRevision != "" {
 			t.Fatalf("release while waiting = %+v, want version %s without a revision", rec, runVersion)
 		}
 	}
 	f.succeedCutCheck("tip")
 	f.advance(time.Minute)
 	f.passCheckingCutCommits(key, "tip")
-	if rec := f.release(Cutting); rec.Version != runVersion || rec.CutRevision != "tip" || rec.CutWait != nil {
+	if rec := f.releaseRow(key, Cutting); rec.Version != runVersion || rec.CutRevision != "tip" || rec.CutWait != nil {
 		t.Fatalf("resumed release = %+v, want version %s at tip with no wait", rec, runVersion)
 	}
 	f.assertRunEvent(key, cutWaitEvent, "")
@@ -379,7 +387,7 @@ workflow = ".github/workflows/other-credential.yml"
 	cfg, _, _ := f.store.Target()
 	f.resync()
 	f.pass(key)
-	rec := f.release(Cutting)
+	rec := f.releaseRow(key, Cutting)
 	if rec.Version == "" || rec.CutRevision != "root" || len(rec.Dispatches) != 0 || len(f.api.Dispatches) != 0 {
 		t.Fatalf("first cut checkpoint = %+v, POSTs = %v", rec, f.api.Dispatches)
 	}
@@ -402,7 +410,7 @@ workflow = ".github/workflows/other-credential.yml"
 	f.api.BranchHeads[releaseBranch] = "root"
 	f.completeRun(101, "success", "new-default")
 	f.pass(key)
-	rec = f.release(Cutting)
+	rec = f.releaseRow(key, Cutting)
 	if !rec.CutVerified || rec.CutRevision != "root" || rec.Dispatches[0].Outcome != dispatchPassed ||
 		rec.CredentialsPassed(cfg.Release.Credential) {
 		t.Fatalf("release after verifying cut = %+v", rec)
@@ -419,13 +427,13 @@ workflow = ".github/workflows/other-credential.yml"
 	}
 	f.completeRun(102, "success", "root")
 	f.pass(key)
-	if rec := f.release(Cutting); rec.CredentialsPassed(cfg.Release.Credential) {
+	if rec := f.releaseRow(key, Cutting); rec.CredentialsPassed(cfg.Release.Credential) {
 		t.Fatal("credential evidence passed with one run still waiting")
 	}
 	f.completeRun(103, "success", "root")
 	f.pass(key)
 	f.pass(key)
-	rec = f.release(Cutting)
+	rec = f.releaseRow(key, Cutting)
 	if !rec.CredentialsPassed(cfg.Release.Credential) || len(f.api.Dispatches) != 3 || rec.Version != version {
 		t.Fatalf("credential checks after replay = %+v, POSTs = %v", rec, f.api.Dispatches)
 	}
@@ -443,7 +451,7 @@ func TestReleaseRecordsCutFailureOnce(t *testing.T) {
 			f, key := cutFixture(t)
 			f.resync()
 			f.pass(key)
-			branch := "release/" + f.release(Cutting).Version
+			branch := "release/" + f.releaseRow(key, Cutting).Version
 			f.pass(key)
 			f.pass(key)
 			if tt.head != "" {
@@ -452,7 +460,7 @@ func TestReleaseRecordsCutFailureOnce(t *testing.T) {
 			f.completeRun(101, tt.conclusion, "root")
 			f.pass(key)
 			f.pass(key)
-			rec := f.release(Cutting)
+			rec := f.releaseRow(key, Cutting)
 			d := rec.Dispatches[0]
 			wantFound := tt.head
 			if tt.conclusion != "success" {
@@ -488,7 +496,7 @@ func TestReleaseRetriesCutVerificationRead(t *testing.T) {
 	f, key := cutFixture(t)
 	f.resync()
 	f.pass(key)
-	branch := "release/" + f.release(Cutting).Version
+	branch := "release/" + f.releaseRow(key, Cutting).Version
 	f.pass(key)
 	f.pass(key)
 	f.completeRun(101, "success", "root")
@@ -497,13 +505,13 @@ func TestReleaseRetriesCutVerificationRead(t *testing.T) {
 	if _, err := f.reconcile(t.Context(), key); err == nil {
 		t.Fatal("failed branch lookup reported no error")
 	}
-	if d := f.release(Cutting).Dispatches[0]; !d.Completed || d.Outcome != "" {
+	if d := f.releaseRow(key, Cutting).Dispatches[0]; !d.Completed || d.Outcome != "" {
 		t.Fatalf("failed branch read settled the cut: %+v", d)
 	}
 	delete(f.api.ListStatus, endpoint)
 	f.api.BranchHeads[branch] = "root"
 	f.pass(key)
-	if !f.release(Cutting).CutVerified {
+	if !f.releaseRow(key, Cutting).CutVerified {
 		t.Fatal("cut was not verified after the branch read recovered")
 	}
 }
@@ -518,7 +526,7 @@ func TestReleaseRecordsCredentialFailureOnce(t *testing.T) {
 	f.completeRun(101, "failure", "root")
 	f.pass(key)
 	f.pass(key)
-	rec := f.release(Cutting)
+	rec := f.releaseRow(key, Cutting)
 	cfg, _, _ := f.store.Target()
 	if rec.CredentialsPassed(cfg.Release.Credential) || rec.Dispatches[0].Outcome != dispatchFailed ||
 		len(rec.Dispatches) != 1 || len(f.api.Dispatches) != 1 {
@@ -544,7 +552,7 @@ func TestReleaseResumesBetweenCutCheckpoints(t *testing.T) {
 				f.api.BranchHeads[branch] = "existing-head"
 			}
 			f.pass(key)
-			rec := f.release(Cutting)
+			rec := f.releaseRow(key, Cutting)
 			want := "root"
 			if existing {
 				want = "existing-head"
@@ -553,7 +561,7 @@ func TestReleaseResumesBetweenCutCheckpoints(t *testing.T) {
 				t.Fatalf("recovered checkpoint = %+v, want version %s at %s, verified %v", rec, runVersion, want, existing)
 			}
 			f.pass(key)
-			d := f.release(Cutting).Dispatches[0]
+			d := f.releaseRow(key, Cutting).Dispatches[0]
 			if existing && (d.Step != CredentialStep || d.Ref != branch) ||
 				!existing && (d.Step != CutStep || d.Inputs["version"] != runVersion || d.Head != want) {
 				t.Fatalf("resumed dispatch = %+v", d)
@@ -563,14 +571,41 @@ func TestReleaseResumesBetweenCutCheckpoints(t *testing.T) {
 }
 
 func TestReleaseRestoresVersionFromMilestone(t *testing.T) {
-	f, key := cutFixture(t)
-	f.api.Milestones[0].Title = "v" + runVersion
-	f.api.BranchHeads[runRef] = "existing-head"
-	f.api.ListStatus["/repos/o/r"] = http.StatusServiceUnavailable
-	f.pass(key)
-	rec := f.release(Cutting)
-	if rec.Version != runVersion || rec.CutRevision != "existing-head" || !rec.CutVerified {
-		t.Fatalf("cut restored from milestone = %+v", rec)
+	for _, planned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recorded plan %v", planned), func(t *testing.T) {
+			f, key := cutFixture(t)
+			f.api.Milestones[0].Title = "v2026.12.1"
+			f.api.BranchHeads[runRef] = "existing-head"
+			f.api.Refs = []string{"refs/tags/v2026.12.99"}
+			issue := f.issue(runReleaseIssue)
+			body := "1. #10\n\n## Summary\n\nWhat ships.\n\n" +
+				issues.Marker(issues.ToolPrefix, "release-issue", "1-0 v2026.12.1")
+			issue.Body, issue.Title = body, "Release v2026.12.1"
+
+			f.replaceStore()
+			f.checkpointControl()
+			rec := storedRelease{Record: Record{Key: key.ID, Milestone: 1}}
+			if planned {
+				rec.Plan = []int{10}
+				rec.Issue = github.KeyedCreate{IntentAt: f.now().Add(-time.Minute), Unknown: true}
+			}
+			if err := rec.save(t.Context(), f.store, Opening, "restored backup"); err != nil {
+				t.Fatal(err)
+			}
+			f.enableRoleLeases(roles.ReleasePlannerRole)
+			f.resync()
+			f.api.ListStatus["/repos/o/r"] = http.StatusServiceUnavailable
+			f.pass(key)
+			got := f.releaseRow(key, Cutting)
+			if got.Issue.ObjectID != runReleaseIssue || got.Version != "2026.12.1" ||
+				got.CutRevision != "existing-head" || !got.CutVerified || got.Round != 0 ||
+				(got.Plan != nil) != planned || !slices.Equal(got.Plan, rec.Plan) {
+				t.Fatalf("cut restored from milestone = %+v", got)
+			}
+			if issue.Body != body || len(f.api.Writes) != 0 {
+				t.Fatalf("restore wrote %v with body %q", f.api.Writes, issue.Body)
+			}
+		})
 	}
 }
 
@@ -588,7 +623,7 @@ func TestReleaseCutWaitsForUnresolvedWorkflowAndRef(t *testing.T) {
 		}}
 	})
 	f.pass(key)
-	rec := f.release(Cutting)
+	rec := f.releaseRow(key, Cutting)
 	if len(rec.Dispatches) != 1 || rec.Dispatches[0].Create.ObjectID != 0 {
 		t.Fatalf("cut intents while run is unresolved = %+v", rec.Dispatches)
 	}
@@ -598,7 +633,7 @@ func TestReleaseCutWaitsForUnresolvedWorkflowAndRef(t *testing.T) {
 	f.api.WorkflowRuns = []github.WorkflowRun{run}
 	f.advance(time.Minute)
 	f.pass(key)
-	rec = f.release(Cutting)
+	rec = f.releaseRow(key, Cutting)
 	if len(rec.Dispatches) != 2 || rec.Dispatches[0].Create.ObjectID != 77 || rec.Dispatches[1].Version != runVersion {
 		t.Fatalf("cut intents after resolving the earlier run = %+v", rec.Dispatches)
 	}

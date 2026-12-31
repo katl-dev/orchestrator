@@ -7,11 +7,21 @@ import (
 	"time"
 )
 
+// RenameMilestone changes only the title. The caller reads the milestone by
+// number and compares its title before repeating a write.
+func (c *Client) RenameMilestone(ctx context.Context, number int, title string) error {
+	return c.patchMilestone(ctx, number, map[string]string{"title": title})
+}
+
 // SetMilestoneDue sets a milestone's due date. The caller reads the current
 // date again before repeating a write whose response was lost.
 func (c *Client) SetMilestoneDue(ctx context.Context, number int, due time.Time) error {
-	body := map[string]string{"due_on": due.UTC().Format(time.RFC3339)}
-	_, err := c.restJSON(ctx, http.MethodPatch, c.repoURL(fmt.Sprintf("/milestones/%d", number)), body, nil)
+	return c.patchMilestone(ctx, number, map[string]string{"due_on": due.UTC().Format(time.RFC3339)})
+}
+
+func (c *Client) patchMilestone(ctx context.Context, number int, fields map[string]string) error {
+	path := fmt.Sprintf("/milestones/%d", number)
+	_, err := c.restJSON(ctx, http.MethodPatch, c.repoURL(path), fields, nil)
 	return err
 }
 
