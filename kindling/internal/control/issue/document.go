@@ -1,9 +1,11 @@
 package issue
 
 import (
+	"math"
 	"slices"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
 
@@ -280,17 +282,58 @@ type FiledReviewFollowUp struct {
 
 // The document owns each identity in exactly one of these three locations.
 // Moving a checkpoint between them does not change the spend.
-func (d Document) RecordedSpend() float64 {
-	total := d.Ledger.RecordedSpend()
+func (d Document) chargedAttempts(yield func(ledger.Attempt) bool) {
+	for _, a := range d.Ledger.SinceRelease() {
+		if !yield(a) {
+			return
+		}
+	}
 	for _, a := range d.Running {
-		total += a.Cost
+		if !yield(a) {
+			return
+		}
 	}
 	if d.Suspended != nil {
 		for _, entry := range d.Suspended.Attempts {
-			total += entry.Attempt.Cost
+			if !yield(entry.Attempt) {
+				return
+			}
 		}
 	}
+}
+
+// RecordedSpend sums the settled and in-flight charges since the last release.
+func (d Document) RecordedSpend() float64 {
+	var total float64
+	for a := range d.chargedAttempts {
+		total += a.Cost
+	}
 	return total
+}
+
+// ScopeCharges uses the same attributed charges as the ceiling. A partial
+// bill can still reach the ceiling but cannot establish a review share.
+func (d Document) ScopeCharges() (review, total *float64) {
+	var paid, charged float64
+	var incomplete, reviewIncomplete bool
+	for a := range d.chargedAttempts {
+		_, inexact := a.SpendCoverage()
+		unknown := math.IsNaN(a.Cost) || math.IsInf(a.Cost, 0) || a.Cost < 0 ||
+			inexact && a.Role != ledger.RoleKindling && !a.FailedPreparation()
+		incomplete = incomplete || unknown
+		charged += a.Cost
+		if ledger.Reviews(a.Role) || slices.Contains([]string{config.RoleScout, config.RoleArchitecture, config.RoleChecker, config.RoleRechecker}, a.Role) {
+			paid += a.Cost
+			reviewIncomplete = reviewIncomplete || unknown
+		}
+	}
+	if !reviewIncomplete && !math.IsInf(paid, 0) {
+		review = &paid
+	}
+	if !incomplete && !math.IsInf(charged, 0) {
+		total = &charged
+	}
+	return review, total
 }
 
 func (d Document) StatementRecord(raised time.Time) *DisplayRecord[ledger.Statement] {

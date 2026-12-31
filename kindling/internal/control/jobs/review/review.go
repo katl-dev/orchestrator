@@ -133,6 +133,7 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 		EnvID:       r.work.EnvID(),
 		Started:     started,
 		PlanStarted: o.PlanScope(),
+		PR:          o.PR.Number,
 	}
 	result, err := r.find(ctx, brief, files)
 	if err != nil {
@@ -257,6 +258,7 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 		EnvID:       r.work.EnvID(),
 		Started:     time.Now(),
 		PlanStarted: o.PlanScope(),
+		PR:          o.PR.Number,
 	}
 	moves, err := r.moveCandidates(ctx, result.Findings)
 	if err != nil {
@@ -334,6 +336,7 @@ func (r *reviewing) verdict(review issue.Review) issue.Update {
 	if review.Verdict == ledger.OutcomeApprove && slices.ContainsFunc(review.Findings, func(f issue.Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
 		review.Nits.Status = issue.NitPending
 	}
+	review.Started, review.CheckerStarted = r.rec.Started, r.checker.Started
 	review.Head, review.Profile, review.PlanStarted = head, r.rec.Profile, o.PlanScope()
 	_, review.RequirementRevision = o.Ledger.RequirementDirection()
 	review.ReviewerRole = r.rec.Role

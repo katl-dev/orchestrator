@@ -14,14 +14,18 @@ func TextPatch(git func(...string) ([]byte, error), from, to string, pathspecs .
 	return patch(git, from, to, pathspecs, "--no-renames", "--text")
 }
 
-// PatchWithRenames compares the whole trees so a detected rename contributes
-// only edits within the moved file.
-func PatchWithRenames(git func(...string) ([]byte, error), from, to string) (string, error) {
-	return patch(git, from, to, nil, "--find-renames")
+// Numstat returns NUL-delimited file and line counts between two pinned trees.
+// A detected rename is one entry and contributes only edits in the moved file.
+func Numstat(git func(...string) ([]byte, error), from, to string) (string, error) {
+	return diff(git, from, to, nil, "--numstat", "-z", "--find-renames")
 }
 
 func patch(git func(...string) ([]byte, error), from, to string, pathspecs []string, options ...string) (string, error) {
-	args := append([]string{"diff", "-U0", "--inter-hunk-context=0"}, options...)
+	return diff(git, from, to, pathspecs, append([]string{"-U0", "--inter-hunk-context=0"}, options...)...)
+}
+
+func diff(git func(...string) ([]byte, error), from, to string, pathspecs []string, options ...string) (string, error) {
+	args := append([]string{"diff"}, options...)
 	args = append(args,
 		"--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=all",
 		"--diff-algorithm=myers", "--indent-heuristic",

@@ -2,9 +2,14 @@ package decide
 
 import (
 	"github.com/katl-dev/orchestrator/issues"
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/diagnose"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 )
+
+// DiagnosisOrder records the step an ordinary stop interrupts.
+func DiagnosisOrder(o Facts, act Action, st ledger.Statement) diagnose.Order {
+	return diagnose.Order{Stop: st, Diagnosis: ceilingStop(o, act)}
+}
 
 // Diagnosable reports whether a stop for cause is diagnosed before it becomes
 // Action needed. An issue gets one diagnosis between releases and the chain of
@@ -36,5 +41,5 @@ func (r Rules) Diagnosable(o Facts, cause string) bool {
 		return false
 	}
 	return o.Issue.State == "open" && o.Generation < MaxTriageGeneration &&
-		o.Ledger.RunsSinceRelease(config.RoleDiagnoser) == 0
+		!o.Ledger.DiagnosisSpent()
 }

@@ -29,7 +29,7 @@ var (
 // Stopping reports whether err ends a job without a verdict on its work:
 // kindling is stopping or switching builds, or the spend cap refused a launch.
 func Stopping(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, ErrSuspended) || errors.Is(err, ErrSpendCap)
+	return ctx.Err() != nil || errors.Is(err, ErrSuspended) || errors.Is(err, ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve)
 }
 
 // Job is one bounded piece of work on an issue that needs a model. It

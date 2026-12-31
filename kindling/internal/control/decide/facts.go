@@ -15,6 +15,8 @@ import (
 type Facts struct {
 	issue.Snapshot
 
+	EarlyScope *ledger.ScopeEvidence // observations for an eligible early assessment
+
 	Investigation *ledger.Attempt // the merged spike report
 
 	BlockedBy []int // open issues GitHub records as blocking this one; read until the PR merges
@@ -40,8 +42,8 @@ type Facts struct {
 	ScoutNeedsReplacement bool // a pending report is missing or its ranges changed
 	Arch                  *ledger.Attempt
 	AddedSince            int
-	// PRLines counts additions and deletions against the default branch's merge
-	// base when the size gate applies. A skipped measurement leaves it zero.
+	// PRLines counts additions and deletions against the PR merge base when
+	// the size gate applies. A skipped measurement leaves it zero.
 	PRLines       int
 	ArchFollowUps []issue.Draft
 	// Own lists the paths of kindling's own that the open PR changes. Any

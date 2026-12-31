@@ -13,6 +13,9 @@ const (
 	PurposeCeilingClosure   = "ceiling-closure"
 	PurposeCeilingRemainder = "ceiling-remainder"
 	PurposeCeilingRecovery  = "ceiling-recovery"
+	DiagnosisContinue       = "continue"
+	DiagnosisSeter          = "seter"
+	ScopeDivide             = "divide"
 	DiagnosisScope          = "scope"
 )
 
@@ -20,21 +23,28 @@ const (
 // fault decision adds its cited identities, and unblock records the same
 // information alongside the actual linked fix.
 type CeilingDiagnosis struct {
-	Blocked  string      `json:"blocked"`
-	Cause    string      `json:"cause,omitempty"`
-	Stop     time.Time   `json:"stop"`
-	Crossed  time.Time   `json:"crossed,omitzero"`
-	Role     string      `json:"role"`
-	Head     string      `json:"head,omitempty"`
-	Plan     time.Time   `json:"plan,omitzero"`
-	Affected []time.Time `json:"affected,omitempty"`
+	Blocked       string         `json:"blocked"`
+	Cause         string         `json:"cause,omitempty"`
+	Stop          time.Time      `json:"stop"`
+	Crossed       time.Time      `json:"crossed,omitzero"`
+	Role          string         `json:"role"`
+	Head          string         `json:"head,omitempty"`
+	Plan          time.Time      `json:"plan,omitzero"`
+	Affected      []time.Time    `json:"affected,omitempty"`
+	Early         bool           `json:"early,omitempty"`
+	Scope         *ScopeEvidence `json:"scope,omitempty"`
+	ScopeVerdict  string         `json:"scope_verdict,omitempty"`
+	ScopeReason   string         `json:"scope_reason,omitempty"`
+	ScopeOutcomes []string       `json:"scope_outcomes,omitempty"`
+	ScopeFindings []string       `json:"scope_findings,omitempty"`
+	Component     string         `json:"component,omitempty"`
 }
 
 // The restricted triage path consumes this conclusion; keep it separate from
 // ordinary triage, which could grant another attempt on the unchanged scope.
 func (l Ledger) ScopeDiagnosis() *Attempt {
 	d, _ := l.LastDiagnosis()
-	if d != nil && d.Purpose == PurposeCeilingDiagnosis && d.Outcome == OutcomeDone && d.Triage != nil && d.Triage.Action == DiagnosisScope {
+	if d != nil && (d.Purpose == PurposeCeilingDiagnosis || d.CeilingDiagnosis != nil) && d.Outcome == OutcomeDone && d.Triage != nil && d.Triage.Action == DiagnosisScope {
 		return d
 	}
 	return nil

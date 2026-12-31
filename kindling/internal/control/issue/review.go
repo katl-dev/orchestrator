@@ -37,6 +37,8 @@ func (f Finding) FilesFollowUp() bool {
 
 // Review is one review round of a pull request head.
 type Review struct {
+	Started             time.Time        `json:"started,omitzero"`
+	CheckerStarted      time.Time        `json:"checker_started,omitzero"`
 	RequirementRevision time.Time        `json:"requirement_revision,omitzero"`
 	PlanStarted         time.Time        `json:"plan_started,omitzero"`
 	Head                string           `json:"head"`
@@ -80,6 +82,7 @@ type CarriedReview struct {
 
 type Finding struct {
 	ledger.Location
+	Number              int                      `json:"number,omitempty"`
 	Severity            string                   `json:"severity"` // blocking, nit or follow-up
 	Disposition         reviewpolicy.Disposition `json:"disposition,omitempty"`
 	Body                string                   `json:"body"`

@@ -17,7 +17,9 @@ import (
 // fakeGit is a rebase whose interdiff is what it holds.
 type fakeGit string
 
-func (fakeGit) Git(context.Context, string, []byte, ...string) (string, error) { return "before", nil }
+func (fakeGit) RevisionDiff(context.Context, string, string, string) (string, error) {
+	return "before", nil
+}
 
 func (fakeGit) Diff(context.Context, string, string) (string, error) { return "current", nil }
 

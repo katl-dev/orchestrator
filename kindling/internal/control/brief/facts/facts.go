@@ -210,7 +210,7 @@ func (f *Facts) WriteOpenIssues(ctx context.Context, b *brief.Brief, except int)
 // the last check report and review, the plan, the history and the open pull request.
 func (f *Facts) WriteStop(b *brief.Brief, o issue.Snapshot) {
 	var need *ledger.Need
-	if last := o.Ledger.WithoutSpentDiagnosis().BeforeTriage().Last(); last != nil && last.Outcome == ledger.OutcomeStopped && last.Need != nil {
+	if last := o.DeliveryLedger().BeforeTriage().Last(); last != nil && last.Outcome == ledger.OutcomeStopped && last.Need != nil {
 		need = last.Need
 	} else if last != nil && last.Requirement != nil {
 		need = last.Need

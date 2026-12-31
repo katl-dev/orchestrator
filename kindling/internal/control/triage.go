@@ -13,6 +13,10 @@ import (
 // applyUnblock carries out an unblock and records a refusal of it.
 func (s *Kindling) applyUnblock(ctx context.Context, o observe.Observation, limits config.Limits) error {
 	err := s.unblocker.Apply(ctx, o.Facts, limits)
+	if errors.Is(err, issue.ErrDiagnosisReobserve) {
+		s.sched.Add(o.Issue.Number)
+		return nil
+	}
 	var refused unblock.Refusal
 	if !errors.As(err, &refused) {
 		return err

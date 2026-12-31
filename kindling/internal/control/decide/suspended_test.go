@@ -31,7 +31,7 @@ func TestRetires(t *testing.T) {
 		{"restricted triage over an ordinary one", saved("triage", ""), Action{Kind: ActTriage, Restricted: true}, RetireAndRequeue},
 		{"restricted triage over its own", saved("triage", ledger.PurposeCeilingTriage), Action{Kind: ActTriage, Restricted: true}, KeepSaved},
 	} {
-		if got := Retires(tt.saved, tt.act); got != tt.want {
+		if got := Retires(Facts{Snapshot: issue.Snapshot{Suspended: tt.saved}}, tt.act); got != tt.want {
 			t.Errorf("%s: Retires = %d, want %d", tt.name, got, tt.want)
 		}
 	}

@@ -37,7 +37,7 @@ type Job struct {
 // tree is the Git that the judge's brief reads.
 type tree interface {
 	Head(ctx context.Context, work string) (string, error)
-	Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
+	RevisionDiff(ctx context.Context, dir, base, head string) (string, error)
 }
 
 // observer reads the issue as it is now, after what the pass observed.
@@ -126,7 +126,7 @@ func (j *Job) ask(ctx context.Context, c jobs.Context, o issue.Snapshot, stop, r
 	}
 	var patch string
 	if judgment.Inputs.PR != 0 {
-		if patch, err = j.git.Git(ctx, work.Dir(), nil, "diff", judgment.Base+"..."+judgment.Inputs.Head); err != nil {
+		if patch, err = j.git.RevisionDiff(ctx, work.Dir(), judgment.Base, judgment.Inputs.Head); err != nil {
 			return false, err
 		}
 	}

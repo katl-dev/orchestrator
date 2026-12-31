@@ -1,9 +1,6 @@
 package decide
 
-import (
-	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
-)
+import "github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 
 // SavedWork is what a step does to the issue's suspended run.
 type SavedWork int
@@ -17,9 +14,17 @@ const (
 )
 
 // Retires reports what act does to saved, the suspended run if there is one.
-func Retires(saved *issue.SuspendedJob, act Action) SavedWork {
+func Retires(o Facts, act Action) SavedWork {
+	saved := o.Suspended
 	if saved == nil {
 		return KeepSaved
+	}
+	if act.Kind != ActNone && act.Kind != ActRecordHold {
+		for _, entry := range saved.Attempts {
+			if d := entry.Attempt.CeilingDiagnosis; d != nil && (d.Early || !o.MatchesDiagnosisScope(*d)) {
+				return RetireAndRequeue
+			}
+		}
 	}
 	// Restricted triage cannot adopt an ordinary triager's saved run, even on
 	// the same head. Settle that identity before admission.

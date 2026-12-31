@@ -30,7 +30,7 @@ type judgeRun struct {
 
 func (judgeRun) Head(context.Context, string) (string, error) { return "base", nil }
 
-func (judgeRun) Git(context.Context, string, []byte, ...string) (string, error) { return "", nil }
+func (judgeRun) RevisionDiff(context.Context, string, string, string) (string, error) { return "", nil }
 
 func (r judgeRun) Observe(context.Context, int, string) (github.Observation, error) {
 	return github.Observation{Issue: r.live}, nil

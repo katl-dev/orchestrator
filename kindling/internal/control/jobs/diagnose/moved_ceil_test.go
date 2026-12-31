@@ -43,7 +43,7 @@ func TestCeilingDiagnosisResults(t *testing.T) {
 				Ledger: ledger.Ledger{Attempts: []ledger.Attempt{{Role: config.RoleImplementer, Started: at}}},
 			}
 
-			update, err := j.With(Order{Stop: stop, Ceiling: &ledger.CeilingDiagnosis{Role: config.RoleImplementer, Stop: at}}).Run(t.Context(), c, o)
+			update, err := j.With(Order{Stop: stop, AtCeiling: true, Diagnosis: &ledger.CeilingDiagnosis{Role: config.RoleImplementer, Stop: at}}).Run(t.Context(), c, o)
 			if err != nil {
 				t.Fatal(err)
 			}

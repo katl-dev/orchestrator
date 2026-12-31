@@ -88,6 +88,21 @@ func (rd *Reader) ReadIssue(ctx context.Context, v github.Observation, doc issue
 			}
 		}
 	}
+	cfg := rd.Config()
+	if err == nil && o.Spend.Outcome != issues.AtCeiling && o.Spend.Outcome != issues.AtCap &&
+		o.Suspended == nil && !o.MergeQueue.Queued && len(o.BlockedBy) == 0 &&
+		len(cfg.Roles[config.RoleDiagnoser].Profiles) > 0 && !o.Ledger.DiagnosisSpent() &&
+		decide.Triageable(o.Snapshot, cfg.Limits) {
+		if source := o.DiagnosisScopeSource(); source.Reviewed {
+			rounds, _ := o.Ledger.RejectionRounds(o.PlanScope(), o.AuthorRole(), source.PR)
+			if len(rounds) >= 2 {
+				e := rd.scopeEvidence(ctx, o.Snapshot, doc, source)
+				if e.QualifiesEarly() {
+					o.EarlyScope = e
+				}
+			}
+		}
+	}
 	return o, err
 }
 
@@ -422,7 +437,8 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 // the author handover and must retain the outstanding rejection in its brief.
 func (o *Observation) selectReview() {
 	fault, _ := o.Ledger.CeilingFault()
-	authorRepair := fault != nil && o.FaultRole(*fault.CeilingDiagnosis) != fault.CeilingDiagnosis.Role
+	authorRepair := fault != nil && (fault.CeilingDiagnosis.ScopeVerdict == ledger.ScopeDivide ||
+		o.FaultRole(*fault.CeilingDiagnosis) != fault.CeilingDiagnosis.Role)
 	head := o.PR.Head.SHA
 	o.Review, o.Rereview = nil, false
 	for i := len(o.Reviews) - 1; i >= 0; i-- {
@@ -626,7 +642,7 @@ func (rd *Reader) ReadArchitecture(ctx context.Context, o *Observation, records 
 	}
 	base := rd.DefaultRef()
 	if o.SizeGated(cfg.RerunLines, head) {
-		prLines, err := rd.Git.Changed(ctx, base, head)
+		prLines, err := rd.Git.Changed(ctx, o.DiffBase(base), head)
 		if err != nil {
 			return err
 		}
