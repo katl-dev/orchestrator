@@ -121,6 +121,7 @@ type Action struct {
 	Job            jobs.Job // set for a step that a model job does
 	Free           bool     // the job is admitted without a slot
 	Repairs        Repair   // what an implement step answers
+	InitialPlan    bool     // ActPlan begins planning an implementer issue
 	// Escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	Escalated bool
@@ -846,12 +847,13 @@ func (c Cascade) plan(o Facts, limits config.Limits) Action {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(ledger.CauseBudget, reason, reason)
 	}
-	if o.PR == nil && o.Replan == nil {
+	initial := o.PR == nil && o.Replan == nil
+	if initial {
 		if wait, held := atPlannedAhead(o, limits); held {
 			return wait
 		}
 	}
-	return Action{Kind: ActPlan, Reason: "no plan for the issue", Job: c.Jobs.Plan}
+	return Action{Kind: ActPlan, Reason: "no plan for the issue", Job: c.Jobs.Plan, InitialPlan: initial && o.AuthorRole() == config.RoleImplementer}
 }
 
 // fixReview sends the findings to the author. Triage takes

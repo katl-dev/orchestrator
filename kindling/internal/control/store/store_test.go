@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -57,6 +58,11 @@ func olderTestStore(t *testing.T, old int) (*Store, string) {
 			t.Fatal(err)
 		}
 	}
+	if old < 12 {
+		if _, err := s.db.Exec("DROP TABLE planning_trial; DROP TABLE planning_trial_decisions"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +80,9 @@ func testStoreUpgrade(t *testing.T, old int) {
 	}
 	if _, err := s.Open("o/r"); err != nil {
 		t.Fatal(err)
+	}
+	if trial, err := s.ObservePlanningTrial(7, time.Now); err != nil || !trial.State.Activated.IsZero() || trial.Decision != nil {
+		t.Fatalf("trial after upgrade = %+v, error = %v", trial, err)
 	}
 	var version int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != storeVersion {

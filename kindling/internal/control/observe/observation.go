@@ -4,10 +4,11 @@
 // review holds for the head. What to do with the facts, the capacity board's
 // Place, the status shown and every GitHub write are the caller's.
 //
-// Reading writes the store in three places, each found done on a repeat:
+// Reading can write the store, with each write found done on a repeat:
 // package spend binds the issue's ceiling, a ceiling fault recorded in the old
 // form is promoted onto its grant, and a completion that only a closing
-// comment records is recorded against its pull request. Reading also fetches
+// comment records is recorded against its pull request, and an elapsed trial
+// window permanently closes enrollment. Reading also fetches
 // into the git mirror.
 //
 // A Reader takes none of the loop's locks. It runs outside the step lock,
@@ -41,6 +42,8 @@ import (
 // what only carrying out a step and ordering merges read.
 type Observation struct {
 	decide.Facts
+
+	Trial store.TrialObservation
 
 	LabelCopies []string // labels kindling recorded as its copies on pr
 	// Overlap holds current movement and complete changed-directory facts.
