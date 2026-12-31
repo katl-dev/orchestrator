@@ -181,6 +181,9 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 			return 0, err
 		}
 		d.Progress.Refusal = ""
+		if disposal := d.Progress.Disposal; disposal != nil {
+			disposal.Post.Release()
+		}
 		return time.Millisecond, save(ctx, "")
 	}
 	if observed := d.effectObserved(f, choice.Action); observed {
