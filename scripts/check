@@ -15,9 +15,9 @@ if ! diff -ru -x '*.proto' api "$generated/api"; then
   exit 1
 fi
 
-unformatted=$(gofumpt -l .)
+unformatted=$(gofmtlayout -l .)
 if [ -n "$unformatted" ]; then
-  printf 'gofumpt would reformat:\n%s\n' "$unformatted" >&2
+  printf 'gofmtlayout would reformat:\n%s\n' "$unformatted" >&2
   exit 1
 fi
 
