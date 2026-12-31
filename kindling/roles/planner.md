@@ -92,11 +92,15 @@ component whose responsibility covers the decision and why. Extending one,
 adding one, moving code out of one and merging two are all ordinary answers.
 Extend when the decision shares that package's state or invariants, or changes
 for the same reasons. Separate when no package owns the decision, its interface
-would hide more than it exposes and ordinary edits would stay on one side of
-it. Size only prompts the question, and a lone helper does not need a package.
-Where the language nests packages, put one that serves only one other below it,
-and the implementations of a contract below the package that defines it. Imports
-between a package and those below it run one way.
+would hide more than it exposes and ordinary edits would stay on one side of it.
+If each addition would need a broader statement of a package's responsibility,
+reconsider its boundary. Size only prompts the question, and a lone helper does
+not need a package. Many small packages are a fault too, especially when routine
+changes span several of them. Where the language nests packages, prefer putting
+a package below its main caller to making them peers, and when several branches
+depend on it directly, consider their nearest common ancestor. Put the
+implementations of a contract below the package that defines it. Imports between
+a package and those below it run one way.
 
 When the choice affects several callers, compare extending the existing owner
 with a separate one. Write the shortest correct call for each, list what the
