@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -113,6 +114,65 @@ func TestWorkItemTriageRetryCompletesAfterGrant(t *testing.T) {
 			f.requireAttempts(int(retry.Generation))
 			f.pass()
 			f.phase(AtWork)
+			f.noGrant()
+		})
+	}
+}
+
+// Reject granting or leaving retry pending when a spike report merges between
+// observations, and reject suppressing a retry for a merge already shown to triage.
+func TestWorkItemTriageRetryObservesSpikeMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		priorMerge bool
+	}{
+		{name: "merge between observations"},
+		{name: "merge shown to triage", priorMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupSpike(t)
+			holds, err := decisions.New(f.store, holdtest.NewGitHub(), nil, decisions.Config{Prefix: "seter"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.decisions = holds
+			f.pass()
+			author := f.grant(investigator, 1)
+			f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: deliveryHead, Author: github.Actor{ID: botAccount}}}
+			merge := func(at time.Time) {
+				f.repo.prs[0].State = "MERGED"
+				f.repo.prs[0].MergedAt = at
+			}
+			if tc.priorMerge {
+				merge(f.now.Add(-time.Minute))
+			}
+			f.sync(reportStop(t, author, "prerequisite", ""))
+			f.pass()
+			f.pass()
+			triage := f.grant(triager, 2)
+			f.reportTriage(triage, retryDecision)
+			f.pass()
+			f.requireTriageCompletion(triage.Generation, false)
+
+			if tc.priorMerge {
+				retry := f.grant(investigator, 3)
+				requireRetryBrief(t, retry.Brief)
+				f.pass()
+				f.requireTriageCompletion(triage.Generation, true)
+				return
+			}
+
+			f.repo.afterBranchPullRequests = func() { merge(f.now) }
+			f.pass()
+			recorded, err := f.store.StepRecorded(t.Context(), f.key, triageStep(triage.Generation)+":superseded")
+			if err != nil || !recorded {
+				t.Fatalf("superseded step recorded = %t, error %v", recorded, err)
+			}
+			f.requireTriageCompletion(triage.Generation, false)
+			f.noGrant()
+			f.requireAttempts(2)
+			f.pass()
+			f.phase(Grooming)
 			f.noGrant()
 		})
 	}

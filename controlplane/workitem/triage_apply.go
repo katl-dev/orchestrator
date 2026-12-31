@@ -110,6 +110,10 @@ func (d triageDecision) holdCause() string {
 	return fmt.Sprintf("triage-%d", d.Generation)
 }
 
+func (d triageDecision) newMerge(pr *PRFact) bool {
+	return pr != nil && pr.Merged && !slices.Contains(d.Input.PriorMergedPRs, pr.Number)
+}
+
 func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, item itemRecord, d *triageDecision, f Facts, cfg target.Config) (time.Duration, error) {
 	key := controlplane.IssueKey(item.Issue)
 	var keepDemand bool
@@ -212,10 +216,9 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 		return interval, nil
 	}
 
-	newMerge := f.PR != nil && f.PR.Merged && !slices.Contains(d.Input.PriorMergedPRs, f.PR.Number)
 	var after time.Duration
 	var err error
-	if direct && newMerge {
+	if direct && d.newMerge(f.PR) {
 		err = d.triageMerge(item)
 	} else {
 		var role string
@@ -445,6 +448,11 @@ func (r reconciler) retryTriage(ctx context.Context, key controlplane.Key, item 
 		return false, nil
 	case Done, WaitMaintainer, WaitAnswer, AtWork, Queued:
 		return false, nil
+	}
+	// A report can merge between the two observations. A grant after the
+	// merge would supersede that report.
+	if d.newMerge(f.PR) {
+		return false, d.triageMerge(item)
 	}
 	if f.PR != nil && !f.PR.Closed && !f.PR.Merged {
 		owned, err := r.openedByApp(ctx, f.PR)

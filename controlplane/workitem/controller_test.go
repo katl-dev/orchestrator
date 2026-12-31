@@ -110,6 +110,7 @@ type fakeRepository struct {
 	refreshPRErr                    error
 	hideBranchPRs                   bool
 	hideBranchPRNumber              int
+	afterBranchPullRequests         func()
 	normalizePullRequestTitle       bool
 	createPullRequestErr            error
 	editPullRequestErr              error
@@ -180,12 +181,17 @@ func (g *fakeRepository) BranchActivity(context.Context, string) ([]github.Activ
 
 func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.PR, error) {
 	g.prReads++
-	if g.hideBranchPRs {
-		return nil, nil
+	var prs []github.PR
+	if !g.hideBranchPRs {
+		prs = slices.DeleteFunc(slices.Clone(g.prs), func(pr github.PR) bool {
+			return pr.Number == g.hideBranchPRNumber
+		})
 	}
-	return slices.DeleteFunc(slices.Clone(g.prs), func(pr github.PR) bool {
-		return pr.Number == g.hideBranchPRNumber
-	}), nil
+	if after := g.afterBranchPullRequests; after != nil {
+		g.afterBranchPullRequests = nil
+		after()
+	}
+	return prs, nil
 }
 
 func (g *fakeRepository) RefreshPR(_ context.Context, number int) (github.PR, error) {
