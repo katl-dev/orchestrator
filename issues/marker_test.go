@@ -49,3 +49,26 @@ func TestMarker(t *testing.T) {
 		}
 	}
 }
+
+// Legacy markers carry the same key. Missing depth means zero unless the
+// earlier writer marked the origin terminal.
+func TestFilingMarkerReadsLegacyDepth(t *testing.T) {
+	const key = "90/gateway"
+	for _, tc := range []struct {
+		payload string
+		want    FilingOrigin
+	}{
+		{`{"version":1,"key":"90/gateway"}`, FilingOrigin{}},
+		{`{"version":1,"key":"90/gateway","generation":2}`, FilingOrigin{Generation: 2}},
+		{`{"version":1,"key":"90/gateway","generation":2,"terminal":true}`, FilingOrigin{Generation: 2, SplitDepth: 2}},
+	} {
+		marker := "<!-- seter:origin " + base64.StdEncoding.EncodeToString([]byte(tc.payload)) + " -->"
+		for range 2 { // Read the old footer, then the one preserved by a rewrite.
+			gotKey, origin, ok := ReadFilingMarker(marker, "seter", "origin")
+			if !ok || gotKey != key || origin != tc.want {
+				t.Fatalf("origin = %q, %+v, %t for %s, want %q, %+v", gotKey, origin, ok, tc.payload, key, tc.want)
+			}
+			marker = FilingMarker("seter", "origin", gotKey, origin)
+		}
+	}
+}

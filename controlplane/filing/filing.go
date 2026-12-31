@@ -60,6 +60,12 @@ type Batch struct {
 	Investigation string
 	Drafts        []Draft
 
+	// These inputs come from the controller's recorded decision. All new
+	// issues in the batch inherit the same origin.
+	Action            issues.FilingAction
+	SourceOrigin      issues.FilingOrigin
+	DivisionAllowance issues.DivisionAllowance
+
 	spreadReview   string // Separate checkpoint and report refusals without a hold.
 	releaseBlocker string // Each blocker has its own intake and hold.
 }
@@ -129,6 +135,7 @@ type draftRecord struct {
 	ParentSettled bool                    `json:"parent_settled,omitempty"`
 	Workflow      *roles.OperatorWorkflow `json:"workflow,omitempty"`
 	Write         *draftWrite             `json:"write,omitempty"`
+	Origin        *issues.FilingOrigin    `json:"origin,omitempty"`
 	Found         *foundDraft             `json:"found,omitempty"`
 	Refusal       string                  `json:"refusal,omitempty"` // A definitive refusal of a spread draft's write.
 	// Every create and repair carries this same option. Once settled, it
@@ -225,11 +232,15 @@ func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
 		}
 		after = controlplane.Sooner(after, progress.After)
 		if progress.Unconfirmed || rec.Refusal != "" {
+			title := draft.Title.Markdown()
+			if rec.Write != nil {
+				title = rec.Write.Title
+			}
 			what := fmt.Sprintf("Draft %s (%s) has an unconfirmed create. Lookups read the App's open and closed issues updated since %s.",
-				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Create.LookupSince().Format(time.RFC3339))
+				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(title), rec.Create.LookupSince().Format(time.RFC3339))
 			if rec.Refusal != "" {
 				what = fmt.Sprintf("GitHub refused draft %s (%s): %s.",
-					field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(rec.Write.Title), rec.Refusal)
+					field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(title), rec.Refusal)
 			}
 			if p.batch.spreadReview != "" {
 				// Finish placement and field read-back for earlier drafts.

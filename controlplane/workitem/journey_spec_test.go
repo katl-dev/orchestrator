@@ -3,13 +3,16 @@ package workitem
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
@@ -528,6 +531,45 @@ func TestJourneySpecRequestRejectsOtherResults(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Reject leaving an outstanding journey spec waiting on a split that its
+// recorded grant forbids. Releasing the refusal must let the planner resume.
+func TestJourneySpecRequestRefusesUnofferedSplit(t *testing.T) {
+	f := setup(t, journeyLabels)
+	gh := f.setupStopHolds()
+	f.markedHead(true)
+	origin := filing.IssueOrigin{Key: "90/part", FilingOrigin: issues.FilingOrigin{Generation: 1, SplitDepth: 2}}
+	f.repo.issueAuthor = github.Actor{ID: botAccount}
+	f.repo.issueBody = "Deliver the terminal part.\n\n" + origin.Marker()
+	f.pass()
+	plan := f.grant(planner, 1)
+	f.sync(reportStop(t, plan, "design", ""))
+	f.pass()
+	f.pass()
+	triage := f.grant(triager, 2)
+	if strings.Contains(triage.Brief, "`split`") {
+		t.Fatalf("terminal origin received a split offer: %s", triage.Brief)
+	}
+	f.reportTriage(triage, fmt.Sprintf(twoPartSplit, "null"))
+	f.restart()
+	for range 6 {
+		f.pass()
+		f.phase(Done)
+		f.noGrant()
+	}
+	f.requireStopHold(gh, "split depth 2 does not permit division", "ordinary slots used 1/2")
+	if item := f.storedItem(); item.JourneyRequest == nil || item.Journey != nil {
+		t.Fatalf("unexpected journey state after refusal: %+v", item)
+	}
+
+	gh.labels = nil
+	f.now = f.now.Add(time.Second)
+	f.pass()
+	f.pass()
+	reportJourney(f, f.grant(planner, 3))
+	f.pass()
+	f.requireJourney(3, deliveredJourney)
 }
 
 // A late-mark request must leave the existing plan, risks, and merge

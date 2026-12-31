@@ -139,7 +139,7 @@ func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 	if g.cachedState != "" {
 		return github.Issue{Number: n, State: g.cachedState, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
 	}
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone}, nil
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, FieldValues: g.fieldValues, Milestone: g.milestone, Author: g.issueAuthor, Body: g.issueBody}, nil
 }
 
 func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, error) {

@@ -68,6 +68,7 @@ func TestParseSchemaExample(t *testing.T) {
 	want := Work{
 		Concurrent:   4,
 		ReviewRounds: 2,
+		Triages:      2,
 		ReadyLabel:   "approved",
 		RescopeAt:    issues.DollarsByRisk{Ordinary: 5, Risky: 10},
 		SpendCap:     SpendCap{Ordinary: 12.5, Risky: 30},
@@ -136,6 +137,7 @@ func TestParseWorkDefaults(t *testing.T) {
 	defaults := Work{
 		Concurrent:   5,
 		ReviewRounds: 3,
+		Triages:      2,
 		ReadyLabel:   "ready",
 		RescopeAt:    issues.DollarsByRisk{Ordinary: 5, Risky: 10},
 		SpendCap:     SpendCap{Ordinary: 20, Risky: 40},
@@ -152,13 +154,14 @@ func TestParseWorkDefaults(t *testing.T) {
 
 	// A key that is present replaces only itself, and an explicit zero is not
 	// taken for an absent key.
-	cfg, err = Parse([]byte(base + "[work]\ngrace = { top = \"2m\" }\nconcurrent = 0\nsession_wait = { other = \"0s\" }\n"))
+	cfg, err = Parse([]byte(base + "[work]\ngrace = { top = \"2m\" }\nconcurrent = 0\ntriages = 0\nsession_wait = { other = \"0s\" }\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := defaults
 	want.Grace.Top = minutes(2)
 	want.Concurrent = 0
+	want.Triages = 0
 	want.SessionWait.Other = minutes(0)
 	if cfg.Work != want {
 		t.Errorf("partial work = %+v, want %+v", cfg.Work, want)
@@ -410,6 +413,7 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"unknown ceiling key", base + "[work]\nrescope_at = { unknown = 1.0 }\n", "work.rescope_at.unknown"},
 		{"negative concurrent", base + "[work]\nconcurrent = -1\n", "work.concurrent"},
 		{"negative review rounds", base + "[work]\nreview_rounds = -1\n", "work.review_rounds"},
+		{"negative triages", base + "[work]\ntriages = -1\n", "work.triages"},
 		{"negative ordinary spend cap", base + "[work]\nspend_cap = { ordinary = -1.0 }\n", "work.spend_cap.ordinary"},
 		{"negative risky spend cap", base + "[work]\nspend_cap = { risky = -1.0 }\n", "work.spend_cap.risky"},
 		{"negative ceiling", base + "[work]\nrescope_at = { ordinary = -1.0 }\n", "work.rescope_at.ordinary"},

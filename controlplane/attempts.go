@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/internal/buildidentity"
 	"github.com/katl-dev/orchestrator/internal/spreadread"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -60,12 +61,40 @@ type Grant struct {
 // TriageInput binds a triage lease to the scope and stop shown in its brief.
 // BriefPR and BriefPRHead on the same grant identify the open PR, if any.
 type TriageInput struct {
-	SourceRevision  string `json:"source_revision"`
-	RewriteRevision string `json:"rewrite_revision,omitempty"`
-	Plan            int64  `json:"plan,omitempty"`
-	Stop            string `json:"stop"`
-	PRBase          string `json:"pr_base,omitempty"`
-	PriorMergedPRs  []int  `json:"prior_merged_prs,omitempty"`
+	SourceRevision  string        `json:"source_revision"`
+	RewriteRevision string        `json:"rewrite_revision,omitempty"`
+	Plan            int64         `json:"plan,omitempty"`
+	Stop            string        `json:"stop"`
+	PRBase          string        `json:"pr_base,omitempty"`
+	PriorMergedPRs  []int         `json:"prior_merged_prs,omitempty"`
+	Mode            TriageMode    `json:"mode,omitempty"`
+	Limits          *TriageLimits `json:"limits,omitempty"`
+	// Nil is a legacy grant. An empty list records that no scope choice was offered.
+	ScopeChoices []string `json:"scope_choices"`
+}
+
+type TriageMode string
+
+const (
+	TriageFinal      TriageMode = "final"
+	TriageRestricted TriageMode = "restricted"
+)
+
+// TriageLimits records the filing origin and allowance before this grant.
+// Ordinary triage has an empty mode, including grants made before accounting.
+type TriageLimits struct {
+	OriginKey      string              `json:"origin_key,omitempty"`
+	Origin         issues.FilingOrigin `json:"origin"`
+	OrdinaryUsed   int                 `json:"ordinary_used"`
+	OrdinaryLimit  int                 `json:"ordinary_limit"`
+	FinalLinksUsed int                 `json:"final_links_used"`
+}
+
+func (l TriageLimits) DivisionAllowance() issues.DivisionAllowance {
+	return issues.DivisionAllowance{
+		OrdinarySlotsRemaining: max(0, l.OrdinaryLimit-l.OrdinaryUsed),
+		FinalLinksUsed:         l.FinalLinksUsed,
+	}
 }
 
 // SpikeDependant is an open issue blocked by a spike. Title is empty when

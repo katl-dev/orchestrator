@@ -56,7 +56,7 @@ func TestReleaseBlockerFilingRecovery(t *testing.T) {
 		t.Fatalf("repeated filing = %+v, %v, creates %v", result, err, f.api.Created)
 	}
 	posted := f.api.Created[0]
-	marker := issues.Marker(issues.ToolPrefix, OriginKind, "7/final-head")
+	marker := issues.FilingMarker(issues.ToolPrefix, OriginKind, "7/final-head", issues.FilingOrigin{})
 	if !strings.Contains(posted.Body, marker) || f.api.FieldValues[100]["Priority"] != "p0" {
 		t.Fatalf("blocker = %+v, fields %v", posted, f.api.FieldValues[100])
 	}

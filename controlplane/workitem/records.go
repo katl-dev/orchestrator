@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/queue"
@@ -133,9 +134,10 @@ type itemRecord struct {
 	JourneyRequest  *journeyRequest   `json:"journey_request,omitempty"`
 	JourneyRuns     []journeyRun      `json:"journey_runs,omitempty"`
 
-	WorkflowSeeded bool               `json:"workflow_seeded,omitempty"`
-	Workflows      []workflowRevision `json:"workflows,omitempty"`
-	WorkflowUse    workflowUse        `json:"workflow_use,omitzero"`
+	FilingOrigin   *filing.IssueOrigin `json:"filing_origin,omitempty"`
+	WorkflowSeeded bool                `json:"workflow_seeded,omitempty"`
+	Workflows      []workflowRevision  `json:"workflows,omitempty"`
+	WorkflowUse    workflowUse         `json:"workflow_use,omitzero"`
 }
 
 func (item itemRecord) issueRewrite(generation int64) *admission.IssueRewrite {
@@ -192,6 +194,13 @@ func (item itemRecord) journeyOutstandingAtClose(cfg target.Journeys) bool {
 func (item itemRecord) needsJourneySpec(pr *PRFact) bool {
 	return item.JourneyRequired && item.Journey == nil && pr != nil &&
 		pr.Head != "" && (!pr.Closed || pr.Merged)
+}
+
+// A merged change can still need a planner after the issue closes, including
+// when a live label first marks the change as user-facing on this pass.
+func (item itemRecord) mergedJourneyMayNeedOrigin(f Facts) bool {
+	return f.PR != nil && f.PR.Merged && item.Journey == nil &&
+		(item.JourneyRequired || f.IssueUserFacing || f.PR.UserFacing)
 }
 
 func (item itemRecord) requestedJourney(pr *PRFact) bool {

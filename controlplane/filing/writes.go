@@ -21,14 +21,49 @@ const (
 // Only an App-authored body's footer marker is authoritative. Intake, workflow
 // recovery, and the Investigator grant all rely on this check.
 func LoopOrigin(issue github.Issue, app int64) (key string, ok bool) {
-	if issue.Author.ID != app {
+	if !appAuthoredIssue(issue, app) {
 		return "", false
+	}
+	return issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind)
+}
+
+// IssueOrigin identifies a filed issue's original draft and inherited bounds.
+type IssueOrigin struct {
+	Key string `json:"key"`
+	issues.FilingOrigin
+}
+
+// ReadLoopOrigin reads the bounds under the same trust check as LoopOrigin.
+func ReadLoopOrigin(issue github.Issue, app int64) (IssueOrigin, bool) {
+	if !appAuthoredIssue(issue, app) {
+		return IssueOrigin{}, false
 	}
 	return originMarker(issue.Body)
 }
 
-func originMarker(body string) (string, bool) {
-	return issues.MarkerKey(body, issues.ToolPrefix, OriginKind)
+func appAuthoredIssue(issue github.Issue, app int64) bool {
+	return app > 0 && issue.Author.ID == app
+}
+
+func originMarker(body string) (IssueOrigin, bool) {
+	key, origin, ok := issues.ReadFilingMarker(body, issues.ToolPrefix, OriginKind)
+	return IssueOrigin{Key: key, FilingOrigin: origin}, ok
+}
+
+func (o IssueOrigin) Marker() string {
+	return issues.FilingMarker(issues.ToolPrefix, OriginKind, o.Key, o.FilingOrigin)
+}
+
+func (rec *draftRecord) inheritedOrigin() *issues.FilingOrigin {
+	if rec.Origin != nil {
+		return rec.Origin
+	}
+	if rec.Write != nil {
+		if origin, ok := originMarker(rec.Write.Body); ok {
+			return &origin.FilingOrigin
+		}
+	}
+	return nil
 }
 
 func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (github.Progress, error) {
@@ -39,21 +74,20 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	if rec.overLimit() || newIssue && rec.Standing != 0 {
 		return github.Progress{Done: true}, nil
 	}
-	if rec.Write == nil && rec.Create.ObjectID == 0 {
-		// Older records had only the decision. Preserve it and materialise
-		// the write from the submitted draft on the first resumed pass.
-		if err := p.planWrite(draft, rec); err != nil {
-			return github.Progress{}, err
-		}
-		if err := p.save(ctx, p.activeState(), ""); err != nil {
-			return github.Progress{}, err
-		}
-	}
 	key := p.markerKey(draft.Key)
 	kind := OriginKind
 	scope := github.Scope{
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			return p.filer.originIssues(ctx, key, rec)
+		},
+		Prepare: func(context.Context) error {
+			if rec.Write != nil {
+				return nil
+			}
+			// Older records may lack a write plan. An uncertain create gets
+			// its lookup first, so its App marker can recover the old bounds.
+			// A new POST saves this plan together with the create intent.
+			return p.planWrite(draft, rec)
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// The App-only marker lookup finds a successful POST on retry.
@@ -120,7 +154,16 @@ func (f *Filer) originIssues(ctx context.Context, key string, rec *draftRecord) 
 	slices.SortFunc(found, func(a, b github.Issue) int { return cmp.Compare(a.Number, b.Number) })
 	var objects []github.Keyed
 	for _, issue := range found {
-		if marker, ok := originMarker(issue.Body); ok && marker == key {
+		if observed, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind); ok && observed == key {
+			// KeyedCreate adopts the earliest matching issue. A legacy intent
+			// without saved bounds can recover them from that same issue.
+			// Invalid bounds do not erase evidence of the keyed create.
+			if len(objects) == 0 && rec.Origin == nil {
+				rec.Origin = rec.inheritedOrigin()
+				if origin, ok := originMarker(issue.Body); rec.Origin == nil && ok {
+					rec.Origin = &origin.FilingOrigin
+				}
+			}
 			objects = append(objects, github.Keyed{ID: int64(issue.Number), Kind: OriginKind, Key: key})
 		}
 	}
@@ -135,7 +178,15 @@ func (p *pass) planWrite(draft Draft, rec *draftRecord) error {
 	}
 	key := p.markerKey(draft.Key)
 	if rec.Match == 0 {
-		body = p.issueBody(body, rec) + "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, key)
+		if rec.Origin == nil {
+			origin, err := issues.DeriveFilingOrigin(p.batch.Action, p.batch.SourceOrigin, p.batch.DivisionAllowance)
+			if err != nil {
+				return err
+			}
+			rec.Origin = &origin
+		}
+		origin := IssueOrigin{Key: key, FilingOrigin: *rec.Origin}
+		body = p.issueBody(body, rec) + "\n\n" + origin.Marker()
 	} else {
 		body = fmt.Sprintf("Draft from #%d\n\n**%s**\n\n%s\n\n%s",
 			p.batch.Source, title, body, issues.Marker(issues.ToolPrefix, draftKind, key))

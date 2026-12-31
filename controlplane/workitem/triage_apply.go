@@ -144,22 +144,32 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 	// After release the checks run again against the same decision and intents.
 	if d.Progress.Refusal != "" {
 		cause := fmt.Sprintf("%s-%d", d.holdCause(), d.Progress.HoldRound)
-		if f.Hold && !slices.Contains(f.activeStopHolds, cause) {
+		if !f.canStepStopHold(cause) {
 			return interval, nil
 		}
 		steps := "Resolve the stated conflict on GitHub, then release the hold to recheck the recorded decision."
-		if direct || decodeErr != nil {
+		if direct || decodeErr != nil || d.checkTriageChoice(choice.Action) != nil {
 			steps = "Leave guidance on the issue. Releasing the hold resumes work without this decision."
 		} else if existing {
 			steps = "Fix the stated conflict on GitHub, then release the hold to apply the decision. If it still cannot be applied, work resumes without it."
+		}
+		why := d.Progress.Refusal
+		what := fmt.Sprintf("Application of triage generation %d is paused.", d.Generation)
+		if decodeErr == nil && choice.Action != "" {
+			what = fmt.Sprintf("Application of %s from triage generation %d is paused.", field.CodeSpan(choice.Action), d.Generation)
+		}
+		if d.Input != nil && d.Input.Limits != nil {
+			limits := f.triageLimits()
+			limits.OriginKey, limits.Origin = d.Input.Limits.OriginKey, d.Input.Limits.Origin
+			why += "\n\n" + describeTriageLimits(limits)
 		}
 		state, next, err := r.decisions.Hold(ctx, decisions.HoldRequest{
 			Number:   item.Issue,
 			Category: decisions.HoldStop,
 			Cause:    cause,
 			Heading:  "A recorded triage decision needs attention",
-			What:     fmt.Sprintf("Application of triage generation %d is paused.", d.Generation),
-			Why:      d.Progress.Refusal,
+			What:     what,
+			Why:      why,
 			Steps:    steps,
 		})
 		if err != nil || state != decisions.Released {
@@ -195,7 +205,7 @@ func (r reconciler) stepTriage(ctx context.Context, row *controlplane.Resource, 
 	// newly merged delivery can supersede even a decision they have yet to stage.
 	rewrite := item.issueRewrite(d.Generation)
 	shared := rewrite != nil || d.Progress.Disposal != nil || len(d.Progress.Releases) != 0 || len(d.Progress.Transfers) != 0
-	if !direct && !existing && !shared && (f.PR == nil || !f.PR.Merged) {
+	if !direct && !existing && !shared && (f.PR == nil || !f.PR.Merged) && d.checkTriageChoice(choice.Action) == nil {
 		return interval, nil
 	}
 
@@ -344,6 +354,9 @@ func (d triageDecision) effectObserved(f Facts, action string) bool {
 }
 
 func (r reconciler) checkTriageDecision(ctx context.Context, key controlplane.Key, d triageDecision, f Facts, choice triageChoice) (string, error) {
+	if err := d.checkTriageChoice(choice.Action); err != nil {
+		return "", err
+	}
 	switch choice.Action {
 	case "retry":
 		if strings.TrimSpace(choice.Guidance) == "" {

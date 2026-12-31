@@ -11,7 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
-	"github.com/katl-dev/orchestrator/issues"
 )
 
 // rewriteTriageBody stages or resumes the body effect of a checked change or
@@ -66,8 +65,8 @@ func (r reconciler) rewriteTriageBody(ctx context.Context, row *controlplane.Res
 	}
 	if edit == nil {
 		output := strings.TrimSpace(field.Neutralise(d.Replacement))
-		if origin, ok := filing.LoopOrigin(source, app); ok {
-			output += "\n\n" + issues.Marker(issues.ToolPrefix, filing.OriginKind, origin)
+		if origin, ok := filing.ReadLoopOrigin(source, app); ok {
+			output += "\n\n" + origin.Marker()
 		}
 		if output == source.Body {
 			return true, nil

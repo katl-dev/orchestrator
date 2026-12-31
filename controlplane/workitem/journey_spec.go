@@ -86,7 +86,7 @@ func (r reconciler) requestJourneySpec(ctx context.Context, key controlplane.Key
 		stop := stopFacts.currentStop()
 		switch stop.phase {
 		case WaitMaintainer:
-			return r.keepStopHold(ctx, key, item.Issue, stop)
+			return r.keepStopHold(ctx, key, item.Issue, stop, f)
 		case ToTriage:
 			if f.Hold || f.Unanswered || !stop.grantTriager {
 				return 0, nil
@@ -96,7 +96,7 @@ func (r reconciler) requestJourneySpec(ctx context.Context, key controlplane.Key
 				return 0, err
 			}
 			stop.holdReason = oversizedTriageReason
-			return r.keepStopHold(ctx, key, item.Issue, stop)
+			return r.keepStopHold(ctx, key, item.Issue, stop, f)
 		}
 	}
 	if f.Hold || f.Unanswered {

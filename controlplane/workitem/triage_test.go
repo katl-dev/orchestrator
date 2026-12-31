@@ -31,6 +31,13 @@ const (
 	replacementText    = "**Done when:** A fresh delivery handles the reduced scope.\n"
 	maintainerDecision = `{"action":"maintainer","reason":"The operator owns the fixture.","guidance":null,"blocked_by":null,"release_dependants":null,"draft":null,"mode":null,"mode_reason":null,"pr_disposition":null,"evidence":null,"statement":{"category":"access","missing":"Fixture access","blocks":"The fixture is private.","why":"Access must be granted.","steps":"Grant fixture access."}}`
 	triageOpenDecision = "Decide which input the check accepts."
+	twoPartSplit       = `{
+		"action":"split","reason":"The two deliveries can land in order.",
+		"guidance":"Land collection before reporting.","pr_disposition":%s,"release_dependants":[],
+		"parts":[
+			{"key":"collect","title":"Collect results","body":"**Done when:** Results are captured.","outcome":"Results are available.","design":"docs/design/issues.md","workflow":null,"defect":"none"},
+			{"key":"report","title":"Report results","body":"**Done when:** A report cites the results.","outcome":"Results reach readers.","design":"docs/design/issues.md","workflow":null,"defect":"none"}
+		]}`
 )
 
 func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest string) controlplane.AttemptReport {
@@ -70,6 +77,8 @@ func reportStop(t *testing.T, grant controlplane.LeaseGrant, kind, suggest strin
 		doc["summary"], doc["commit"], doc["risks"], doc["decisions"], doc["follow_ups"], doc["met"], doc["journey"] = nil, nil, nil, nil, nil, nil, nil
 	case debugger:
 		doc["commit"], doc["cause"], doc["ruled_out"] = nil, nil, nil
+	case investigator:
+		delete(doc, "workflow")
 	}
 	body, err := json.Marshal(doc)
 	if err != nil {
@@ -968,6 +977,7 @@ func TestWorkItemReviewStopCountsLaterPlan(t *testing.T) {
 	f := Facts{
 		PR:          &PRFact{Head: "head"},
 		lastRelease: release,
+		triageLimit: 2,
 		Attempts: []controlplane.AttemptRecord{
 			{Generation: 1, Granted: release},
 			{Generation: 2, Granted: release.Add(time.Second)},
