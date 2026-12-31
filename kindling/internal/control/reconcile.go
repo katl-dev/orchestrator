@@ -201,6 +201,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		o.Ledger, o.Suspended = doc.Ledger, nil
 	}
+	if err := s.considerPlanningTrial(ctx, &o, act, doc, v.PR != nil); err != nil {
+		return err
+	}
 
 	s.mu.Lock()
 	wake := s.board.Settle(s.viewLocked(), lane.Outcome{

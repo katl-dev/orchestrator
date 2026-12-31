@@ -30,7 +30,8 @@ const (
 	// Version 9 protects retired spread names, their successors and unit levels.
 	// Version 10 protects issue completions and pending closes.
 	// Version 11 protects failed merge-group jobs carried by rebases.
-	storeVersion          = 11
+	// Version 12 protects the planning trial's one-time enrollment.
+	storeVersion          = 12
 	legacyManifestVersion = 1
 	legacyArchiveSuffix   = ".imported"
 )
@@ -187,6 +188,9 @@ func (s *Store) Create(repo string) (created bool, imported int, err error) {
 			if _, err := tx.Exec(membershipSchema); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(planningTrialSchema); err != nil {
+				return err
+			}
 			count, err := s.importLegacy(tx, repo)
 			if err != nil {
 				return err
@@ -219,6 +223,11 @@ func (s *Store) Create(repo string) (created bool, imported int, err error) {
 			if version < 9 {
 				// Check old path keys once the window job has the cursor tree.
 				if _, err := tx.Exec(`UPDATE spread_review SET document = json_set(document, '$.CheckLegacyPaths', json('true'))`); err != nil {
+					return err
+				}
+			}
+			if version < 12 {
+				if _, err := tx.Exec(planningTrialSchema); err != nil {
 					return err
 				}
 			}

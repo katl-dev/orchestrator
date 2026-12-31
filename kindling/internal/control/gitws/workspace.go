@@ -323,6 +323,20 @@ func (w *Workspace) Changes(ctx context.Context, from, to string, paths []string
 	}, from, to, paths...)
 }
 
+// TreePathMatches applies the same pathspecs as Changes to a path in a
+// pinned tree. Diffing from the empty tree gives Git the entire tree to match.
+func (w *Workspace) TreePathMatches(ctx context.Context, tree, path string, pathspecs []string) (bool, error) {
+	if len(pathspecs) == 0 {
+		return false, nil
+	}
+	empty, err := w.Git(ctx, w.Mirror(), nil, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return false, err
+	}
+	matched, err := w.Changes(ctx, empty, tree, pathspecs)
+	return slices.Contains(matched, path), err
+}
+
 // ChangeID names the change rev makes against its merge base with base: the
 // hash of that diff, byte for byte. Two revs with the same ID make the same
 // change whatever they are based on, so it is the one definition of "the same

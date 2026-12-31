@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
@@ -37,6 +38,10 @@ func (rd *Reader) Read(ctx context.Context, n int) (Observation, error) {
 // has already read.
 func (rd *Reader) ReadIssue(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
 	o, err := rd.observeIssueState(ctx, v, doc)
+	if err != nil {
+		return o, err
+	}
+	o.Trial, err = rd.Store.ObservePlanningTrial(o.Issue.Number, time.Now)
 	if err != nil {
 		return o, err
 	}
