@@ -691,9 +691,12 @@ in the repository that wait on it, directly or indirectly. Priority inheritance
 includes waiters outside the work selection. Each resync recomputes it from
 the open graph.
 
-Ready p0 work comes first. Within p0 and within the rest, kindling orders work
-by whether it has a pull request or ledger entry, effective priority, how many
-selected issues wait on it, and finally the lower issue number. A job already
+Ready p0 work comes first. Within p0 and within the rest, work with a pull
+request or ready for its first author goes ahead of work that needs a planner
+run. A plan in force or an applicable `kindling/no-plan` label makes a task
+ready for its first author. A retired plan puts it back with work that needs
+a planner run. Ties go to effective priority, how many selected issues wait on
+the issue, and finally the lower issue number. A job already
 under way and waiting for a slot goes ahead of fresh work below p0. Kindling
 uses the same issue rank for its queue and status. Holds and blockers still
 gate admission. An issue queued for five minutes is looked at ahead of

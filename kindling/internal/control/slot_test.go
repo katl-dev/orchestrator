@@ -356,7 +356,7 @@ func TestQueuedIssueThatHasNotAskedHoldsNoSlotBack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := slotFixture(2)
-			s.rankBy(map[int]backlog.Key{1: {Number: 1, Started: true}, 2: {Number: 2}})
+			s.rankBy(map[int]backlog.Key{1: {Number: 1}, 2: {Number: 2, NeedsPlan: true}})
 			switch {
 			case tc.running:
 				defer holdSlot(t, s, 1)()

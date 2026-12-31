@@ -238,7 +238,7 @@ func TestPlannedAheadCountsImplementationsWaitingForSlots(t *testing.T) {
 
 // Reject requiring another resync after a merge to start a held plan.
 func TestPlannedAheadStartsAfterMerge(t *testing.T) {
-	h := &scriptedReviewer{results: []string{planResult(t)}}
+	h := &scriptedReviewer{results: []string{capMetResult(), planResult(t)}}
 	f, ctx := implementationCapFixture(t, 1, h)
 	cfg := f.s.config()
 	f.s.setSlots(0)
@@ -268,8 +268,15 @@ func TestPlannedAheadStartsAfterMerge(t *testing.T) {
 	}
 	f.s.sched.Done(7)
 	f.s.setSlots(1)
+	if n := f.stepCapQueue(ctx); n != 9 {
+		t.Fatalf("next queued issue after merge = #%d, want ready direct task #9", n)
+	}
+	f.s.inflight.Wait()
+	if n := f.stepCapQueue(ctx); n != 9 {
+		t.Fatalf("queued issue after direct task finished = #%d, want #9 for closure", n)
+	}
 	if n := f.stepCapQueue(ctx); n != 8 {
-		t.Fatalf("next queued issue after merge = #%d, want #8", n)
+		t.Fatalf("next queued issue after closure = #%d, want held planner #8", n)
 	}
 	f.s.inflight.Wait()
 	doc, err := f.s.store.Load(8)
@@ -792,8 +799,8 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		f.s.resync(ctx)
-		// Both observations start, then the task completes first.
-		for _, want := range []int{12, 7} {
+		// Both observations start in issue-number order, then the task completes first.
+		for _, want := range []int{7, 12} {
 			if got, ok := f.s.sched.Next(ctx); !ok || got != want {
 				t.Fatalf("dequeued issue #%d, want #%d", got, want)
 			}
@@ -853,8 +860,8 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 			}
 		}
 		f.s.resync(ctx)
-		reconcileNext(12)
 		reconcileNext(7)
+		reconcileNext(12)
 		checkTask(t, f, true)
 
 		skipPRIssue(f, true)

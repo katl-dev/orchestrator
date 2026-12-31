@@ -157,6 +157,7 @@ func OrderEntry(cfg target.Config, repository string, issue github.Issue) (entry
 func orderEntry(cfg target.Config, repository string, issue github.Issue, facts issues.LabelFacts) (entry controlplane.OrderIssue, blockers []int, foreign bool) {
 	priority := cfg.Priority.Rank(issue.FieldValues[cfg.Priority.Field])
 	selected := !facts.Excluded && (facts.Kind == "task" || (facts.Kind == "design" && priority > 0))
+	needsPlan := facts.Kind == "task" && (!facts.NoPlan || issues.HasLabel(maps.Keys(issue.Labels), cfg.Risk.Label))
 	for _, ref := range issue.BlockedBy {
 		if strings.EqualFold(ref.Repository, repository) {
 			blockers = append(blockers, ref.Number)
@@ -164,5 +165,5 @@ func orderEntry(cfg target.Config, repository string, issue github.Issue, facts 
 			foreign = true
 		}
 	}
-	return controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected}, blockers, foreign
+	return controlplane.OrderIssue{Number: issue.Number, Priority: priority, Selected: selected, NeedsPlan: needsPlan}, blockers, foreign
 }

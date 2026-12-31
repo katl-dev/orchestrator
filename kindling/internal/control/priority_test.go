@@ -20,7 +20,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/author"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
-	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -62,10 +61,8 @@ func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 // promotions, and cross-repository dependencies and parents sharing local
 // numbers. An unreadable lineage must also leave the rest of the queue usable.
 func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
-	f := priorityFixture(t, issue.LabelTask)
+	f := priorityFixture(t, issue.LabelTask, issue.LabelNoPlan)
 	f.s.setSlots(0)
-	f.record(decidetest.FailedRow(config.RoleImplementer, "", decidetest.WithStarted(time.Now())))
-	f.must() // reconcile observes issue 7's ledger
 	f.add(githubtest.Prioritised(githubtest.Labelled(11, issue.LabelTask), "p2"))
 	f.add(githubtest.Prioritised(githubtest.Labelled(12, issue.LabelTask), "p1"))
 	f.add(githubtest.Labelled(13, issue.LabelTask))

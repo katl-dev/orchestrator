@@ -42,13 +42,14 @@ func ExplicitPriority(i github.Issue) Priority {
 // with the release keys added. Joining them is worth it once kindling ranks
 // through controlplane or the Scope controller replaces this scheduler.
 //
-// Key orders p0 ahead of other work. Within either group, started work
-// goes first, then effective priority, selected dependants and issue age.
+// Key orders p0 ahead of other work. Within either priority band, work
+// needing a planner run follows other work. Ties go to effective priority,
+// selected dependants and issue number.
 type Key struct {
-	Number   int
-	Started  bool // a pull request or a ledger entry exists
-	Priority Priority
-	Unblocks int
+	Number    int
+	NeedsPlan bool
+	Priority  Priority
+	Unblocks  int
 }
 
 // Before reports whether a ranks ahead of b.
@@ -56,8 +57,8 @@ func (a Key) Before(b Key) bool {
 	switch {
 	case (a.Priority == P0) != (b.Priority == P0):
 		return a.Priority == P0
-	case a.Started != b.Started:
-		return a.Started
+	case a.NeedsPlan != b.NeedsPlan:
+		return !a.NeedsPlan
 	case a.Priority != b.Priority:
 		return a.Priority > b.Priority
 	case a.Unblocks != b.Unblocks:
@@ -68,10 +69,10 @@ func (a Key) Before(b Key) bool {
 
 // Keys includes all open local issues, including holders whose issues are
 // no longer selected. Only selected waiters contribute to the tie-break.
-func Keys(issues []github.Issue, selected, started map[int]bool, blockedBy map[int][]int) map[int]Key {
+func Keys(issues []github.Issue, selected, needsPlan map[int]bool, blockedBy map[int][]int) map[int]Key {
 	keys := make(map[int]Key, len(issues))
 	for _, i := range issues {
-		keys[i.Number] = Key{Number: i.Number, Started: started[i.Number], Priority: ExplicitPriority(i)}
+		keys[i.Number] = Key{Number: i.Number, NeedsPlan: needsPlan[i.Number], Priority: ExplicitPriority(i)}
 	}
 	dependants(issues, selected, blockedBy, keys)
 	return keys

@@ -669,10 +669,10 @@ func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
 	}
 }
 
-// Reject ranking a suspended first attempt as fresh when it has no PR or ledger.
-func TestSwitchRanksSuspendedJobAheadOfFreshWork(t *testing.T) {
+// Reject ranking a suspended direct implementation with work that needs planning.
+func TestSwitchRanksSuspendedDirectImplementationAheadOfPlanning(t *testing.T) {
 	f := priorityFixture(t, issue.LabelTask)
-	f.add(githubtest.Labelled(8, issue.LabelTask))
+	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
 	if err := f.s.store.Edit(8, func(d *issue.Document) {
 		d.Suspended = &issue.SuspendedJob{Kind: "implement"}
 	}); err != nil {

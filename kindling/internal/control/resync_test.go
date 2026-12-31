@@ -336,7 +336,7 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	f.s.resync(ctx)
-	want := []int{15, 13, 12, 11, 10, 8, 9, 14}
+	want := []int{15, 10, 13, 12, 11, 8, 9, 14}
 	var got []int
 	for f.s.queueLen() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)

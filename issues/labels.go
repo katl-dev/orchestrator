@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"iter"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -139,6 +140,20 @@ func (l Labels) EpicPass(issueType string, current []string) (add, remove []stri
 // SameLabel reports whether two spellings name the same label under Unicode case folding.
 func SameLabel(a, b string) bool {
 	return strings.EqualFold(a, b)
+}
+
+// HasLabel reports whether labels contains the configured name. An empty
+// name disables the check.
+func HasLabel(labels iter.Seq[string], name string) bool {
+	if name == "" {
+		return false
+	}
+	for label := range labels {
+		if SameLabel(label, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func labelIndex(labels []string, name string) int {

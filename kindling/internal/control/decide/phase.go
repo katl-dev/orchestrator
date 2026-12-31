@@ -679,7 +679,7 @@ func (c Cascade) step(o Facts, limits config.Limits) Action {
 			last.Need != nil && last.Need.Kind == ledger.NeedHandover && ledger.Authored(*last, o.AuthorRole()) {
 			return c.implement(o, limits, nil, "retry after the handover")
 		}
-		if needsPlan(o) {
+		if o.NeedsPlannerRun() {
 			return c.plan(o, limits)
 		}
 		if wait, ok := AtCap(o, limits); ok {
@@ -784,16 +784,12 @@ func (c Cascade) step(o Facts, limits config.Limits) Action {
 	}
 }
 
-// needsPlan reports whether the issue gets a plan before its first implementer
-// attempt: its change is written by the implementer, no pull request exists yet
-// and no plan is in force. A design issue is never planned, because the designer
-// decides in its change what a plan would.
-//
-// An issue labelled kindling/no-plan, such as a task a design drafted, goes
-// straight to the implementer, unless it carries the risk label. A replan plans
-// whatever the label, because step reaches the planner through o.replan.
-func needsPlan(o Facts) bool {
-	return o.AuthorRole() == config.RoleImplementer && o.PR == nil && !o.PlanInForce() && !o.NoPlan
+// NeedsPlannerRun reports whether work without a pull request ranks as
+// needing a planner. A pending replacement plan takes precedence over the
+// no-plan label. Only the implementer needs an initial plan.
+func (o Facts) NeedsPlannerRun() bool {
+	return o.PR == nil && !o.PlanInForce() &&
+		(o.Replan != nil || o.AuthorRole() == config.RoleImplementer && !o.NoPlan)
 }
 
 // planFirst sends the stop of an implementer issue that has never had a plan

@@ -28,23 +28,16 @@ func (r *Ranking) Before(a, b int) bool { return r.Of(a).Before(r.Of(b)) }
 // Urgent reports whether issue n is effectively p0.
 func (r *Ranking) Urgent(n int) bool { return r.Of(n).Priority == P0 }
 
-// Next returns the ranking of a new resync. An issue seen started stays
-// started, since the ledger that showed it is absent from the resync.
-func (r *Ranking) Next(keys map[int]Key) *Ranking {
-	for n, k := range keys {
-		if r.Of(n).Started {
-			k.Started = true
-			keys[n] = k
-		}
-	}
+// NewRanking takes ownership of the keys of a new resync.
+func NewRanking(keys map[int]Key) *Ranking {
 	return &Ranking{keys: keys}
 }
 
-// MarkStarted ranks issue n as started. The caller must exclude a concurrent
-// replacement of the ranking by Next, which would lose the mark.
-func (r *Ranking) MarkStarted(n int) {
+// SetNeedsPlan changes just the planning key. The caller serializes writes
+// with other updates and replacement of the ranking.
+func (r *Ranking) SetNeedsPlan(n int, needsPlan bool) {
 	k := r.Of(n)
-	k.Started = true
+	k.NeedsPlan = needsPlan
 	r.Set(k)
 }
 
