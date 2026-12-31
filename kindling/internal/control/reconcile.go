@@ -152,9 +152,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	if o.Suspended != nil || o.PR != nil || len(o.Ledger.Attempts) > 0 {
-		s.markStarted(n)
-	}
+	s.setNeedsPlan(n, o.NeedsPlannerRun())
 	if err := s.judgments.Link(ctx, o.Facts, doc); err != nil {
 		return err
 	}
@@ -422,9 +420,19 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.running, n)
+		requeue := err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, errCeilingReobserve)
+		if requeue && o.PR == nil {
+			// Offer the freed slot using the plan in force after the job.
+			doc, err := s.store.Read(n)
+			if err == nil {
+				s.ranks.SetNeedsPlan(n, s.reader.Planning(o.Issue, doc).NeedsPlannerRun())
+			} else {
+				s.log.Error("read issue state after job", "issue", n, "err", err)
+			}
+		}
 		// A draining kindling takes no further step, so nothing is requeued;
 		// the next run reads the issue's state from GitHub and the store.
-		s.sched.End(n, err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, errCeilingReobserve))
+		s.sched.End(n, requeue)
 	}()
 	return nil
 }

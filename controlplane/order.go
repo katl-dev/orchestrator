@@ -14,8 +14,8 @@ type OrderIssue struct {
 	Priority int
 	// Selected marks an issue that counts as waiting work for its blockers.
 	Selected bool
-	// Started marks work with a pull request or an attempt in its history.
-	Started bool
+	// NeedsPlan marks work that needs a planner run before implementation.
+	NeedsPlan bool
 	// ReleasePath marks an admitted finding or backport of a cut release, and
 	// the Release controller's attempts for a release from its cut until its
 	// final publishes or it is abandoned, and for the release its cut opened.
@@ -55,14 +55,14 @@ type Ranked struct {
 }
 
 type orderKey struct {
-	number   int
-	ready    bool
-	path     bool
-	top      bool
-	started  bool
-	priority int
-	release  int // plan index; later for milestone issues outside the plan, last outside the milestone
-	unblocks int
+	number    int
+	ready     bool
+	path      bool
+	top       bool
+	needsPlan bool
+	priority  int
+	release   int // plan index; later for milestone issues outside the plan, last outside the milestone
+	unblocks  int
 }
 
 // WorkOrder ranks ready work by the keys of docs/design/control-plane.md#the-work-order
@@ -124,7 +124,7 @@ func effectiveKeys(in OrderInput) map[int]*orderKey {
 	}
 	keys := make(map[int]*orderKey, len(open))
 	for n, i := range open {
-		keys[n] = &orderKey{number: n, ready: i.Ready, path: i.ReleasePath, started: i.Started, priority: i.Priority}
+		keys[n] = &orderKey{number: n, ready: i.Ready, path: i.ReleasePath, needsPlan: i.NeedsPlan, priority: i.Priority}
 	}
 
 	// Each open issue carries its priority, its release-path mark and, when
@@ -162,7 +162,7 @@ func compareOrder(a, b *orderKey) int {
 	return cmp.Or(
 		cmpTrueFirst(a.path, b.path),
 		cmpTrueFirst(a.top, b.top),
-		cmpTrueFirst(a.started, b.started),
+		cmpTrueFirst(b.needsPlan, a.needsPlan),
 		cmp.Compare(b.priority, a.priority),
 		cmp.Compare(a.release, b.release),
 		cmp.Compare(b.unblocks, a.unblocks),

@@ -3,6 +3,7 @@ package workitem
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -18,24 +19,11 @@ func (m riskMarks) risky(plans []Plan) bool {
 }
 
 func hasRiskLabel(snapshot github.Issue, prLabels []string, riskLabel string) bool {
-	if riskLabel == "" {
-		return false
-	}
-	for label := range snapshot.Labels {
-		if issues.SameLabel(riskLabel, label) {
-			return true
-		}
-	}
-	return hasPRRiskLabel(prLabels, riskLabel)
+	return issues.HasLabel(maps.Keys(snapshot.Labels), riskLabel) || hasPRRiskLabel(prLabels, riskLabel)
 }
 
 func hasPRRiskLabel(prLabels []string, riskLabel string) bool {
-	if riskLabel == "" {
-		return false
-	}
-	return slices.ContainsFunc(prLabels, func(label string) bool {
-		return issues.SameLabel(riskLabel, label)
-	})
+	return issues.HasLabel(slices.Values(prLabels), riskLabel)
 }
 
 // headRisk caches the path mark for the latest open pull request head.

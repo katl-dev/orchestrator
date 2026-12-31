@@ -25,7 +25,9 @@ func (s *Store) Lock(n int) func() {
 	return mu.Unlock
 }
 
-// Read is Load for a caller that holds the issue lock.
+// Read returns the last committed document without waiting for the issue
+// lock. A caller that reads and then saves must hold the issue lock across
+// both operations.
 func (s *Store) Read(n int) (issue.Document, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()

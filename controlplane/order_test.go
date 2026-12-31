@@ -14,14 +14,14 @@ const (
 )
 
 func oi(n, prio int, opts ...func(*OrderIssue)) OrderIssue {
-	i := OrderIssue{Number: n, Priority: prio, Ready: true, Selected: true}
+	i := OrderIssue{Number: n, Priority: prio, Ready: true, Selected: true, NeedsPlan: true}
 	for _, o := range opts {
 		o(&i)
 	}
 	return i
 }
 
-func started(i *OrderIssue)  { i.Started = true }
+func planned(i *OrderIssue)  { i.NeedsPlan = false }
 func onPath(i *OrderIssue)   { i.ReleasePath = true }
 func notReady(i *OrderIssue) { i.Ready = false }
 
@@ -47,21 +47,28 @@ func TestWorkOrder(t *testing.T) {
 			rejects: "propagating release-path status only from ready findings, which leaves the blocker behind top-priority work",
 			in: OrderInput{
 				// The finding waits, so only its blocker and the competitor are ready.
-				Open:      []OrderIssue{oi(1, p0, started), oi(2, p2, onPath, notReady), oi(3, none)},
+				Open:      []OrderIssue{oi(1, p0, planned), oi(2, p2, onPath, notReady), oi(3, none)},
 				BlockedBy: map[int][]int{2: {3}},
 			},
 			want:   []int{3, 1},
 			topSet: []int{1, 3},
 		},
 		{
-			name:    "blockers of a top-priority issue, through another, before started work",
-			rejects: "propagation to direct blockers only, or started ahead of the top priority",
+			name:    "blockers of a top-priority issue, through another, before planned work",
+			rejects: "propagation to direct blockers only, or planning last across all priority bands",
 			in: OrderInput{
-				Open:      []OrderIssue{oi(1, p0), oi(2, none), oi(3, none), oi(4, p1, started)},
+				Open:      []OrderIssue{oi(1, p0), oi(2, none), oi(3, none), oi(4, p1, planned)},
 				BlockedBy: map[int][]int{1: {2}, 2: {3}},
 			},
 			want:   []int{3, 2, 1, 4},
 			topSet: []int{1, 2, 3},
+		},
+		{
+			name:    "unplanned p0 before planned p1",
+			rejects: "planning last across all priority bands",
+			in:      OrderInput{Open: []OrderIssue{oi(1, p1, planned), oi(2, p0)}},
+			want:    []int{2, 1},
+			topSet:  []int{2},
 		},
 		{
 			name:    "a waiter that is not open counts for nothing",
@@ -73,9 +80,9 @@ func TestWorkOrder(t *testing.T) {
 			want: []int{2, 3},
 		},
 		{
-			name:    "started p2 before unstarted p1",
-			rejects: "priority ahead of started",
-			in:      OrderInput{Open: []OrderIssue{oi(1, p1), oi(2, p2, started)}},
+			name:    "planned p2 before unplanned p1",
+			rejects: "effective priority ahead of whether a planner run is needed within the same band",
+			in:      OrderInput{Open: []OrderIssue{oi(1, p1), oi(2, p2, planned)}},
 			want:    []int{2, 1},
 		},
 		{
@@ -144,14 +151,14 @@ func TestWorkOrder(t *testing.T) {
 					oi(9, none),
 					oi(10, none),
 					oi(11, p0, notReady),
-					oi(12, none, started),
+					oi(12, none, planned),
 					oi(13, p2),
 					oi(14, p1),
 				},
 				// 9 blocks 5 which blocks 6; 4 blocks 10; 7 blocks the top-priority 11.
 				BlockedBy: map[int][]int{5: {9}, 6: {5}, 10: {4}, 11: {7}},
 			},
-			// Top group (7), started (12), priority (14, 13), then waiters
+			// Top group (7), planned (12), priority (14, 13), then waiters
 			// (9: two, 4 and 5: one) and then issue number.
 			want:   []int{7, 12, 14, 13, 9, 4, 5, 2, 3, 6, 10},
 			topSet: []int{7},

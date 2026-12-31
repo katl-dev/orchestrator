@@ -20,7 +20,7 @@ import (
 func laneNote(b *lane.Board, limits config.Limits, o Facts) Facts {
 	entry, open := LaneEntry(o)
 	o.Place, _ = b.Note(
-		lane.View{Ranks: new(backlog.Ranking).Next(nil), Limits: limits},
+		lane.View{Ranks: backlog.NewRanking(nil), Limits: limits},
 		lane.Sighting{Issue: o.Issue.Number, Entry: entry, Open: open, AwaitingPR: o.PR == nil && o.Issue.State == "open", Explicit: backlog.ExplicitPriority(o.Issue)},
 	)
 	return o

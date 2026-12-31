@@ -129,23 +129,12 @@ func (rd *Reader) AuthorRole(i github.Issue) string {
 	return config.RoleImplementer
 }
 
-func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
-	o := Observation{
-		Facts: decide.Facts{
-			Snapshot: issue.Snapshot{
-				Issue:      v.Issue,
-				BranchHead: v.BranchHead,
-				Author:     rd.AuthorRole(v.Issue),
-			},
-		},
+// Planning reads just the facts needed to choose between a planner and an
+// author. It uses the local issue document and the caller's listing.
+func (rd *Reader) Planning(i github.Issue, doc issue.Document) decide.Facts {
+	o := decide.Facts{
+		Snapshot: issue.Snapshot{Issue: i, Author: rd.AuthorRole(i), Ledger: doc.Ledger, Suspended: doc.Suspended},
 	}
-	var err error
-	o.Ledger, o.Suspended = doc.Ledger, doc.Suspended
-	if o.RecordedPRHeld, err = rd.RecordedPRHeld(ctx, v, doc.Ledger); err != nil {
-		return o, err
-	}
-	o.EpicSplit = doc.EpicSplit
-	o.ArchitectureStats = architectureStats(doc)
 	var planned *ledger.Attempt
 	o.Replan, planned = o.Ledger.Replan()
 	switch {
@@ -159,6 +148,18 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 	}
 	risk := rd.Config().Risk.Label
 	o.NoPlan = o.Issue.HasLabel(issue.LabelNoPlan) && (risk == "" || !o.Issue.HasLabel(risk))
+	return o
+}
+
+func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, doc issue.Document) (Observation, error) {
+	o := Observation{Facts: rd.Planning(v.Issue, doc)}
+	o.BranchHead = v.BranchHead
+	var err error
+	if o.RecordedPRHeld, err = rd.RecordedPRHeld(ctx, v, doc.Ledger); err != nil {
+		return o, err
+	}
+	o.EpicSplit = doc.EpicSplit
+	o.ArchitectureStats = architectureStats(doc)
 	o.Spawned = rd.Trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
 	if o.Spawned {
 		// An unreadable marker leaves the generation at zero.
@@ -357,6 +358,7 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 			}
 		}
 		if !o.DesignReview() {
+			risk := rd.Config().Risk.Label
 			o.Risk.Label = risk != "" && (o.Issue.HasLabel(risk) || pr.HasLabel(risk))
 			if len(rd.Config().Risk.Paths) > 0 {
 				if o.Risk.Paths, err = rd.Git.BranchChanges(ctx, base, pr.Head.SHA, rd.Config().Risk.Paths); err != nil {

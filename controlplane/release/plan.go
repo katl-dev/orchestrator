@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -66,8 +67,13 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 		return planCandidates{}, err
 	}
 	attempted := make(map[string]bool)
+	latestPlanner := make(map[string]controlplane.AttemptRecord)
 	for _, attempt := range attempts {
 		attempted[attempt.WorkItem] = true
+		if attempt.Role == "planner" && attempt.JourneyRequestGeneration == 0 &&
+			attempt.Generation > latestPlanner[attempt.WorkItem].Generation {
+			latestPlanner[attempt.WorkItem] = attempt
+		}
 	}
 	openBranches := make(map[string]bool)
 	for _, pr := range r.cache.OpenPRs() {
@@ -82,7 +88,9 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 	for i, issue := range view.Issues {
 		n := issue.Number
 		eligible := view.Selected[n] && !issue.Held && !held[n] && !otherMilestones[issue.Milestone]
-		started[n] = attempted[controlplane.IssueKey(n).ID] || openBranches[r.branch(n)]
+		item := controlplane.IssueKey(n).ID
+		hasPR := openBranches[r.branch(n)]
+		started[n] = attempted[item] || hasPR
 
 		member := issue.Milestone == rec.Milestone
 		readHistory := member
@@ -117,8 +125,15 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 		if takenOut {
 			continue
 		}
-		view.Order.Open[i].Ready = true
-		view.Order.Open[i].Started = started[n]
+		entry := &view.Order.Open[i]
+		entry.Ready = true
+		// A planner attempt that settled as applied and done has written the
+		// plan in force; a pull request also ends the planning need.
+		plan := latestPlanner[item]
+		if hasPR || plan.State == measures.StateSettled && plan.Settlement == measures.SettlementApplied &&
+			plan.Outcome == measures.OutcomeDone {
+			entry.NeedsPlan = false
+		}
 		mustKeep[n] = issue.TopPriority || placed[n] == byMaintainer
 	}
 	// The rank ignores current milestone membership so that a partial apply

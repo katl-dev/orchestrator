@@ -575,9 +575,37 @@ func TestScopeRanksFieldPriorities(t *testing.T) {
 	for _, event := range events(t, store) {
 		got = append(got, event.ResourceID)
 	}
-	want := []string{"9", "7", "6", "8", "4", "1", "2"}
+	want := []string{"9", "4", "7", "6", "8", "1", "2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("admission order = %v, want %v", got, want)
+	}
+}
+
+// Reject ignoring either the no-plan label or the configured risk label.
+func TestScopeAdmitsDirectTaskBeforePlanning(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels map[string]github.Attribution
+		want   []string
+	}{
+		{"direct", map[string]github.Attribution{issues.NoPlanLabel: {}}, []string{"2", "1"}},
+		{"risky", map[string]github.Attribution{issues.NoPlanLabel: {}, "RISK": {}}, []string{"1", "2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := recordedStore(t, "[risk]\nlabel = \"risk\"\n")
+			source := &fakeSource{open: []github.Issue{
+				{Number: 1, FieldValues: map[string]string{"Urgency": "p1"}},
+				{Number: 2, Labels: tc.labels},
+			}}
+			pass(t, setupScope(store, source, &fakeAdmitter{}))
+			var got []string
+			for _, event := range events(t, store) {
+				got = append(got, event.ResourceID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("admission order = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

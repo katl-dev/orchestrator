@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
 )
 
 func planningFixture(t *testing.T, size int) (*fixture, *Record) {
@@ -117,7 +118,7 @@ func (f *fixture) assertPlan(rec *Record, want ...int) {
 	}
 }
 
-// Reject ranking only ready work, ignoring started work, and writing the
+// Reject ranking only ready work, ignoring open pull requests, and writing the
 // release issue or its milestones again after the plan has been recorded.
 func TestReleasePlansInRankOrder(t *testing.T) {
 	f, _ := planningFixture(t, 8)
@@ -137,6 +138,45 @@ func TestReleasePlansInRankOrder(t *testing.T) {
 	if got := len(f.api.Writes); got != writes {
 		t.Fatalf("repeat wrote %v", f.api.Writes[writes:])
 	}
+}
+
+// Reject ranking by attempt history, accepting superseded or unapplied plans,
+// or using a journey planner's result in place of a delivery plan.
+func TestReleasePlanRanksLatestAppliedDeliveryPlanFirst(t *testing.T) {
+	f, _ := planningFixture(t, 8)
+	for _, n := range []int{10, 11, 12, 13, 14} {
+		f.addCandidate(n, 0, "p1")
+	}
+	recordPlanner := func(n int, outcome measures.Outcome, applied, journey bool) {
+		t.Helper()
+		grant := controlplane.Grant{WorkItem: controlplane.IssueKey(n).ID, Role: "planner"}
+		if journey {
+			grant.JourneyRequestGeneration = 1
+		}
+		attempt, err := f.store.GrantAttempt(t.Context(), grant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, apply, err := f.store.EndAttempt(t.Context(), attempt.ID, controlplane.AttemptResult{Outcome: outcome}); err != nil || !apply {
+			t.Fatalf("end planner attempt: apply = %t, err = %v", apply, err)
+		}
+		if applied {
+			if _, err := f.store.SettleApplied(t.Context(), attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	recordPlanner(10, measures.OutcomeFailed, true, false)
+	recordPlanner(11, measures.OutcomeDone, true, false)
+	recordPlanner(11, measures.OutcomeFailed, true, true)
+	recordPlanner(12, measures.OutcomeDone, true, false)
+	recordPlanner(12, measures.OutcomeFailed, true, false)
+	recordPlanner(13, measures.OutcomeDone, true, true)
+	recordPlanner(14, measures.OutcomeDone, false, false)
+	f.resync()
+
+	f.rowPass()
+	f.assertPlan(f.release(Working), 11, 10, 12, 13, 14)
 }
 
 // Reject cutting before identifying mandatory issues and their transitive

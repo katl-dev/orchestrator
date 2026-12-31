@@ -13,7 +13,7 @@ func view(limits config.Limits, keys ...backlog.Key) View {
 	for _, k := range keys {
 		byNumber[k.Number] = k
 	}
-	return View{Ranks: new(backlog.Ranking).Next(byNumber), Limits: limits}
+	return View{Ranks: backlog.NewRanking(byNumber), Limits: limits}
 }
 
 // waiting is issue n's pull request, approved and waiting in the lane.
@@ -72,7 +72,7 @@ func TestPlannedAheadUsesEffectivePriority(t *testing.T) {
 			v := view(
 				limits,
 				backlog.Key{Number: 8, Priority: tc.inherited},
-				backlog.Key{Number: 11, Priority: backlog.P2, Started: true},
+				backlog.Key{Number: 11, Priority: backlog.P2},
 				backlog.Key{Number: 12, Priority: backlog.P2},
 			)
 			b.Claim(v, 10)

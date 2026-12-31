@@ -108,16 +108,16 @@ func TestJobAndItsSlotChangeTogether(t *testing.T) {
 	s.inflight.Wait()
 }
 
-// A pass can see an issue started while a resync, which holds mu, replaces the
+// A pass can see a plan in force while a resync, which holds mu, replaces the
 // ranks. Reject marking the ranking that is about to go, which loses the mark
 // until the next resync.
-func TestStartedMarkSurvivesAConcurrentResync(t *testing.T) {
+func TestPlanningRankSurvivesAConcurrentResync(t *testing.T) {
 	s := slotFixture(1)
 	s.mu.Lock()
-	next := s.ranks.Next(map[int]backlog.Key{6: {Number: 6}, 7: {Number: 7}})
+	next := backlog.NewRanking(map[int]backlog.Key{6: {Number: 6, NeedsPlan: true}, 7: {Number: 7, NeedsPlan: true}})
 	marked := make(chan struct{})
 	go func() {
-		s.markStarted(7)
+		s.setNeedsPlan(7, false)
 		close(marked)
 	}()
 	select {
@@ -129,6 +129,6 @@ func TestStartedMarkSurvivesAConcurrentResync(t *testing.T) {
 	<-marked
 
 	if !s.ranks.Before(7, 6) {
-		t.Error("the resync lost the mark that #7 has started")
+		t.Error("the resync lost the rank of #7 with a plan in force")
 	}
 }

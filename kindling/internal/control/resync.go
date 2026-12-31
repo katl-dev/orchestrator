@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"maps"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
@@ -142,7 +141,6 @@ func (s *Kindling) resync(ctx context.Context) {
 
 	ready := map[int]bool{}
 	subIssuesOf := map[int][]github.Issue{} // read once per resync
-	started := maps.Clone(withPR)
 	capCandidates := map[int]int{}
 	for _, i := range chosen {
 		n := i.Number
@@ -152,9 +150,6 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		if pr, ok := decide.CapCandidate(i, openPR[n], doc, err == nil, s.reader.AuthorRole(i)); ok {
 			capCandidates[n] = pr
-		}
-		if doc.Suspended != nil {
-			started[n] = true
 		}
 		if err == nil && !membership.Homes[n] && decide.IdleUntilUnblocked(i, withPR[n], lineages.Inherited[n]) &&
 			doc.Push == nil && doc.Completing == nil && !doc.Ledger.Raised() && !doc.Ledger.Escalated() {
@@ -186,7 +181,6 @@ func (s *Kindling) resync(ctx context.Context) {
 		ready[n] = true
 	}
 	edges := lineages.SubIssueEdges(issues)
-	keys := backlog.Keys(issues, selected, started, edges)
 	var graph *backlog.Graph
 	if len(lineages.Unreadable) == 0 {
 		graph = backlog.NewGraph(issues, edges, blockersOf)
@@ -201,7 +195,21 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
-	s.ranks = s.ranks.Next(keys)
+	// Read planning state after the remote work above. A job that finishes
+	// during this read updates the published rank before it releases its slot.
+	// Read the committed documents so publishing a display cannot hold mu.
+	needsPlan := make(map[int]bool, len(chosen))
+	for _, i := range chosen {
+		if openPR[i.Number] != nil {
+			continue
+		}
+		doc, err := s.store.Read(i.Number)
+		if err != nil {
+			s.log.Error("read issue state for ranking", "issue", i.Number, "err", err)
+		}
+		needsPlan[i.Number] = s.reader.Planning(i, doc).NeedsPlannerRun()
+	}
+	s.ranks = backlog.NewRanking(backlog.Keys(issues, selected, needsPlan, edges))
 	s.poll.publish(selected, epicOf, graph)
 	if graph != nil {
 		s.statuses.RecordStalls(s.log, report, len(s.running))

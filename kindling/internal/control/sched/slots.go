@@ -47,7 +47,7 @@ func (s *Scheduler) Start(n int, needsSlot bool) bool {
 // End records that the job of issue n has ended and frees the slot it holds.
 // With again set the issue goes on to its next step, unless the scheduler
 // drains. It is queued ahead, and until a pass settles that step it contends
-// for a free slot, the one it frees included, so that started work goes on to
+// for a free slot, the one it frees included, so that ready work goes on to
 // its next job unless a better-ranked issue waits.
 func (s *Scheduler) End(n int, again bool) {
 	s.mu.Lock()
