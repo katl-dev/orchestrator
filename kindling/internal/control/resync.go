@@ -195,21 +195,6 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
-	// Read planning state after the remote work above. A job that finishes
-	// during this read updates the published rank before it releases its slot.
-	// Read the committed documents so publishing a display cannot hold mu.
-	needsPlan := make(map[int]bool, len(chosen))
-	for _, i := range chosen {
-		if openPR[i.Number] != nil {
-			continue
-		}
-		doc, err := s.store.Read(i.Number)
-		if err != nil {
-			s.log.Error("read issue state for ranking", "issue", i.Number, "err", err)
-		}
-		needsPlan[i.Number] = s.reader.Planning(i, doc).NeedsPlannerRun()
-	}
-	s.ranks = backlog.NewRanking(backlog.Keys(issues, selected, needsPlan, edges))
 	s.poll.publish(selected, epicOf, graph)
 	if graph != nil {
 		s.statuses.RecordStalls(s.log, report, len(s.running))
@@ -228,6 +213,24 @@ func (s *Kindling) resync(ctx context.Context) {
 		Running:    func(n int) bool { return s.running[n] != nil },
 		Seen:       s.revisit.Seen,
 	})
+	// Rank restored places as well as those seen in this process. Running
+	// holders can outlive selection. Read committed plans so a display cannot
+	// hold mu. A job that finishes during the read updates the published rank
+	// before it releases its slot.
+	progress := make(map[int]backlog.Progress, len(chosen))
+	for _, i := range issues {
+		n := i.Number
+		needsPlan := false
+		if !s.board.InFlight(n) && selected[n] {
+			doc, err := s.store.Read(n)
+			if err != nil {
+				s.log.Error("read issue state for ranking", "issue", n, "err", err)
+			}
+			needsPlan = s.reader.Planning(i, doc).NeedsPlannerRun()
+		}
+		progress[n] = s.progressLocked(n, needsPlan)
+	}
+	s.ranks = backlog.NewRanking(backlog.Keys(issues, selected, progress, edges))
 	s.life.forgetUnselected(selected)
 	sweep := s.revisit.Relist(time.Now())
 	mayWait := map[int]bool{}

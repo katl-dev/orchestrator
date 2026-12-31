@@ -1,7 +1,8 @@
 // Package lane owns the capacity kindling shares between issues: which hold a
 // place under the cap on open pull requests or wait for one, which first plans
-// are held, and the order of the merge lane. It leaves to its caller what an
-// observation entitles an issue to and what each issue does next.
+// are held, the order of the merge lane, and which issues are already in
+// flight. It leaves to its caller what an observation entitles an issue to
+// and what each issue does next.
 //
 // A change that may let a waiting issue proceed returns the issues to look at
 // again, and the caller must queue them.
@@ -72,6 +73,15 @@ type Board struct {
 func (b *Board) Entry(n int) (Entry, bool) {
 	e, ok := b.entries[n]
 	return e, ok
+}
+
+// InFlight reports whether n has an open pull request or holds a place for
+// its first implementation. Listed pull requests count before their pass,
+// including those that do not count against the cap.
+func (b *Board) InFlight(n int) bool {
+	_, entered := b.entries[n]
+	_, listed := b.listed[n]
+	return entered || listed
 }
 
 // Capped reports whether issue n waits for room under the cap.

@@ -38,18 +38,28 @@ func ExplicitPriority(i github.Issue) Priority {
 	return Unprioritised
 }
 
-// Deliberate duplication: controlplane/order.go (WorkOrder) ranks the same way
-// with the release keys added. Joining them is worth it once kindling ranks
-// through controlplane or the Scope controller replaces this scheduler.
+// Progress orders work within a priority band. The zero value is ready work.
+type Progress int
+
+const (
+	InFlight Progress = iota - 1
+	ReadyToImplement
+	NeedsPlan
+)
+
+// Deliberate duplication: controlplane/order.go (Progress, WorkOrder) uses the
+// same issue rank with the release keys added. Joining them is worth it once
+// kindling ranks through controlplane or the Scope controller replaces this
+// scheduler.
 //
-// Key orders p0 ahead of other work. Within either priority band, work
-// needing a planner run follows other work. Ties go to effective priority,
-// selected dependants and issue number.
+// Key orders p0 ahead of other work. Within either priority band, work in
+// flight goes first, then work ready to implement, then work needing a plan.
+// Ties go to effective priority, selected dependants and issue number.
 type Key struct {
-	Number    int
-	NeedsPlan bool
-	Priority  Priority
-	Unblocks  int
+	Number   int
+	Progress Progress
+	Priority Priority
+	Unblocks int
 }
 
 // Before reports whether a ranks ahead of b.
@@ -57,8 +67,8 @@ func (a Key) Before(b Key) bool {
 	switch {
 	case (a.Priority == P0) != (b.Priority == P0):
 		return a.Priority == P0
-	case a.NeedsPlan != b.NeedsPlan:
-		return !a.NeedsPlan
+	case a.Progress != b.Progress:
+		return a.Progress < b.Progress
 	case a.Priority != b.Priority:
 		return a.Priority > b.Priority
 	case a.Unblocks != b.Unblocks:
@@ -69,10 +79,10 @@ func (a Key) Before(b Key) bool {
 
 // Keys includes all open local issues, including holders whose issues are
 // no longer selected. Only selected waiters contribute to the tie-break.
-func Keys(issues []github.Issue, selected, needsPlan map[int]bool, blockedBy map[int][]int) map[int]Key {
+func Keys(issues []github.Issue, selected map[int]bool, progress map[int]Progress, blockedBy map[int][]int) map[int]Key {
 	keys := make(map[int]Key, len(issues))
 	for _, i := range issues {
-		keys[i.Number] = Key{Number: i.Number, NeedsPlan: needsPlan[i.Number], Priority: ExplicitPriority(i)}
+		keys[i.Number] = Key{Number: i.Number, Progress: progress[i.Number], Priority: ExplicitPriority(i)}
 	}
 	dependants(issues, selected, blockedBy, keys)
 	return keys

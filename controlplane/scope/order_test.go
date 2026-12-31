@@ -93,7 +93,8 @@ func TestScopePublishesReleaseWorkOrder(t *testing.T) {
 	}
 }
 
-// Reject ranking by attempt history or counting a fork's matching branch.
+// Reject ranking open pull requests or unsettled implementations with unstarted
+// work, ranking by settled attempts, or counting a fork's matching branch.
 func TestScopeRanksWorkWithoutAPlanningNeedFirst(t *testing.T) {
 	store := recordedStore(t, "")
 	source := &fakeSource{
@@ -122,16 +123,26 @@ func TestScopeRanksWorkWithoutAPlanningNeedFirst(t *testing.T) {
 	if _, err := store.SettleApplied(t.Context(), plan.ID); err != nil {
 		t.Fatal(err)
 	}
+	settled, err := store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "1", Role: "implementer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, apply, err := store.EndAttempt(t.Context(), settled.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+		t.Fatalf("end implementer attempt: apply = %t, err = %v", apply, err)
+	}
+	if _, err := store.SettleApplied(t.Context(), settled.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "5", Role: "implementer"}); err != nil {
 		t.Fatal(err)
 	}
 	pass(t, setupScope(store, source, &fakeAdmitter{}))
 	checkPublishedOrder(t, store, []controlplane.Ranked{
-		{Number: 2, Place: 1, DecidedBy: "number"},
+		{Number: 5, Place: 1, DecidedBy: "priority"},
 		{Number: 3, Place: 2, DecidedBy: "needs a planner run"},
-		{Number: 1, Place: 3, DecidedBy: "number"},
-		{Number: 4, Place: 4, DecidedBy: "number"},
-		{Number: 5, Place: 5},
+		{Number: 2, Place: 3, DecidedBy: "needs a planner run"},
+		{Number: 1, Place: 4, DecidedBy: "number"},
+		{Number: 4, Place: 5},
 	})
 }
 

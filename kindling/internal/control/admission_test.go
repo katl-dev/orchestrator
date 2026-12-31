@@ -114,10 +114,12 @@ func TestJobAndItsSlotChangeTogether(t *testing.T) {
 func TestPlanningRankSurvivesAConcurrentResync(t *testing.T) {
 	s := slotFixture(1)
 	s.mu.Lock()
-	next := backlog.NewRanking(map[int]backlog.Key{6: {Number: 6, NeedsPlan: true}, 7: {Number: 7, NeedsPlan: true}})
+	next := backlog.NewRanking(map[int]backlog.Key{6: {Number: 6, Progress: backlog.NeedsPlan}, 7: {Number: 7, Progress: backlog.NeedsPlan}})
 	marked := make(chan struct{})
 	go func() {
-		s.setNeedsPlan(7, false)
+		s.mu.Lock()
+		s.setProgressLocked(7, false)
+		s.mu.Unlock()
 		close(marked)
 	}()
 	select {

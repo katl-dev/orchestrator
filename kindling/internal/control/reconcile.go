@@ -114,7 +114,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	if v.Issue.State == "open" && doc.Ledger.Raised() {
 		s.mu.Lock()
-		s.wakeLocked(s.board.StandDown(s.viewLocked(), n))
+		wake := s.board.StandDown(s.viewLocked(), n)
+		s.setProgressLocked(n, s.reader.Planning(v.Issue, doc).NeedsPlannerRun())
+		s.wakeLocked(wake)
 		s.mu.Unlock()
 		return s.holds.Finish(ctx, v.Issue, v.PR)
 	}
@@ -151,7 +153,6 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	s.setNeedsPlan(n, o.NeedsPlannerRun())
 	if err := s.judgments.Link(ctx, o.Facts, doc); err != nil {
 		return err
 	}
@@ -190,7 +191,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 
 	s.mu.Lock()
-	s.wakeLocked(s.board.Settle(s.viewLocked(), lane.Outcome{
+	wake := s.board.Settle(s.viewLocked(), lane.Outcome{
 		Issue:      n,
 		HasPR:      o.PR != nil,
 		CapWait:    act.Cause == decide.WaitOpenPRs,
@@ -201,7 +202,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		Blocked:    len(o.BlockedBy) > 0,
 		P0:         o.Place.P0,
 		Explicit:   backlog.ExplicitPriority(o.Issue),
-	}))
+	})
+	s.setProgressLocked(n, o.NeedsPlannerRun())
+	s.wakeLocked(wake)
 	s.life.noteBuild(n, o.NeedsBuild != nil)
 	s.mu.Unlock()
 	shown := decide.ShownStage(o.Facts, act)
@@ -370,7 +373,9 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		return nil
 	}
 	if firstImplementation {
-		s.wakeLocked(s.board.Claim(s.viewLocked(), n))
+		wake := s.board.Claim(s.viewLocked(), n)
+		s.setProgressLocked(n, false)
+		s.wakeLocked(wake)
 	}
 	head := o.BranchHead
 	if o.PR != nil {
@@ -424,10 +429,11 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		delete(s.running, n)
 		requeue := err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve) || errors.Is(err, errCeilingReobserve)
 		if requeue && o.PR == nil {
-			// Offer the freed slot using the plan in force after the job.
+			// Offer the freed slot using the plan in force after the job
+			// and the place it still holds while delivery is pending.
 			doc, err := s.store.Read(n)
 			if err == nil {
-				s.ranks.SetNeedsPlan(n, s.reader.Planning(o.Issue, doc).NeedsPlannerRun())
+				s.setProgressLocked(n, s.reader.Planning(o.Issue, doc).NeedsPlannerRun())
 			} else {
 				s.log.Error("read issue state after job", "issue", n, "err", err)
 			}

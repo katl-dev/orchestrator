@@ -179,6 +179,52 @@ func TestReleasePlanRanksLatestAppliedDeliveryPlanFirst(t *testing.T) {
 	f.assertPlan(f.release(Working), 11, 10, 12, 13, 14)
 }
 
+// Reject ranking open pull requests with planned work, or treating every
+// attempt as an implementation in flight.
+func TestReleasePlanRanksInFlightWorkFirst(t *testing.T) {
+	f, _ := planningFixture(t, 8)
+	f.addCandidate(10, 0, "p1")
+	for _, n := range []int{11, 12, 13, 14, 15, 16} {
+		f.addCandidate(n, 0, "")
+	}
+	f.api.PullRequests = []github.PR{{Number: 80, HeadRef: f.branch(13), State: "OPEN"}}
+
+	for _, tc := range []struct {
+		number  int
+		role    string
+		settled bool
+		journey int64
+	}{
+		{number: 10, role: "planner", settled: true},
+		{number: 11, role: "planner", settled: true},
+		{number: 12, role: "implementer"},
+		{number: 14, role: "investigator"},
+		{number: 15, role: "implementer", journey: 1},
+		{number: 16, role: "implementer", settled: true},
+	} {
+		a, err := f.store.GrantAttempt(t.Context(), controlplane.Grant{
+			WorkItem:                 controlplane.IssueKey(tc.number).ID,
+			Role:                     tc.role,
+			JourneyRequestGeneration: tc.journey,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.settled {
+			if _, apply, err := f.store.EndAttempt(t.Context(), a.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+				t.Fatalf("end attempt for #%d: apply = %t, err = %v", tc.number, apply, err)
+			}
+			if _, err := f.store.SettleApplied(t.Context(), a.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.resync()
+
+	f.rowPass()
+	f.assertPlan(f.release(Working), 12, 13, 14, 10, 11, 15, 16)
+}
+
 // Reject cutting before identifying mandatory issues and their transitive
 // blockers, or dropping an unprioritized design that blocks selected work.
 func TestReleasePlanProtectsRequiredWorkPastCut(t *testing.T) {

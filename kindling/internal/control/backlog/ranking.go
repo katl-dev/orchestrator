@@ -33,11 +33,11 @@ func NewRanking(keys map[int]Key) *Ranking {
 	return &Ranking{keys: keys}
 }
 
-// SetNeedsPlan changes just the planning key. The caller serializes writes
+// SetProgress changes just the progress key. The caller serializes writes
 // with other updates and replacement of the ranking.
-func (r *Ranking) SetNeedsPlan(n int, needsPlan bool) {
+func (r *Ranking) SetProgress(n int, progress Progress) {
 	k := r.Of(n)
-	k.NeedsPlan = needsPlan
+	k.Progress = progress
 	r.Set(k)
 }
 

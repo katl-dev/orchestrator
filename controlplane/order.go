@@ -5,6 +5,15 @@ import (
 	"slices"
 )
 
+// Progress orders work within a priority band. The zero value is ready work.
+type Progress int
+
+const (
+	InFlight Progress = iota - 1
+	ReadyToImplement
+	NeedsPlan
+)
+
 // OrderIssue holds the facts about one open issue that the work order reads.
 // The caller derives them; WorkOrder reads no store, no GitHub and no
 // configuration.
@@ -14,8 +23,8 @@ type OrderIssue struct {
 	Priority int
 	// Selected marks an issue that counts as waiting work for its blockers.
 	Selected bool
-	// NeedsPlan marks work that needs a planner run before implementation.
-	NeedsPlan bool
+	// Progress ranks a ready issue by its stage of delivery.
+	Progress Progress
 	// ReleasePath marks an admitted finding or backport of a cut release, and
 	// the Release controller's attempts for a release from its cut until its
 	// final publishes or it is abandoned, and for the release its cut opened.
@@ -61,14 +70,14 @@ type Ranked struct {
 type DecidingKey string
 
 type orderKey struct {
-	number    int
-	ready     bool
-	path      bool
-	top       bool
-	needsPlan bool
-	priority  int
-	release   int // plan index; later for milestone issues outside the plan, last outside the milestone
-	unblocks  int
+	number   int
+	ready    bool
+	path     bool
+	top      bool
+	progress Progress
+	priority int
+	release  int // plan index; later for milestone issues outside the plan, last outside the milestone
+	unblocks int
 }
 
 // WorkOrder ranks ready work by the keys of docs/design/control-plane.md#the-work-order
@@ -77,8 +86,8 @@ type orderKey struct {
 // of a lease's Job take their values from it. The Job's P0 takes the same Top
 // decision through EffectiveTop.
 //
-// Deliberate duplication: kindling/internal/control/backlog/rank.go (Key,
-// dependants) ranks the same way without the release keys. Joining them is
+// Deliberate duplication: kindling/internal/control/backlog/rank.go (Progress,
+// Key, dependants) ranks the same way without the release keys. Joining them is
 // worth it once kindling ranks through this function or the Scope controller
 // replaces kindling's scheduler.
 func WorkOrder(in OrderInput) []Ranked {
@@ -137,7 +146,7 @@ func effectiveKeys(in OrderInput) map[int]*orderKey {
 	}
 	keys := make(map[int]*orderKey, len(open))
 	for n, i := range open {
-		keys[n] = &orderKey{number: n, ready: i.Ready, path: i.ReleasePath, needsPlan: i.NeedsPlan, priority: i.Priority}
+		keys[n] = &orderKey{number: n, ready: i.Ready, path: i.ReleasePath, progress: i.Progress, priority: i.Priority}
 	}
 
 	// Each open issue carries its priority, its release-path mark and, when
@@ -177,7 +186,9 @@ var orderComparisons = [...]struct {
 }{
 	{"release path", func(a, b *orderKey) int { return cmpTrueFirst(a.path, b.path) }},
 	{"top priority", func(a, b *orderKey) int { return cmpTrueFirst(a.top, b.top) }},
-	{"needs a planner run", func(a, b *orderKey) int { return cmpTrueFirst(b.needsPlan, a.needsPlan) }},
+	// Progress covers in flight, ready to implement and needs a planner run.
+	// The name is the decided-by key that the API reports.
+	{"needs a planner run", func(a, b *orderKey) int { return cmp.Compare(a.progress, b.progress) }},
 	{"priority", func(a, b *orderKey) int { return cmp.Compare(b.priority, a.priority) }},
 	{"release in work", func(a, b *orderKey) int { return cmp.Compare(a.release, b.release) }},
 	{"waiting work", func(a, b *orderKey) int { return cmp.Compare(b.unblocks, a.unblocks) }},

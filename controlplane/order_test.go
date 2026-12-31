@@ -14,14 +14,15 @@ const (
 )
 
 func oi(n, prio int, opts ...func(*OrderIssue)) OrderIssue {
-	i := OrderIssue{Number: n, Priority: prio, Ready: true, Selected: true, NeedsPlan: true}
+	i := OrderIssue{Number: n, Priority: prio, Ready: true, Selected: true, Progress: NeedsPlan}
 	for _, o := range opts {
 		o(&i)
 	}
 	return i
 }
 
-func planned(i *OrderIssue)  { i.NeedsPlan = false }
+func planned(i *OrderIssue)  { i.Progress = ReadyToImplement }
+func inFlight(i *OrderIssue) { i.Progress = InFlight }
 func onPath(i *OrderIssue)   { i.ReleasePath = true }
 func notReady(i *OrderIssue) { i.Ready = false }
 
@@ -74,6 +75,32 @@ func TestWorkOrder(t *testing.T) {
 			want:    []int{2, 1},
 			keys:    []DecidingKey{"top priority", ""},
 			topSet:  []int{2},
+		},
+		{
+			name:    "release path needing a plan before off-path in-flight p0",
+			rejects: "ranking priority or progress ahead of the release path",
+			in:      OrderInput{Open: []OrderIssue{oi(1, p0, inFlight), oi(2, none, onPath)}},
+			want:    []int{2, 1},
+			keys:    []DecidingKey{"release path", ""},
+			topSet:  []int{1, 2},
+		},
+		{
+			name:    "p0 progress bands before non-p0 in-flight work",
+			rejects: "ranking progress ahead of the top priority",
+			in:      OrderInput{Open: []OrderIssue{oi(1, p1, inFlight), oi(2, p0), oi(3, p0, planned), oi(4, p0, inFlight)}},
+			want:    []int{4, 3, 2, 1},
+			keys:    []DecidingKey{"needs a planner run", "needs a planner run", "top priority", ""},
+			topSet:  []int{2, 3, 4},
+		},
+		{
+			name:    "in flight before planned before planning",
+			rejects: "an unstarted plan tying with an open pull request or ranking after planning",
+			in: OrderInput{
+				Open:      []OrderIssue{oi(5, p1), oi(7, p1, planned), oi(8, none, notReady), oi(9, none, inFlight)},
+				BlockedBy: map[int][]int{8: {7}},
+			},
+			want: []int{9, 7, 5},
+			keys: []DecidingKey{"needs a planner run", "needs a planner run", ""},
 		},
 		{
 			name:    "a waiter that is not open counts for nothing",
