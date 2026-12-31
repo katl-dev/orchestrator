@@ -170,6 +170,7 @@ func TestCompute(t *testing.T) {
 			if tt.facts.ReviewRounds == 0 {
 				tt.facts.ReviewRounds = 3
 			}
+			tt.facts.triageLimit = 2
 			if phase, rule := Compute(tt.facts); phase != tt.phase || rule != tt.rule {
 				t.Errorf("Compute = (%s, %d), want (%s, %d)", phase, rule, tt.phase, tt.rule)
 			}

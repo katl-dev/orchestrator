@@ -36,16 +36,19 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
 	appendMaterial(&brief, issue)
 	if role == triager {
+		limits := f.triageLimits()
 		grant.Triage = &controlplane.TriageInput{
 			SourceRevision:  triageSourceRevision(issue),
 			RewriteRevision: issue.RewriteRevision,
 			Plan:            latestPlan(f.Plans).Generation,
 			Stop:            f.activeStop().cause(),
 			PriorMergedPRs:  f.priorMergedPRs,
+			Limits:          &limits,
 		}
 		if grant.BriefPR != 0 && f.PR != nil {
 			grant.Triage.PRBase = f.PR.Base
 		}
+		grant.Triage.ScopeChoices = f.triageScopeChoices(grant.Triage)
 		if err := appendTriageBrief(&brief, f, *grant, requiredSection); err != nil {
 			return "", false, err
 		}
@@ -168,9 +171,8 @@ func appendTriageBrief(brief *strings.Builder, f Facts, grant controlplane.Grant
 	}
 
 	fmt.Fprintf(brief, "\n## Intake and replan options\n\nRequired section: %s\n\n", requiredSection)
-	brief.WriteString("Scope decisions on offer: `redo`, `split`")
-	if canChangePlan(plan) {
-		brief.WriteString(", `change`")
+	if choices := grant.Triage.ScopeChoices; len(choices) != 0 {
+		fmt.Fprintf(brief, "Scope decisions on offer: `%s`", strings.Join(choices, "`, `"))
 	}
 	brief.WriteString("\n\n## Attempt history\n\n")
 	for _, a := range f.Attempts {

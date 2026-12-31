@@ -236,8 +236,8 @@ const (
 // legacy terminal markers to MaxSplitDepth. Other origins with no recorded
 // depth start at zero.
 type FilingOrigin struct {
-	Generation int
-	SplitDepth int
+	Generation int `json:"generation"`
+	SplitDepth int `json:"split_depth"`
 }
 
 // DivisionAllowance is the allowance at grant, before accounting for the

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -16,6 +17,7 @@ type WorkflowDraft struct {
 	Source   int
 	Key      string
 	Workflow *roles.OperatorWorkflow
+	Origin   *IssueOrigin
 }
 
 // IssueWorkflows separates the created draft from suggestions that matched it.
@@ -66,6 +68,9 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 			}
 			draft := WorkflowDraft{Source: source, Key: draftKey, Workflow: rec.Workflow}
 			if rec.Match == 0 {
+				if inherited := rec.inheritedOrigin(); inherited != nil {
+					draft.Origin = &IssueOrigin{Key: p.markerKey(draftKey), FilingOrigin: *inherited}
+				}
 				result.Original = &draft
 			} else if rec.Workflow != nil {
 				result.Proposals = append(result.Proposals, draft)
@@ -82,7 +87,7 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 	if err != nil {
 		return IssueWorkflows{}, err
 	}
-	marker, ok := originMarker(issue.Body)
+	marker, ok := issues.MarkerKey(issue.Body, issues.ToolPrefix, OriginKind)
 	intent, found := pending[marker]
 	if !ok || !found {
 		return result, nil
@@ -116,5 +121,8 @@ func (f *Filer) Workflows(ctx context.Context, number int) (IssueWorkflows, erro
 		return IssueWorkflows{}, err
 	}
 	result.Original = &WorkflowDraft{Source: p.batch.Source, Key: intent.key, Workflow: rec.Workflow}
+	if rec.Origin != nil {
+		result.Original.Origin = &IssueOrigin{Key: marker, FilingOrigin: *rec.Origin}
+	}
 	return result, nil
 }

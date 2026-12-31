@@ -232,11 +232,41 @@ func TestNextRoleTriagesSpikeAtReviewLimit(t *testing.T) {
 		Spike:        true,
 		PR:           &PRFact{Number: 42, Head: "a"},
 		ReviewRounds: 1,
+		triageLimit:  2,
 		Reviews:      []Review{{Head: "a", Generation: 3, Verdict: review.Changes, Spike: true}},
 	}
 	phase, _ := Compute(f)
 	if got := nextRole(phase, f); got != triager {
 		t.Errorf("nextRole(%s) = %q, want %q", phase, got, triager)
+	}
+}
+
+// Reject leaving a validly shaped split pending when the spike's grant did
+// not offer division, even if the issue's kind changes before settlement.
+func TestSpikeTriageRefusesUnofferedSplit(t *testing.T) {
+	f := setupSpike(t)
+	gh := f.setupStopHolds()
+	f.pass()
+	author := f.grant(investigator, 1)
+	f.sync(reportStop(t, author, "prerequisite", ""))
+	f.repo.prs = []github.PR{{Number: 42, State: "OPEN", HeadOID: deliveryHead, Author: github.Actor{ID: botAccount}}}
+	f.pass()
+	f.pass()
+	grant := f.grant(triager, 2)
+	if strings.Contains(grant.Brief, "Scope decisions on offer") {
+		t.Fatalf("spike brief offered scope decisions: %s", grant.Brief)
+	}
+	f.repo.liveLabels = nil
+	f.restart()
+	f.reportTriage(grant, fmt.Sprintf(twoPartSplit, `"close"`))
+	for range 7 {
+		f.pass()
+		f.noGrant()
+	}
+	f.phase(WaitMaintainer)
+	f.requireStopHold(gh, "Triage choice `split` was not offered in the grant.", "ordinary slots used 1/2")
+	if f.repo.prs[0].State != "OPEN" {
+		t.Fatalf("unoffered decision changed the pull request: %+v", f.repo.prs[0])
 	}
 }
 

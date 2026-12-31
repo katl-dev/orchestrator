@@ -133,6 +133,10 @@ func TestTriageDraftWorkflows(t *testing.T) {
 		result := harnessResult(t, body)
 		attempt := controlplane.AttemptRecord{ID: fmt.Sprintf("triage-%d", generation), Generation: generation, Result: result.Body}
 		attempt.Role = triager
+		attempt.Triage = &controlplane.TriageInput{Limits: &controlplane.TriageLimits{
+			Origin:        issues.FilingOrigin{Generation: 1, SplitDepth: 2},
+			OrdinaryLimit: 2,
+		}}
 		decision, err := g.readTriageDecision(t.Context(), attempt, Facts{})
 		if err != nil {
 			t.Fatal(err)
@@ -177,6 +181,21 @@ func TestTriageDraftWorkflows(t *testing.T) {
 		t.Fatalf("created prerequisite = %+v", g.api.Created)
 	}
 	g.checkFiledWorkflow(100, "triage-1-prerequisite", "worker restart example")
+	created, err := g.issues.RefreshIssue(t.Context(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := g.client.AppAccountID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filing.IssueOrigin{
+		Key:          fmt.Sprintf("%d/triage-1-prerequisite", issueNumber),
+		FilingOrigin: issues.FilingOrigin{Generation: 2},
+	}
+	if origin, ok := filing.ReadLoopOrigin(created, app); !ok || origin != want {
+		t.Fatalf("prerequisite origin = %+v, %t, want %+v", origin, ok, want)
+	}
 	g.checkFiledWorkflow(issueNumber, "", "")
 }
 

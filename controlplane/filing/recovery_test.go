@@ -2,6 +2,8 @@ package filing
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -41,6 +44,126 @@ func TestFilingRecoversClosedIssueByAppMarker(t *testing.T) {
 	if !slices.Equal(result.Issues, []int{100}) || !slices.Equal(f.api.Writes, []string{"issue", "parent-100"}) ||
 		len(f.api.Lookups) != 1 || !f.api.Lookups[0].Equal(intent.Add(-5*time.Minute)) {
 		t.Errorf("result %+v, writes %v, lookup cutoffs %v", result, f.api.Writes, f.api.Lookups)
+	}
+}
+
+// Reject advancing the generation for a split, losing depth after an
+// uncertain create, and recalculating a saved origin with later allowances.
+func TestFilingRecoversBothSplitOrigins(t *testing.T) {
+	f := setup(t, 0)
+	f.api.IssueOutcomes = []string{"closed", "closed"}
+	b := batch(
+		makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline."),
+		makeDraft(t, "archive", "Log archival", "Rotated journal files are compressed."),
+	)
+	b.Action = issues.FileSplitPart
+	b.SourceOrigin = issues.FilingOrigin{Generation: 2, SplitDepth: 1}
+	b.DivisionAllowance = issues.DivisionAllowance{OrdinarySlotsRemaining: 1}
+	// The initial filing pass records both origins before either POST. On
+	// replay, even a caller with no slots must finish that same batch.
+	if result, _ := f.file(b); result.State != Filing {
+		t.Fatalf("first lost response settled early: %+v", result)
+	}
+	f.reopen(0)
+	b.DivisionAllowance = issues.DivisionAllowance{}
+	f.until(b, func(r Result) bool { return r.Issues[0] == 100 && len(f.api.Created) == 2 })
+	f.reopen(0)
+	result, _ := f.until(b, filed)
+	want := issues.FilingOrigin{Generation: 2, SplitDepth: 2}
+	if !slices.Equal(result.Issues, []int{100, 101}) || len(f.api.Created) != 2 {
+		t.Fatalf("split recovery = %+v, created %v", result, f.api.Created)
+	}
+	for i, created := range f.api.Created {
+		key := "90/" + b.Drafts[i].Key
+		issue, err := f.cache.RefreshIssue(t.Context(), created.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if origin, ok := ReadLoopOrigin(issue, appID); !ok || origin.Key != key || origin.FilingOrigin != want {
+			t.Fatalf("issue #%d origin = %+v, %t, want %q %+v", created.Number, origin, ok, key, want)
+		}
+		workflows, err := f.filer.Workflows(t.Context(), created.Number)
+		if err != nil || workflows.Original == nil || workflows.Original.Origin == nil ||
+			workflows.Original.Origin.Key != key || workflows.Original.Origin.FilingOrigin != want {
+			t.Fatalf("issue #%d original = %+v, %v, want %q %+v", created.Number, workflows.Original, err, key, want)
+		}
+	}
+}
+
+// Reject planning a replacement origin before looking up a legacy intent.
+func TestFilingRecoversLegacyTerminalOriginOnRelease(t *testing.T) {
+	f := setup(t, 0)
+	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
+	b := batch(draft)
+	b.Action = issues.FileReviewedReplacementPart
+	b.SourceOrigin = issues.FilingOrigin{Generation: 2}
+	// No slots remain. An already posted issue still belongs to this intent.
+	data, err := json.Marshal(record{Drafts: map[string]*draftRecord{
+		draft.Key: {Create: github.KeyedCreate{IntentAt: f.now, Unconfirmed: true}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := controlplane.Key{Kind: controlplane.Filing, ID: b.id()}
+	if _, err := f.store.Write(t.Context(), key, controlplane.Change{
+		Phase: string(Filing),
+		Cause: "retained uncertain create",
+		Data:  data,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.until(b, func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
+	f.file(b)
+	legacy := base64.StdEncoding.EncodeToString([]byte(`{"version":1,"key":"90/gateway","generation":2,"terminal":true}`))
+	marker := "<!-- " + issues.ToolPrefix + ":" + OriginKind + " " + legacy + " -->"
+	f.api.Mu.Lock()
+	f.api.Issues = append(f.api.Issues, testIssue{
+		PostedIssue: postedIssue{Number: 100, Body: marker},
+		AuthorID:    appID,
+		State:       "CLOSED",
+	})
+	f.api.Mu.Unlock()
+	f.removeHold()
+	f.reopen(0)
+	result, _ := f.until(b, filed)
+	if !slices.Equal(result.Issues, []int{100}) || len(f.api.Created) != 0 {
+		t.Fatalf("result = %+v, creates = %v", result, f.api.Created)
+	}
+	f.reopen(0)
+	workflows, err := f.filer.Workflows(t.Context(), 100)
+	want := IssueOrigin{Key: "90/gateway", FilingOrigin: issues.FilingOrigin{Generation: 2, SplitDepth: 2}}
+	if err != nil || workflows.Original == nil || workflows.Original.Origin == nil || *workflows.Original.Origin != want {
+		t.Fatalf("recovered original = %+v, want %+v (error %v)", workflows.Original, want, err)
+	}
+}
+
+// Rejects a second POST when a released hold finds the first issue's key
+// under an edited footer, and rejects deriving bounds from that edit.
+func TestFilingRecoversEditedOriginOnRelease(t *testing.T) {
+	f := setup(t, 0)
+	f.api.IssueOutcomes = []string{"missing"}
+	b := batch(makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline."))
+	b.Action = issues.FileSplitPart
+	b.SourceOrigin = issues.FilingOrigin{Generation: 2, SplitDepth: 1}
+	b.DivisionAllowance = issues.DivisionAllowance{OrdinarySlotsRemaining: 1}
+	f.until(b, func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
+	f.file(b)
+	want := IssueOrigin{Key: "90/gateway", FilingOrigin: issues.FilingOrigin{Generation: 2, SplitDepth: 2}}
+	invalid := issues.FilingOrigin{Generation: 3, SplitDepth: 2}
+	f.api.Mu.Lock()
+	issue := f.api.Created[0]
+	issue.Body = "Edited after filing.\n\n" + issues.FilingMarker(issues.ToolPrefix, OriginKind, want.Key, invalid)
+	f.api.Issues = append(f.api.Issues, testIssue{PostedIssue: issue, AuthorID: appID, State: "CLOSED"})
+	f.api.Mu.Unlock()
+	f.removeHold()
+	f.reopen(0)
+	result, _ := f.until(b, filed)
+	if !slices.Equal(result.Issues, []int{issue.Number}) || len(f.api.Created) != 1 {
+		t.Fatalf("result = %+v, creates = %v", result, f.api.Created)
+	}
+	workflows, err := f.filer.Workflows(t.Context(), issue.Number)
+	if err != nil || workflows.Original == nil || workflows.Original.Origin == nil || *workflows.Original.Origin != want {
+		t.Fatalf("edited issue original = %+v, want %+v (error %v)", workflows.Original, want, err)
 	}
 }
 

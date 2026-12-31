@@ -160,6 +160,7 @@ type Scope struct {
 type Work struct {
 	Concurrent   int                  `toml:"concurrent"`
 	ReviewRounds int                  `toml:"review_rounds"`
+	Triages      int                  `toml:"triages"`
 	ReadyLabel   string               `toml:"ready_label"`
 	RescopeAt    issues.DollarsByRisk `toml:"rescope_at"`
 	SpendCap     SpendCap             `toml:"spend_cap"`
@@ -186,6 +187,7 @@ func defaultWork() Work {
 	return Work{
 		Concurrent:   5,
 		ReviewRounds: 3,
+		Triages:      2,
 		ReadyLabel:   "ready",
 		RescopeAt:    limits.RescopeAt,
 		SpendCap:     limits.SpendCap,
@@ -539,6 +541,9 @@ func (w Work) validate() error {
 	}
 	if w.ReviewRounds < 0 {
 		return fmt.Errorf("work.review_rounds must not be negative")
+	}
+	if w.Triages < 0 {
+		return fmt.Errorf("work.triages must not be negative")
 	}
 	if w.ReadyLabel == "" {
 		return fmt.Errorf("work.ready_label must not be empty")

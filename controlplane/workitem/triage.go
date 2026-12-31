@@ -46,6 +46,9 @@ func (r reconciler) fileTriagePrerequisite(ctx context.Context, source int, deci
 	if result.Draft == nil || (result.Action != "task" && result.Action != "design") {
 		return filing.Result{}, 0, errors.New("triage decision has no prerequisite draft")
 	}
+	if err := decision.checkTriageBounds(result.Action); err != nil {
+		return filing.Result{}, 0, err
+	}
 	p := result.Draft
 	draft, err := p.filingDraft(fmt.Sprintf("triage-%d-prerequisite", decision.Generation), result.Action)
 	if err != nil {
@@ -56,7 +59,11 @@ func (r reconciler) fileTriagePrerequisite(ctx context.Context, source int, deci
 	if p.Defect == "fails_check" {
 		draft.Priority = priority.Option(1)
 	}
-	return r.filer.File(ctx, filing.Batch{Source: source, Home: source, Drafts: []filing.Draft{draft}})
+	batch := filing.Batch{Source: source, Home: source, Drafts: []filing.Draft{draft}, Action: issues.FilePrerequisite}
+	if decision.Input != nil && decision.Input.Limits != nil {
+		batch.SourceOrigin = decision.Input.Limits.Origin
+	}
+	return r.filer.File(ctx, batch)
 }
 
 type triagePartResult struct {
@@ -161,6 +168,7 @@ type workStop struct {
 	phase        Phase
 	grantTriager bool
 	holdReason   string
+	triageBound  *controlplane.TriageLimits
 }
 
 func (s workStop) cause() string {
@@ -201,6 +209,141 @@ func (f Facts) releasedThrough() int64 {
 		}
 	}
 	return generation
+}
+
+func (f Facts) triageLimits() controlplane.TriageLimits {
+	limits := controlplane.TriageLimits{
+		OriginKey:     f.filingOrigin.Key,
+		Origin:        f.filingOrigin.FilingOrigin,
+		OrdinaryLimit: f.triageLimit,
+	}
+	release := f.releasedThrough()
+	for _, a := range f.Attempts {
+		if a.Role != triager || a.Generation <= release {
+			continue
+		}
+		ordinary, finalLink := triageCharge(a)
+		limits.OrdinaryUsed += ordinary
+		limits.FinalLinksUsed += finalLink
+	}
+	return limits
+}
+
+// Ordinary grants count immediately. For other modes the retained answer
+// counts even if settlement refused it before recording a decision to apply.
+func triageCharge(a controlplane.AttemptRecord) (ordinary, finalLink int) {
+	if a.Triage == nil || a.Triage.Mode == "" {
+		return 1, 0
+	}
+	if a.Settlement == measures.SettlementFenced {
+		return 0, 0
+	}
+	var choice struct {
+		Action string `json:"action"`
+	}
+	if err := json.Unmarshal(a.Result, &choice); err != nil {
+		return 0, 0
+	}
+	switch choice.Action {
+	case "existing":
+		if a.Triage.Mode == controlplane.TriageFinal {
+			return 0, 1
+		}
+	case "split", "replace":
+		if a.Triage.Mode == controlplane.TriageFinal || a.Triage.Mode == controlplane.TriageRestricted {
+			return 1, 0
+		}
+	}
+	return 0, 0
+}
+
+// finalTriageReason explains why the ordinary route is unavailable. The
+// final route can use the same limits to decide which choices remain.
+func finalTriageReason(limits controlplane.TriageLimits) string {
+	switch {
+	case limits.FinalLinksUsed >= issues.MaxFinalLinks:
+		return "The final existing-decision allowance is exhausted."
+	case limits.Origin.Generation >= issues.MaxFilingGeneration:
+		return "The filing generation limit prevents ordinary triage."
+	case limits.OrdinaryUsed >= limits.OrdinaryLimit:
+		return "The ordinary triage allowance (work.triages) is exhausted."
+	}
+	return ""
+}
+
+func describeTriageLimits(limits controlplane.TriageLimits) string {
+	origin := "unfiled"
+	if limits.OriginKey != "" {
+		origin = field.CodeSpan(limits.OriginKey)
+	}
+	return fmt.Sprintf("Origin %s, filing generation %d/%d, split depth %d/%d, ordinary slots used %d/%d, final existing decisions used %d/%d.",
+		origin, limits.Origin.Generation, issues.MaxFilingGeneration, limits.Origin.SplitDepth, issues.MaxSplitDepth,
+		limits.OrdinaryUsed, limits.OrdinaryLimit, limits.FinalLinksUsed, issues.MaxFinalLinks)
+}
+
+func (f Facts) triageScopeChoices(input *controlplane.TriageInput) []string {
+	if f.Spike {
+		return []string{}
+	}
+	choices := []string{"redo"}
+	if err := (triageDecision{Input: input}).checkTriageBounds("split"); err == nil {
+		choices = append(choices, "split")
+	}
+	if canChangePlan(latestPlan(f.Plans)) {
+		choices = append(choices, "change")
+	}
+	return choices
+}
+
+func (d triageDecision) checkTriageChoice(action string) error {
+	if err := d.checkTriageBounds(action); err != nil {
+		return err
+	}
+	switch action {
+	case "change", "redo", "split":
+		if d.Input != nil && d.Input.ScopeChoices != nil && !slices.Contains(d.Input.ScopeChoices, action) {
+			return triageRefusal(fmt.Sprintf("Triage choice %s was not offered in the grant.", field.CodeSpan(action)))
+		}
+	}
+	return nil
+}
+
+// Decisions use the grant's allowance even after consuming its last slot.
+func (d triageDecision) checkTriageBounds(action string) error {
+	if d.Input == nil || d.Input.Limits == nil {
+		return nil
+	}
+	limits := *d.Input.Limits
+	var filingAction issues.FilingAction
+	switch action {
+	case "task", "design":
+		if d.Input.Mode != "" {
+			return triageRefusal("This triage grant does not permit filing a new prerequisite.")
+		}
+		filingAction = issues.FilePrerequisite
+	case "split":
+		filingAction = issues.FileSplitPart
+	case "replace":
+		filingAction = issues.FileReviewedReplacementPart
+	case "existing":
+		if d.Input.Mode == controlplane.TriageFinal && limits.FinalLinksUsed >= issues.MaxFinalLinks {
+			return triageRefusal("The final existing-decision allowance was exhausted at grant.")
+		}
+		return nil
+	default:
+		return nil
+	}
+	if _, err := issues.DeriveFilingOrigin(filingAction, limits.Origin, limits.DivisionAllowance()); err != nil {
+		return triageRefusal(fmt.Sprintf("Triage choice %s was unavailable at grant because %s.", field.CodeSpan(action), err))
+	}
+	return nil
+}
+
+func (s workStop) atBound(limits controlplane.TriageLimits, reason string) workStop {
+	s.phase = WaitMaintainer
+	s.triageBound = &limits
+	s.holdReason = reason
+	return s
 }
 
 // plannedSinceRelease decides planner-first routing: a misclassified issue
@@ -304,11 +447,21 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 				if decision.Progress.Completed || decision.Progress.Superseded {
 					return workStop{}
 				}
+				// Journey triage stays with its spec request. Refuse choices
+				// here before waiting on ordinary triage application.
+				if decision.JourneyRequestGeneration != 0 {
+					if choice, err := decision.choice(); err == nil {
+						if err := decision.checkTriageChoice(choice.Action); err != nil {
+							return stop.atBound(f.triageLimits(), err.Error())
+						}
+					}
+				}
 				return stop
 			}
 			// A recorded decision keeps the item in triage until it is carried out.
 			if a.State == measures.StateExpired || a.State == measures.StateSettled {
-				stop.phase = WaitMaintainer
+				limits := f.triageLimits()
+				return stop.atBound(limits, finalTriageReason(limits))
 			}
 			return stop
 		}
@@ -335,6 +488,10 @@ func (f Facts) resolveStop(stop workStop, plannerAfter int64) workStop {
 			}
 		}
 	case ToTriage:
+		limits := f.triageLimits()
+		if reason := finalTriageReason(limits); reason != "" {
+			return stop.atBound(limits, reason)
+		}
 		if slices.Contains(f.activeStopHolds, stop.cause()) {
 			stop.phase = WaitMaintainer
 			stop.holdReason = oversizedTriageReason
@@ -410,6 +567,9 @@ func (f Facts) before(generation int64) Facts {
 	f.Reviews = slices.DeleteFunc(slices.Clone(f.Reviews), func(r Review) bool {
 		return r.Generation >= generation
 	})
+	f.triageDecisions = slices.DeleteFunc(slices.Clone(f.triageDecisions), func(d triageDecision) bool {
+		return d.Generation >= generation
+	})
 	if f.CarriedReview != nil && f.CarriedReview.Generation >= generation {
 		f.CarriedReview = nil
 	}
@@ -426,6 +586,11 @@ func (f Facts) needsFirstAuthor(latest controlplane.AttemptRecord) bool {
 		!slices.ContainsFunc(f.Attempts, func(a controlplane.AttemptRecord) bool {
 			return a.Generation > plan.Generation && (a.Role == implementer || a.Role == debugger) && a.EnvironmentError == ""
 		})
+}
+
+// A held item can finish raising or release its recorded stop hold.
+func (f Facts) canStepStopHold(cause string) bool {
+	return !f.Hold || slices.Contains(f.activeStopHolds, cause)
 }
 
 func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, issue int, f Facts, oversized bool, wait time.Duration) (time.Duration, error) {
@@ -447,7 +612,7 @@ func (r reconciler) stepStopHolds(ctx context.Context, key controlplane.Key, iss
 	if oversized {
 		stop.holdReason = oversizedTriageReason
 	}
-	if f.pendingTriage() == nil && (oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer) {
+	if f.pendingTriage() == nil && (oversized || phase == WaitMaintainer && stop.phase == WaitMaintainer) && f.canStepStopHold(stop.cause()) {
 		polledCause = stop.cause()
 		polled(r.decisions.Hold(ctx, stop.holdRequest(issue)))
 	}
@@ -473,7 +638,10 @@ func (r reconciler) stopHoldOutcome(key controlplane.Key, issue int, state decis
 // keepStopHold holds a stop that a journey request answers to, without
 // polling other holds. A repeat call with the same stop finds the same hold
 // record, so it is safe across requeues and restarts.
-func (r reconciler) keepStopHold(ctx context.Context, key controlplane.Key, issue int, stop workStop) (time.Duration, error) {
+func (r reconciler) keepStopHold(ctx context.Context, key controlplane.Key, issue int, stop workStop, f Facts) (time.Duration, error) {
+	if !f.canStepStopHold(stop.cause()) {
+		return 0, nil
+	}
 	state, next, err := r.decisions.Hold(ctx, stop.holdRequest(issue))
 	r.stopHoldOutcome(key, issue, state, err)
 	return next, err
@@ -497,6 +665,10 @@ func (s workStop) holdRequest(issue int) decisions.HoldRequest {
 	}
 	if s.holdReason != "" {
 		req.Why = s.holdReason
+	}
+	if s.triageBound != nil {
+		req.Why += " " + describeTriageLimits(*s.triageBound)
+		req.Steps = "Link any open prerequisites that resolve the stop, or leave guidance on the issue before releasing the hold."
 	}
 	if s.review.Generation != 0 {
 		req.Heading = "A review stopped the work"

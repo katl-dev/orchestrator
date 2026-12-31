@@ -226,16 +226,36 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	}
 	facts := observed.Facts
 	displayClear = !facts.Hold && !observed.holdUnknown
+	manualWait, err := r.stepManualHold(ctx, key, item.Issue, observed)
+	if err != nil {
+		return 0, false, err
+	}
+	wait = controlplane.Sooner(wait, manualWait)
 	if facts.pendingTriage() != nil {
 		after, err := r.advance(ctx, key, row, item, facts, cfg, configCommit, nil)
-		return after, displayClear, err
+		return controlplane.Sooner(after, manualWait), displayClear, err
 	}
-	if !item.WorkflowSeeded && r.filer != nil && !facts.IssueClosed {
+	seededWorkflow := false
+	lookUpOrigin := item.FilingOrigin == nil && (!facts.IssueClosed || item.mergedJourneyMayNeedOrigin(facts))
+	lookUpWorkflow := !item.WorkflowSeeded && !facts.IssueClosed
+	if r.filer != nil && (lookUpOrigin || lookUpWorkflow) {
 		workflows, err := r.filer.Workflows(ctx, item.Issue)
 		if err != nil {
 			return 0, displayClear, err
 		}
-		item.seedWorkflow(workflows.Original)
+		if lookUpWorkflow {
+			item.seedWorkflow(workflows.Original)
+			seededWorkflow = true
+		}
+		if draft := workflows.Original; item.FilingOrigin == nil && draft != nil && draft.Origin != nil {
+			facts.filingOrigin = *draft.Origin
+		}
+	}
+	seededOrigin := item.FilingOrigin == nil && (seededWorkflow || lookUpOrigin && r.filer != nil || facts.filingOrigin.Key != "")
+	if seededOrigin {
+		item.FilingOrigin = &facts.filingOrigin
+	}
+	if seededWorkflow || seededOrigin {
 		if err := r.saveItemProgress(ctx, key, &row, item); err != nil {
 			return 0, displayClear, err
 		}
@@ -325,7 +345,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 
 type itemObservation struct {
 	Facts
-	holdUnknown bool // The issue's labels were unavailable for display writes.
+	holdUnknown   bool // The issue's labels were unavailable for display writes.
+	issueLabelled bool
+	labelledPR    int
 }
 
 func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config, liveIssue bool) (itemObservation, error) {
@@ -336,6 +358,10 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		triageDecisions: item.TriageDecisions,
 		ReviewRounds:    cfg.Work.ReviewRounds,
 		headRisk:        item.HeadRisk,
+		triageLimit:     cfg.Work.Triages,
+	}
+	if item.FilingOrigin != nil {
+		f.filingOrigin = *item.FilingOrigin
 	}
 	f.DependencyWaiting, f.dependencyPendingOnly = r.store.DependencyWait(item.Issue)
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
@@ -355,12 +381,16 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 			// Deliberate duplication: the full issue and open PR observations
 			// also check label lists. Share if hold label matching needs more
 			// than the common isActionNeeded predicate.
-			f.Hold = slices.ContainsFunc(labels, isActionNeeded)
+			observed.issueLabelled = slices.ContainsFunc(labels, isActionNeeded)
+			f.Hold = observed.issueLabelled
 			f.IssueUserFacing = cfg.Labels.Read(labels, issue.Type).UserFacing
 			lateMark, markErr := r.observeLateJourneyMark(ctx, item, cfg.Labels)
 			if markErr != nil || !lateMark {
 				observed.holdUnknown = errors.Is(err, github.ErrNotFound)
-				return observed, markErr
+				if markErr != nil {
+					return observed, markErr
+				}
+				return observed, r.readHolds(ctx, item.Issue, f)
 			}
 			// Confirm the merged change from live facts before recording a
 			// mark or commissioning a Planner for it.
@@ -409,9 +439,12 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		}
 		// Deliberate duplication: the closed shortcut and full issue observation
 		// also check label lists. Share if the common predicate needs more context.
-		f.Hold = f.Hold || merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
+		if i := slices.IndexFunc(prs, func(pr github.PR) bool {
 			return isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded)
-		})
+		}); i >= 0 {
+			observed.labelledPR = prs[i].Number
+		}
+		f.Hold = f.Hold || merge.Hold != "" || observed.labelledPR != 0
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
 		f.Removal.Judged = f.Removal.Real
@@ -438,7 +471,7 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 			err = r.readSteering(ctx, item.Issue, f)
 			return observed, err
 		}
-		return observed, nil
+		return observed, r.readHolds(ctx, item.Issue, f)
 	}
 	if err != nil {
 		return itemObservation{}, fmt.Errorf("read WorkItem issue %s: %w", key.ID, err)
@@ -457,7 +490,8 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	labels := slices.Collect(maps.Keys(snapshot.Labels))
 	// Deliberate duplication: the closed shortcut and open PR observation
 	// also check label lists. Share if the common predicate needs more context.
-	f.Hold = f.Hold || slices.ContainsFunc(labels, isActionNeeded)
+	observed.issueLabelled = slices.ContainsFunc(labels, isActionNeeded)
+	f.Hold = f.Hold || observed.issueLabelled
 	labelFacts := cfg.Labels.Read(labels, snapshot.Type)
 	f.IssueUserFacing = labelFacts.UserFacing
 	f.NoPlan = labelFacts.NoPlan
@@ -466,6 +500,15 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 	if f.pendingTriage() != nil {
 		err = r.readSteering(ctx, item.Issue, f)
 		return observed, err
+	}
+	if item.FilingOrigin == nil && (!f.IssueClosed || item.mergedJourneyMayNeedOrigin(*f)) {
+		if _, ok := issues.MarkerKey(snapshot.Body, issues.ToolPrefix, filing.OriginKind); ok {
+			app, err := r.repo.AppAccountID(ctx)
+			if err != nil {
+				return itemObservation{}, err
+			}
+			f.filingOrigin, _ = filing.ReadLoopOrigin(snapshot, app)
+		}
 	}
 	if f.IssueClosed {
 		// Display writes respect recorded holds after closure, and
@@ -605,7 +648,23 @@ func isActionNeeded(label string) bool {
 	return issues.SameLabel(label, issues.ActionNeededLabel)
 }
 
-func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {
+func (r reconciler) stepManualHold(ctx context.Context, key controlplane.Key, issue int, observed itemObservation) (time.Duration, error) {
+	if r.decisions == nil {
+		return 0, nil
+	}
+	if observed.manualHold != "" {
+		state, next, err := r.decisions.PollHold(ctx, issue, decisions.HoldManual, observed.manualHold)
+		r.stopHoldOutcome(key, issue, state, err)
+		return next, err
+	}
+	if !observed.activeHold && (observed.issueLabelled || observed.labelledPR != 0) {
+		err := r.decisions.RecordManualHold(ctx, issue, observed.labelledPR, observed.manualRelease)
+		return interval, err
+	}
+	return 0, nil
+}
+
+func (r reconciler) readHolds(ctx context.Context, issue int, f *Facts) error {
 	holds, err := decisions.ListHolds(ctx, r.store)
 	if err != nil {
 		return err
@@ -620,6 +679,7 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 		ownFiling := f.Spike && hold.Category == decisions.HoldFiling && strings.HasPrefix(hold.Cause, fmt.Sprintf("%d-", issue))
 		ownGroom := f.Spike && f.PR != nil && hold.Category == decisions.HoldGrooming && hold.Cause == groomCause(f.PR)
 		if hold.Active() {
+			f.activeHold = true
 			if ownFiling || ownGroom {
 				f.groomHolds = append(f.groomHolds, hold)
 			}
@@ -631,6 +691,13 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 		if !ownFiling && hold.Phase == string(decisions.Released) && hold.Released.After(f.lastRelease) {
 			f.lastRelease = hold.Released
 		}
+		if hold.Category == decisions.HoldManual {
+			if hold.Active() {
+				f.manualHold = hold.Cause
+			} else if hold.Phase == string(decisions.Released) && hold.Released.After(f.manualRelease) {
+				f.manualRelease = hold.Released
+			}
+		}
 		if hold.Category == decisions.HoldStop {
 			if hold.Raised() {
 				f.raisedStopHolds = append(f.raisedStopHolds, hold.Cause)
@@ -641,6 +708,13 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 				f.activeStopHolds = append(f.activeStopHolds, hold.Cause)
 			}
 		}
+	}
+	return nil
+}
+
+func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {
+	if err := r.readHolds(ctx, issue, f); err != nil {
+		return err
 	}
 	asks, err := decisions.ListDecisions(ctx, r.store)
 	if err != nil {

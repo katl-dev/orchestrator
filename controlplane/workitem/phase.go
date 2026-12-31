@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -91,11 +92,16 @@ type Facts struct {
 	Reviews                  []Review // Direct reviews, used for review history and round limits.
 	reviewRows               []Review // Includes carries so the same snapshot can resolve the replaced head.
 	triageDecisions          []triageDecision
+	filingOrigin             filing.IssueOrigin
+	triageLimit              int
 	priorMergedPRs           []int
 	releasedStops            []string
 	activeStopHolds          []string
 	raisedStopHolds          []string
 	lastRelease              time.Time
+	activeHold               bool
+	manualHold               string
+	manualRelease            time.Time
 	journeyRequestGeneration int64
 	risk                     riskMarks
 	headRisk                 *headRisk

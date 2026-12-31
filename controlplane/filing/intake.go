@@ -247,10 +247,10 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			continue
 		}
 		body := issue.Body
-		marker, _ := LoopOrigin(issue, app)
-		batchID, key, source, hasOrigin := parseOriginMarkerKey(marker)
+		origin, _ := LoopOrigin(issue, app)
+		batchID, key, source, hasOrigin := parseOriginMarkerKey(origin)
 		if hasOrigin {
-			if batchKeys[marker] {
+			if batchKeys[origin] {
 				continue
 			}
 			body = strings.TrimRight(body, "\r\n \t")

@@ -34,6 +34,7 @@ const (
 	HoldStop            HoldCategory = "stopped-attempt"
 	HoldReleaseIssue    HoldCategory = "release-issue"
 	HoldDependencyCycle HoldCategory = "dependency-cycle"
+	HoldManual          HoldCategory = "manual"
 )
 
 type HoldState string
@@ -139,6 +140,24 @@ func (d *Decisions) startCycleHold(ctx context.Context, key controlplane.Key, re
 		return "", 0, nil
 	}
 	return Held, after, err
+}
+
+// RecordManualHold records a label already observed by the WorkItem. Starting
+// at "open" uses the ordinary release path without publishing or adding labels.
+func (d *Decisions) RecordManualHold(ctx context.Context, number, labelledPR int, lastRelease time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	cause := lastRelease.UTC().Format(time.RFC3339Nano)
+	key := holdKey(number, HoldManual, cause)
+	record := holdRecord{}
+	row, err := d.load(ctx, key, &record)
+	// Re-observing the same hold finds its row by the preceding release.
+	if err != nil || row.Revision != 0 {
+		return err
+	}
+	record = holdRecord{Request: HoldRequest{Number: number, Category: HoldManual, Cause: cause}, PR: labelledPR}
+	return d.write(ctx, key, row, "open", "observed existing hold", "", &record)
 }
 
 // PollHold steps an existing hold using its recorded request. A missing
