@@ -618,19 +618,48 @@ func TestImplementationCapRestoresSuspendedPlace(t *testing.T) {
 	if d := f.document(); d.Suspended == nil {
 		t.Fatal("the switch did not save the running implementation")
 	}
-	f.add(githubtest.Labelled(8, issue.LabelTask, issue.LabelNoPlan))
+	f.add(githubtest.Prioritised(githubtest.Labelled(5, issue.LabelTask, issue.LabelNoPlan), "p1"))
 	f.restartReplan()
+	f.s.setSlots(1)
 	f.s.resync(ctx)
-	if err := f.s.reconcile(ctx, 8); err != nil {
+	if err := f.s.reconcile(ctx, 5); err != nil {
 		t.Fatal(err)
 	}
-	f.requireCapWait(8, 1)
+	f.requireCapWait(5, 1)
 	f.listCapPR(11)
 	f.s.resync(ctx)
+	// With a free slot, the suspended implementation takes its pass before
+	// the older, higher-priority fresh implementation after restart.
+	if got := f.stepCapQueue(ctx); got != 7 {
+		t.Fatalf("first pass after restart = #%d, want suspended #7", got)
+	}
+	waitSwitchMarker(t, work, "resumed")
+}
+
+// Reject deriving progress before settling the failed implementation's place.
+func TestFreshImplementationRetryLosesInFlightRank(t *testing.T) {
+	f, ctx := implementationCapFixture(t, 1, &scriptedReviewer{})
+	o, err := f.s.reader.Read(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.start(ctx, o, decide.Action{Kind: decide.ActImplement}, "implement", func(context.Context, *attempt.Job) error {
+		return fmt.Errorf("implementation failed before delivery")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.inflight.Wait()
+	if got := f.s.ranks.Of(7).Progress; got != backlog.InFlight {
+		t.Fatalf("implementation did not take its in-flight rank: %v", got)
+	}
+
+	f.s.setSlots(0)
 	if err := f.s.reconcile(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	waitSwitchMarker(t, work, "resumed")
+	if got := f.s.ranks.Of(7).Progress; got != backlog.ReadyToImplement || !f.s.waitsForSlot(7) {
+		t.Fatalf("fresh retry progress = %v, slot wait = %t, want ready and waiting", got, f.s.waitsForSlot(7))
+	}
 }
 
 // Reject losing persisted delivery places until their first reconcile after
@@ -799,8 +828,9 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		f.s.resync(ctx)
-		// Both observations start in issue-number order, then the task completes first.
-		for _, want := range []int{7, 12} {
+		// The pull request gets the first pass. Complete the task's pass first
+		// to check that it still counts the listed pull request.
+		for _, want := range []int{12, 7} {
 			if got, ok := f.s.sched.Next(ctx); !ok || got != want {
 				t.Fatalf("dequeued issue #%d, want #%d", got, want)
 			}
@@ -860,8 +890,8 @@ func TestResyncCountsOpenPullRequestsBeforeTheirPass(t *testing.T) {
 			}
 		}
 		f.s.resync(ctx)
-		reconcileNext(7)
 		reconcileNext(12)
+		reconcileNext(7)
 		checkTask(t, f, true)
 
 		skipPRIssue(f, true)

@@ -63,7 +63,6 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 	if err != nil {
 		return planCandidates{}, err
 	}
-
 	mustKeep := make(map[int]bool)
 	placed := make(map[int]placement)
 	for i, issue := range view.Issues {

@@ -63,7 +63,9 @@ func (s *Kindling) noteLane(o *observe.Observation) {
 func (s *Kindling) requeueAfterMerge(merged int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.wakeLocked(s.board.Merged(s.viewLocked(), merged))
+	wake := s.board.Merged(s.viewLocked(), merged)
+	s.setProgressLocked(merged, false)
+	s.wakeLocked(wake)
 }
 
 // preferReadyOverlap finds peers in the lane or the last resync listing. Only

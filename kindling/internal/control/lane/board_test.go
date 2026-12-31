@@ -21,6 +21,33 @@ func waiting(n, pr int, behind bool) Sighting {
 	return Sighting{Issue: n, Open: true, Entry: Entry{PR: pr, Owned: true, InLane: true, Behind: behind}}
 }
 
+// Reject conflating the in-flight rank with whether a pull request counts
+// toward the cap, or retaining it after a place or pull request goes away.
+func TestInFlightFollowsPlacesAndPullRequests(t *testing.T) {
+	var b Board
+	v := view(config.Limits{})
+	check := func(step string, want bool) {
+		t.Helper()
+		if got := b.InFlight(7); got != want {
+			t.Errorf("InFlight(7) %s = %t, want %t", step, got, want)
+		}
+	}
+
+	check("before claim", false)
+	b.Claim(v, 7)
+	check("after claim", true)
+	b.Settle(v, Outcome{Issue: 7, Implements: true})
+	check("after release for a fresh run", false)
+	b.Note(v, Sighting{Issue: 7, Open: true, Entry: Entry{PR: 77}})
+	check("with an open pull request outside the cap", true)
+	b.Note(v, Sighting{Issue: 7, AwaitingPR: true})
+	check("after closure without a merge", false)
+	b.Note(v, waiting(7, 78, false))
+	check("with an open pull request inside the cap", true)
+	b.Merged(v, 7)
+	check("after merge", false)
+}
+
 // Reject ordering the lane by issue rank, under which a low-priority pull
 // request waits for as long as better-ranked ones keep arriving; making a p0
 // wait behind older pull requests; and letting one that still has to rebase
