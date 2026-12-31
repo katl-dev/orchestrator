@@ -33,6 +33,14 @@ func planningFixture(t *testing.T, size int) (*fixture, *Record) {
 	return f, f.release(Planning)
 }
 
+func timedPlanningFixture(t *testing.T, size int) (*fixture, *Record, time.Time) {
+	t.Helper()
+	f, rec := planningFixture(t, size)
+	opened := f.now()
+	f.issue(int(rec.Issue.ObjectID)).Created = opened
+	return f, rec, opened
+}
+
 func (f *fixture) resync() {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
@@ -66,7 +74,11 @@ func (f *fixture) setBlockers(n int, blockers ...int) {
 }
 
 func (f *fixture) setPlacement(n int, action string, actor int64, title string) {
-	event := github.IssueEvent{Event: action}
+	f.setTimedPlacement(n, action, actor, title, time.Time{})
+}
+
+func (f *fixture) setTimedPlacement(n int, action string, actor int64, title string, at time.Time) {
+	event := github.IssueEvent{Event: action, CreatedAt: at}
 	event.Actor.ID = actor
 	event.Milestone.Title = title
 	f.api.IssueEvents[n] = append(f.api.IssueEvents[n], event)
@@ -357,6 +369,162 @@ func TestReleasePlanStopsWhenPlacementChanges(t *testing.T) {
 	}
 	f.rowPass()
 	f.assertPlan(f.release(Working), 10, 11)
+}
+
+// Reject looking at history only for milestone members or letting plan
+// completion put back a removed issue as required work or as a blocker.
+func TestReleasePlanLeavesTakenOutIssuesOutside(t *testing.T) {
+	f, rec, opened := timedPlanningFixture(t, 3)
+	f.addCandidate(10, 0, "p0")
+	f.addCandidate(11, 0, "p1")
+	f.addCandidate(12, 0, "p1")
+	f.setBlockers(12, 11)
+	for _, n := range []int{10, 11} {
+		f.issue(n).Updated = opened
+		f.setTimedPlacement(n, "demilestoned", maintainer, milestoneTitle, opened)
+	}
+	f.issue(12).Updated = opened.Add(time.Minute)
+	f.resync()
+
+	writes := len(f.api.Writes)
+	f.rowPass()
+	f.assertPlan(f.release(Working), 12)
+	want := []string{"milestone-12-to-1", fmt.Sprintf("body-%d", rec.Issue.ObjectID)}
+	if got := f.api.Writes[writes:]; !slices.Equal(got, want) {
+		t.Errorf("plan writes = %v, want %v", got, want)
+	}
+}
+
+// Reject treating a removal as final or allowing a subsequent placement by
+// the App or an untrusted account to undo it.
+func TestReleasePlanRestoresOnlyTrustedHumanPlacements(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		actor       int64
+		wantPlan    []int
+		wantRemoved bool
+	}{
+		{name: "maintainer", actor: maintainer, wantPlan: []int{10, 11}},
+		{name: "app", actor: githubtest.AppID, wantPlan: []int{10}, wantRemoved: true},
+		{name: "untrusted", actor: 500, wantPlan: []int{10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rec, opened := timedPlanningFixture(t, 1)
+			f.addCandidate(10, 0, "p0")
+			f.issue(10).Updated = opened.Add(time.Minute)
+			f.addCandidate(11, rec.Milestone, "p1")
+			removed, restored := opened.Add(time.Minute), opened.Add(2*time.Minute)
+			f.issue(11).Updated = restored
+			f.setTimedPlacement(11, "demilestoned", maintainer, milestoneTitle, removed)
+			f.setTimedPlacement(11, "milestoned", tc.actor, milestoneTitle, restored)
+			f.resync()
+
+			f.rowPass()
+			f.assertPlan(f.release(Working), tc.wantPlan...)
+			if removed := f.issue(11).Milestone == 0; removed != tc.wantRemoved {
+				t.Errorf("issue #11 removed from milestone = %v, want %v", removed, tc.wantRemoved)
+			}
+		})
+	}
+}
+
+// Reject counting App or untrusted removals as steering, carrying over a
+// removal from a prior release, or counting removals from another milestone.
+func TestReleasePlanIgnoresUnrelatedRemovals(t *testing.T) {
+	f, _, opened := timedPlanningFixture(t, 4)
+	recent := opened.Add(time.Minute)
+	for _, n := range []int{10, 11, 12, 13} {
+		f.addCandidate(n, 0, "p1")
+		f.issue(n).Updated = recent
+	}
+	f.setTimedPlacement(10, "demilestoned", githubtest.AppID, milestoneTitle, recent)
+	f.setTimedPlacement(11, "demilestoned", 500, milestoneTitle, recent)
+	f.setTimedPlacement(12, "demilestoned", maintainer, milestoneTitle, opened.Add(-time.Minute))
+	f.setTimedPlacement(13, "demilestoned", maintainer, "Backlog", recent)
+	f.resync()
+
+	f.rowPass()
+	f.assertPlan(f.release(Working), 10, 11, 12, 13)
+}
+
+// Reject using a timestamp from the stale initial list after collection
+// refreshes the issue and sees its new milestone and update time.
+func TestReleasePlanUsesRefreshedUpdateTime(t *testing.T) {
+	f, rec, opened := timedPlanningFixture(t, 1)
+	f.addCandidate(10, rec.Milestone, "p0")
+	f.issue(10).Updated = opened.Add(-time.Minute)
+	f.resync()
+
+	removed := opened.Add(time.Minute)
+	f.issue(10).Milestone = 0
+	f.issue(10).Updated = removed
+	f.setTimedPlacement(10, "demilestoned", maintainer, milestoneTitle, removed)
+	f.cache.InvalidateIssue(10)
+
+	f.rowPass()
+	f.assertPlan(f.release(Working))
+	if got := f.issue(10).Milestone; got != 0 {
+		t.Errorf("removed issue #10 was assigned milestone %d", got)
+	}
+}
+
+// Reject making live issue reads for cut or skipped candidates, rereading
+// a member's history during derivation or rewriting its existing milestone.
+func TestReleasePlanLimitsLiveReads(t *testing.T) {
+	f, rec, opened := timedPlanningFixture(t, 1)
+	f.addCandidate(10, rec.Milestone, "p1")
+	f.issue(10).Updated = opened.Add(time.Minute)
+	f.setTimedPlacement(10, "milestoned", maintainer, milestoneTitle, f.issue(10).Updated)
+	f.addCandidate(11, 0, "p1")
+	f.issue(11).Updated = opened.Add(-time.Minute)
+	f.addCandidate(12, 0, "p1", selection.SkipLabel)
+	f.issue(12).Updated = opened.Add(time.Minute)
+	f.resync()
+
+	f.api.IssueReads = nil
+	f.api.TimelineReads = nil
+	releaseIssue := int(rec.Issue.ObjectID)
+	writes := len(f.api.Writes)
+	f.rowPass()
+	f.assertPlan(f.release(Working), 10)
+	for _, n := range f.api.IssueReads {
+		if n != releaseIssue && n != 10 {
+			t.Errorf("unexpected single-issue read of #%d", n)
+		}
+	}
+	if !slices.Contains(f.api.IssueReads, 10) {
+		t.Error("planned milestone member #10 was never read live")
+	}
+	timelines := slices.DeleteFunc(slices.Clone(f.api.TimelineReads), func(n int) bool { return n == releaseIssue })
+	if want := []int{10}; !slices.Equal(timelines, want) {
+		t.Errorf("candidate timeline reads = %v, want %v", timelines, want)
+	}
+	if got, want := f.api.Writes[writes:], []string{fmt.Sprintf("body-%d", releaseIssue)}; !slices.Equal(got, want) {
+		t.Errorf("plan writes = %v, want %v", got, want)
+	}
+}
+
+// Reject recording a plan from a stale open member, dropping it and
+// recording in the same pass, or requiring a resync to recover.
+func TestReleasePlanRetriesAfterMemberCloses(t *testing.T) {
+	f, rec, opened := timedPlanningFixture(t, 2)
+	f.addCandidate(10, rec.Milestone, "p0")
+	f.issue(10).Updated = opened.Add(time.Minute)
+	f.setTimedPlacement(10, "milestoned", maintainer, milestoneTitle, f.issue(10).Updated)
+	f.addCandidate(11, 0, "p1")
+	f.issue(11).Updated = opened.Add(time.Minute)
+	f.resync()
+
+	f.issue(10).State = "CLOSED"
+	n := int(rec.Issue.ObjectID)
+	body := f.issue(n).Body
+	f.rowPass()
+	if f.release(Planning).Plan != nil || f.issue(n).Body != body {
+		t.Fatal("planning recorded a plan after a member closed")
+	}
+
+	f.rowPass()
+	f.assertPlan(f.release(Working), 11)
 }
 
 // Reject storing nil when there is nothing to plan, or looping on a cycle.
