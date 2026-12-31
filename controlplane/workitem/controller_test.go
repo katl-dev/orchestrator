@@ -502,11 +502,7 @@ func (g *fakeRepository) DeleteBranchAtHead(ctx context.Context, branch, head st
 }
 
 func (g *fakeRepository) UpdateBranch(_ context.Context, branch, before, after string) error {
-	want := g.branch
-	if want == "" {
-		want = strings.Repeat("0", 40)
-	}
-	if branch != Branch(issueNumber) || before != want {
+	if branch != Branch(issueNumber) || before != g.branch {
 		return errors.New("unexpected branch compare")
 	}
 	g.branch = after

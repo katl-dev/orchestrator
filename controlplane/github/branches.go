@@ -67,25 +67,18 @@ func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) 
 }
 
 // UpdateBranch asks GitHub, in one updateRefs call, to move the branch from
-// before to after, which may be a non-fast-forward. before is all zeros when
-// the branch must not exist yet. A failure says nothing about whether the move
-// landed: the caller reads the branch with BranchHead.
+// before to after, which may be a non-fast-forward. before is "" when the
+// branch must not exist yet, and after must name a commit. A failure says
+// nothing about whether the move landed: the caller reads the branch with
+// BranchHead.
 func (c *Client) UpdateBranch(ctx context.Context, branch, before, after string) error {
-	id, err := c.repositoryID(ctx)
-	if err != nil {
-		return err
+	if after == "" || after == absentRefOID {
+		return errors.New("branch update requires a commit")
 	}
-	input := map[string]any{
-		"repositoryId": id,
-		"refUpdates": []map[string]any{{
-			"name":      "refs/heads/" + branch,
-			"beforeOid": before,
-			"afterOid":  after,
-			"force":     true,
-		}},
+	if before == "" {
+		before = absentRefOID
 	}
-	_, err = graphPost(ctx, c, updateRefsMutation, map[string]any{"input": input})
-	return err
+	return c.updateBranch(ctx, branch, before, after)
 }
 
 // DeleteBranchAtHead removes only the head ref, under the same compare as
@@ -94,7 +87,25 @@ func (c *Client) DeleteBranchAtHead(ctx context.Context, branch, head string) er
 	if branch == "" || head == "" || head == absentRefOID {
 		return errors.New("branch deletion requires an existing head lease")
 	}
-	return c.UpdateBranch(ctx, branch, head, absentRefOID)
+	return c.updateBranch(ctx, branch, head, absentRefOID)
+}
+
+func (c *Client) updateBranch(ctx context.Context, branch, beforeOID, afterOID string) error {
+	id, err := c.repositoryID(ctx)
+	if err != nil {
+		return err
+	}
+	input := map[string]any{
+		"repositoryId": id,
+		"refUpdates": []map[string]any{{
+			"name":      "refs/heads/" + branch,
+			"beforeOid": beforeOID,
+			"afterOid":  afterOID,
+			"force":     true,
+		}},
+	}
+	_, err = graphPost(ctx, c, updateRefsMutation, map[string]any{"input": input})
+	return err
 }
 
 func (c *Client) repositoryID(ctx context.Context) (string, error) {

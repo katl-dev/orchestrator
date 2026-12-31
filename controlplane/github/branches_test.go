@@ -115,7 +115,7 @@ func TestUpdateBranchSendsOneUpdateRefs(t *testing.T) {
 		}
 	})
 	zero := "0000000000000000000000000000000000000000"
-	for _, before := range []string{"old", zero} {
+	for _, before := range []string{"old", ""} {
 		if err := fake.UpdateBranch(t.Context(), "wi/1", before, "new"); err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +132,23 @@ func TestUpdateBranchSendsOneUpdateRefs(t *testing.T) {
 			got["afterOid"] != pair[1] || got["force"] != true {
 			t.Errorf("update %d = %v, want %v", i, got, want)
 		}
+	}
+}
+
+func TestBranchWritesRejectMissingCommitBeforeRequest(t *testing.T) {
+	fake := fakeGitHub(t, false, func(w http.ResponseWriter, _ fakeQuery) {
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	for _, absent := range []string{"", "0000000000000000000000000000000000000000"} {
+		if err := fake.UpdateBranch(t.Context(), "wi/1", "old", absent); err == nil {
+			t.Errorf("UpdateBranch accepted after = %q", absent)
+		}
+		if err := fake.DeleteBranchAtHead(t.Context(), "wi/1", absent); err == nil {
+			t.Errorf("DeleteBranchAtHead accepted head = %q", absent)
+		}
+	}
+	if fake.installations != 0 || fake.mints != 0 || fake.calls != 0 {
+		t.Fatalf("invalid branch writes sent %d installation, %d token and %d GraphQL requests", fake.installations, fake.mints, fake.calls)
 	}
 }
 
