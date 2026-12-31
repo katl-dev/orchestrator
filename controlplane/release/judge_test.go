@@ -33,6 +33,8 @@ func (f recordBlocker) FileReleaseBlocker(_ context.Context, b Blocker) (Blocker
 	return f(b), 0, nil
 }
 
+func (f recordBlocker) OriginSource(github.Issue, int64) int { return 0 }
+
 func failedDispatch(step DispatchStep, job string) Dispatch {
 	d := finalIntent()
 	d.Step, d.Head, d.RunHead = step, failedHead, failedHead
@@ -48,12 +50,22 @@ func failedDispatch(step DispatchStep, job string) Dispatch {
 
 func (f *fixture) enableJudge() {
 	f.t.Helper()
+	f.enableRoleLeases(judge.Role, logread.Role)
+	f.api.BranchHeads[runRef] = failedHead
+}
+
+func (f *fixture) enableRoleLeases(roles ...string) {
+	f.t.Helper()
 	profile, err := agent.ParseProfile("fake/model/default")
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	profiles := make(map[string][]agent.Profile, len(roles))
+	for _, role := range roles {
+		profiles[role] = []agent.Profile{profile}
+	}
 	f.budget, err = budget.New(f.store, &agent.Config{
-		Roles:  map[string][]agent.Profile{judge.Role: {profile}, logread.Role: {profile}},
+		Roles:  profiles,
 		Models: map[string]string{"fake/model": "model-id"},
 		Prices: map[string]agent.Price{"model-id": {Input: 2}},
 	}, nil, budget.Config{})
@@ -61,11 +73,10 @@ func (f *fixture) enableJudge() {
 		f.t.Fatal(err)
 	}
 	f.leases = controlplane.NewLeases(f.store, controlplane.LeaseConfig{Now: func() time.Time { return f.now() }})
-	f.prepared = &preparedJudgement{}
-	f.api.BranchHeads[runRef] = failedHead
+	f.prepared = &preparedJob{}
 }
 
-func (f *fixture) syncJudge() []controlplane.LeaseGrant {
+func (f *fixture) syncReleaseRunner() []controlplane.LeaseGrant {
 	f.t.Helper()
 	answer, err := f.leases.Sync(f.t.Context(), "runner", controlplane.SyncReport{
 		Labels:    []string{"fake"},
@@ -79,7 +90,7 @@ func (f *fixture) syncJudge() []controlplane.LeaseGrant {
 
 func (f *fixture) judgeGrant(role string) controlplane.LeaseGrant {
 	f.t.Helper()
-	grants := f.syncJudge()
+	grants := f.syncReleaseRunner()
 	if len(grants) != 1 || grants[0].Role != role || grants[0].WorkItem != "release-1-0" || grants[0].StartHead != failedHead {
 		f.t.Fatalf("expected %s grant for the release head, got %+v", role, grants)
 	}
@@ -104,7 +115,7 @@ func verdict(answer string) string {
 func (f *fixture) judgePass(key controlplane.Key) {
 	f.pass(key)
 	// Rebuild the controller's private prepared state after each checkpoint.
-	f.prepared = &preparedJudgement{}
+	f.prepared = &preparedJob{}
 }
 
 func (f *fixture) registerBlocker(t *testing.T) *int {
@@ -188,7 +199,7 @@ func TestReleaseFailureRetries(t *testing.T) {
 			}
 			for range 6 {
 				f.judgePass(key)
-				if grants := f.syncJudge(); len(grants) != 0 {
+				if grants := f.syncReleaseRunner(); len(grants) != 0 {
 					t.Fatalf("repeated run granted a lease: %+v", grants)
 				}
 			}
@@ -216,7 +227,7 @@ func TestReleaseRefusalAbandonsOnce(t *testing.T) {
 	f.api.LosePatchResponse = runReleaseIssue
 	f.judgeResult(f.judgeGrant(judge.Role), measures.OutcomeDone, verdict("spent"))
 	f.advance(f.pass(key))
-	f.prepared = &preparedJudgement{}
+	f.prepared = &preparedJob{}
 	if _, err := f.reconcile(t.Context(), key); err == nil {
 		t.Fatal("expected the lost close response")
 	}
@@ -437,7 +448,7 @@ func TestReleaseCutDecideJobIsNotARefusal(t *testing.T) {
 	f, key := seedDispatches(t, failedDispatch(CutStep, "Decide"))
 	f.enableJudge()
 	f.judgePass(key)
-	if grants := f.syncJudge(); len(grants) != 0 {
+	if grants := f.syncReleaseRunner(); len(grants) != 0 {
 		t.Fatalf("release publish loop judged a cut: %+v", grants)
 	}
 	cfg, _, _ := f.store.Target()
@@ -497,7 +508,7 @@ func TestReleaseJudgeEvidenceAndHold(t *testing.T) {
 	f.label(runReleaseIssue, maintainer)
 	f.judgeResult(reader, measures.OutcomeDone, `{"lines":["2"]}`)
 	f.pass(key)
-	if grants := f.syncJudge(); len(grants) != 0 {
+	if grants := f.syncReleaseRunner(); len(grants) != 0 {
 		t.Fatalf("held release granted %+v", grants)
 	}
 	if cut := f.release(Held).Dispatches[1].Judgement.Cuts[0]; !slices.Equal(cut.Lines, []string{"selected line"}) {
@@ -508,7 +519,7 @@ func TestReleaseJudgeEvidenceAndHold(t *testing.T) {
 	f.pass(key)
 	f.label(runReleaseIssue, maintainer)
 	f.pass(key)
-	if grants := f.syncJudge(); len(grants) != 0 {
+	if grants := f.syncReleaseRunner(); len(grants) != 0 {
 		t.Fatalf("held release granted waiting judge demand: %+v", grants)
 	}
 	f.label(runReleaseIssue, 0)

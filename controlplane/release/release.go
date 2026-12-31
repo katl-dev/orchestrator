@@ -30,15 +30,15 @@ type reconciler struct {
 	holds    *decisions.Decisions
 	leases   *controlplane.Leases
 	budget   *budget.Budget
-	filer    blockerFiler
-	prepared *preparedJudgement
+	filer    issueFiler
+	prepared *preparedJob
 	branch   func(int) string
 	now      func() time.Time
 }
 
 // NewController creates the release controller. It waits for release
 // configuration and the control issue before opening the first release.
-func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, leases *controlplane.Leases, pacing *budget.Budget, filer blockerFiler, branch func(int) string) (*controlplane.Controller, error) {
+func NewController(store *controlplane.Store, cache *github.Cache, client *github.Client, admitter *admission.Admitter, holds *decisions.Decisions, leases *controlplane.Leases, pacing *budget.Budget, filer issueFiler, branch func(int) string) (*controlplane.Controller, error) {
 	r := reconciler{
 		store:    store,
 		cache:    cache,
@@ -50,23 +50,39 @@ func NewController(store *controlplane.Store, cache *github.Cache, client *githu
 		leases:   leases,
 		budget:   pacing,
 		filer:    filer,
-		prepared: &preparedJudgement{},
+		prepared: &preparedJob{},
 	}
 	return controlplane.NewController(store, controlplane.Release, interval, r.reconcile)
 }
 
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
-	cfg, _, ok := r.store.Target()
-	if !ok || !cfg.ReleaseCycle() {
-		return 0, nil
-	}
+	cfg, head, ok := r.store.Target()
+	configured := ok && cfg.ReleaseCycle()
 	if key == controlplane.ReleaseKey {
+		if !configured {
+			return 0, nil
+		}
 		return 0, r.open(ctx, cfg.Scope.Milestone, cfg.Release.Cadence.Duration)
 	}
 
 	rec, err := read(ctx, r.store, key)
 	if err != nil || rec.row.Revision == 0 {
 		return 0, err
+	}
+	var attempt controlplane.AttemptRecord
+	var proposal *planProposal
+	plannerPending := rec.Plan == nil && rec.Round > 0
+	if plannerPending {
+		if !configured {
+			r.withdrawPlanner(rec)
+		}
+		attempt, proposal, err = r.settlePlanner(ctx, rec)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if !configured {
+		return 0, nil
 	}
 	if rec.Issue.Unconfirmed {
 		// The control issue can be held by this very escalation.
@@ -93,6 +109,9 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 		return after, fmt.Errorf("attribute hold on release issue #%d: %w", n, err)
 	}
 	paused := held || issue.State != "OPEN" || rec.Abandonment != nil
+	if paused && plannerPending {
+		r.withdrawPlanner(rec)
+	}
 	runDelay, runErr := r.stepRuns(ctx, &rec, paused)
 	after = controlplane.Sooner(after, runDelay)
 	judgeDelay, judgeErr := r.stepRunFailures(ctx, cfg, &rec, issue, paused)
@@ -119,7 +138,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if _, err := cfg.Priority.CheckFields(r.cache.IssueFields()); err != nil {
 		return after, errors.Join(runErr, err)
 	}
-	return after, errors.Join(runErr, r.plan(ctx, cfg, &rec, issue.CreatedAt))
+	return after, errors.Join(runErr, r.stepPlanner(ctx, cfg, head, &rec, issue.CreatedAt, attempt, proposal))
 }
 
 func (r reconciler) allowsWork(ctx context.Context) (bool, error) {

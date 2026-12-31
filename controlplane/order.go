@@ -55,6 +55,8 @@ type Ranked struct {
 	// DecidedBy is the first key that puts this issue ahead of the next.
 	// It is empty on the last entry.
 	DecidedBy DecidingKey
+	// Unblocks counts selected issues that wait on this issue.
+	Unblocks int
 }
 
 // DecidingKey names a comparison in the work order.
@@ -111,7 +113,7 @@ func WorkOrder(in OrderInput) []Ranked {
 
 	out := make([]Ranked, len(ready))
 	for i, k := range ready {
-		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: isTop(k)}
+		out[i] = Ranked{Number: k.number, Place: int64(i + 1), Top: isTop(k), Unblocks: k.unblocks}
 		if i+1 < len(ready) {
 			_, out[i].DecidedBy = compareOrder(k, ready[i+1])
 		}

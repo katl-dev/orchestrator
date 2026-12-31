@@ -34,12 +34,12 @@ type RunJudgement struct {
 	Filing     bool             `json:"filing,omitempty"`
 }
 
-type preparedJudgement struct {
+type preparedJob struct {
 	job controlplane.Job
 	log []byte
 }
 
-func (p *preparedJudgement) matches(item string, generation int64) bool {
+func (p *preparedJob) matches(item string, generation int64) bool {
 	return p.job.WorkItem == item && p.job.Generation == generation
 }
 
@@ -186,7 +186,7 @@ func (r reconciler) stepRunJudgeLease(ctx context.Context, rec *storedRelease, i
 
 func (r reconciler) settleJudgeAttempt(ctx context.Context, attempt controlplane.AttemptRecord) error {
 	if r.prepared.matches(attempt.WorkItem, attempt.Generation) {
-		*r.prepared = preparedJudgement{}
+		*r.prepared = preparedJob{}
 	}
 	if attempt.State == measures.StateEnded {
 		// An ended attempt is acknowledged only after its effect is saved.
@@ -198,7 +198,7 @@ func (r reconciler) settleJudgeAttempt(ctx context.Context, attempt controlplane
 
 func (r reconciler) wantLogReader(ctx context.Context, rec *storedRelease, index int, d Dispatch, cut *logread.LogCut, name string, generation int64) error {
 	if r.prepared.matches(rec.leaseItem(), generation) {
-		return r.repostPreparedJudgement()
+		return r.repostPrepared()
 	}
 	log, err := logread.Download(ctx, r.client, cut.CheckID)
 	if ctx.Err() != nil {
@@ -221,7 +221,7 @@ func (r reconciler) wantLogReader(ctx context.Context, rec *storedRelease, index
 		}
 	}
 	job.Owner = controlplane.Release
-	*r.prepared = preparedJudgement{job: job, log: log}
+	*r.prepared = preparedJob{job: job, log: log}
 	// A replay posts demand for the recorded generation. Admission rejects it
 	// if that generation already has an attempt.
 	return r.leases.Want(job)
@@ -229,7 +229,7 @@ func (r reconciler) wantLogReader(ctx context.Context, rec *storedRelease, index
 
 func (r reconciler) wantRunJudge(ctx context.Context, rec *storedRelease, index int, d Dispatch, jobs []github.WorkflowJob, generation int64) error {
 	if r.prepared.matches(rec.leaseItem(), generation) {
-		return r.repostPreparedJudgement()
+		return r.repostPrepared()
 	}
 	profile, ok := r.budget.Choose(judge.Role, 0, nil, "")
 	if !ok {
@@ -262,11 +262,11 @@ func (r reconciler) wantRunJudge(ctx context.Context, rec *storedRelease, index 
 		TrimFileTails: true,
 		ResultContext: &controlplane.ResultContext{Refusal: d.Judgement.Refusal},
 	}
-	*r.prepared = preparedJudgement{job: job}
+	*r.prepared = preparedJob{job: job}
 	return r.leases.Want(job)
 }
 
-func (r reconciler) repostPreparedJudgement() error {
+func (r reconciler) repostPrepared() error {
 	// Evidence belongs to the generation, while pacing can change until grant.
 	job := r.prepared.job
 	profile, ok := r.budget.Choose(job.Role, 0, nil, "")

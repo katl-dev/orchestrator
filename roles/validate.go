@@ -112,6 +112,9 @@ func (e *Invalid) RepairBrief() string {
 
 type document = map[string]any
 
+// ReleasePlannerRole selects the release plan result contract.
+const ReleasePlannerRole = "release-planner"
+
 var roleRules = map[string]func(document, Context) []Problem{
 	"requirement-judge":     requirementJudgeProblems,
 	"planner":               plannerProblems,
@@ -127,7 +130,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"triager":               stoppedIssueProblems,
 	"diagnoser":             diagnoserProblems,
 	DecisionRole:            decisionAnswerProblems,
-	"release-planner":       releasePlannerProblems,
+	ReleasePlannerRole:      releasePlannerProblems,
 	"washup":                washupProblems,
 	"designer":              designerDraftProblems,
 	"designer-closure":      designerDraftProblems,

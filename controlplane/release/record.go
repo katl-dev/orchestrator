@@ -28,20 +28,22 @@ const issueKind = "release-issue"
 
 // Record is the store's checkpoint for a release.
 type Record struct {
-	Key          string             `json:"key"`
-	Milestone    int                `json:"milestone"`
-	Version      string             `json:"version,omitempty"`
-	CutRevision  string             `json:"cut_revision,omitempty"`
-	CutVerified  bool               `json:"cut_verified,omitempty"`
-	CutBranch    string             `json:"cut_branch,omitempty"`
-	DueDeferral  *dueDeferral       `json:"due_deferral,omitempty"`
-	CutWait      *cutWait           `json:"cut_wait,omitempty"`
-	Issue        github.KeyedCreate `json:"issue"`
-	Plan         []int              `json:"plan"` // An empty plan still records a decision.
-	HoldSequence int                `json:"hold_sequence,omitempty"`
-	WindowClosed time.Time          `json:"window_closed,omitzero"`
-	Dispatches   []Dispatch         `json:"dispatches,omitempty"`
-	Abandonment  *Abandonment       `json:"abandonment,omitempty"`
+	Key             string             `json:"key"`
+	Milestone       int                `json:"milestone"`
+	Version         string             `json:"version,omitempty"`
+	CutRevision     string             `json:"cut_revision,omitempty"`
+	CutVerified     bool               `json:"cut_verified,omitempty"`
+	CutBranch       string             `json:"cut_branch,omitempty"`
+	DueDeferral     *dueDeferral       `json:"due_deferral,omitempty"`
+	CutWait         *cutWait           `json:"cut_wait,omitempty"`
+	Issue           github.KeyedCreate `json:"issue"`
+	Plan            []int              `json:"plan"` // An empty plan still records a decision.
+	Round           int                `json:"round,omitempty"`
+	CommentsThrough int64              `json:"comments_through,omitempty"`
+	HoldSequence    int                `json:"hold_sequence,omitempty"`
+	WindowClosed    time.Time          `json:"window_closed,omitzero"`
+	Dispatches      []Dispatch         `json:"dispatches,omitempty"`
+	Abandonment     *Abandonment       `json:"abandonment,omitempty"`
 }
 
 type Abandonment struct {
