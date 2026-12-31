@@ -452,3 +452,47 @@ func TestStoreKeepsDurabilityOnReconnect(t *testing.T) {
 		t.Fatalf("synchronous = %d, error = %v", synchronous, err)
 	}
 }
+
+// A competing batch or a closed home cannot retire a replacement's binding
+// and make its part schedulable before the decision records completion.
+func TestStoreReplacementRegistrationSurvivesCleanup(t *testing.T) {
+	s := testStore(t)
+	batch := Batch{Source: 7, Home: 7, Key: "replacement"}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.RegisterReplacement(7, &issue.ReplacementBatch{Key: batch.Key}, []Endpoint{
+		{Number: 30, Epic: true},
+		{Key: "part", Number: 100},
+	}))
+	must(s.RefuseFiling(batch))
+	must(s.RegisterFiling(Batch{Source: 7, Home: 7, Key: "other"}, nil))
+	must(s.ReleaseFilings(nil))
+	must(s.RetireRefusedFilings(nil, nil))
+	reopen(t, s)
+	m, err := s.Membership()
+	must(err)
+	if !m.Homes[7] || !m.Pending[100] || !m.Origins[7]["part"] {
+		t.Fatalf("lost replacement fence: %+v", m)
+	}
+	if claimed, err := s.ClaimEpic(30, 0, ""); err != nil || claimed {
+		t.Fatalf("reserved epic was claimed: %t, %v", claimed, err)
+	}
+	if _, err := s.FinishFiling(batch, 100); err == nil {
+		t.Fatal("finished a replacement with no verification checkpoint")
+	}
+	must(s.Edit(7, func(d *issue.Document) { d.ReplacementBatch.Verified = []int{100} }))
+	_, err = s.FinishFiling(batch, 100)
+	must(err)
+	reopen(t, s)
+	m, err = s.Membership()
+	must(err)
+	d, err := s.Load(7)
+	must(err)
+	if m.Homes[7] || m.Pending[100] || m.Origins[7]["part"] || !d.ReplacementBatch.Done {
+		t.Fatalf("completion and fence did not settle together: membership %+v, batch %+v", m, d.ReplacementBatch)
+	}
+}

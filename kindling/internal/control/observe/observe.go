@@ -174,12 +174,14 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 		return o, err
 	}
 	o.EpicSplit = doc.EpicSplit
+	o.ReplacementPending = doc.ReplacementBatch.Pending()
 	o.ArchitectureStats = architectureStats(doc)
 	o.Spawned = rd.Trusts(o.Issue.User.Login) && strings.Contains(o.Issue.Body, issue.MarkerPrefix(issue.KindOrigin))
 	if o.Spawned {
 		// An unreadable marker leaves the generation at zero.
 		if mark, err := issue.OriginOf(o.Issue, rd.Trusts); err == nil && mark != nil {
-			o.Generation = mark.ChainGeneration()
+			origin := mark.ChainOrigin()
+			o.Generation, o.SplitDepth = origin.Generation, origin.SplitDepth
 		}
 	}
 	pr := o.Ledger.WithoutCompletedPR(o.Issue, v.PR)

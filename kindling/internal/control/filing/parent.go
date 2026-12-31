@@ -14,7 +14,7 @@ import (
 // the draft resolved to, and reads each one it added back. An issue that
 // already has a parent keeps it, since someone placed it there, and a matched
 // issue is not changed.
-func (f *Filer) putUnderParents(ctx context.Context, batch store.Batch, drafts []issue.Draft, stood []Standing, resolved []*github.Issue) error {
+func (f *Filer) putUnderParents(ctx context.Context, batch store.Batch, drafts []issue.Draft, stood []Standing, resolved []*github.Issue, replacement bool) error {
 	f.placementMu.Lock()
 	defer f.placementMu.Unlock()
 	splits, err := f.store.EpicSplits()
@@ -68,6 +68,14 @@ func (f *Filer) putUnderParents(ctx context.Context, batch store.Batch, drafts [
 			return err
 		}
 		unattached := f.gh.ParentOf(child) == 0 && child.ParentURL == ""
+		if replacement {
+			if f.replacementHeld(child, nil) {
+				return ErrReplacementHeld
+			}
+			if child.State != "open" || child.PullRequest != nil || !unattached && f.gh.ParentOf(child) != parent.Number {
+				return Refusal(fmt.Sprintf("Replacement part #%d is closed or has an unexpected placement.", child.Number))
+			}
+		}
 		if unattached || pending && active.Applying {
 			for home, split := range splits {
 				if split.Epic != parent.Number || home == batch.Home {

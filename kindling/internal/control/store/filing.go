@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -128,27 +129,55 @@ func retireAcceptanceFilings(tx *sql.Tx) error {
 // those registrations already refused, and a retry can register them again.
 func (s *Store) RegisterFiling(batch Batch, endpoints []Endpoint) error {
 	return s.transact(func(tx *sql.Tx) error {
-		if batch.Home > 0 {
-			endpoints = append(endpoints, Endpoint{Number: batch.Home})
-		}
-		for _, e := range endpoints {
-			var claimed bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM joined_epics WHERE number = ? AND claimed)", e.Number).Scan(&claimed); err != nil {
-				return err
-			}
-			if claimed {
-				return fmt.Errorf("issue #%d is claimed for closure", e.Number)
-			}
-			if _, err := tx.Exec("INSERT OR IGNORE INTO filings(source, home, batch, key, number, epic) VALUES (?, ?, ?, ?, ?, ?)", batch.Source, batch.Home, batch.Key, e.Key, e.Number, e.Epic); err != nil {
-				return err
-			}
-		}
-		if err := refuseBatches(tx, "source = ? AND home = ? AND batch <> ?", batch.Source, batch.Home, batch.Key); err != nil {
+		return registerFiling(tx, batch, endpoints)
+	})
+}
+
+// RegisterReplacement saves the decision payload and reserves its destinations
+// before a create can begin. A repeat keeps the original payload.
+func (s *Store) RegisterReplacement(n int, replacement *issue.ReplacementBatch, endpoints []Endpoint) error {
+	defer s.Lock(n)()
+	return s.transact(func(tx *sql.Tx) error {
+		doc, err := s.readRow(tx, n)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE filings SET refused = 0 WHERE source = ? AND home = ? AND batch = ?", batch.Source, batch.Home, batch.Key)
-		return err
+		if doc.ReplacementBatch != nil {
+			if !doc.ReplacementBatch.Grant.Equal(replacement.Grant) {
+				return fmt.Errorf("issue #%d already has a replacement decision", n)
+			}
+			return nil
+		}
+		batch := Batch{Source: n, Home: n, Key: replacement.Key}
+		if err := registerFiling(tx, batch, endpoints); err != nil {
+			return err
+		}
+		doc.ReplacementBatch = replacement
+		return writeRow(tx, n, &doc)
 	})
+}
+
+func registerFiling(tx *sql.Tx, batch Batch, endpoints []Endpoint) error {
+	if batch.Home > 0 {
+		endpoints = append(endpoints, Endpoint{Number: batch.Home})
+	}
+	for _, e := range endpoints {
+		var claimed bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM joined_epics WHERE number = ? AND claimed)", e.Number).Scan(&claimed); err != nil {
+			return err
+		}
+		if claimed {
+			return fmt.Errorf("issue #%d is claimed for closure", e.Number)
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO filings(source, home, batch, key, number, epic) VALUES (?, ?, ?, ?, ?, ?)", batch.Source, batch.Home, batch.Key, e.Key, e.Number, e.Epic); err != nil {
+			return err
+		}
+	}
+	if err := refuseBatches(tx, "source = ? AND home = ? AND batch <> ?", batch.Source, batch.Home, batch.Key); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE filings SET refused = 0 WHERE source = ? AND home = ? AND batch = ?", batch.Source, batch.Home, batch.Key)
+	return err
 }
 
 // FilingBindings recovers numbers recorded before an interrupted batch.
@@ -185,6 +214,12 @@ func (s *Store) RefuseFiling(batch Batch) error {
 // refuseBatches applies the refusal rule to active registrations matching the
 // caller's SQL predicate, keeping draft identities until retirement.
 func refuseBatches(tx *sql.Tx, where string, args ...any) error {
+	// A replacement belongs to its stored decision, including while
+	// refused or when the source has closed. Only completion can release it.
+	where = "(" + where + `) AND NOT EXISTS (
+		SELECT 1 FROM issues WHERE number = filings.home AND filings.source = filings.home
+		AND json_extract(document, '$.replacement_batch.key') = filings.batch
+		AND json_extract(document, '$.replacement_batch.done') IS NOT TRUE)`
 	if _, err := tx.Exec("DELETE FROM filings WHERE NOT refused AND key = '' AND ("+where+")", args...); err != nil {
 		return err
 	}
@@ -219,7 +254,7 @@ func (s *Store) ReleaseFilings(live map[int]bool) error {
 		// A repeat skips a split that was archived or marked refused.
 		if _, err := s.Update(home, func(d *issue.Document) bool {
 			p := d.EpicSplit
-			if p == nil || p.Refused {
+			if p == nil || p.Refused || d.ReplacementBatch.Pending() {
 				return false
 			}
 			if p.Applying {
@@ -312,6 +347,22 @@ func (s *Store) RetireRefusedFilings(held, protected map[int]bool) error {
 func (s *Store) FinishFiling(batch Batch, verified ...int) ([]int, error) {
 	var epics []int
 	err := s.transact(func(tx *sql.Tx) error {
+		if batch.Home > 0 {
+			doc, err := s.readRow(tx, batch.Home)
+			if err != nil {
+				return err
+			}
+			r := doc.ReplacementBatch
+			if r.Pending() && r.Key == batch.Key && batch.Source == batch.Home {
+				if len(r.Verified) == 0 || !slices.Equal(r.Verified, verified) {
+					return fmt.Errorf("replacement batch of #%d has not been verified", batch.Home)
+				}
+				r.Done = true
+				if err := writeRow(tx, batch.Home, &doc); err != nil {
+					return err
+				}
+			}
+		}
 		rows, err := tx.Query("SELECT DISTINCT number FROM filings WHERE source = ? AND home = ? AND batch = ? AND epic AND number > 0", batch.Source, batch.Home, batch.Key)
 		if err != nil {
 			return err

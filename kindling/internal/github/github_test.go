@@ -449,11 +449,14 @@ func TestCreateIssueSendsTypeAndFieldValuesOnlyWhenGiven(t *testing.T) {
 		return jsonResponse(201, `{"number":5}`, nil)
 	})
 	ctx := context.Background()
-	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "", nil); err != nil {
+	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "Epic", map[int64]string{8000: "p1"}); err != nil {
+	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "Epic", map[int64]string{8000: "p1"}, 4); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := bodies[0]["milestone"]; ok || bodies[1]["milestone"] != float64(4) {
+		t.Errorf("milestone requests = %v", bodies)
 	}
 	if _, ok := bodies[0]["type"]; ok || bodies[1]["type"] != "Epic" {
 		t.Errorf("requests %v", bodies)

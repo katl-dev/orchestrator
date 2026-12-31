@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	keyed "github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -239,6 +240,25 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	completedSplit := split
 	completedSplit.Moved, completedSplit.Attached = []int{31, 32}, []int{43}
 	completedSplit.Refused = false
+	prepare := issue.ReplacementPartKey(start, "prepare")
+	publish := issue.ReplacementPartKey(start, "publish")
+	replacement := &issue.ReplacementBatch{
+		Grant:     start,
+		Key:       prepare + "," + publish,
+		Scope:     "saved-source-revision",
+		Parent:    epic.Number,
+		Milestone: 12,
+		Origin:    issues.FilingOrigin{Generation: 2, SplitDepth: 2},
+		Note:      "Replacement for issue 8.",
+		Parts: []issue.ReplacementPart{
+			{Draft: issue.Draft{Key: "prepare", Kind: issue.DraftTask, Title: "Prepare the queue", Body: "**Done when:** The queue is ready."}},
+			{Draft: issue.Draft{Key: "publish", Kind: issue.DraftTask, Title: "Publish the queue", Body: "**Done when:** The queue is visible."}},
+		},
+		Creates: map[string]keyed.KeyedCreate{
+			prepare: {IntentAt: start, ObjectID: 44},
+			publish: {IntentAt: start, Unknown: true, NextAt: start.Add(time.Minute)},
+		},
+	}
 	docs := []issue.Document{
 		{
 			EpicSplit:           &split,
@@ -299,8 +319,9 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			}},
 		},
 		{
-			Running:       []ledger.Attempt{{Role: config.RoleDesigner, Profile: "one/a/low", Started: start.Add(time.Minute)}},
-			LedgerDisplay: &pending,
+			ReplacementBatch: replacement,
+			Running:          []ledger.Attempt{{Role: config.RoleDesigner, Profile: "one/a/low", Started: start.Add(time.Minute)}},
+			LedgerDisplay:    &pending,
 			FiledReviewFollowUps: []issue.FiledReviewFollowUp{{
 				SourcePR:  70,
 				Key:       reviewDraft.Key,

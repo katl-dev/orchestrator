@@ -21,7 +21,7 @@ import (
 // values, for which a page covers ordinary use.
 
 const (
-	issueFields = `fullDatabaseId number updatedAt title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }
+	issueFields = `fullDatabaseId number updatedAt title milestone { number } state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }
     issueFieldValues(first: 50) { nodes { ... on IssueFieldSingleSelectValue {
       name field { ... on IssueFieldSingleSelect { fullDatabaseId name } }
     } } }`
@@ -55,13 +55,14 @@ func (a *gqlActor) user() User {
 }
 
 type gqlIssue struct {
-	FullDatabaseID string    `json:"fullDatabaseId"`
-	Number         int       `json:"number"`
-	Title          string    `json:"title"`
-	Body           string    `json:"body"`
-	State          string    `json:"state"`
-	StateReason    string    `json:"stateReason"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	FullDatabaseID string     `json:"fullDatabaseId"`
+	Number         int        `json:"number"`
+	Title          string     `json:"title"`
+	Body           string     `json:"body"`
+	Milestone      *Milestone `json:"milestone"`
+	State          string     `json:"state"`
+	StateReason    string     `json:"stateReason"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 	SubIssues      struct {
 		Total int `json:"total"`
 	} `json:"subIssuesSummary"`
@@ -104,6 +105,7 @@ func (g gqlIssue) issue(repo string) (Issue, error) {
 		Number:       g.Number,
 		Title:        g.Title,
 		Body:         g.Body,
+		Milestone:    g.Milestone,
 		State:        strings.ToLower(g.State),
 		StateReason:  strings.ToLower(g.StateReason),
 		UpdatedAt:    g.UpdatedAt,
