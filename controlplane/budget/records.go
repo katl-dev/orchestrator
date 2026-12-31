@@ -11,8 +11,6 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 )
 
-const itemPrefix = "item/"
-
 type readingRecord struct {
 	ObservedAt time.Time
 	Used       float64
@@ -28,13 +26,6 @@ type limitRecord struct {
 }
 
 type poolRecord map[string]limitRecord
-
-type itemRecord struct {
-	Seq      int
-	Holding  bool
-	Baseline float64
-	Reset    int64 `json:",omitempty"`
-}
 
 func limitKey(window, scope string) string { return window + "|" + scope }
 

@@ -461,7 +461,7 @@ func transitionAttempt(ctx context.Context, tx *sql.Tx, record *AttemptRecord, s
 // GrantAttempt creates an open attempt and assigns its generation atomically.
 // The caller checks whether a previous reconcile already granted the lease.
 func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, error) {
-	return s.grantAttempt(ctx, grant, time.Now(), nil, nil)
+	return s.grantAttempt(ctx, grant, time.Now(), nil, nil, nil)
 }
 
 func validateGrant(grant Grant) error {
@@ -479,7 +479,7 @@ func validateGrant(grant Grant) error {
 
 // admit runs under the store mutex at commit, after prepare has checked the
 // candidate's identity and space in the reply.
-func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, prepare func(AttemptRecord) bool, admit func() bool) (AttemptRecord, error) {
+func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, terms map[int]SpendTerms, prepare func(AttemptRecord) bool, admit func() bool) (AttemptRecord, error) {
 	if err := validateGrant(grant); err != nil {
 		return AttemptRecord{}, err
 	}
@@ -511,6 +511,18 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, pre
 	}
 	if prepare != nil && !prepare(record) {
 		return AttemptRecord{}, nil
+	}
+	if len(terms) != 0 {
+		allowed, err := admitIssueSpend(ctx, tx, record, terms)
+		if err != nil {
+			return AttemptRecord{}, err
+		}
+		if !allowed {
+			// The rejected grant has no ceiling fact. Keep any binding or
+			// risk raise observed for grants that already exist.
+			_, err := s.commitIfAdmitted(tx, admit)
+			return AttemptRecord{}, err
+		}
 	}
 	data, err := json.Marshal(record)
 	if err != nil {

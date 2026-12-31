@@ -18,7 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
-	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const (
@@ -27,9 +27,9 @@ const (
 )
 
 type Config struct {
-	Margin float64 // percentage points, defaults to five
-	Cap    func(ctx context.Context, issue int) (float64, bool, error)
-	Now    func() time.Time
+	Margin     float64 // percentage points, defaults to five
+	SpendTerms func(ctx context.Context, issue int) (controlplane.SpendTerms, error)
+	Now        func() time.Time
 }
 
 type snapshot struct {
@@ -53,7 +53,7 @@ type Budget struct {
 }
 
 func New(store *controlplane.Store, agents *agent.Config, gates *decisions.Decisions, cfg Config) (*Budget, error) {
-	if store == nil || agents == nil || (cfg.Cap != nil && gates == nil) ||
+	if store == nil || agents == nil || (cfg.SpendTerms != nil && gates == nil) ||
 		cfg.Margin < 0 || math.IsNaN(cfg.Margin) || math.IsInf(cfg.Margin, 0) {
 		return nil, errors.New("invalid budget configuration")
 	}
@@ -160,8 +160,8 @@ func (b *Budget) price(model string) (agent.Price, bool) {
 	return price, ok
 }
 
-// Admits reports whether the last pass allows a new grant for this item and
-// its profiles. A concurrent usage update takes effect at the next pass.
+// Admits provides the last pass's scheduling filter. The grant transaction
+// checks current issue spend, while pool pacing uses the published snapshot.
 func (b *Budget) Admits(grant controlplane.Grant) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -205,17 +205,6 @@ func (b *Budget) ReadingsDue(_ string, labels []string) []string {
 	return due
 }
 
-type itemSpend struct {
-	row    controlplane.Resource
-	record itemRecord
-	reset  int64
-	total  float64
-	spent  float64
-	cap    float64
-	atCap  bool
-	capErr error
-}
-
 // Pass publishes pacing and admission before advancing the durable holds.
 func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	b.passMu.Lock()
@@ -252,12 +241,16 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	}
 	snap.level = fleetLevel(snap.pools, b.cfg.Margin)
 
-	items, err := b.itemSpends(ctx, attempts)
+	terms, unavailable, err := b.spendTerms(ctx, attempts)
+	if err != nil {
+		return 0, err
+	}
+	items, err := b.store.AssessIssueSpend(ctx, terms)
 	if err != nil {
 		return 0, err
 	}
 	for issue, item := range items {
-		if item.record.Holding || item.atCap {
+		if item.SpendHeld() || item.Outcome == issues.AtCap {
 			snap.blocked[controlplane.IssueKey(issue).ID] = true
 		}
 	}
@@ -269,16 +262,14 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	var failures []error
 	for _, issue := range slices.Sorted(maps.Keys(items)) {
 		item := items[issue]
-		if item.capErr != nil {
-			// Preserve a recorded hold's admission block while its cap is
-			// unknown, and retry before publishing any statement.
-			failures = append(failures, fmt.Errorf("spend cap for #%d: %w", issue, item.capErr))
+		if err := unavailable[issue]; err != nil {
+			failures = append(failures, fmt.Errorf("spend terms for #%d: %w", issue, err))
 			continue
 		}
-		if !item.record.Holding && !item.atCap {
+		if !item.SpendHeld() && item.Outcome != issues.AtCap {
 			continue
 		}
-		wait, err := b.stepHold(ctx, issue, item)
+		wait, err := b.stepHold(ctx, issue, terms[issue])
 		if err != nil {
 			failures = append(failures, fmt.Errorf("spend hold for #%d: %w", issue, err))
 		}
@@ -287,127 +278,93 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	return after, errors.Join(failures...)
 }
 
-// itemSpends counts each issue's shares by grant order and applies any hold
-// release baseline measured from the same reset.
-func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.AttemptRecord) (map[int]itemSpend, error) {
+func (b *Budget) spendTerms(ctx context.Context, attempts []controlplane.AttemptRecord) (map[int]controlplane.SpendTerms, map[int]error, error) {
+	terms := make(map[int]controlplane.SpendTerms)
+	for _, record := range attempts {
+		for _, issue := range record.Charged {
+			terms[issue] = controlplane.SpendTerms{}
+		}
+	}
 	keys, err := b.store.List(ctx, controlplane.Budget)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	resets, err := b.store.LatestCounterResetSequences(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var grants map[string]int64
-	if len(resets) > 0 {
-		first := slices.Min(slices.Collect(maps.Values(resets)))
-		grants, err = b.store.AttemptGrantSequencesAfter(ctx, first)
-		if err != nil {
-			return nil, err
-		}
-	}
-	totals := make(map[int]float64)
 	for _, key := range keys {
-		if number, ok := strings.CutPrefix(key.ID, itemPrefix); ok {
+		if number, ok := strings.CutPrefix(key.ID, controlplane.SpendHoldPrefix); ok {
 			issue, err := strconv.Atoi(number)
 			if err != nil || issue <= 0 {
-				return nil, fmt.Errorf("invalid budget item %q", key.ID)
+				return nil, nil, fmt.Errorf("invalid budget item %q", key.ID)
 			}
-			totals[issue] = 0
+			terms[issue] = controlplane.SpendTerms{}
 		}
 	}
-	for _, record := range attempts {
-		// The turn views share the attempt's attribution and grant.
-		var share float64
-		for _, view := range record.SpendRecords() {
-			share += ChargedShare(view)
-		}
-		for _, issue := range record.Charged {
-			total := totals[issue]
-			if reset := resets[issue]; reset == 0 || grants[record.ID] > reset {
-				total += share
-			}
-			// An issue with prior charges still has a cap at zero spend.
-			totals[issue] = total
-		}
+	if b.cfg.SpendTerms == nil {
+		return terms, nil, nil
 	}
-
-	items := make(map[int]itemSpend, len(totals))
-	for issue, total := range totals {
-		item := itemSpend{reset: resets[issue], total: total, spent: total}
-		row, err := b.readRecord(ctx, itemKey(issue), &item.record)
+	// A zero cap can require a hold even if no grant exists yet.
+	items, err := b.store.ListWorkItems(ctx, 0, -1)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, item := range items {
+		terms[item.Issue] = controlplane.SpendTerms{}
+	}
+	unavailable := make(map[int]error)
+	for issue := range terms {
+		limit, err := b.cfg.SpendTerms(ctx, issue)
 		if err != nil {
-			return nil, err
+			unavailable[issue] = err
+			continue
 		}
-		item.row = row
-		if item.record.Reset == item.reset {
-			item.spent -= item.record.Baseline
-		}
-		if b.cfg.Cap != nil {
-			cap, ok, err := b.cfg.Cap(ctx, issue)
-			item.capErr = err
-			item.cap, item.atCap = cap, err == nil && ok && item.spent >= cap
-		}
-		items[issue] = item
+		terms[issue] = limit
 	}
-	return items, nil
+	return terms, unavailable, nil
 }
 
-// ChargedShare prices the share of an attempt billed to each charged issue.
-func ChargedShare(attempt controlplane.AttemptRecord) float64 {
-	if len(attempt.Charged) == 0 {
-		return 0
-	}
-	dollars, _ := measures.Spend(attempt.Measure(), nil)
-	return dollars / float64(len(attempt.Charged))
-}
-
-func itemKey(issue int) controlplane.Key {
-	return controlplane.Key{Kind: controlplane.Budget, ID: itemPrefix + strconv.Itoa(issue)}
-}
-
-func (b *Budget) stepHold(ctx context.Context, issue int, item itemSpend) (time.Duration, error) {
+func (b *Budget) stepHold(ctx context.Context, issue int, terms controlplane.SpendTerms) (time.Duration, error) {
 	if b.decisions == nil {
 		return 0, errors.New("spend holds require the decisions service")
 	}
-	key := itemKey(issue)
-	record := item.record
-	if !record.Holding {
-		// Persist the sequence's hold before asking GitHub. A repeat uses the
-		// same cause until release, when a spend baseline starts the next
-		// sequence without comparing any clocks.
-		record.Holding = true
-		if err := b.writeRecord(ctx, key, item.row, record); err != nil {
-			return 0, err
-		}
-		item.row.Revision++
+	item, hold, err := b.store.StartSpendHold(ctx, issue, terms)
+	if err != nil || !hold.Holding {
+		return 0, err
 	}
 	state, after, err := b.decisions.Hold(ctx, decisions.HoldRequest{
 		Number:   issue,
 		Category: decisions.HoldSpend,
-		Cause:    strconv.Itoa(record.Seq),
-		What:     fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.spent, item.cap),
+		Cause:    strconv.Itoa(hold.Seq),
+		What:     fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.Dollars, terms.Cap),
 	})
 	if err != nil || state != decisions.Released {
 		return after, err
 	}
-	record = itemRecord{Seq: record.Seq + 1, Baseline: item.total, Reset: item.reset}
-	if err := b.writeRecord(ctx, key, item.row, record); err != nil {
+	key := controlplane.SpendHoldKey(issue)
+	var record controlplane.SpendHold
+	row, err := b.readRecord(ctx, key, &record)
+	if err != nil || record != hold {
+		return after, err
+	}
+	// The released Decision event starts the next allowance. The sequence
+	// only identifies publication and advances once per released spend hold.
+	record = controlplane.SpendHold{Seq: hold.Seq + 1}
+	if err := b.writeRecord(ctx, key, row, record); err != nil {
 		return 0, err
 	}
 	b.mu.Lock()
-	if item.cap != 0 || !item.atCap {
+	if !terms.HasCap || terms.Cap > 0 {
 		delete(b.last.blocked, controlplane.IssueKey(issue).ID)
 	}
 	b.mu.Unlock()
-	return 0, nil
+	return after, nil
 }
 
 // Run reconciles on store changes, hold requeues and the minute clock.
 func (b *Budget) Run(ctx context.Context) {
 	wake := make(chan struct{}, 1)
 	unsubscribe := b.store.Subscribe(func(key controlplane.Key) {
-		if key.Kind == controlplane.Attempt || key.Kind == controlplane.Budget {
+		if key.Kind == controlplane.Attempt || key.Kind == controlplane.Budget ||
+			key.Kind == controlplane.WorkItem || key == controlplane.ScopeKey ||
+			key.Kind == controlplane.Decision && strings.HasPrefix(key.ID, controlplane.HoldPrefix) {
 			select {
 			case wake <- struct{}{}:
 			default:

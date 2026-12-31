@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
-	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/measures"
 )
@@ -170,35 +169,30 @@ type spendSection struct {
 	uncharged map[item]float64
 }
 
-// Deliberate duplication: budget.itemSpends in controlplane/budget/budget.go
-// totals charged shares across all attempts for cap enforcement. Washup totals
-// shares within the window and also groups spend by role. Share the sum if
-// budget adds an attempt inclusion rule or a third per-item total needs it.
 func (s *spendSection) collect(in inputs) {
 	s.byRole = make(map[string]float64)
 	s.byItem = make(map[int]*itemSpend)
 	s.uncharged = make(map[item]float64)
+	window := make([]controlplane.AttemptRecord, 0, len(in.attempts))
 	for _, attempt := range in.attempts {
+		window = append(window, attempt.record)
 		for _, view := range attempt.record.SpendRecords() {
 			dollars, _ := measures.Spend(view.Measure(), nil)
 			s.byRole[view.Role] += dollars
 			if len(view.Charged) == 0 {
 				s.uncharged[attempt.item] += dollars
 			}
-			share := budget.ChargedShare(view)
-			for _, number := range view.Charged {
-				tally := s.byItem[number]
-				if tally == nil {
-					tally = &itemSpend{item: in.item(number)}
-					if in.cap != nil {
-						tally.cap, tally.hasCap = in.cap(number)
-					}
-					s.byItem[number] = tally
-				}
-				tally.dollars += share
-				tally.attemptIDs = append(tally.attemptIDs, view.ID)
-			}
 		}
+	}
+	for number, spend := range controlplane.SumCharged(window, nil) {
+		tally := &itemSpend{item: in.item(number), dollars: spend.Dollars}
+		if in.cap != nil {
+			tally.cap, tally.hasCap = in.cap(number)
+		}
+		for _, charge := range spend.Charges {
+			tally.attemptIDs = append(tally.attemptIDs, charge.AttemptID)
+		}
+		s.byItem[number] = tally
 	}
 }
 

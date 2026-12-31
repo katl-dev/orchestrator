@@ -95,9 +95,8 @@ func (s *Store) CounterResets(ctx context.Context, issue int) ([]CounterReset, e
 	return resets, rows.Err()
 }
 
-// LatestCounterResetSequences returns the latest reset sequence by issue number.
-func (s *Store) LatestCounterResetSequences(ctx context.Context) (map[int]int64, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT work_item, MAX(sequence) FROM counter_resets GROUP BY work_item")
+func latestCounterResetSequences(ctx context.Context, q attemptQuerier) (map[int]int64, error) {
+	rows, err := q.QueryContext(ctx, "SELECT work_item, MAX(sequence) FROM counter_resets GROUP BY work_item")
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +114,11 @@ func (s *Store) LatestCounterResetSequences(ctx context.Context) (map[int]int64,
 	return resets, rows.Err()
 }
 
-// AttemptGrantSequencesAfter returns grant positions by attempt ID after a
-// sequence. Spend views for individual turns use their parent attempt's ID.
-func (s *Store) AttemptGrantSequencesAfter(ctx context.Context, sequence int64) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT resource_id, sequence FROM events WHERE sequence > ? AND kind = ? AND from_phase = '' AND cause = ?
-	`, sequence, Attempt, attemptGrantedCause)
+// Spend views for individual turns use their parent attempt's grant position.
+func attemptGrantSequences(ctx context.Context, q attemptQuerier) (map[string]int64, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT resource_id, sequence FROM events WHERE kind = ? AND from_phase = '' AND cause = ?
+	`, Attempt, attemptGrantedCause)
 	if err != nil {
 		return nil, err
 	}

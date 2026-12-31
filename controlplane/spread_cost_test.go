@@ -41,7 +41,7 @@ func TestHistoricalMergeCosts(t *testing.T) {
 		if writing {
 			grant.Branch = "work"
 		}
-		a, err := store.grantAttempt(ctx, grant, ago(days), nil, nil)
+		a, err := store.grantAttempt(ctx, grant, ago(days), nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

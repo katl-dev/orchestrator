@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	holdPrefix = "hold/"
+	holdPrefix = controlplane.HoldPrefix
 	holdPost   = "action-needed-hold"
 	// These are the comments on the WorkItem's open pull request that point at
 	// the statement on the issue.
@@ -41,7 +41,7 @@ type HoldState string
 
 const (
 	Held     HoldState = "held"
-	Released HoldState = "released"
+	Released HoldState = controlplane.HoldReleasedPhase
 )
 
 type HoldRequest struct {

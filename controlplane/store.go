@@ -435,6 +435,16 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			recorded_at INTEGER NOT NULL,
 			PRIMARY KEY (work_item, key)
 		);
+		CREATE TABLE IF NOT EXISTS issue_ceilings (
+			issue INTEGER NOT NULL,
+			boundary INTEGER NOT NULL,
+			first_grant TEXT NOT NULL,
+			initial_risky INTEGER NOT NULL,
+			initial_dollars REAL NOT NULL,
+			risky INTEGER NOT NULL,
+			dollars REAL NOT NULL,
+			PRIMARY KEY (issue, boundary)
+		);
 		CREATE UNIQUE INDEX IF NOT EXISTS attempts_generation
 			ON attempts(json_extract(data, '$.work_item'), json_extract(data, '$.generation'));
 		CREATE INDEX IF NOT EXISTS attempts_evidence ON attempts(id, `+attemptEvidenceColumns+`);

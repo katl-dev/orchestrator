@@ -163,6 +163,14 @@ func TestDecisionServiceWiring(t *testing.T) {
 	if err != nil || len(attempts) != 1 || attempts[0].ID != grant.ID {
 		t.Fatalf("attempts = %+v, %v, want only %s", attempts, err, grant.ID)
 	}
+	config, _, _ := store.Target()
+	wantCeiling := config.Work.RescopeAt.Ordinary
+	changed := config.Work.RescopeAt
+	changed.Ordinary++
+	spend, err := store.AssessIssueSpend(ctx, map[int]controlplane.SpendTerms{7: {Ceiling: changed}})
+	if fact := spend[7].Ceiling; err != nil || fact == nil || fact.FirstGrant != grant.ID || fact.InitialAmount != wantCeiling {
+		t.Fatalf("ceiling for the Decision's charged issue = %+v, %v, want $%g at grant %s", fact, err, wantCeiling, grant.ID)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(comments) != 2 || !strings.Contains(comments[1]["body"].(string), reason) {

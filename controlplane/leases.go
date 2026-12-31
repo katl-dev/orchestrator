@@ -31,6 +31,8 @@ type LeaseConfig struct {
 	Now               func() time.Time
 	// Admit can defer a grant without consuming its queued demand.
 	Admit func(Grant) bool
+	// SpendTerms observes issue facts before the grant transaction checks spend.
+	SpendTerms func(context.Context, int) (SpendTerms, error)
 	// Rate supplies a price for an additional model first seen in accepted usage.
 	Rate          func(Grant, string) (agent.Price, bool)
 	ReadingsDue   func(runner string, labels []string) []string
@@ -722,6 +724,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			cmp.Compare(a.demandKey().Kind, b.demandKey().Kind))
 	})
 
+nextJob:
 	for _, job := range jobs {
 		def := leaseKinds[job.Kind()]
 		if held && !def.mirrorOnly {
@@ -782,9 +785,20 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		if l.cfg.Admit != nil && !l.cfg.Admit(job.Grant) {
 			continue
 		}
+		terms := make(map[int]SpendTerms, len(job.Charged))
+		if l.cfg.SpendTerms != nil {
+			for _, issue := range job.Charged {
+				limit, err := l.cfg.SpendTerms(ctx, issue)
+				if err != nil {
+					slog.Warn("defer grant while issue spend terms are unavailable", "issue", issue, "error", err)
+					continue nextJob
+				}
+				terms[issue] = limit
+			}
+		}
 		lease := l.assembleLease(job, cfg, commit, runner == job.Holder && (waiting || wait == 0))
 		var stale, changed, pendingOnly bool
-		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
+		record, err := l.store.grantAttempt(ctx, job.Grant, now, terms, func(candidate AttemptRecord) bool {
 			stale = job.Generation != 0 && job.Generation != candidate.Generation
 			if stale {
 				return false
@@ -795,6 +809,9 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			// A resync can change dependencies or the target as Sync prepares
 			// this grant. Test both against the same state the grant commits in.
 			changed = boundCommit != "" && l.store.targetCommit != boundCommit
+			if len(terms) != 0 && l.store.targetCommit != commit {
+				changed = true
+			}
 			if !changed && issueErr == nil {
 				changed, pendingOnly = l.store.dependencyWaitLocked(number)
 			}

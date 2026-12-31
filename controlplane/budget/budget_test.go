@@ -273,8 +273,8 @@ func TestRebaseTurnSpendHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testBudget(t, store, agentConfig(t), gates, Config{
-		Now: func() time.Time { return now },
-		Cap: func(_ context.Context, issue int) (float64, bool, error) { return 2, issue == 1, nil },
+		Now:        func() time.Time { return now },
+		SpendTerms: fixedCap(2, 1),
 	})
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
 	resolver := controlplane.TurnGrant{
@@ -325,6 +325,12 @@ func (unusedAsker) Result(context.Context, decisions.Batch) (json.RawMessage, bo
 	panic("hold must not ask a model")
 }
 
+func fixedCap(cap float64, number int) func(context.Context, int) (controlplane.SpendTerms, error) {
+	return func(_ context.Context, issue int) (controlplane.SpendTerms, error) {
+		return controlplane.SpendTerms{Cap: cap, HasCap: issue == number}, nil
+	}
+}
+
 func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 	// The batch's $12 grants a $6 share to each issue, then only issue
 	// #1 hits its cap. Restarts and requeues must keep the same hold.
@@ -337,11 +343,11 @@ func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 	}
 	cfg := Config{
 		Now: func() time.Time { return now },
-		Cap: func(_ context.Context, issue int) (float64, bool, error) {
+		SpendTerms: func(_ context.Context, issue int) (controlplane.SpendTerms, error) {
 			if issue == 1 {
-				return 5, true, nil
+				return controlplane.SpendTerms{Cap: 5, HasCap: true}, nil
 			}
-			return 7, issue == 2, nil
+			return controlplane.SpendTerms{Cap: 7, HasCap: issue == 2}, nil
 		},
 	}
 	b := testBudget(t, store, agents, gates, cfg)
@@ -405,7 +411,7 @@ func TestSpendHoldBlocksSecondChargedIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testBudget(t, store, agents, gates, Config{
-		Cap: func(_ context.Context, issue int) (float64, bool, error) { return 5, issue == 2, nil },
+		SpendTerms: fixedCap(5, 2),
 	})
 	previous := grantAttempt(t, store, testGrant("2", "claude/sonnet/medium", 2))
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
@@ -444,11 +450,11 @@ func TestSpendCapReadFailure(t *testing.T) {
 	failingIssue := 1
 	b := testBudget(t, store, agentConfig(t), gates, Config{
 		Now: func() time.Time { return weekStart.Add(time.Hour) },
-		Cap: func(_ context.Context, issue int) (float64, bool, error) {
+		SpendTerms: func(_ context.Context, issue int) (controlplane.SpendTerms, error) {
 			if issue == failingIssue {
-				return 5, true, readErr
+				return controlplane.SpendTerms{}, readErr
 			}
-			return 5, true, nil
+			return controlplane.SpendTerms{Cap: 5, HasCap: true}, nil
 		},
 	})
 	batch := grantAttempt(t, store, testGrant("99", "claude/sonnet/medium", 1, 2))
@@ -519,16 +525,13 @@ func TestSpendCapResetUsesGrantOrder(t *testing.T) {
 	if got := b.last.pools["claude"].limits[0].used; got != 24 {
 		t.Fatalf("pool usage after reset = %v, want 24", got)
 	}
-	attempts, err := store.Attempts(ctx)
+	terms := map[int]controlplane.SpendTerms{1: {}, 2: {}}
+	items, err := store.AssessIssueSpend(ctx, terms)
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := b.itemSpends(ctx, attempts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if item, ok := items[1]; !ok || item.spent != 0 {
-		t.Fatalf("spend immediately after reset = $%.2f, counted = %t, want a zero total", item.spent, ok)
+	if item, ok := items[1]; !ok || item.Dollars != 0 {
+		t.Fatalf("spend immediately after reset = $%.2f, counted = %t, want a zero total", item.Dollars, ok)
 	}
 
 	upload(t, leases, local.ID, local.Generation, 2, map[string]agent.Tokens{sonnet: {Input: 8_000_000}})
@@ -558,16 +561,12 @@ func TestSpendCapResetUsesGrantOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	attempts, err = store.Attempts(ctx)
+	items, err = store.AssessIssueSpend(ctx, terms)
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err = b.itemSpends(ctx, attempts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if items[1].spent != 4 || items[2].spent != 5 {
-		t.Fatalf("spend for reset and unreset items = $%.2f and $%.2f, want $4 and $5", items[1].spent, items[2].spent)
+	if items[1].Dollars != 4 || items[2].Dollars != 5 {
+		t.Fatalf("spend for reset and unreset items = $%.2f and $%.2f, want $4 and $5", items[1].Dollars, items[2].Dollars)
 	}
 	pass(t, b)
 	if got := b.last.pools["claude"].limits[0].used; got != 40 {
@@ -596,8 +595,8 @@ func TestSpendCapResetAndHoldRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 			b := testBudget(t, store, agentConfig(t), gates, Config{
-				Now: func() time.Time { return now },
-				Cap: func(context.Context, int) (float64, bool, error) { return 5, true, nil },
+				Now:        func() time.Time { return now },
+				SpendTerms: fixedCap(5, 1),
 			})
 			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
 			grant := testGrant("1", "claude/sonnet/medium", 1)
@@ -648,6 +647,53 @@ func TestSpendCapResetAndHoldRelease(t *testing.T) {
 				t.Fatal("five dollars since the final reset or release did not open a second hold")
 			}
 			assertStatement(t, gh.Posted[1][1].Body, "hold/1/spend/1", "$5.00 against its cap of $5.00")
+		})
+	}
+}
+
+// Reject checking only the last Budget pass, which cannot see a first charge
+// at a zero cap or a newer usage snapshot on a pending request.
+func TestSpendCapAtGrantWithoutBudgetRefresh(t *testing.T) {
+	for _, cap := range []float64{0, 5} {
+		name := "zero before first grant"
+		if cap != 0 {
+			name = "usage since last pass"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := testStore(t)
+			ctx := t.Context()
+			if _, err := store.Write(ctx, controlplane.IssueKey(1), controlplane.Change{Phase: "admitted", Cause: "admitted"}); err != nil {
+				t.Fatal(err)
+			}
+			gh := holdtest.NewGitHub()
+			gates, err := decisions.New(store, gh, unusedAsker{}, decisions.Config{Prefix: "seter"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			terms := fixedCap(cap, 1)
+			b := testBudget(t, store, agentConfig(t), gates, Config{SpendTerms: terms})
+			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits, SpendTerms: terms})
+			if cap > 0 {
+				prior := grantAttempt(t, store, testGrant("99", "claude/sonnet/medium", 1))
+				pass(t, b)
+				upload(t, leases, prior.ID, prior.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 5_000_000}})
+			}
+			batch := testGrant("ask-first", "claude/sonnet/medium", 2, 1)
+			batch.Role = roles.DecisionRole
+			demand(t, leases, batch)
+			if granted := syncRunner(t, leases); len(granted) != 0 {
+				t.Fatalf("granted a capped batch: %+v", granted)
+			}
+			listed, err := store.WorkItemAttempts(ctx, batch.WorkItem)
+			if err != nil || len(listed) != 0 {
+				t.Fatalf("denied grant left attempts: %+v, %v", listed, err)
+			}
+			for range 4 {
+				pass(t, b)
+			}
+			if len(gh.IssueLabels[1]) != 1 || len(gh.Posted[1]) != 1 || len(gh.Posted[2]) != 0 {
+				t.Fatalf("expected one spend hold for issue 1: comments=%v, labels=%v", gh.Posted, gh.IssueLabels)
+			}
 		})
 	}
 }
