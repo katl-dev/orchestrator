@@ -8,6 +8,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/brief"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/review/ownership"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Reject forwarding nit handovers, losing ordinary handovers before a nit,
@@ -47,5 +49,57 @@ func TestPlan(t *testing.T) {
 	b.Plan(nil)
 	if got, _ := b.Turn(); got != "# Task\n" {
 		t.Errorf("brief without a plan holds %q", got)
+	}
+}
+
+// Reject a repair heading that ends the optional section or reparses a
+// later offer as part of an earlier one.
+func TestInstanceRepairsKeepTheirSection(t *testing.T) {
+	b := brief.New("")
+	b.Section("Optional consolidations")
+	b.Subsection("First offer")
+	b.Instances([]ledger.Instance{{
+		Added:  ledger.Location{Path: "first.go", Line: 10},
+		Repair: &roles.OwnershipRepair{Definition: "func first("},
+	}})
+	b.Subsection("Second offer")
+	b.Instances([]ledger.Instance{{
+		Added:  ledger.Location{Path: "second.go", Line: 20},
+		Repair: &roles.OwnershipRepair{Definition: "func second("},
+	}})
+
+	got, _ := b.Turn()
+	var headings []string
+	for line := range strings.SplitSeq(got, "\n") {
+		if strings.HasPrefix(line, "##") {
+			headings = append(headings, line)
+		}
+	}
+	const want = "## Optional consolidations\n### First offer\n### Second offer"
+	if strings.Join(headings, "\n") != want {
+		t.Fatalf("headings = %q, want %q", headings, want)
+	}
+	first, second, _ := strings.Cut(got, "### Second offer")
+	if !strings.Contains(first, `"definition": "func first("`) || !strings.Contains(second, `"definition": "func second("`) {
+		t.Errorf("repair details are missing from their offers:\n%s", got)
+	}
+}
+
+// Reject JSON that hides the exact source text the author and judges search.
+func TestOwnershipBriefsPreserveCodeLiterals(t *testing.T) {
+	const literal = "<-ctx.Done() && retry"
+	account := &ledger.OwnershipAccount{Repairs: []ledger.RepairEvidence{{
+		OwnershipRepair: roles.OwnershipRepair{Retire: []roles.RepairRetirement{{Path: "retry.go", Literal: literal}}},
+		Observed:        ownership.RepairVerification{Matches: map[string]ownership.LiteralMatches{literal: {Count: 1}}},
+	}}}
+	author, judge := brief.New(""), brief.New("")
+	author.Ownership(account)
+	judge.ReviewOwnership(account)
+
+	authored, _ := author.Turn()
+	judged, _ := judge.Turn()
+	want := `"literal": "` + literal + `"`
+	if !strings.Contains(authored, want) || !strings.Contains(judged, want) || !strings.Contains(judged, `"`+literal+`": {`) {
+		t.Errorf("briefs must show the source literal verbatim:\nauthor:\n%s\njudge:\n%s", authored, judged)
 	}
 }

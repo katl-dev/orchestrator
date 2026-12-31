@@ -20,9 +20,9 @@ what would the caller see? What would joining them cost now in callers,
 parameters, readability and constraints on future changes?
 
 Return `status: judged`, a `summary`, an empty `more` string, and up to ten
-`instances`. Omit candidates that are not instances and `similar` instances
-with decision `leave` and risk `latent` or `none`. Include every `duplicate`
-and every `similar` instance with `present` risk. Each instance has:
+`instances`. Omit candidates that are not instances. Include every `duplicate`
+instance. Report a `similar` instance only when its risk is `present`, for
+any decision. Each instance has:
 
 - `what`, the responsibility in one line, `added`, a location in the added
   lines, and `existing`, one to five locations inside the scout's site ranges.
@@ -61,7 +61,7 @@ third badly, costs every reader, and is harder to undo than a copy.
   the normal checks exercise against each implementation. Reject this answer
   for present disagreement, a pending migration or a copy that could call an
   available owner. A third implementation reopens the judgment.
-- For a competing answer, give a repair even when risk is `none`. Count each
+- A duplicate that needs repair can have any risk, including `none`. Count each
   distinct production path the repair edits once, including the destination,
   retirements and callers. Exclude tests, generated outputs and feature-only
   edits. Use `consolidate` through three paths and `issue` at four or more.
