@@ -56,11 +56,11 @@ func (r reconciler) rewriteTriageBody(ctx context.Context, row *controlplane.Res
 	if rev.Key() != d.Input.RewriteRevision {
 		return false, triageRefusal("The admitted source scope changed after triage.")
 	}
-	admitted, readiness, err := r.admitSource(ctx, source, readyLabel)
+	assessment, err := r.admitSource(ctx, source, readyLabel)
 	if err != nil {
 		return false, err
 	}
-	if !admitted || readiness.Name != "" && readiness.Event.ID == "" {
+	if !assessment.Admitted || !assessment.Authorship && assessment.Readiness.Event.ID == "" {
 		return false, triageRefusal("The source issue's admission cannot be established for the rewrite.")
 	}
 	if edit == nil {
@@ -75,15 +75,21 @@ func (r reconciler) rewriteTriageBody(ctx context.Context, row *controlplane.Res
 			Decision:  d.Generation,
 			Action:    choice.Action,
 			Input:     rev,
-			Readiness: readiness,
+			Readiness: assessment.Readiness,
 			Output:    output,
 		})
 		// The next pass reads back the input and checks admission again before
 		// doing the write, even if nothing in the current process was lost.
 		return false, r.checkpointTriage(ctx, row, item, d, "rewrite-intent")
 	}
-	if edit.Readiness.Name != "" && edit.Readiness != readiness {
-		return false, triageRefusal("The supporting readiness application changed before the rewrite.")
+	if edit.Readiness != assessment.Readiness {
+		if !assessment.Authorship && edit.Readiness.Name != "" {
+			return false, triageRefusal("The supporting readiness application changed before the rewrite.")
+		}
+		// The source is still at edit.Input and the application was just checked
+		// against that input. A repeat finds the same application and can write.
+		edit.Readiness = assessment.Readiness
+		return false, r.checkpointTriage(ctx, row, item, d, "")
 	}
 
 	// A repeat observes the saved input or the immediate App edit before

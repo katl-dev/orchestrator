@@ -110,44 +110,68 @@ func (e IssueRewrite) Observe(issue github.Issue, app int64) (*github.Attributio
 	return e.Result, rev == e.OutputRevision()
 }
 
-// EvaluateIssue applies every admission route to the supplied snapshot and
-// returns the supporting readiness application when one can be identified.
-func (a *Admitter) EvaluateIssue(ctx context.Context, issue github.Issue, readyLabel string) (bool, ReadinessApplication, error) {
-	t, err := a.trust(ctx)
-	if err != nil {
-		return false, ReadinessApplication{}, err
-	}
-	return a.evaluateIssue(ctx, issue, readyLabel, t)
+// IssueAdmission is the admission decision and the evidence a rewrite can record.
+// A qualifying label with no event ID can admit the issue but leaves Readiness empty.
+type IssueAdmission struct {
+	Admitted   bool
+	Authorship bool
+	Readiness  ReadinessApplication
 }
 
-func (a *Admitter) evaluateIssue(ctx context.Context, issue github.Issue, readyLabel string, t trust) (bool, ReadinessApplication, error) {
-	if admitted, ready := ordinaryIssueAdmission(issue, t, readyLabel); admitted {
-		return true, ready, nil
+// EvaluateIssue checks admission before a rewrite and finds the identified
+// readiness application even when authorship also admits the issue.
+func (a *Admitter) EvaluateIssue(ctx context.Context, issue github.Issue, readyLabel string) (IssueAdmission, error) {
+	t, err := a.trust(ctx)
+	if err != nil {
+		return IssueAdmission{}, err
 	}
+	authorship, ready := ordinaryIssueAdmission(issue, t, readyLabel)
+	if ready.Name == "" {
+		ready, err = a.rewriteReadiness(ctx, issue, readyLabel, t)
+		if err != nil {
+			return IssueAdmission{}, err
+		}
+	}
+	result := IssueAdmission{Admitted: authorship || ready.Name != "", Authorship: authorship}
+	if ready.Event.ID != "" {
+		result.Readiness = ready
+	}
+	return result, nil
+}
+
+func (a *Admitter) evaluateIssue(ctx context.Context, issue github.Issue, readyLabel string, t trust) (bool, error) {
+	if authorship, ready := ordinaryIssueAdmission(issue, t, readyLabel); authorship || ready.Name != "" {
+		return true, nil
+	}
+	ready, err := a.rewriteReadiness(ctx, issue, readyLabel, t)
+	return ready.Name != "", err
+}
+
+func (a *Admitter) rewriteReadiness(ctx context.Context, issue github.Issue, readyLabel string, t trust) (ReadinessApplication, error) {
 	event := issue.Labels[readyLabel]
 	_, titleAt := lastWriter(issue.Author, issue.CreatedAt, issue.TitleEdit)
 	if readyLabel == "" || event.ID == "" || !t.maintainer(event.Actor.ID) ||
 		titleAt.IsZero() || !event.At.After(titleAt) || issue.BodyEdit.Actor.ID != t.app {
-		return false, ReadinessApplication{}, nil
+		return ReadinessApplication{}, nil
 	}
 	rev, ok := RewriteRevision(issue)
 	store := a.heads.Store()
 	if !ok || store == nil {
-		return false, ReadinessApplication{}, nil
+		return ReadinessApplication{}, nil
 	}
 	row, err := store.Get(ctx, controlplane.IssueKey(issue.Number))
 	if err != nil || row.Revision == 0 {
-		return false, ReadinessApplication{}, err
+		return ReadinessApplication{}, err
 	}
 	var history IssueRewriteHistory
 	if err := json.Unmarshal(row.Data, &history); err != nil {
-		return false, ReadinessApplication{}, fmt.Errorf("read rewrite history for issue #%d: %w", issue.Number, err)
+		return ReadinessApplication{}, fmt.Errorf("read rewrite history for issue #%d: %w", issue.Number, err)
 	}
 	ready := readinessApplication(readyLabel, event)
 	if history.vouches(rev, ready, t) {
-		return true, ready, nil
+		return ready, nil
 	}
-	return false, ReadinessApplication{}, nil
+	return ReadinessApplication{}, nil
 }
 
 func (h IssueRewriteHistory) vouches(rev IssueRevision, ready ReadinessApplication, t trust) bool {

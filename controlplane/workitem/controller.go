@@ -103,7 +103,7 @@ type reconciler struct {
 	issues        issueSource
 	repo          repository
 	material      materialSource
-	admitSource   func(context.Context, github.Issue, string) (bool, admission.ReadinessApplication, error)
+	admitSource   func(context.Context, github.Issue, string) (admission.IssueAdmission, error)
 	editSource    func(context.Context, int, string) error
 	decisions     *decisions.Decisions
 	moveBranch    func(context.Context, controlplane.Key) (time.Duration, error)

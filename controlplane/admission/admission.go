@@ -118,23 +118,20 @@ func hasEdit(edit github.Attribution) bool {
 	return edit.Edited || edit.ID != "" || edit.Actor.ID != 0 || !edit.At.IsZero()
 }
 
-// ordinaryIssueAdmission applies the independent author and readiness routes.
-// The title's last writer is
-// the latest rename event and the body's is the body editor, which GitHub
-// records independently, so neither stands in for the other.
+// ordinaryIssueAdmission reports whether authorship admits the issue and
+// returns any directly qualifying readiness application independently.
+// GitHub records the title and body writers separately.
 func ordinaryIssueAdmission(issue github.Issue, t trust, readyLabel string) (bool, ReadinessApplication) {
 	titleWriter, titleAt := lastWriter(issue.Author, issue.CreatedAt, issue.TitleEdit)
 	bodyWriter, bodyAt := lastWriter(issue.Author, issue.CreatedAt, issue.BodyEdit)
-	if t.account(issue.Author.ID) && t.account(titleWriter.ID) && t.account(bodyWriter.ID) {
-		return true, ReadinessApplication{}
-	}
+	authorship := t.account(issue.Author.ID) && t.account(titleWriter.ID) && t.account(bodyWriter.ID)
 	// A label vouches only for text written before it, and only as a person's
 	// act: both field times and the label's must be known.
 	event := issue.Labels[readyLabel]
 	if readyLabel != "" && qualifies(event, t, titleAt, bodyAt) {
-		return true, readinessApplication(readyLabel, event)
+		return authorship, readinessApplication(readyLabel, event)
 	}
-	return false, ReadinessApplication{}
+	return authorship, ReadinessApplication{}
 }
 
 func qualifies(label github.Attribution, t trust, titleAt, bodyAt time.Time) bool {
@@ -198,7 +195,7 @@ func (a *Admitter) ListedMaterial(ctx context.Context, issues map[int]github.Iss
 	}
 	result := make(map[int]Material, len(issues)+len(prs))
 	for _, issue := range issues {
-		admitted, _, err := a.evaluateIssue(ctx, issue, readyLabel, t)
+		admitted, err := a.evaluateIssue(ctx, issue, readyLabel, t)
 		if err != nil {
 			return nil, err
 		}
@@ -217,8 +214,11 @@ func (a *Admitter) ListedMaterial(ctx context.Context, issues map[int]github.Iss
 // IssueAdmitted checks a supplied issue snapshot without refreshing it.
 // Use IssueMaterial for a fresh decision before admitting a WorkItem.
 func (a *Admitter) IssueAdmitted(ctx context.Context, issue github.Issue, readyLabel string) (bool, error) {
-	admitted, _, err := a.EvaluateIssue(ctx, issue, readyLabel)
-	return admitted, err
+	t, err := a.trust(ctx)
+	if err != nil {
+		return false, err
+	}
+	return a.evaluateIssue(ctx, issue, readyLabel, t)
 }
 
 // IssueMaterial returns what a brief may hold of issue n. readyLabel is the
@@ -251,7 +251,7 @@ func (a *Admitter) IssueMaterialFromSnapshot(ctx context.Context, issue github.I
 }
 
 func (a *Admitter) issueMaterial(ctx context.Context, issue github.Issue, readyLabel string, t trust) (Material, error) {
-	admitted, _, err := a.evaluateIssue(ctx, issue, readyLabel, t)
+	admitted, err := a.evaluateIssue(ctx, issue, readyLabel, t)
 	if err != nil || !admitted {
 		return Material{}, err
 	}
