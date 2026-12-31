@@ -73,9 +73,10 @@ func AddRun(a *ledger.Attempt, run Result) {
 	}
 }
 
-// RunAgent continues a launch interrupted for a slot or a switch in the same
-// logical round, keeping recorded spend and starting a fresh session. During
-// a switch, BeginTurn suspends the round until the next process adopts it.
+// RunAgent normally continues a launch interrupted for a slot or a switch in
+// the same logical round, keeping recorded spend and starting a fresh session.
+// A Once turn returns the interruption to the job. During a switch,
+// BeginTurn suspends the round until the next process adopts it.
 // A killed stream may report usage, but its session is unsafe to resume. An
 // interrupted launch keeps its round progress across a suspension and
 // relaunches using the stored fresh-session brief.
@@ -120,7 +121,7 @@ func (s *Runner) RunAgent(ctx context.Context, j *Job, rec *ledger.Attempt, env 
 		}
 		run, err := s.runTurn(ctx, j, rec, env, work, turn)
 		if turn.Once && sched.Interrupted(err) {
-			// A turn asked once spends its grant even when interrupted.
+			// The job decides whether an interruption spends this grant.
 			return run, err
 		}
 		if !sched.Interrupted(err) {

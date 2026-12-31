@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/store"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -34,8 +35,10 @@ import (
 
 const windowDispatchLimit = 3
 
+const windowInterruptionLimit = 3
+
 // Controller reviews the default branch over windows of first-parent commits.
-// It borrows a jobs.Context for its one agent turn.
+// It borrows a jobs.Context to run the review.
 type Controller struct {
 	cfg     func() *config.Config
 	base    func() string
@@ -333,21 +336,22 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 		return r.file(ctx, showStep, doc)
 	}
 	if p.Attempt != nil {
-		// Started is durable before the child is launched. A recovered valid
-		// result can finish; an absent or invalid result spends this crossing.
-		result, drafts, problems := validateWindow(p, p.Raw)
-		if len(problems) != 0 || result.Status != "done" {
-			rec := *p.Attempt
-			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "interrupted or unjudged window review"
-			if len(problems) == 0 && result.Status == "stopped" {
-				rec.Stop(result.Need)
-			} else if len(p.Raw) > 0 {
-				rec.Refused = true
-				rec.Detail = strings.Join(problems, "; ")
-			}
+		// A launch with neither a recorded result nor a recorded interruption
+		// has an unknown outcome, so settle it without asking again.
+		rec := *p.Attempt
+		if len(p.Raw) == 0 || string(p.Raw) == "null" {
+			rec.Outcome, rec.Detail, rec.Refused = ledger.OutcomeFailed, "window review started and left no recorded result", false
 			return r.fail(rec)
 		}
-		rec := *p.Attempt
+		result, drafts, problems := validateWindow(p, p.Raw)
+		if len(problems) != 0 {
+			rec.Outcome, rec.Detail, rec.Refused = ledger.OutcomeFailed, "window review result refused: "+strings.Join(problems, "; "), true
+			return r.fail(rec)
+		}
+		if result.Status == "stopped" {
+			rec.Stop(result.Need)
+			return r.fail(rec)
+		}
 		rec.Outcome = ledger.OutcomeStructured
 		if err := r.checkpoint(rec, result.SpreadAnswers, drafts); err != nil {
 			return err
@@ -370,6 +374,12 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 		if err := c.WithSlot(ctx, func(slot jobs.Slot) error {
 			return r.judge(ctx, c, slot, doc, brief)
 		}); err != nil {
+			if ctx.Err() == nil && (sched.Interrupted(err) || errors.Is(err, jobs.ErrSuspended)) {
+				if storeErr := r.recordInterruption(err); storeErr != nil {
+					return errors.Join(err, storeErr)
+				}
+				return err
+			}
 			var undispatched windowUndispatched
 			if ctx.Err() == nil && errors.As(err, &undispatched) {
 				return r.undispatched(undispatched.err)
@@ -384,8 +394,30 @@ func (r *Controller) resume(ctx context.Context, doc Document) error {
 	return r.file(ctx, showStep, doc)
 }
 
+// Moving the stored launch and clearing Attempt in one edit ensures a repeat
+// sees no launch to count. The dispositions retain their age and retry time.
+func (r *Controller) recordInterruption(cause error) error {
+	return r.store.Edit(func(d *Document) {
+		p := d.Pending
+		if p == nil || p.Attempt == nil {
+			return
+		}
+		p.Interrupted, p.Attempt, p.Raw = p.Attempt, nil, nil
+		p.Interrupted.Detail = "window review interrupted: " + cause.Error()
+		p.Interruptions++
+		if p.Interruptions >= windowInterruptionLimit {
+			p.Interrupted.Outcome = ledger.OutcomeFailed
+			p.Interrupted.Detail = fmt.Sprintf("window review interrupted %d times (%v). Candidates are eligible at the next window", p.Interruptions, cause)
+			summary := d.Summaries[p.End]
+			summary.Attempt = p.Interrupted
+			d.Summaries[p.End] = summary
+			d.Pending = nil
+		}
+	})
+}
+
 // Count failed preparation passes durably. A crash before or after this edit
-// only shifts which pass reaches the limit, including a crash before failWindow.
+// only shifts which pass reaches the limit, including a crash before fail.
 func (r *Controller) undispatched(err error) error {
 	var failed *ledger.Attempt
 	if storeErr := r.store.Edit(func(d *Document) {
@@ -393,11 +425,15 @@ func (r *Controller) undispatched(err error) error {
 		p.Undispatched++
 		p.UndispatchedErr = err.Error()
 		if p.Undispatched >= windowDispatchLimit {
-			failed = &ledger.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now(), Outcome: ledger.OutcomeFailed, Detail: "window review not dispatched: " + p.UndispatchedErr}
-			// The role may have been disabled by a configuration reload.
-			if profiles := r.cfg().Roles[config.RoleArchitecture].Profiles; len(profiles) > 0 {
-				failed.Profile = profiles[0]
+			rec := ledger.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now()}
+			if p.Interrupted != nil {
+				rec = *p.Interrupted
+			} else if profiles := r.cfg().Roles[config.RoleArchitecture].Profiles; len(profiles) > 0 {
+				// The role may have been disabled by a configuration reload.
+				rec.Profile = profiles[0]
 			}
+			rec.Outcome, rec.Detail = ledger.OutcomeFailed, "window review not dispatched: "+p.UndispatchedErr
+			failed = &rec
 		}
 	}); storeErr != nil {
 		return storeErr
@@ -425,7 +461,12 @@ func (r *Controller) judge(ctx context.Context, c jobs.Context, slot jobs.Slot, 
 	if err != nil {
 		return windowUndispatched{err}
 	}
-	rec := ledger.Attempt{Role: config.RoleArchitecture, Profile: profiles[0], Head: p.End, Started: time.Now(), EnvID: work.EnvID()}
+	rec := ledger.Attempt{Role: config.RoleArchitecture, Head: p.End, Started: time.Now()}
+	if p.Interrupted != nil {
+		rec = *p.Interrupted
+	}
+	rec.Profile, rec.EnvID = profiles[0], work.EnvID()
+	rec.Outcome, rec.Detail = "", ""
 	var result windowResult
 	var drafts []issue.Draft
 	read := func(run jobs.Reply) ([]string, error) {
@@ -444,7 +485,7 @@ func (r *Controller) judge(ctx context.Context, c jobs.Context, slot jobs.Slot, 
 		Instructions: &jobs.Instructions{Text: windowInstructions},
 	}
 	if err := jobs.AskChecked(ctx, slot, work, &rec, turn, read); err != nil {
-		return err // a started checkpoint will be settled on the next pass
+		return err // resume handles interruptions and recovers started checkpoints
 	}
 	if rec.Outcome != "" || result.Status != "done" {
 		if rec.Outcome == "" {

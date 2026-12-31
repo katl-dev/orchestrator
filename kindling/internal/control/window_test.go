@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
@@ -120,14 +122,14 @@ func TestWindowRunsAtZeroOrdinarySpendCap(t *testing.T) {
 	}
 }
 
-// Reject losing a completed result on shutdown, recovering a truncated stream
-// with a valid result but no end event, or relaunching after a slot interruption.
+// Reject losing a completed result on shutdown, accepting a truncated stream
+// with no end event, or relaunching after shutdown with no recorded result.
 func TestWindowStartedRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		completed bool
 	}{
-		{name: "interrupted without end"},
+		{name: "shutdown without end"},
 		{name: "shutdown after end", completed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,16 +160,14 @@ func TestWindowStartedRecovery(t *testing.T) {
 				<-done
 			}()
 			waitSwitchMarker(t, f.s.ws.IssueWorktree(windowJob), "ready")
-			wantErr, wantOutcome, wantRaw := sched.ErrSlotInterrupted, ledger.OutcomeFailed, "null"
+			wantOutcome, wantRaw := ledger.OutcomeFailed, ""
 			if tc.completed {
-				cancel()
-				wantErr, wantOutcome, wantRaw = context.Canceled, ledger.OutcomeStructured, result
-			} else {
-				interruptForP0(t, f.s, 8)
+				wantOutcome, wantRaw = ledger.OutcomeStructured, result
 			}
+			cancel()
 			<-done
-			if !errors.Is(turnErr, wantErr) {
-				t.Fatalf("turn error = %v, want %v", turnErr, wantErr)
+			if !errors.Is(turnErr, context.Canceled) {
+				t.Fatalf("turn error = %v, want context canceled", turnErr)
 			}
 			p := f.windowDoc().Pending
 			if p == nil || p.Attempt == nil || string(p.Raw) != wantRaw {
@@ -186,8 +186,13 @@ func TestWindowStartedRecovery(t *testing.T) {
 				!slices.Equal(a.Usage, wantUsage) || !slices.Equal(a.SessionUsage, []agent.Usage{wantTokens}) {
 				t.Fatalf("recovered attempt = %+v, want %s in s1 with usage %+v and cost 3", a, wantOutcome, wantUsage)
 			}
-			if !tc.completed && got.Dispositions[window.ID(hotKey("a.go"))].RetryAfter != got.Sequence+4 {
-				t.Fatalf("failure retry: %+v", got)
+			if !tc.completed {
+				if a.Refused || a.Detail != "window review started and left no recorded result" {
+					t.Fatalf("no-result recovery was not recorded: %+v", a)
+				}
+				if retry := got.Dispositions[window.ID(hotKey("a.go"))].RetryAfter; retry != got.Sequence+4 {
+					t.Fatalf("failure retry = %d, want %d", retry, got.Sequence+4)
+				}
 			}
 			var rows int
 			if err := f.database().QueryRow("SELECT count(*) FROM issues WHERE number <= 0").Scan(&rows); err != nil || rows != 0 {
@@ -197,6 +202,91 @@ func TestWindowStartedRecovery(t *testing.T) {
 			f.windowPass()
 			if len(h.specs) != 1 {
 				t.Fatal("immediate re-review")
+			}
+		})
+	}
+}
+
+// Reject reporting the interruption correctly while failing the reserved key,
+// or recovering a repair as a completed judgment or a continuation of its session.
+func TestWindowRelaunchesAfterP0Interruption(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		interruptAt int
+		wantBefore  float64
+		wantTotal   float64
+	}{
+		{name: "first turn", interruptAt: 0, wantBefore: 3, wantTotal: 8},
+		{name: "repair turn", interruptAt: 1, wantBefore: 5, wantTotal: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := hotKey("a.go")
+			result := jobstest.JSON(windowResult{Status: "done", SpreadAnswers: []roles.SpreadAnswer{windowAnswer(key, "leave")}})
+			h := &scriptedReviewer{
+				results:    []string{"", result},
+				scripts:    make([]string, tc.interruptAt+1),
+				unfinished: []int{tc.interruptAt},
+			}
+			if tc.interruptAt == 1 {
+				h.results = []string{"{}", "", result}
+			}
+			h.scripts[tc.interruptAt] = holdChild
+			f := windowFixture(t, h)
+			f.s.config().Models["two/c"] = config.Model{ID: "review", Family: "independent", Price: agent.Price{Input: 1e6}}
+			for i := range 4 {
+				f.windowStep(key.Path, i)
+			}
+			f.reserveSpread()
+			before := f.windowDoc()
+			id := window.ID(key)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			done := make(chan struct{})
+			var turnErr error
+			go func() {
+				defer close(done)
+				turnErr = f.s.windowController().Reconcile(ctx)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			waitSwitchMarker(t, f.s.ws.IssueWorktree(windowJob), "ready")
+			interruptForP0(t, f.s, 8)
+			<-done
+			if !errors.Is(turnErr, sched.ErrSlotInterrupted) {
+				t.Fatalf("turn error = %v, want %v", turnErr, sched.ErrSlotInterrupted)
+			}
+			f.reopenStore()
+			doc := f.windowDoc()
+			p := doc.Pending
+			if p == nil || p.End != before.Cursor || p.Attempt != nil || len(p.Raw) != 0 || p.Interruptions != 1 || p.Interrupted == nil {
+				t.Fatalf("interruption did not leave the same review pending: %+v", p)
+			}
+			if got, want := doc.Dispositions[id].Disposition, before.Dispositions[id].Disposition; got != want {
+				t.Fatalf("interruption changed disposition from %+v to %+v", want, got)
+			}
+			if a := p.Interrupted; a.Cost != tc.wantBefore || !a.CostIncomplete || !strings.Contains(a.Detail, sched.ErrSlotInterrupted.Error()) {
+				t.Fatalf("interrupted attempt = %+v, want its cause and cost %g", a, tc.wantBefore)
+			}
+
+			f.s.rankBy(map[int]backlog.Key{8: {Number: 8, Priority: backlog.P1}})
+			if err := f.s.windowController().Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			doc = f.windowDoc()
+			summary := doc.Summaries[before.Cursor]
+			if doc.Pending != nil || doc.Cursor != before.Cursor || len(summary.Answers) != 1 || summary.Answers[0].Decision != "leave" || doc.Dispositions[id].RetryAfter != 0 {
+				t.Fatalf("relaunch did not record leave for the reserved end: %+v", doc)
+			}
+			launches := tc.interruptAt + 2
+			if len(h.specs) != launches || h.specs[launches-1].Resume != "" || tc.interruptAt == 1 && h.specs[1].Resume != "s1" {
+				t.Fatalf("expected %d launches with a fresh final turn, got %+v", launches, h.specs)
+			}
+			a := summary.Attempt
+			if a == nil || a.Outcome != ledger.OutcomeStructured || !a.Started.Equal(p.Interrupted.Started) ||
+				a.Cost != tc.wantTotal || !a.CostIncomplete || len(a.Turns) != launches || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != int64(tc.wantTotal) {
+				t.Fatalf("settled attempt = %+v, want all %d turns and total cost %g", a, launches, tc.wantTotal)
 			}
 		})
 	}
