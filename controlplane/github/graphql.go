@@ -523,14 +523,24 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 // bodyHistory reads the newest end of the edit list, which GitHub returns
 // newest first without documenting the order. A first entry that does not match
 // the body's last editor and time leaves the history unknown.
+// Even an unusable page can show that an edit occurred. The writer and time
+// remain unknown when the issue fields omit them.
 func (node graphIssue) bodyHistory(body *Attribution) *BodyHistory {
 	page := node.UserContentEdits
-	if page == nil || len(page.Nodes) != min(page.TotalCount, 2) {
+	if page == nil {
 		return nil
 	}
 	count := page.TotalCount
+	observedCount := max(count, len(page.Nodes))
 	if node.IncludesCreatedEdit {
 		count--
+		observedCount--
+	}
+	if observedCount > 0 {
+		body.Edited = true
+	}
+	if len(page.Nodes) != min(page.TotalCount, 2) {
+		return nil
 	}
 	if count == 0 && !body.Edited {
 		return &BodyHistory{}
