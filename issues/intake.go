@@ -44,6 +44,8 @@ type Draft struct {
 	Defect bool   `json:"defect"` // The draft reports a defect in merged code, whatever its kind.
 	For    int    `json:"for"`
 	Parent int    `json:"parent"`
+	// PreferParent compares siblings first without excluding them from intake.
+	PreferParent int `json:"-"`
 }
 
 const (
@@ -125,6 +127,17 @@ func (in *Intake) strongMatches(d Draft, ranked []Match) []Match {
 			strong = append(strong, match)
 		}
 	}
+	if d.PreferParent != 0 {
+		slices.SortStableFunc(strong, func(a, b Match) int {
+			order := func(m Match) int {
+				if in.issues[m.Number].Parent == d.PreferParent {
+					return 0
+				}
+				return 1
+			}
+			return cmp.Compare(order(a), order(b))
+		})
+	}
 	return strong
 }
 
@@ -159,13 +172,23 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
 	}
 
 	// Identical open text stands for the draft even within its family.
+	var identical int
 	for _, match := range ranked {
 		if !match.Identical {
 			break
 		}
-		if !in.issues[match.Number].Closed {
-			return Outcome{Use: match.Number}, nil
+		target := in.issues[match.Number]
+		if !target.Closed {
+			if d.PreferParent == 0 || target.Parent == d.PreferParent {
+				return Outcome{Use: match.Number}, nil
+			}
+			if identical == 0 {
+				identical = match.Number
+			}
 		}
+	}
+	if identical != 0 {
+		return Outcome{Use: identical}, nil
 	}
 
 	var pending []Match

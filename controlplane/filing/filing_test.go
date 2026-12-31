@@ -108,7 +108,7 @@ func TestSpikeFilingChecksClosedMatchOrigin(t *testing.T) {
 			draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop when the deadline expires.")
 			f.seed(21, draft, appID, f.now.Add(-time.Hour))
 			f.api.Mu.Lock()
-			f.api.Issues[0].Body += "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, tc.origin)
+			f.issue(21).Body += "\n\n" + issues.Marker(issues.ToolPrefix, OriginKind, tc.origin)
 			f.api.Mu.Unlock()
 			b := Batch{Source: home, Home: home, Investigation: "current-attempt", Drafts: []Draft{draft}}
 			got, _ := f.until(b, func(result Result) bool { return result.State == Filed || result.State == Held })
@@ -237,7 +237,7 @@ func TestSavedOpenMatchSurvivesIssueClosing(t *testing.T) {
 	}
 
 	f.api.Mu.Lock()
-	f.api.Issues[0].State, f.api.Issues[0].ClosedAt = "CLOSED", f.now
+	f.issue(21).State, f.issue(21).ClosedAt = "CLOSED", f.now
 	f.api.Mu.Unlock()
 	f.reopen(0)
 	result, _ := f.until(b, filed)
@@ -359,7 +359,7 @@ func TestIntakeSkipsReleaseIssues(t *testing.T) {
 			f.seed(21, draft, appID, time.Time{})
 			if marked {
 				f.api.Mu.Lock()
-				f.api.Issues[0].Body += "\n\n" + issues.Marker(issues.ToolPrefix, "release-issue", "4-0")
+				f.issue(21).Body += "\n\n" + issues.Marker(issues.ToolPrefix, "release-issue", "4-0")
 				f.api.Mu.Unlock()
 			} else {
 				rec := release.Record{Key: "4-0", Milestone: 4, Issue: github.KeyedCreate{ObjectID: 21}}

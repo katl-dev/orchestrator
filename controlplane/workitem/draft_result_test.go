@@ -56,6 +56,7 @@ func TestDesignerDraftWorkflows(t *testing.T) {
 		t.Run(tc.role, func(t *testing.T) {
 			g := setupGroom(t, "", 0)
 			g.seed(8, "Operate workers reliably", "**Done when:** Operators can administer their workers.")
+			g.api.Issues[len(g.api.Issues)-1].IssueType = issues.EpicType
 			g.api.Parents[issueNumber] = github.IssueRef{Number: 8, Repository: "o/r"}
 			read := func(drafts string) designerDrafts {
 				t.Helper()

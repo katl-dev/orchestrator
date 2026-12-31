@@ -40,7 +40,8 @@ type LabelFacts struct {
 	Excluded   bool
 }
 
-const epicType = "Epic"
+// EpicType is the GitHub issue type that makes an issue an epic.
+const EpicType = "Epic"
 
 // Read interprets the type (empty for a pull request) and labels, preserving the order of areas.
 func (l Labels) Read(labels []string, issueType string) LabelFacts {
@@ -51,7 +52,7 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 		Excluded:   hasAnyLabel(labels, l.Exclude),
 	}
 	switch {
-	case strings.EqualFold(issueType, epicType):
+	case strings.EqualFold(issueType, EpicType):
 		facts.Kind = kindEpic
 	case hasAnyLabel(labels, l.Spike):
 		facts.Kind = kindSpike
@@ -116,7 +117,7 @@ func (l Labels) EpicPass(issueType string, current []string) (add, remove []stri
 	if len(l.Epic) == 0 {
 		return nil, nil
 	}
-	if !strings.EqualFold(issueType, epicType) {
+	if !strings.EqualFold(issueType, EpicType) {
 		for _, label := range current {
 			if labelIndex(l.Epic, label) >= 0 {
 				remove = append(remove, label)

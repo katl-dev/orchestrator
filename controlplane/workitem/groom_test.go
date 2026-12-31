@@ -492,6 +492,8 @@ func TestGroomSpikeRestartAfterWrites(t *testing.T) {
 	for _, write := range []string{"issue", "parent-100", "link-12-100", "comment-7", "close-7"} {
 		t.Run(write, func(t *testing.T) {
 			g := setupGroom(t, spikeResult(spikeFollowUp), 0)
+			g.seed(9, "Complete the rollout", "**Done when:** The rollout is complete.")
+			g.api.Issues[len(g.api.Issues)-1].IssueType = issues.EpicType
 			g.api.Parents[issueNumber] = github.IssueRef{Number: 9, Repository: "o/r"}
 			db, err := sql.Open("sqlite", g.path)
 			if err != nil {

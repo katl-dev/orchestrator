@@ -175,7 +175,7 @@ func TestFilingWorkflowIntakeMatches(t *testing.T) {
 			defer f.api.Mu.Unlock()
 			if !slices.Equal(f.api.Writes, []string{"comment-21"}) || len(f.api.Comments[21]) != 1 ||
 				!strings.Contains(f.api.Comments[21][0].Body, draft.Workflow.Markdown()+draft.Body.Markdown()) ||
-				f.api.Issues[0].Body != existing.Body.Markdown() {
+				f.issue(21).Body != existing.Body.Markdown() {
 				t.Fatalf("matched issue writes = %v, comments = %+v", f.api.Writes, f.api.Comments)
 			}
 		})
@@ -334,7 +334,7 @@ func TestFilingWorkflowRecoversPendingOrigin(t *testing.T) {
 			// The body is a display. Once checkpointed it may change without
 			// replacing the original typed workflow or its source.
 			f.api.Mu.Lock()
-			f.api.Issues[0].Body = "The maintainer edited the issue."
+			f.issue(100).Body = "The maintainer edited the issue."
 			f.api.Mu.Unlock()
 			checkOriginal(t, f, 100, source, draft)
 			result, _ := f.until(batch(Draft{Key: draft.Key}), filed)
@@ -363,7 +363,7 @@ func TestFilingWorkflowProposalsSurviveRestart(t *testing.T) {
 	second.Workflow = operatorWorkflow("seter logs --second")
 	b := Batch{Source: source + 1, Home: home, Drafts: []Draft{first, second}}
 	f.api.Mu.Lock()
-	initial := f.api.Issues[0].Body
+	initial := f.issue(100).Body
 	f.api.HideComment = true
 	f.api.Mu.Unlock()
 	result, after := f.file(b)
@@ -394,7 +394,7 @@ func TestFilingWorkflowProposalsSurviveRestart(t *testing.T) {
 	}
 	f.api.Mu.Lock()
 	defer f.api.Mu.Unlock()
-	if !slices.Equal(f.api.Writes, []string{"issue", "parent-100", "comment-100", "comment-100"}) || f.api.Issues[0].Body != initial || len(f.api.Comments[100]) != 2 {
+	if !slices.Equal(f.api.Writes, []string{"issue", "parent-100", "comment-100", "comment-100"}) || f.issue(100).Body != initial || len(f.api.Comments[100]) != 2 {
 		t.Fatalf("writes = %v, comments = %+v", f.api.Writes, f.api.Comments)
 	}
 	for i, draft := range []Draft{first, second} {
@@ -419,7 +419,7 @@ func TestFilingWorkflowCorpusPreservesIssueEdits(t *testing.T) {
 	f.reopen(0)
 	revised := makeDraft(t, "archive", "Journal archival", "Rotated logs are compressed.")
 	f.api.Mu.Lock()
-	issue := &f.api.Issues[0]
+	issue := f.issue(100)
 	issue.Title = revised.Title.Markdown()
 	issue.Body = strings.Replace(issue.Body, original.Body.Markdown(), revised.Body.Markdown(), 1)
 	f.api.Mu.Unlock()

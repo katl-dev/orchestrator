@@ -289,7 +289,7 @@ func TestFoundWorkOutsideRelease(t *testing.T) {
 			f.api.Mu.Unlock()
 			f.seed(home, first, 1, time.Time{})
 			f.api.Mu.Lock()
-			f.api.Issues[0].Milestone = 8
+			f.issue(home).Milestone = 8
 			f.api.Mu.Unlock()
 			got, _ := f.file(Batch{Source: home, Home: home, Found: true, Drafts: []Draft{first, second}})
 			if got.State != Filed || !slices.Equal(got.Issues, []int{100, 101}) || !slices.Equal(got.OverLimit, []bool{false, false}) {

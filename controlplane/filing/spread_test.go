@@ -116,7 +116,7 @@ func TestSpreadFilingCoverageAndIntakeMatch(t *testing.T) {
 	}
 	f.seed(21, draft, 1, time.Time{})
 	f.api.Mu.Lock()
-	f.api.Issues[0].Labels, f.api.Issues[0].Milestone = []string{"custom"}, 13
+	f.issue(21).Labels, f.issue(21).Milestone = []string{"custom"}, 13
 	f.api.FieldValues[21] = map[string]string{"Priority": "p0"}
 	f.api.Mu.Unlock()
 	got, _ := f.fileSpread(source, item, review)
@@ -137,9 +137,9 @@ func TestSpreadFilingCoverageAndIntakeMatch(t *testing.T) {
 		t.Fatalf("reported coverage = %+v", got)
 	}
 	f.api.Mu.Lock()
-	existing := f.api.Issues[0]
+	existing := *f.issue(21)
 	gotPriority := f.api.FieldValues[21]["Priority"]
-	f.api.Issues[0].State = "CLOSED"
+	f.issue(21).State = "CLOSED"
 	f.api.Mu.Unlock()
 	if existing.Body != draft.Body.Markdown() || existing.Title != draft.Title.Markdown() ||
 		existing.Milestone != 13 || !slices.Equal(existing.Labels, []string{"custom"}) || gotPriority != "p0" {
@@ -199,7 +199,7 @@ func TestSpreadFilingReleaseCapAndRefusal(t *testing.T) {
 		t.Fatalf("admitted window = %+v, %s", got, after)
 	}
 	f.api.Mu.Lock()
-	f.api.Issues[1].State, f.api.Issues[1].ClosedAt = "CLOSED", f.now
+	f.issue(101).State, f.issue(101).ClosedAt = "CLOSED", f.now
 	f.api.Mu.Unlock()
 	review.ID = "later-window"
 	got, after = f.fileSpread(home, github.Issue{}, review)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/katl-dev/orchestrator/controlplane/dependency"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
@@ -114,15 +115,13 @@ func (r reconciler) preflightTriageEffects(ctx context.Context, d triageDecision
 }
 
 func (r reconciler) checkTriageCycles(ctx context.Context, transfers []triageTransfer) error {
-	proposed := make(map[int][]int)
+	proposed := make(map[int][]issues.IssueRef)
+	graph := r.dependencies()
 	for _, t := range transfers {
-		proposed[t.Waiting] = append(proposed[t.Waiting], t.Successor)
+		proposed[t.Waiting] = append(proposed[t.Waiting], issues.IssueRef{Number: t.Successor, Repository: graph.Repository})
 	}
 	for _, t := range transfers {
-		cycle, err := issues.ClosesCycle(t.Waiting, t.Successor, func(n int) ([]int, error) {
-			blockers, err := r.dependencyBlockers(ctx, n)
-			return append(blockers, proposed[n]...), err
-		})
+		cycle, err := graph.ClosesCycle(ctx, dependency.Link{Waiting: t.Waiting, Blocker: t.Successor}, proposed)
 		if err := t.checkCycle(cycle, err); err != nil {
 			return err
 		}
@@ -142,7 +141,7 @@ func (t triageTransfer) checkCycle(cycle bool, err error) error {
 	if cycle {
 		return triageRefusal(fmt.Sprintf("Linking #%d to #%d would create a dependency cycle.", t.Waiting, t.Successor))
 	}
-	if errors.Is(err, errExternalBlocker) {
+	if errors.Is(err, dependency.ErrExternalBlocker) {
 		return triageRefusal(fmt.Sprintf("Cannot verify the dependencies of #%d outside this repository.", t.Successor))
 	}
 	return err
@@ -176,7 +175,7 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 	read := func() (github.Issue, error) {
 		return r.readTransferEndpoints(ctx, *t)
 	}
-	cycle, err := r.dependencyClosesCycle(ctx, t.Waiting, t.Successor)
+	cycle, err := r.dependencies().ClosesCycle(ctx, dependency.Link{Waiting: t.Waiting, Blocker: t.Successor}, nil)
 	if err := t.checkCycle(cycle, err); err != nil {
 		return err
 	}
@@ -197,8 +196,7 @@ func (r reconciler) transferTriageWait(ctx context.Context, t *triageTransfer, c
 				return err
 			}
 		}
-		name := fmt.Sprintf("successor #%d for #%d", t.Successor, t.Waiting)
-		added, why, err := r.ensureBlockedBy(ctx, t.Waiting, t.Successor, name)
+		added, why, err := r.ensureBlockedBy(ctx, t.Waiting, t.Successor)
 		if err != nil {
 			return err
 		}

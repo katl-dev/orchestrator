@@ -80,6 +80,8 @@ func (r reconciler) fileDesignerDrafts(ctx context.Context, source int, drafts d
 			return filing.Result{}, 0, err
 		}
 		input.Areas = draft.Areas
+		input.Parent, input.ParentDraft = draft.Parent, draft.ParentDraft
+		input.After, input.BlockedBy, input.Blocks = draft.After, draft.BlockedBy, draft.Blocks
 		input.NoPlan = draft.Kind == "task"
 		batch.Drafts = append(batch.Drafts, input)
 	}

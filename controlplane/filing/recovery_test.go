@@ -23,7 +23,7 @@ func TestFilingRecoversClosedIssueByAppMarker(t *testing.T) {
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	marker := issues.Marker(issues.ToolPrefix, OriginKind, "90/gateway")
 	f.api.Mu.Lock()
-	f.api.Issues = []testIssue{{PostedIssue: postedIssue{Number: 98, Body: marker}, AuthorID: 1, State: "CLOSED"}}
+	f.api.Issues = append(f.api.Issues, testIssue{PostedIssue: postedIssue{Number: 98, Body: marker}, AuthorID: 1, State: "CLOSED"})
 	f.api.IssueOutcomes = []string{"closed"}
 	f.api.AfterWrite = func(write string) {
 		if write == "issue" {
@@ -278,7 +278,7 @@ func TestFilingRefusesWholeBatchAndRevalidatesOnRelease(t *testing.T) {
 		{name: "cap raised", cap: 1, raiseCap: true},
 		{name: "invalid final key", edit: func(d *Draft) { d.Key = "bad--key" }},
 		{name: "duplicate final key", edit: func(d *Draft) { d.Key = "gateway" }},
-		{name: "invalid final kind", edit: func(d *Draft) { d.Kind = "epic" }},
+		{name: "invalid final kind", edit: func(d *Draft) { d.Kind = "release" }},
 		{name: "invalid final priority", edit: func(d *Draft) { d.Priority = "unlisted" }},
 		{name: "missing final title", edit: func(d *Draft) { d.Title = field.Line{} }},
 		{name: "missing final body", edit: func(d *Draft) { d.Body = field.Prose{} }},
@@ -322,6 +322,84 @@ func TestFilingRefusesWholeBatchAndRevalidatesOnRelease(t *testing.T) {
 				t.Errorf("release repeated the refusal: %v", f.api.Writes)
 			}
 		})
+	}
+}
+
+// Rejects spending a new batch's refusal hold on a corrected earlier batch.
+func TestFilingNewBatchGetsHoldAfterSuccessfulRelease(t *testing.T) {
+	f := setup(t, 1)
+	initial := batch(
+		makeDraft(t, "first", "Repair restore logs", "The journal records skipped volumes."),
+		makeDraft(t, "second", "Rotate storage keys", "The current keys grant access to storage."),
+	)
+	held := func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel }
+	f.until(initial, held)
+	f.removeHold()
+	f.reopen(2)
+	f.until(initial, filed)
+	f.reopen(2)
+
+	const refusal = "Issue nesting depth exceeded"
+	f.api.Mu.Lock()
+	f.api.ParentRefusal = refusal
+	f.api.Mu.Unlock()
+	later := batch(makeDraft(t, "third", "Allocate network routes", "Traffic can reach the new cluster."))
+	f.until(later, held)
+	f.removeHold()
+	f.reopen(2)
+	if result, after := f.file(later); result.State != Refused || after != 0 {
+		t.Fatalf("released filing = %+v, %v", result, after)
+	}
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if comments := f.api.Comments[home]; len(comments) != 2 || !strings.Contains(comments[1].Body, refusal) || f.api.ParentAttempts != 4 {
+		t.Fatalf("holds = %v, attempts = %d", comments, f.api.ParentAttempts)
+	}
+}
+
+// Rejects letting an independent open match consume the refused batch's
+// release, either before the release is read or after it is checkpointed.
+func TestFilingOnlyHeldBatchConsumesRelease(t *testing.T) {
+	f := setup(t, 0)
+	original := batch(makeDraft(t, "first", "Repair restore logs", "The journal records skipped volumes."))
+	other := batch(makeDraft(t, "second", "Allocate network routes", "Traffic can reach the new cluster."))
+	f.seed(31, other.Drafts[0], 1, time.Time{})
+	f.api.Mu.Lock()
+	f.api.ParentRefusal = "Issue nesting depth exceeded"
+	f.api.Mu.Unlock()
+	f.until(original, func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
+	f.removeHold()
+	f.reopen(0)
+	otherWaits := func() {
+		t.Helper()
+		if result, after := f.file(other); result.State != Filing || after <= 0 {
+			t.Fatalf("independent filing = %+v, %v", result, after)
+		}
+	}
+	otherWaits()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := f.store.Subscribe(func(key controlplane.Key) {
+		if key.Kind == controlplane.Filing {
+			cancel()
+		}
+	})
+	_, _, err := f.filer.File(ctx, original)
+	unsubscribe()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop after checkpointing release: %v", err)
+	}
+	f.reopen(0)
+	otherWaits()
+
+	if result, after := f.file(original); result.State != Refused || after != 0 {
+		t.Fatalf("released filing = %+v, %v", result, after)
+	}
+	f.api.Mu.Lock()
+	defer f.api.Mu.Unlock()
+	if f.api.ParentAttempts != 2 || len(f.api.Comments[home]) != 1 || len(f.api.Comments[31]) != 0 {
+		t.Fatalf("attempts = %d, comments = %v", f.api.ParentAttempts, f.api.Comments)
 	}
 }
 

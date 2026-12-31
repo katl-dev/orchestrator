@@ -28,26 +28,34 @@ func (p *pass) validate() string {
 			}
 		}
 	}
-	seen := make(map[string]bool, len(p.batch.Drafts))
+	seen := make(map[string]string, len(p.batch.Drafts))
 	for i, draft := range p.batch.Drafts {
+		_, repeat := seen[draft.Key]
 		switch {
 		case !issues.ValidDraftKey(draft.Key):
 			return fmt.Sprintf("Draft %d needs a key of lower-case words joined by hyphens, at most 64 characters.", i+1)
-		case seen[draft.Key]:
+		case repeat:
 			return fmt.Sprintf("Draft key %s occurs more than once.", field.CodeSpan(draft.Key))
 		}
-		seen[draft.Key] = true
-		if p.Drafts[draft.Key] != nil {
+		if rec := p.Drafts[draft.Key]; rec != nil {
+			seen[draft.Key] = "filed"
+			if rec.Epic {
+				seen[draft.Key] = "epic"
+			}
 			continue // A saved key's payload and decision are authoritative.
 		}
 		if strings.TrimSpace(draft.Title.Markdown()) == "" || strings.TrimSpace(draft.Body.Markdown()) == "" {
 			return fmt.Sprintf("Draft %s needs a title and body.", field.CodeSpan(draft.Key))
 		}
 		switch draft.Kind {
-		case "task", "design", "spike":
+		case "task", "design", "spike", "epic":
 		default:
-			return fmt.Sprintf("Draft %s must be a task, design or spike.", field.CodeSpan(draft.Key))
+			return fmt.Sprintf("Draft %s must be a task, design, spike or epic.", field.CodeSpan(draft.Key))
 		}
+		if why := draft.validateRelations(seen); why != "" {
+			return fmt.Sprintf("Draft %s has invalid relations. %s", field.CodeSpan(draft.Key), why)
+		}
+		seen[draft.Key] = draft.Kind
 		if draft.Workflow != nil {
 			if err := draft.Workflow.Validate(draft.Kind); err != nil {
 				return fmt.Sprintf("Draft %s has an invalid workflow. %s.", field.CodeSpan(draft.Key), err)
@@ -91,11 +99,11 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 		}
 	}
 
-	parent := p.Parent
-	if len(p.Drafts) == 0 && p.batch.Home != 0 {
-		parent, err = p.filer.gh.IssueParent(ctx, p.batch.Home)
+	var parent github.IssueRef
+	if p.batch.Home != 0 {
+		parent, err = p.defaultParent(ctx)
 		if err != nil {
-			return "", fmt.Errorf("read default parent of #%d: %w", p.batch.Home, err)
+			return "", err
 		}
 	}
 	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent, spike)
@@ -103,20 +111,38 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 		return "", err
 	}
 
-	intake := issues.NewIntake(cfg.Intake, corpus)
 	planned := make(map[string]*draftRecord, len(pending))
+	standing := make(map[string]int, len(p.batch.Drafts))
+	for key, rec := range p.Drafts {
+		standing[key] = max(rec.Standing, rec.Match)
+	}
 	var repoLabels []string
 	var readLabels bool
 	var events []string
 	for _, draft := range pending {
-		outcome, err := decideDraft(intake, draft, spike)
+		relations, why, err := p.planRelations(ctx, draft, parent, standing)
+		if err != nil || why != "" {
+			return why, err
+		}
+		candidates := relations.candidates(corpus, draft.Kind == "epic", standing)
+		intake := issues.NewIntake(cfg.Intake, candidates)
+		input := draft.intakeDraft(spike)
+		input.PreferParent = relations.Parent.Number
+		outcome, err := decideDraft(intake, draft, input)
 		if err != nil {
 			return "", err
 		}
 		if outcome.Refused != "" {
 			return draftRefusal(draft, outcome), nil
 		}
-		rec := &draftRecord{Match: outcome.Use, Resembles: outcome.Resembles, Reasons: outcome.Reasons}
+		rec := &draftRecord{
+			Match:     outcome.Use,
+			Resembles: outcome.Resembles,
+			Reasons:   outcome.Reasons,
+			Relations: &relations,
+			Epic:      draft.Kind == "epic",
+		}
+		standing[draft.Key] = outcome.Use
 		if draft.Workflow != nil {
 			workflow := *draft.Workflow
 			rec.Workflow = &workflow
@@ -165,13 +191,11 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 
 	// Commit the entire plan together. A retry must use the saved matches
 	// even if, for example, a matched issue has closed in the meantime.
-	p.Parent = parent
 	if p.Drafts == nil {
 		p.Drafts = planned
 	} else {
 		maps.Copy(p.Drafts, planned)
 	}
-	p.RefusalReleased = false
 	return "", p.save(ctx, Filing, strings.Join(append([]string{"drafts decided"}, events...), ". "))
 }
 
@@ -180,7 +204,6 @@ func draftRefusal(draft Draft, outcome issues.Outcome) string {
 }
 
 func (d Draft) intakeDraft(spike int) issues.Draft {
-	// Leave Parent unset so a sibling under the default parent can match.
 	return issues.Draft{
 		Text:   issues.Text{Title: d.Title.Markdown(), Body: d.Body.Markdown()},
 		Kind:   d.Kind,
@@ -189,8 +212,7 @@ func (d Draft) intakeDraft(spike int) issues.Draft {
 	}
 }
 
-func decideDraft(intake *issues.Intake, draft Draft, spike int) (issues.Outcome, error) {
-	d := draft.intakeDraft(spike)
+func decideDraft(intake *issues.Intake, draft Draft, d issues.Draft) (issues.Outcome, error) {
 	if len(draft.Decisions) != 0 {
 		choices := slices.Clone(draft.Decisions)
 		var invalid bool
@@ -212,7 +234,12 @@ func decideDraft(intake *issues.Intake, draft Draft, spike int) (issues.Outcome,
 	return intake.Decide(d, intake.Default(d))
 }
 
-func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, parent github.IssueRef, spike int) ([]issues.Issue, error) {
+type candidate struct {
+	issues.Issue
+	epic bool
+}
+
+func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, parent github.IssueRef, spike int) ([]candidate, error) {
 	found, err := p.filer.gh.IssuesForIntake(ctx, p.now.Add(-recentWindow))
 	if err != nil {
 		return nil, fmt.Errorf("read issues for filing intake: %w", err)
@@ -237,15 +264,12 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 		}
 	}
 
-	var corpus []issues.Issue
+	var corpus []candidate
 	for _, issue := range found {
 		if skip[issue.Number] || skipRelease(issue) {
 			continue
 		}
 		facts := labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)
-		if facts.Kind == "epic" {
-			continue
-		}
 		body := issue.Body
 		origin, _ := LoopOrigin(issue, app)
 		batchID, key, source, hasOrigin := parseOriginMarkerKey(origin)
@@ -274,13 +298,21 @@ func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, p
 			}
 		}
 		closed := issue.State == "CLOSED"
-		corpus = append(corpus, issues.Issue{
-			Number: issue.Number,
-			Closed: closed,
-			Recent: closed,
-			Bug:    facts.Defect,
-			For:    filedFor,
-			Text:   issues.Text{Title: issue.Title, Body: body},
+		var parentNumber int
+		if strings.EqualFold(issue.Parent.Repository, p.filer.store.Identity().Repository) {
+			parentNumber = issue.Parent.Number
+		}
+		corpus = append(corpus, candidate{
+			epic: facts.Kind == "epic",
+			Issue: issues.Issue{
+				Number: issue.Number,
+				Closed: closed,
+				Recent: closed,
+				Bug:    facts.Defect,
+				For:    filedFor,
+				Parent: parentNumber,
+				Text:   issues.Text{Title: issue.Title, Body: body},
+			},
 		})
 	}
 	return corpus, nil

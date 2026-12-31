@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/internal/githubtest"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const (
@@ -55,6 +56,7 @@ func setup(t *testing.T, cap int) *fixture {
 	t.Helper()
 	api, client := githubtest.New(t)
 	api.Parents[home] = github.IssueRef{Number: epic, Repository: testRepo}
+	api.Issues = []testIssue{{PostedIssue: postedIssue{Number: epic}, State: "OPEN", IssueType: issues.EpicType}}
 	f := &fixture{
 		t:      t,
 		api:    api,
@@ -95,6 +97,7 @@ pull_request_labels = ["prio-0", "prio-1"]
 task = ["task"]
 design = ["design"]
 spike = ["spike"]
+epic = ["kind/epic", "legacy-epic"]
 bug = ["bug"]
 area_prefix = "area/"
 [intake]
@@ -173,7 +176,26 @@ func (f *fixture) seed(n int, draft Draft, author int, closedAt time.Time) {
 	if !closedAt.IsZero() {
 		i.State = "CLOSED"
 	}
+	for n := range f.api.Issues {
+		if f.api.Issues[n].Number == i.Number {
+			i.IssueType = f.api.Issues[n].IssueType
+			f.api.Issues[n] = i
+			return
+		}
+	}
 	f.api.Issues = append(f.api.Issues, i)
+}
+
+// issue must be called while holding the fake's mutex.
+func (f *fixture) issue(number int) *testIssue {
+	f.t.Helper()
+	for i := range f.api.Issues {
+		if f.api.Issues[i].Number == number {
+			return &f.api.Issues[i]
+		}
+	}
+	f.t.Fatalf("missing fixture issue #%d", number)
+	return nil
 }
 
 func (f *fixture) label(n int) string {
