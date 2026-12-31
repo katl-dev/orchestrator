@@ -667,6 +667,9 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 			if typ, ok := body["type"].(string); ok {
 				i.Type = &github.IssueType{Name: typ}
 			}
+			if milestone, ok := body["milestone"].(float64); ok {
+				i.Milestone = &github.Milestone{Number: int(milestone)}
+			}
 			st.applyFieldValues(&i, values)
 			if st.Others == nil {
 				st.Others = map[int]OtherIssue{}
@@ -1218,6 +1221,7 @@ func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.
 	return map[string]any{
 		"issueType":                typeNode,
 		"fullDatabaseId":           strconv.FormatInt(i.ID, 10),
+		"milestone":                i.Milestone,
 		"number":                   i.Number,
 		"title":                    i.Title,
 		"body":                     i.Body,

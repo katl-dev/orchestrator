@@ -102,6 +102,16 @@ func (f *Filer) splitSnapshot(ctx context.Context, home, epic, pending int, memb
 	if err != nil {
 		return snap, "", err
 	}
+	doc, err := f.store.Load(home)
+	if err != nil {
+		return snap, "", err
+	}
+	keep := map[int]bool{home: true}
+	if b := doc.ReplacementBatch; b.Pending() {
+		for _, d := range b.Drafts() {
+			keep[doc.Filed[home][d.FilingKey()]] = true
+		}
+	}
 	for _, listed := range members {
 		m := issues.SplitMember{Issue: issue.Ref(f.gh, listed), Closed: listed.State == "closed"}
 		i := listed
@@ -113,7 +123,7 @@ func (f *Filer) splitSnapshot(ctx context.Context, home, epic, pending int, memb
 			}
 			m.Parent = issues.IssueRef{Repository: f.repo(), Number: f.gh.ParentOf(i)}
 			m.Closed = i.State == "closed"
-			m.Movable = i.Number != home && i.PullRequest == nil && m.Parent.Number == epic && f.selects(i) && !issue.Held(i, prs[i.Number])
+			m.Movable = !keep[i.Number] && i.PullRequest == nil && m.Parent.Number == epic && f.selects(i) && !issue.Held(i, prs[i.Number])
 			if m.Movable {
 				m.SubtreeDepth, err = f.splitDepth(ctx, i, nil)
 				if err != nil {
@@ -246,6 +256,11 @@ func (f *Filer) applyEpicSplit(ctx context.Context, batch store.Batch, p *issue.
 	if err != nil {
 		return err
 	}
+	doc, err := f.store.Load(batch.Home)
+	if err != nil {
+		return err
+	}
+	replacement := doc.ReplacementBatch
 	for _, group := range p.Groups {
 		key := p.GroupKey(group.Key)
 		if err := f.store.RegisterFiling(batch, []store.Endpoint{{Key: key, Epic: true}}); err != nil {
@@ -255,7 +270,14 @@ func (f *Filer) applyEpicSplit(ctx context.Context, batch store.Batch, p *issue.
 		if n := p.Numbers[group.Key]; n != 0 {
 			i, err = f.gh.Issue(ctx, n)
 		} else if i.Number == 0 {
-			i, err = f.Create(ctx, batch.Source, fmt.Sprintf("_Opened by kindling to group work under #%d._", p.Epic), issue.Draft{Key: group.Key, OriginKey: key, Title: group.Title, Body: group.Body, Kind: issue.DraftEpic, Distinct: true})
+			note := fmt.Sprintf("_Opened by kindling to group work under #%d._", p.Epic)
+			draft := issue.Draft{Key: group.Key, OriginKey: key, Title: group.Title, Body: group.Body, Kind: issue.DraftEpic, Distinct: true}
+			create := func(ctx context.Context) (github.Issue, error) { return f.Create(ctx, batch.Source, note, draft) }
+			if replacement.Pending() && replacement.Key == batch.Key {
+				i, err = f.createReplacementIssue(ctx, batch, key, draft.Title, create)
+			} else {
+				i, err = create(ctx)
+			}
 		}
 		if err != nil {
 			if github.IsRefused(err) || github.IsNotFound(err) {

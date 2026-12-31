@@ -217,6 +217,7 @@ func ValidateIssueSplit(source, requiredSection string, filingCap int, current [
 }
 
 const (
+	MaxReplacementParts = 8
 	MaxFilingGeneration = 2
 	MaxSplitDepth       = 2
 	MaxFinalLinks       = 4
@@ -289,7 +290,7 @@ func DeriveFilingOrigin(action FilingAction, source FilingOrigin, allowance Divi
 // admitted source and checked review. The Triager judges independence,
 // completeness outside the acceptance section, and whether scope is narrowed.
 func ValidateReplacement(source, requiredSection string, filingCap int, current []ScopeFinding, account ReplacementAccount) ([]ReplacementLink, error) {
-	limit := min(8, filingCap)
+	limit := min(MaxReplacementParts, filingCap)
 	if limit < 2 {
 		return nil, fmt.Errorf("filing cap must allow at least two replacement parts")
 	}

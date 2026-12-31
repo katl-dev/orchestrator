@@ -34,7 +34,8 @@ type hub interface {
 	ParentOf(i github.Issue) int
 	RepositoryOf(i github.Issue) string
 	SingleSelectFieldID(ctx context.Context, name, option string) (int64, error)
-	CreateIssue(ctx context.Context, title, body string, labels []string, issueType string, fields map[int64]string) (github.Issue, error)
+	CreateIssue(ctx context.Context, title, body string, labels []string, issueType string, fields map[int64]string, milestone int) (github.Issue, error)
+	AddIssueFieldOption(ctx context.Context, n int, fieldID int64, value string) error
 	AddSubIssue(ctx context.Context, parent int, child int64) error
 	ReplaceSubIssue(ctx context.Context, parent int, child github.Issue, oldParent int) error
 	AddBlockedBy(ctx context.Context, number int, blocker int64) error
@@ -50,6 +51,7 @@ type records interface {
 	EpicSplits() (map[int]*issue.EpicSplit, error)
 	FilingBindings(batch store.Batch) (map[string]int, error)
 	RegisterFiling(batch store.Batch, endpoints []store.Endpoint) error
+	RegisterReplacement(n int, replacement *issue.ReplacementBatch, endpoints []store.Endpoint) error
 	RefuseFiling(batch store.Batch) error
 	ReleaseFilings(live map[int]bool) error
 	FinishFiling(batch store.Batch, verified ...int) ([]int, error)

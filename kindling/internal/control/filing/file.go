@@ -34,6 +34,7 @@ type Hooks struct {
 	Before       func() error
 	Verify       func([]Standing) error
 	Destinations []github.Issue
+	replacement  *issue.ReplacementBatch
 }
 
 // File files the drafts of source, and returns in draft order the issue
@@ -50,15 +51,14 @@ type Hooks struct {
 // step looks for its own earlier effect first, and the corpus each draft is
 // compared with does not depend on what an earlier pass filed.
 func (f *Filer) File(ctx context.Context, source, home int, note string, drafts []issue.Draft, hooks ...Hooks) (_ []Standing, resultErr error) {
-	keys := make([]string, len(drafts))
-	for k, d := range drafts {
-		keys[k] = d.FilingKey()
+	var hook Hooks
+	if len(hooks) > 0 {
+		hook = hooks[0]
 	}
-	slices.Sort(keys)
-	registration := store.Batch{Source: source, Home: home, Key: strings.Join(keys, ",")}
+	registration := store.Batch{Source: source, Home: home, Key: batchKey(drafts)}
 	defer func() {
 		var rejected Refusal
-		if errors.As(resultErr, &rejected) {
+		if hook.replacement == nil && errors.As(resultErr, &rejected) {
 			if home > 0 {
 				var epic int
 				f.placementMu.Lock()
@@ -113,10 +113,6 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 			}
 		}
 	}
-	var hook Hooks
-	if len(hooks) > 0 {
-		hook = hooks[0]
-	}
 	external, err := f.CheckDrafts(ctx, source, drafts)
 	if err != nil {
 		return nil, err
@@ -136,12 +132,26 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 	if err != nil {
 		return nil, err
 	}
+	if hook.replacement != nil {
+		for _, d := range drafts {
+			key := d.FilingKey()
+			if n := savedStanding[key]; n > 0 && bindings[key] == 0 {
+				bindings[key] = n
+			}
+		}
+	}
 	for key, n := range bindings {
 		// The registration can know a creation whose list representation is
 		// still missing. Read that issue directly before considering a create.
 		i, err := f.gh.Issue(ctx, n)
+		if hook.replacement != nil && github.IsNotFound(err) {
+			return nil, Refusal(fmt.Sprintf("Replacement filing issue #%d no longer exists.", n))
+		}
 		if err != nil {
 			return nil, err
+		}
+		if found := filedFor[key]; hook.replacement != nil && found.Number != 0 && found.Number != n {
+			return nil, Refusal(fmt.Sprintf("Draft %q has conflicting issues #%d and #%d.", key, n, found.Number))
 		}
 		known[n], filedFor[key] = i, i
 	}
@@ -175,7 +185,7 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 	}
 	homeParent := parents[home]
 	var defaultParent *github.Issue
-	if homeParent != 0 && slices.ContainsFunc(drafts, func(d issue.Draft) bool { return d.Parent == 0 && d.ParentDraft == 0 }) {
+	if hook.replacement == nil && homeParent != 0 && slices.ContainsFunc(drafts, func(d issue.Draft) bool { return d.Parent == 0 && d.ParentDraft == 0 }) {
 		p, ok := known[homeParent]
 		if !ok || issue.IsEpic(p) {
 			// A previous close can already be visible on the issue while
@@ -345,6 +355,20 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 		endpoints = append(endpoints, store.Endpoint{Key: d.FilingKey(), Epic: d.Kind == issue.DraftEpic})
 	}
 
+	if hook.replacement != nil {
+		for k, result := range stood {
+			if result.Issue.Number <= 0 {
+				continue
+			}
+			if f.replacementHeld(result.Issue, nil) {
+				return nil, ErrReplacementHeld
+			}
+			if err := f.checkReplacementBody(source, note, drafts[k], result.Issue); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if saved != nil {
 		// Restore closure registrations even if a hold released the original
 		// batch's endpoints. Completed groups are recovered by their bindings.
@@ -435,7 +459,15 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 				return nil, err
 			}
 		}
-		i, err := f.submitDraft(ctx, d, title, body)
+		var i github.Issue
+		if hook.replacement != nil {
+			part := hook.replacement.Parts[k]
+			i, err = f.createReplacementIssue(ctx, registration, d.FilingKey(), title, func(ctx context.Context) (github.Issue, error) {
+				return f.submitIssue(ctx, title, body, part.Labels, "", part.Priority, hook.replacement.Milestone)
+			})
+		} else {
+			i, err = f.submitDraft(ctx, d, title, body)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -469,8 +501,16 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 		return nil, err
 	}
 
-	if err := f.putUnderParents(ctx, registration, drafts, stood, resolved); err != nil {
+	if err := f.putUnderParents(ctx, registration, drafts, stood, resolved, hook.replacement != nil); err != nil {
 		return nil, err
+	}
+	if hook.replacement != nil {
+		if err := f.verifyReplacementParts(ctx, source, hook.replacement, stood, true); err != nil {
+			return nil, err
+		}
+		if err := f.preflightReplacementChain(ctx, stood); err != nil {
+			return nil, err
+		}
 	}
 	if err := f.linkDrafts(ctx, drafts, stood, external); err != nil {
 		return nil, err
@@ -484,6 +524,12 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 	for k, st := range stood {
 		verified[k] = st.Issue.Number
 	}
+	if hook.replacement != nil {
+		if err := f.verifyReplacementChain(ctx, stood); err != nil {
+			return nil, err
+		}
+		return stood, f.store.Edit(home, func(d *issue.Document) { d.ReplacementBatch.Verified = verified })
+	}
 	epics, err := f.store.FinishFiling(registration, verified...)
 	if err != nil {
 		return nil, err
@@ -492,6 +538,15 @@ func (f *Filer) File(ctx context.Context, source, home int, note string, drafts 
 		f.wake(n)
 	}
 	return stood, nil
+}
+
+func batchKey(drafts []issue.Draft) string {
+	keys := make([]string, len(drafts))
+	for k, d := range drafts {
+		keys[k] = d.FilingKey()
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, ",")
 }
 
 // FiledFor returns the issue kindling opened for each draft key of source, open
@@ -539,6 +594,11 @@ func (f *Filer) Create(ctx context.Context, source int, note string, d issue.Dra
 }
 
 func (f *Filer) submitDraft(ctx context.Context, d issue.Draft, title, text string) (github.Issue, error) {
+	labels, typ := f.draftLabels(d)
+	return f.submitIssue(ctx, title, text, labels, typ, draftPriority(d), 0)
+}
+
+func (f *Filer) draftLabels(d issue.Draft) ([]string, string) {
 	var labels []string
 	typ := ""
 	switch d.Kind {
@@ -564,7 +624,10 @@ func (f *Filer) submitDraft(ctx context.Context, d issue.Draft, title, text stri
 	})
 	slices.Sort(labels)
 	labels = slices.Compact(labels)
-	option := draftPriority(d)
+	return labels, typ
+}
+
+func (f *Filer) submitIssue(ctx context.Context, title, text string, labels []string, typ, option string, milestone int) (github.Issue, error) {
 	var fields map[int64]string
 	var fieldID int64
 	var fieldErr error
@@ -574,12 +637,12 @@ func (f *Filer) submitDraft(ctx context.Context, d issue.Draft, title, text stri
 			fields = map[int64]string{fieldID: option}
 		}
 	}
-	i, err := f.gh.CreateIssue(ctx, title, text, labels, typ, fields)
+	i, err := f.gh.CreateIssue(ctx, title, text, labels, typ, fields, milestone)
 	if len(fields) != 0 && github.IsRefused(err) {
 		// This 4xx refusal means GitHub created nothing, so the second create
 		// cannot duplicate the issue. The origin marker detects every other repeat.
 		fieldErr = err
-		i, err = f.gh.CreateIssue(ctx, title, text, labels, typ, nil)
+		i, err = f.gh.CreateIssue(ctx, title, text, labels, typ, nil, milestone)
 	}
 	if err != nil {
 		return github.Issue{}, err
@@ -610,7 +673,7 @@ func draftPriority(d issue.Draft) string {
 
 // DraftText is the title and body of the issue filed for d.
 func DraftText(source int, note string, d issue.Draft) (title, body string, err error) {
-	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: source, Key: d.FilingKey(), Generation: d.Generation})
+	marker, err := issue.EncodeMarker(issue.KindOrigin, issue.Origin{For: source, Key: d.FilingKey(), Generation: d.Generation, SplitDepth: d.SplitDepth})
 	if err != nil {
 		return "", "", err
 	}

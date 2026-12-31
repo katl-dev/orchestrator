@@ -29,6 +29,7 @@ type Draft struct {
 	// Generation is the origin generation of the issue filed for the draft; only
 	// triage and closure set it, to the source's plus one.
 	Generation int  `json:"-"`
+	SplitDepth int  `json:"-"`
 	Distinct   bool `json:"-"` // a split or closure draft requires its own issue
 	// NoPlan files a task with labelNoPlan. Set when code files a task whose plan is already settled or unnecessary.
 	NoPlan bool `json:"-"`

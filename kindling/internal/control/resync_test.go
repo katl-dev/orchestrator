@@ -13,11 +13,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/attempt"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/backlog"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/filing"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/filing/filingtest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
@@ -135,6 +137,40 @@ func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
 				t.Fatalf("unexpected recovery work: writes %q", f.state().Writes)
 			}
 		})
+	}
+}
+
+// A closed source with no PR still owns the filing. Listing its parts must
+// not enqueue them before the owning decision completes.
+func TestResyncRecoversClosedReplacementSource(t *testing.T) {
+	f := newFiling(t, "kindling")
+	ctx := t.Context()
+	f.edit(func(st *githubtest.State) {
+		st.ListIssues = true
+		st.Issue.User = github.User{Login: "a"}
+	})
+	grant := time.Now().UTC()
+	first, second := filingtest.LeaseDraft(), filingtest.TableDraft()
+	first.Defect, second.Defect = issue.DefectNone, issue.DefectNone
+	err := f.s.filer.ReserveReplacement(ctx, filing.Replacement{
+		Grant:     grant,
+		Action:    issues.FileReviewedReplacementPart,
+		Allowance: issues.DivisionAllowance{OrdinarySlotsRemaining: 1},
+		Source:    f.state().Issue,
+		Parts:     []issue.Draft{first, second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.filer.FileReplacement(ctx, 7, grant, filing.Hooks{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.CloseObsoleteIssue(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	f.s.resync(ctx)
+	if !f.s.queued(7) || f.s.queued(100) || f.s.queued(101) {
+		t.Fatalf("queued after resync: %v", f.s.sched.Snapshot().Queued)
 	}
 }
 

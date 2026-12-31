@@ -86,6 +86,10 @@ func New(repo string, app App, transport http.RoundTripper, log *slog.Logger) (*
 	return &Client{Repo: repo, rest: rest, graphQL: graphQL, auth: auth, log: next.log}, nil
 }
 
+type Milestone struct {
+	Number int `json:"number"`
+}
+
 type Issue struct {
 	RepositoryURL string `json:"repository_url"`
 	ID            int64  `json:"id"` // what the dependencies API names an issue by
@@ -116,6 +120,15 @@ type Issue struct {
 	// Type is the issue's type, nil for an issue without one.
 	Type        *IssueType        `json:"type"`
 	FieldValues []IssueFieldValue `json:"issue_field_values,omitempty"`
+	Milestone   *Milestone        `json:"milestone"`
+}
+
+// MilestoneNumber returns the repository-local milestone number, or zero.
+func (i Issue) MilestoneNumber() int {
+	if i.Milestone == nil {
+		return 0
+	}
+	return i.Milestone.Number
 }
 
 type IssueType struct {
@@ -725,6 +738,16 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &graphErr) && len(graphErr.Errors) > 0 && graphErr.Match("NOT_FOUND", "repository.issue")
 }
 
+// IsRateLimited reports whether the request was held back or rejected for
+// exceeding a GitHub rate limit.
+func IsRateLimited(err error) bool {
+	var limited *ErrRateLimited
+	var response *api.HTTPError
+	return errors.As(err, &limited) || errors.As(err, &response) &&
+		(response.StatusCode == http.StatusTooManyRequests ||
+			response.StatusCode == http.StatusForbidden && rateLimitHeader(response.StatusCode, response.Headers) != "")
+}
+
 // IsRefused reports whether GitHub rejected the request with a non-rate-limit
 // 400, 403 or 422.
 func IsRefused(err error) bool {
@@ -745,13 +768,16 @@ type issueFieldInput struct {
 	Value string `json:"value"`
 }
 
-// CreateIssue opens an issue with the given type and field options when supplied.
+// CreateIssue opens an issue with the given type, field options and milestone when supplied.
 // A caller detects a repeat by listing the issues first. GitHub can drop field
 // values silently, so the caller checks the returned issue.
-func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, typ string, fields map[int64]string) (Issue, error) {
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, typ string, fields map[int64]string, milestone int) (Issue, error) {
 	req := map[string]any{"title": title, "body": body, "labels": labels}
 	if typ != "" {
 		req["type"] = typ
+	}
+	if milestone > 0 {
+		req["milestone"] = milestone
 	}
 	if len(fields) > 0 {
 		values := make([]issueFieldInput, 0, len(fields))
@@ -774,23 +800,35 @@ func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []s
 // Deliberate duplication: SetIssueField in controlplane/github/issues.go uses
 // the same additive endpoint. Share the write with a common REST transport.
 func (c *Client) SetIssueField(ctx context.Context, n int, fieldID int64, value string) error {
+	result, err := c.addIssueField(ctx, n, fieldID, value)
+	if err == nil && result.FieldTextByID(fieldID) != value {
+		err = fmt.Errorf("GitHub did not confirm the value for issue field %d", fieldID)
+	}
+	return err
+}
+
+// AddIssueFieldOption sets an option without replacing the issue's other fields.
+// The caller reads the field before retrying to detect a lost response.
+func (c *Client) AddIssueFieldOption(ctx context.Context, n int, fieldID int64, value string) error {
+	_, err := c.addIssueField(ctx, n, fieldID, value)
+	return err
+}
+
+func (c *Client) addIssueField(ctx context.Context, n int, fieldID int64, value string) (Issue, error) {
 	if fieldID <= 0 || value == "" {
-		return fmt.Errorf("invalid text issue field value for field %d", fieldID)
+		return Issue{}, fmt.Errorf("invalid issue field value for field %d", fieldID)
 	}
 	path := fmt.Sprintf("repos/%s/issues/%d/issue-field-values", c.Repo, n)
 	request := map[string][]issueFieldInput{"issue_field_values": {{ID: fieldID, Value: value}}}
 	out, err := c.api(ctx, http.MethodPost, path, request)
 	if err != nil {
-		return err
+		return Issue{}, err
 	}
 	var result Issue
 	if err := json.Unmarshal(out, &result.FieldValues); err != nil {
-		return fmt.Errorf("decode issue field values: %w", err)
+		return Issue{}, fmt.Errorf("decode issue field values: %w", err)
 	}
-	if result.FieldTextByID(fieldID) != value {
-		return fmt.Errorf("GitHub did not confirm the value for issue field %d", fieldID)
-	}
-	return nil
+	return result, nil
 }
 
 // RemoveLabel clears a label. GitHub refuses to remove one the issue does not

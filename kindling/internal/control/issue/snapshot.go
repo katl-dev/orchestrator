@@ -43,6 +43,7 @@ type Snapshot struct {
 	CIFailed      []github.Job // the failing Actions jobs, when CI is CIFailure
 	Spawned       bool         // kindling filed this issue
 	Generation    int          // triage filings in the chain that produced this issue
+	SplitDepth    int          // divisions within this filing generation
 	LandedSplits  int          // applied splits whose parts are closed as completed
 	Prerequisites []MergedPrerequisite
 

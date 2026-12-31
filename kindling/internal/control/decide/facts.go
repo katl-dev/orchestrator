@@ -16,6 +16,8 @@ type Facts struct {
 	issue.Snapshot
 
 	EarlyScope *ledger.ScopeEvidence // observations for an eligible early assessment
+	// ReplacementPending records that the stored replacement decision owns filing.
+	ReplacementPending bool
 
 	Investigation *ledger.Attempt // the merged spike report
 

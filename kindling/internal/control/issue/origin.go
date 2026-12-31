@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -17,17 +18,28 @@ type Origin struct {
 	Started time.Time `json:"started,omitzero"`
 	// Generation counts the triage filings in the chain that produced the
 	// issue. Markers written before it existed lack it; see ChainGeneration.
-	Generation int `json:"generation,omitempty"`
+	Generation int  `json:"generation,omitempty"`
+	SplitDepth int  `json:"split_depth,omitempty"`
+	Terminal   bool `json:"terminal,omitempty"`
 }
 
 // ChainGeneration returns the number of triage filings in the chain that
 // produced the issue. A marker without one whose key triage derived from
 // Started was filed by triage, so it counts as the first.
 func (o Origin) ChainGeneration() int {
-	if o.Generation == 0 && strings.HasPrefix(o.DraftKey(), "triage-") {
+	if o.Generation == 0 && strings.HasPrefix(o.DraftKey(), "triage-") && o.SplitDepth == 0 {
 		return 1
 	}
 	return o.Generation
+}
+
+// ChainOrigin gives the bounds to inherit from this issue.
+func (o Origin) ChainOrigin() issues.FilingOrigin {
+	depth := o.SplitDepth
+	if o.Terminal {
+		depth = issues.MaxSplitDepth
+	}
+	return issues.FilingOrigin{Generation: o.ChainGeneration(), SplitDepth: depth}
 }
 
 // DraftKey is the key of the draft the issue was filed for.

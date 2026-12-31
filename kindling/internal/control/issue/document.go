@@ -10,6 +10,7 @@ import (
 )
 
 type Document struct {
+	ReplacementBatch     *ReplacementBatch                 `json:"replacement_batch,omitempty"`
 	EpicSplit            *EpicSplit                        `json:"epic_split,omitempty"`
 	CompletedEpicSplits  []EpicSplit                       `json:"completed_epic_splits,omitempty"`
 	Ingest               *Ingestion                        `json:"ingest,omitempty"`

@@ -133,7 +133,7 @@ type Action struct {
 }
 
 func (o Facts) UnfinishedFiling() bool {
-	return o.Issue.State == "closed" && o.PR != nil && o.PR.Merged && !o.Spike() && !o.ClosingRecorded
+	return o.ReplacementPending || o.Issue.State == "closed" && o.PR != nil && o.PR.Merged && !o.Spike() && !o.ClosingRecorded
 }
 
 // ReasonActionNeeded is the status of a held issue, which waits on the
@@ -275,6 +275,8 @@ func (c Cascade) deriveNext(o Facts, limits config.Limits) Action {
 		return Action{Kind: ActNone, Reason: "epic split filing refused after release: " + o.Ledger.Last().Detail}
 	case o.EpicSplit != nil && o.EpicSplit.Groups == nil && o.EpicSplit.Failure == "":
 		return Action{Kind: ActAssessEpicSplit, Reason: "group a full epic", Job: c.Jobs.Grouping}
+	case o.ReplacementPending:
+		return Action{Kind: ActNone, Reason: "waiting for the recorded replacement filing"}
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	// An issue that is not an epic is worked whether or not it has sub-issues.
 	case issue.IsParent(o.Issue):
