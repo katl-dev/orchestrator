@@ -2,17 +2,21 @@ package window
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -312,6 +316,207 @@ func TestWindowUndispatchedShellIsSpent(t *testing.T) {
 	f.pass()
 	if doc := f.doc(); doc.Cursor != next || len(h.Turns) != 0 {
 		t.Fatalf("window did not resume at repaired shell: %+v, specs %d", doc, len(h.Turns))
+	}
+}
+
+// Reject relaunching indefinitely or giving interrupted keys a failure delay.
+func TestWindowInterruptionLimitReleasesKeys(t *testing.T) {
+	h := &scripted{}
+	f := judged(t, h)
+	key := hotKey("a.go")
+	for i := range 4 {
+		f.step(key.Path, i)
+	}
+	f.reserve()
+	id := ID(key)
+	if err := f.store.Edit(func(d *Document) {
+		k := d.Dispositions[id]
+		k.RetryAfter = d.Sequence // a prior retry delay has already expired
+		d.Dispositions[id] = k
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.doc()
+	end := before.Cursor
+	want := before.Dispositions[id].Disposition
+	if want.EligibleSince == 0 {
+		t.Fatal("fixture did not reserve an eligible key")
+	}
+	launches := Launches{Store: f.store}
+	h.Answer = func(rec *ledger.Attempt, _ jobs.Turn) (jobs.Reply, error) {
+		rec.Cost += 2
+		if err := launches.Grant(*rec, f.cfg.Limits, false); err != nil {
+			t.Fatal(err)
+		}
+		return jobs.Reply{}, sched.ErrSlotInterrupted
+	}
+	for i := 1; i <= 3; i++ {
+		if err := f.controller().Reconcile(t.Context()); !errors.Is(err, sched.ErrSlotInterrupted) {
+			t.Fatalf("interruption %d = %v", i, err)
+		}
+		doc := f.doc()
+		if doc.Cursor != end || doc.Dispositions[id].Disposition != want || len(h.Turns) != i {
+			t.Fatalf("interruption %d changed the reservation or disposition: %+v, %d turns", i, doc, len(h.Turns))
+		}
+		if i < 3 && (doc.Pending == nil || doc.Pending.Interruptions != i || doc.Pending.Attempt != nil) {
+			t.Fatalf("interruption %d did not stay pending: %+v", i, doc.Pending)
+		}
+	}
+	doc := f.doc()
+	a := doc.Summaries[end].Attempt
+	if doc.Pending != nil || a == nil || a.Outcome != ledger.OutcomeFailed || a.Refused || a.Cost != 6 ||
+		a.Detail != "window review interrupted 3 times (slot needed by a p0 issue). Candidates are eligible at the next window" {
+		t.Fatalf("interruption limit did not settle the review: pending %+v, attempt %+v", doc.Pending, a)
+	}
+	f.pass()
+	if f.doc().Pending != nil || len(h.Turns) != 3 {
+		t.Fatal("started a fourth review for the old end")
+	}
+	next := f.step(key.Path, 4)
+	f.reserve()
+	doc = f.doc()
+	if p := doc.Pending; p == nil || p.End != next || len(p.Selected) != 1 || p.Selected[0].Key != key || doc.Dispositions[id].Disposition != want {
+		t.Fatalf("next end did not reserve the key with its original eligibility: %+v", doc)
+	}
+}
+
+// Reject classifying only a scheduler cancel cause and recovering the refused
+// first answer when a switch prevents the repair turn from launching.
+func TestWindowSwitchBeforeRepair(t *testing.T) {
+	h := &scripted{}
+	f := judged(t, h)
+	key := hotKey("a.go")
+	for i := range 4 {
+		f.step(key.Path, i)
+	}
+	f.reserve()
+	before := f.doc()
+	launches := Launches{Store: f.store}
+	h.Answer = func(rec *ledger.Attempt, turn jobs.Turn) (jobs.Reply, error) {
+		switch len(h.Turns) {
+		case 1:
+			raw := json.RawMessage(`{}`)
+			rec.Cost = 2
+			if err := launches.Save(*rec, raw); err != nil {
+				t.Fatal(err)
+			}
+			return jobs.Reply{Result: raw, Session: "s1"}, nil
+		case 2:
+			if turn.Session != "s1" {
+				t.Fatalf("expected a repair of the first answer, got %+v", turn)
+			}
+			return jobs.Reply{}, jobs.ErrSuspended
+		default:
+			if turn.Session != "" || len(h.Turns) != 3 {
+				t.Fatalf("expected one fresh turn after the switch, got %+v", h.Turns)
+			}
+			rec.Cost += 3
+			return jobs.Reply{Result: []byte(hotAnswers(t, map[string]string{key.Path: "leave"}))}, nil
+		}
+	}
+	if err := f.controller().Reconcile(t.Context()); !errors.Is(err, jobs.ErrSuspended) {
+		t.Fatalf("switch error = %v", err)
+	}
+	doc := f.doc()
+	p := doc.Pending
+	if p == nil || p.End != before.Cursor || p.Attempt != nil || len(p.Raw) != 0 || p.Interruptions != 1 || p.Interrupted == nil || p.Interrupted.Cost != 2 {
+		t.Fatalf("switch did not keep the window pending: %+v", p)
+	}
+	if got := doc.Dispositions[ID(key)].Disposition; got != before.Dispositions[ID(key)].Disposition {
+		t.Fatalf("switch changed the disposition: %+v", got)
+	}
+	f.pass()
+	doc = f.doc()
+	summary := doc.Summaries[before.Cursor]
+	if doc.Pending != nil || len(h.Turns) != 3 || len(summary.Answers) != 1 || summary.Answers[0].Decision != "leave" ||
+		summary.Attempt == nil || summary.Attempt.Outcome != ledger.OutcomeStructured || summary.Attempt.Cost != 5 {
+		t.Fatalf("relaunch after switch did not record the answer and both turns' spend: %+v", doc)
+	}
+}
+
+// Reject relaunching after an unknown outcome just because an earlier launch
+// was interrupted, and treating older JSON null checkpoints as answers.
+func TestWindowUnknownLaunchRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		interrupt bool
+		raw       json.RawMessage
+	}{
+		{name: "after a prior interruption", interrupt: true},
+		{name: "legacy null result", raw: json.RawMessage(`null`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &scripted{}
+			f := judged(t, h)
+			key := hotKey("a.go")
+			for i := range 4 {
+				f.step(key.Path, i)
+			}
+			f.reserve()
+			launches := Launches{Store: f.store}
+			wantTurns := 0
+			if tc.interrupt {
+				h.Answer = func(rec *ledger.Attempt, _ jobs.Turn) (jobs.Reply, error) {
+					if err := launches.Grant(*rec, f.cfg.Limits, false); err != nil {
+						t.Fatal(err)
+					}
+					return jobs.Reply{}, sched.ErrSlotInterrupted
+				}
+				if err := f.controller().Reconcile(t.Context()); !errors.Is(err, sched.ErrSlotInterrupted) {
+					t.Fatalf("interrupt error = %v", err)
+				}
+				wantTurns = 1
+			}
+			end := f.doc().Cursor
+			if err := launches.Save(ledger.Attempt{Head: end, Started: time.Now()}, tc.raw); err != nil {
+				t.Fatal(err)
+			}
+			h.Answer = func(*ledger.Attempt, jobs.Turn) (jobs.Reply, error) {
+				t.Fatal("review relaunched with an unknown outcome")
+				return jobs.Reply{}, nil
+			}
+			f.pass()
+			doc := f.doc()
+			a := doc.Summaries[end].Attempt
+			if doc.Pending != nil || len(h.Turns) != wantTurns || a == nil || a.Outcome != ledger.OutcomeFailed || a.Refused ||
+				a.Detail != "window review started and left no recorded result" || doc.Dispositions[ID(key)].RetryAfter != doc.Sequence+4 {
+				t.Fatalf("unknown launch did not settle with a failure delay: pending %+v, attempt %+v, disposition %+v", doc.Pending, a, doc.Dispositions[ID(key)])
+			}
+		})
+	}
+}
+
+// Reject dropping pending spend between launches or counting the same spend
+// again when a relaunch carries it forward.
+func TestWindowInterruptedStatus(t *testing.T) {
+	row := &memory{}
+	const end = "end"
+	if err := row.Edit(func(d *Document) {
+		d.Cursor = end
+		d.Pending = &Review{
+			End:           end,
+			Interruptions: 1,
+			Interrupted: &ledger.Attempt{
+				Started:        time.Now(),
+				Cost:           2,
+				CostIncomplete: true,
+				Detail:         "window review interrupted: slot needed by a p0 issue",
+			},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := ReadStatus(row)
+	if status.Review != "pending review" || status.Detail != "window review interrupted: slot needed by a p0 issue" ||
+		status.Reviews != 1 || status.ReviewSpend != 2 || status.InexactReviews != 1 {
+		t.Fatalf("interrupted review status = %+v", status)
+	}
+	if err := (Launches{Store: row}).Grant(ledger.Attempt{Started: time.Now(), Cost: 3}, config.Limits{}, false); err != nil {
+		t.Fatal(err)
+	}
+	status = ReadStatus(row)
+	if status.Reviews != 1 || status.ReviewSpend != 3 || status.Detail != "" {
+		t.Fatalf("relaunched review status = %+v", status)
 	}
 }
 

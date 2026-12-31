@@ -127,8 +127,10 @@ type Review struct {
 	Evidence        []spread.Evidence // admitted citation and match IDs
 	Undispatched    int
 	UndispatchedErr string
+	Interruptions   int             `json:",omitempty"`
+	Interrupted     *ledger.Attempt `json:",omitempty"` // last interrupted launch, with accumulated spend
 	Attempt         *ledger.Attempt
-	Raw             json.RawMessage
+	Raw             json.RawMessage `json:",omitempty"`
 	Answers         []roles.SpreadAnswer
 	Drafts          []issue.Draft
 	Validated       bool

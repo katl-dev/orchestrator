@@ -70,6 +70,9 @@ func ReadStatus(store Store) *Status {
 	if p := doc.Pending; p != nil && p.End == doc.Cursor {
 		status.Review = "pending review"
 		status.Detail = Reason(p.UndispatchedErr)
+		if p.UndispatchedErr == "" && p.Attempt == nil && p.Interrupted != nil {
+			status.Detail = Reason(p.Interrupted.Detail)
+		}
 		if p.Validated {
 			status.Review, status.Answers = "pending filing", p.Answers
 		}
@@ -101,7 +104,11 @@ func ReadStatus(store Store) *Status {
 		addSpend(doc.Summaries[key].Attempt)
 	}
 	if p := doc.Pending; p != nil && doc.Summaries[p.End].Attempt == nil {
-		addSpend(p.Attempt)
+		if p.Attempt == nil {
+			addSpend(p.Interrupted)
+		} else {
+			addSpend(p.Attempt)
+		}
 	}
 	return status
 }

@@ -107,8 +107,8 @@ type Turn struct {
 	// Baseline is what session had used before rec first ran it, when an
 	// earlier attempt started the session.
 	Baseline []agent.Usage
-	// Once spends a turn that is interrupted for a slot or a switch instead of
-	// launching it again.
+	// Once returns a slot or switch interruption to the job, which decides
+	// whether it spends the grant.
 	Once         bool
 	Compactions  *CompactionLimit // nil for no limit
 	Instructions *Instructions    // nil for the role's configured ones
