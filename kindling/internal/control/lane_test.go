@@ -911,7 +911,7 @@ func TestAMergeRequeuesTheMergedIssueAndTheOtherPullRequests(t *testing.T) {
 	f.s.config().Self = config.Self{}
 	f.approvedPR(write(t, "docs/a.md"))
 	v := f.s.viewLocked()
-	f.s.board.Resync(lane.Listing{Open: map[int]*github.PR{7: f.state().PR}})
+	f.s.board.Resync(v, lane.Listing{Open: map[int]*github.PR{7: f.state().PR}})
 	f.s.board.Note(v, lane.Sighting{Issue: 8, Open: true, Entry: lane.Entry{PR: 78, Owned: true}})
 	f.s.board.Note(v, lane.Sighting{Issue: 9, Open: true, Entry: lane.Entry{PR: 79}})
 	f.s.board.MarkCapped(10)

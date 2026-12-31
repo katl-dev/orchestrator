@@ -486,10 +486,8 @@ type Observation struct {
 }
 
 // Observe reads issue n, its open blockers, where branch points, and the pull
-// request from branch with its comments. It reads over REST, a request for
-// each, because a reconcile mostly finds nothing changed: each read is then
-// answered from the transport's cache, which costs no rate limit, where one
-// GraphQL query would cost a point every time.
+// request from branch with its comments. REST reads with ETags can be repeated
+// conditionally, so an unchanged response costs no primary rate limit.
 func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation, error) {
 	var o Observation
 	var err error
@@ -505,21 +503,23 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 		o.Blockers = slices.DeleteFunc(all, func(b Issue) bool { return b.State != "open" })
 	}
 
-	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/git/ref/heads/%s", c.Repo, branch), nil)
-	switch {
-	case IsNotFound(err):
-	case err != nil:
+	type ref struct {
+		Ref    string `json:"ref"`
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	// The matching endpoint gives a cacheable list even when the branch is absent.
+	head := "heads/" + branch
+	refs, err := list[ref](ctx, c, fmt.Sprintf("repos/%s/git/matching-refs/%s", c.Repo, head))
+	if err != nil {
 		return o, err
-	default:
-		var ref struct {
-			Object struct {
-				SHA string `json:"sha"`
-			} `json:"object"`
+	}
+	for _, match := range refs {
+		if match.Ref == "refs/"+head {
+			o.BranchHead = match.Object.SHA
+			break
 		}
-		if err := json.Unmarshal(out, &ref); err != nil {
-			return o, err
-		}
-		o.BranchHead = ref.Object.SHA
 	}
 
 	if o.PR, err = c.PRForBranch(ctx, branch); err != nil || o.PR == nil {

@@ -344,7 +344,7 @@ func (st *State) SetIssueState(n int, state, reason string) {
 // reconcile runs against a GitHub whose writes can be observed and can fail.
 type GitHub struct {
 	File          string
-	Origin        string // the repository whose branches GitHub reports
+	Origin        string // the repository whose branches GitHub reports, empty for tracker-only fixtures
 	BeforeRequest func() error
 }
 
@@ -1059,14 +1059,25 @@ func (g GitHub) Serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		http.Error(w, "no such run", http.StatusNotFound)
-	case len(parts) > 3 && parts[0] == "git" && parts[1] == "ref":
-		ref := "refs/" + strings.Join(parts[2:], "/")
-		sha, err := exec.Command("git", "-C", g.Origin, "rev-parse", "--verify", "-q", ref).Output()
-		if err != nil {
-			http.Error(w, "no such ref", http.StatusNotFound)
+	case len(parts) > 3 && parts[0] == "git" && parts[1] == "matching-refs":
+		matches := make([]map[string]any, 0)
+		if g.Origin == "" {
+			out(matches)
 			return
 		}
-		out(map[string]any{"object": map[string]string{"sha": strings.TrimSpace(string(sha))}})
+		prefix := "refs/" + strings.Join(parts[2:], "/")
+		refs, err := exec.CommandContext(r.Context(), "git", "-C", g.Origin, "for-each-ref", "--format=%(refname) %(objectname)").Output()
+		if err != nil {
+			http.Error(w, "cannot list refs", http.StatusInternalServerError)
+			return
+		}
+		for line := range strings.SplitSeq(string(refs), "\n") {
+			ref, sha, ok := strings.Cut(line, " ")
+			if ok && strings.HasPrefix(ref, prefix) {
+				matches = append(matches, map[string]any{"ref": ref, "object": map[string]string{"sha": sha}})
+			}
+		}
+		out(matches)
 	case len(parts) == 2 && parts[0] == "commits":
 		message := st.Message
 		if log, err := exec.Command("git", "-C", g.Origin, "log", "-1", "--format=%B", parts[1], "--").Output(); err == nil {
