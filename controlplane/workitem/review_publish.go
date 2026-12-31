@@ -158,7 +158,7 @@ func (r reviewController) keepRecordedReview(ctx context.Context, key controlpla
 	// KeepReview recovers a pending or submitted review by its attempt marker.
 	return r.repo.KeepReview(ctx, now, issues.ToolPrefix, pr, attempt, output, post, github.Scope{
 		Save: func(ctx context.Context) error {
-			delayRefusedCreate(&post.Create, now)
+			post.Create.DelayRefusal(now, interval)
 			if err := save(ctx); err != nil {
 				return err
 			}

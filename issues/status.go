@@ -2,15 +2,16 @@ package issues
 
 import (
 	"cmp"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -35,12 +36,15 @@ type Blocker struct {
 
 // Attempt is one row of the issue's attempts table.
 type Attempt struct {
-	Role    string
-	Profile string
-	Outcome measures.Outcome
-	Need    string // kind of need for a stop, empty otherwise
-	Link    string // HTTPS URL of the statement for a stop, empty otherwise
+	measures.Attempt
+	Link             string // HTTPS URL of the statement for a validated typed stop
+	StatementPending bool
+	Spend            float64
+	Share            float64
+	Pricing          []measures.Reason
 }
+
+const StatusKind = "status"
 
 // Status is the derived state shown in an issue's status comment.
 type Status struct {
@@ -104,18 +108,26 @@ func RenderStatus(s Status) (string, error) {
 	if len(s.Attempts) == 0 {
 		body.WriteString("This issue has no attempts.\n")
 	} else {
-		body.WriteString("| Role | Profile | Outcome | Need |\n| --- | --- | --- | --- |\n")
+		body.WriteString("| Generation | Role | Profile | State | Outcome | Need | Granted (UTC) | Ended (UTC) | Tokens | Rates (USD per million) | Issue share (USD) | Spend (USD) |\n")
+		body.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	}
 	for i, attempt := range s.Attempts {
 		var need string
 		switch attempt.Outcome {
-		case measures.OutcomeDone, measures.OutcomeFailed:
-			if attempt.Need != "" || attempt.Link != "" {
+		case "", measures.OutcomeDone, measures.OutcomeFailed:
+			if attempt.Need != "" || attempt.Link != "" || attempt.StatementPending {
 				return "", fmt.Errorf("attempt %d has a need or link with outcome %q", i+1, attempt.Outcome)
 			}
 		case measures.OutcomeStopped:
+			if attempt.Need == "" && attempt.Link == "" && !attempt.StatementPending {
+				break // A runner or validation failure can stop without a typed need.
+			}
 			if !needKind.MatchString(attempt.Need) {
 				return "", fmt.Errorf("attempt %d has invalid need kind %q", i+1, attempt.Need)
+			}
+			if attempt.StatementPending && attempt.Link == "" {
+				need = fmt.Sprintf("`%s` (statement pending)", attempt.Need)
+				break
 			}
 			link, err := url.Parse(attempt.Link)
 			if err != nil || link.Scheme != "https" || link.Hostname() == "" || strings.ContainsFunc(attempt.Link, unicode.IsSpace) {
@@ -125,21 +137,71 @@ func RenderStatus(s Status) (string, error) {
 		default:
 			return "", fmt.Errorf("attempt %d has unknown outcome %q", i+1, attempt.Outcome)
 		}
-		fmt.Fprintf(&body, "| %s | %s | %s | %s |\n", attempt.Role, attempt.Profile, attempt.Outcome, need)
+		tokens, rates := attemptUsage(attempt)
+		share, spend := attemptSpend(attempt)
+		fmt.Fprintf(&body, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			attempt.Generation, tableText(attempt.Role), tableText(attempt.Profile), attempt.State, attempt.Outcome, need,
+			statusTime(attempt.Granted), statusTime(attempt.Ended), tokens, rates, share, spend)
 	}
 
 	body.WriteByte('\n')
-	body.WriteString(marker(s.Prefix, "status", s.Key))
+	body.WriteString(Marker(s.Prefix, StatusKind, s.Key))
 	return body.String(), nil
 }
 
-// marker encodes the format in docs/design/control-plane.md#repeated-github-writes.
-// Other writers share this encoder, moving it to a common package when needed.
-func marker(prefix, kind, key string) string {
-	// The payload contains only an integer and a string, which always marshal.
-	data, _ := json.Marshal(struct {
-		Version int    `json:"version"`
-		Key     string `json:"key"`
-	}{Version: 1, Key: key})
-	return "<!-- " + prefix + ":" + kind + " " + base64.StdEncoding.EncodeToString(data) + " -->"
+func statusTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func tableText(value string) string {
+	return strings.ReplaceAll(field.Neutralise(strings.Join(strings.Fields(value), " ")), "|", `\|`)
+}
+
+func attemptUsage(a Attempt) (string, string) {
+	var tokens, rates []string
+	for _, model := range slices.Sorted(maps.Keys(a.Usage)) {
+		t := a.Usage[model]
+		tokens = append(tokens, fmt.Sprintf("%s: in %d, out %d, read %d, write short %d, long %d, unstated %d",
+			tableText(model), t.Input, t.Output, t.CacheRead, t.CacheWriteShort, t.CacheWriteLong, t.CacheWriteUnstated))
+		if _, priced := a.Rates[model]; !priced {
+			rates = append(rates, tableText(model)+": unpriced")
+		}
+	}
+	for _, model := range slices.Sorted(maps.Keys(a.Rates)) {
+		p := a.Rates[model]
+		rates = append(rates, fmt.Sprintf("%s: in %g, out %g, read %g, write short %g, long %g",
+			tableText(model), p.Input, p.Output, p.CacheRead, p.CacheWrite, p.CacheWriteLong))
+	}
+	return strings.Join(tokens, "<br>"), strings.Join(rates, "<br>")
+}
+
+func attemptSpend(a Attempt) (string, string) {
+	if a.UsageSequence == 0 {
+		if a.State == measures.StateOpen {
+			return "pending", "pending"
+		}
+		return "unknown", "unknown"
+	}
+	if slices.Contains(a.Pricing, measures.ReasonUnpriced) {
+		if !hasPricedUsage(a) {
+			return "unpriced", "unpriced"
+		}
+		return fmt.Sprintf("%g + unpriced", a.Share), fmt.Sprintf("%g + unpriced", a.Spend)
+	}
+	if slices.Contains(a.Pricing, measures.ReasonPartial) {
+		return fmt.Sprintf("%g so far", a.Share), fmt.Sprintf("%g so far", a.Spend)
+	}
+	return fmt.Sprintf("%g", a.Share), fmt.Sprintf("%g", a.Spend)
+}
+
+func hasPricedUsage(a Attempt) bool {
+	for model := range a.Usage {
+		if _, ok := a.Rates[model]; ok {
+			return true
+		}
+	}
+	return false
 }

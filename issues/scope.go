@@ -10,6 +10,7 @@ import (
 // nothing here names a label or a priority prefix.
 type ScopeIssue struct {
 	Number int
+	Kind   string
 	// Milestone is the number of the issue's milestone, 0 for none.
 	Milestone int
 	// Selected means the issue carries a selecting label.

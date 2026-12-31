@@ -72,7 +72,7 @@ func (r reconciler) postResets(ctx context.Context, key controlplane.Key) (time.
 			},
 			Save: func(ctx context.Context) error {
 				previous := item.ResetPosts[reset.Sequence]
-				delayRefusedCreate(&post, now)
+				post.DelayRefusal(now, interval)
 				item.ResetPosts[reset.Sequence] = post
 				err := r.saveItemProgress(ctx, key, &row, item)
 				if err != nil {

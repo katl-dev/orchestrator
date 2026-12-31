@@ -57,6 +57,7 @@ func (item itemRecord) cachedIssue(ctx context.Context, source issueSource) (git
 type repository interface {
 	github.AppCommentSource
 	github.AppPullRequestSource
+	IssueComment(context.Context, int64) (github.Comment, error)
 	PRComments(context.Context, int) ([]github.Comment, error)
 	CreateComment(context.Context, int, string) (int64, error)
 	UpdateComment(context.Context, int64, string) error
@@ -113,7 +114,7 @@ type reconciler struct {
 	reviewMatches map[string]reviewMatchSnapshot
 }
 
-// NewController creates the controller for admitted WorkItems.
+// NewController creates the controller for issue status and admitted WorkItems.
 func NewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions, filer *filing.Filer) (*controlplane.Controller, error) {
 	r := newReconciler(store, leases, pacing, gh, cache, admitter, holds)
 	r.admitSource, r.editSource = admitter.EvaluateIssue, gh.EditIssueBody
@@ -148,9 +149,10 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	journeyAfter, journeyErr := r.stepJourneyFilings(ctx, key)
 	cycleAfter, cycleErr := r.stepCycleHolds(ctx, key)
 	after, displayClear, err := r.step(ctx, key)
+	statusAfter, statusErr := r.postStatus(ctx, key)
 	after = controlplane.Sooner(after, controlplane.Sooner(holdAfter, controlplane.Sooner(filingAfter, controlplane.Sooner(journeyAfter, cycleAfter))))
 	resetAfter, resetErr := r.postResets(ctx, key)
-	after = controlplane.Sooner(after, resetAfter)
+	after = controlplane.Sooner(after, controlplane.Sooner(resetAfter, statusAfter))
 	// Posting is independent of dispatch but waits for a known, unheld item.
 	if displayClear {
 		clear, checkErr := r.displayPublicationClear(ctx, key)
@@ -162,7 +164,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 			err = errors.Join(err, postErr, evidenceErr)
 		}
 	}
-	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err, resetErr)
+	return after, errors.Join(holdErr, filingErr, journeyErr, cycleErr, err, resetErr, statusErr)
 }
 
 func (r reconciler) displayPublicationClear(ctx context.Context, key controlplane.Key) (bool, error) {
@@ -176,11 +178,8 @@ func (r reconciler) displayPublicationClear(ctx context.Context, key controlplan
 	if err != nil {
 		return false, err
 	}
-	// Deliberate duplication: readSteering also matches active holds by
-	// issue. Share the filter when another caller needs only active matches.
-	return !slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
-		return hold.Active() && strconv.Itoa(hold.Number) == key.ID
-	}), nil
+	number, err := strconv.Atoi(key.ID)
+	return !decisions.ActiveHoldIssues(holds)[number], err
 }
 
 func (m MergeRecord) hasPendingRemovalHold() bool {
@@ -498,11 +497,7 @@ func (r reconciler) observeItem(ctx context.Context, key controlplane.Key, item 
 		}
 		// Deliberate duplication: the closed shortcut and full issue observation
 		// also check label lists. Share if the common predicate needs more context.
-		if i := slices.IndexFunc(prs, func(pr github.PR) bool {
-			return isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded)
-		}); i >= 0 {
-			observed.labelledPR = prs[i].Number
-		}
+		observed.labelledPR = actionNeededPR(prs)
 		f.Hold = f.Hold || merge.Hold != "" || observed.labelledPR != 0
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
@@ -718,6 +713,15 @@ func isActionNeeded(label string) bool {
 	return issues.SameLabel(label, issues.ActionNeededLabel)
 }
 
+func actionNeededPR(prs []github.PR) int {
+	for _, pr := range prs {
+		if isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded) {
+			return pr.Number
+		}
+	}
+	return 0
+}
+
 func (r reconciler) stepManualHold(ctx context.Context, key controlplane.Key, issue int, observed itemObservation) (time.Duration, error) {
 	if r.decisions == nil {
 		return 0, nil
@@ -739,8 +743,6 @@ func (r reconciler) readHolds(ctx context.Context, issue int, f *Facts) error {
 	if err != nil {
 		return err
 	}
-	// Deliberate duplication: displayPublicationClear also matches active holds
-	// by issue. Share the filter when another caller needs only active matches.
 	for _, hold := range holds {
 		if hold.Number != issue {
 			continue
