@@ -32,6 +32,7 @@ type Context struct {
 	// Elsewhere lists the sites for each of the finder's numbered findings,
 	// including an empty slice for each finding without sites.
 	Elsewhere    [][]field.Location
+	OpenIssues   [][]int // Open issue matches listed for each finding.
 	FollowUpKeys []string
 	// CallKinds maps each call number of a journey's record to its
 	// position's kind: user, world or setup.
@@ -860,12 +861,12 @@ func checkerProblems(doc document, c Context) []Problem {
 		}
 
 		if duplicate, ok := check["duplicate"].(string); ok {
-			prior, valid := citedNumber(duplicate)
-			switch {
-			case valid && prior < number:
-			case strings.TrimLeft(duplicate, "0123456789") != "" && slices.Contains(c.FollowUpKeys, duplicate):
-			default:
-				problems = append(problems, Problem{path + ".duplicate", "must name an earlier finding or an author follow-up in force"})
+			citation := ParseDuplicate(duplicate)
+			allowed := citation.Finding != 0 && citation.Finding < number ||
+				citation.Key != "" && slices.Contains(c.FollowUpKeys, citation.Key) ||
+				citation.Issue != 0 && number <= len(c.OpenIssues) && slices.Contains(c.OpenIssues[number-1], citation.Issue)
+			if !allowed {
+				problems = append(problems, Problem{path + ".duplicate", "must name an earlier finding, an author follow-up in force, or an open issue listed for this finding"})
 			}
 		}
 	}
@@ -875,6 +876,29 @@ func checkerProblems(doc document, c Context) []Problem {
 		}
 	}
 	return problems
+}
+
+// DuplicateCitation names at most one kind of work a finding duplicates.
+type DuplicateCitation struct {
+	Finding int
+	Issue   int
+	Key     string
+}
+
+// ParseDuplicate reads the checker result's citation. Decimal strings are
+// reserved for finding numbers, even when they would also be valid draft keys.
+func ParseDuplicate(text string) DuplicateCitation {
+	if number, ok := citedNumber(text); ok {
+		return DuplicateCitation{Finding: number}
+	}
+	if issue, ok := strings.CutPrefix(text, "#"); ok {
+		number, _ := citedNumber(issue)
+		return DuplicateCitation{Issue: number}
+	}
+	if strings.TrimLeft(text, "0123456789") != "" && issues.ValidDraftKey(text) {
+		return DuplicateCitation{Key: text}
+	}
+	return DuplicateCitation{}
 }
 
 // citedNumber reads a number a result cites: positive, in decimal digits only.

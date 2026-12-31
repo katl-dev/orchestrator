@@ -132,6 +132,9 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, f Facts, grant *
 		fmt.Fprintf(&brief, "\n## Pull request #%d\n\n", pr.Number)
 		appendMaterial(&brief, material, material.Body.String())
 	}
+	if role == implementer && requiredSection != "" {
+		fmt.Fprintf(&brief, "\n## Follow-up requirements\n\nStart the acceptance section of each follow-up body on its own line with %s followed by observable criteria.\n", field.CodeSpan("**"+requiredSection+":**"))
+	}
 	return brief.String(), true, nil
 }
 

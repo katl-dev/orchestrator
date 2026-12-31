@@ -382,6 +382,7 @@ message ResultContext {
       int64 line = 2;
     }
     repeated Site sites = 1;
+    repeated int64 open_issues = 2;
   }
 
   message Architecture {

@@ -30,10 +30,12 @@ type ArchitectureReviewOutput struct {
 
 // ReviewFollowUp describes what the filing step will do with a finding.
 type ReviewFollowUp struct {
-	Finding   int
-	With      []int // Other findings in the same issue.
-	SplitFrom []int // Members of the same group in separate issues.
-	Duplicate int   // The cited finding, when it already represents this work.
+	Finding        int
+	With           []int // Other findings in the same issue.
+	SplitFrom      []int // Members of the same group in separate issues.
+	Duplicate      int   // The cited finding, when it already represents this work.
+	DuplicateIssue int
+	DuplicateKey   string
 }
 
 // ReviewFinding carries the finder's report with the disposition code gave it.
@@ -150,6 +152,12 @@ func renderReview(output ReviewOutput, diff reviewDiff, marker string) (string, 
 func (f ReviewFollowUp) description() string {
 	if f.Duplicate != 0 {
 		return fmt.Sprintf("Will not be filed because it duplicates finding %d.", f.Duplicate)
+	}
+	if f.DuplicateIssue != 0 {
+		return fmt.Sprintf("Will not be filed while #%d is open because it covers the same work.", f.DuplicateIssue)
+	}
+	if f.DuplicateKey != "" {
+		return "Will not be filed because it duplicates the author's follow-up " + field.CodeSpan(f.DuplicateKey) + "."
 	}
 	text := "Will be filed on its own."
 	if len(f.With) != 0 {

@@ -104,7 +104,16 @@ func (r reviewController) applyReview(ctx context.Context, key controlplane.Key,
 				return false, err
 			}
 		}
-		if err := validateStoredReview(a, reviewResultContext(a.Role, earlier, previous, found, investigation)); err != nil {
+		resultContext := reviewResultContext(a.Role, earlier, previous, found, investigation)
+		resultContext.OpenIssues = a.OpenIssues
+		if finder.Role != spikeReviewer {
+			drafts, waiting, err := r.authorFollowUps(ctx, history.Attempts, finder.BriefPRHead)
+			if err != nil || waiting {
+				return false, err
+			}
+			resultContext.FollowUpKeys = authorFollowUpKeys(drafts)
+		}
+		if err := validateStoredReview(a, resultContext); err != nil {
 			return r.rejectInvalidReview(ctx, a, err)
 		}
 		checks, err = readReviewChecks(a, len(found.Findings))
@@ -199,6 +208,7 @@ func validateStoredReview(a controlplane.AttemptRecord, c *controlplane.ResultCo
 		EarlierFindings: c.EarlierFindings,
 		Elsewhere:       c.Elsewhere,
 		FollowUpKeys:    c.FollowUpKeys,
+		OpenIssues:      c.OpenIssues,
 	})
 }
 

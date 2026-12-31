@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/spreadread"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -369,7 +370,14 @@ func TestHeadSpreadMakesProgressAcrossPageDeadlines(t *testing.T) {
 
 type spreadFilingRecorder struct {
 	reviewBatchRecorder
-	calls []filing.SpreadReview
+	standing []int
+	calls    []filing.SpreadReview
+}
+
+func (s *spreadFilingRecorder) File(ctx context.Context, batch filing.Batch) (filing.Result, time.Duration, error) {
+	result, after, err := s.reviewBatchRecorder.File(ctx, batch)
+	result.Issues = s.standing
+	return result, after, err
 }
 
 func (s *spreadFilingRecorder) FileSpread(_ context.Context, source int, home github.Issue, review filing.SpreadReview) (map[string]filing.SpreadOutcome, time.Duration, error) {
@@ -487,9 +495,89 @@ func TestHeadSpreadDuplicateCoverageFollowsVerifiedTarget(t *testing.T) {
 		{ID: "finder", Result: result},
 		{ID: "checker", Result: json.RawMessage(`{"checks":[{"finding":"1","holds":"yes"},{"finding":"2","holds":"yes","duplicate":"1"},{"finding":"3","holds":"yes","duplicate":"2"}]}`)},
 	}
-	drafts, duplicates, err := reviewDrafts(cfg, rv, attempts)
-	if err != nil || len(drafts) != 1 || len(duplicates) != 1 || drafts[0].Key == "" || duplicates[0].Key != drafts[0].Key {
-		t.Fatalf("standing draft not offered for architectural coverage: %+v, %+v, %v", drafts, duplicates, err)
+	found, checks, err := recordedReviewResults(rv, attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts, covers := reviewDrafts(cfg, rv, found, checks, nil)
+	if len(drafts) != 1 || len(covers) != 1 || covers[0].draft != 1 || drafts[0].Key == "" {
+		t.Fatalf("standing draft not offered for architectural coverage: %+v, %v", drafts, covers)
+	}
+}
+
+// Dropping the verified correction's text with its draft loses the link to
+// the work the checker cited. An author key with no standing issue cannot
+// cover the correction.
+func TestHeadSpreadBindsCheckerCitations(t *testing.T) {
+	const authorKey = "parser-metrics"
+	for _, tc := range []struct {
+		name, citation, state string
+		standing              []int
+		wantIssue             int
+		wantKey               string
+	}{
+		{"author draft", authorKey, "", []int{71}, 71, authorKey},
+		{"unfiled author draft", authorKey, "", []int{0}, 0, ""},
+		{"open issue", "#72", "OPEN", nil, 72, ""},
+		{"closed issue", "#72", "CLOSED", []int{73}, 73, "review-2-finding-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupSpreadReview(t)
+			generation := int64(1)
+			if tc.citation == authorKey {
+				f.pushAuthorFollowUp(strings.Repeat("c", 40), authorKey)
+				generation++
+			}
+			filer := &spreadFilingRecorder{reviewBatchRecorder: reviewBatchRecorder{state: filing.Filed}, standing: tc.standing}
+			if tc.state != "" {
+				f.repo.blockerIssues = map[int]github.Issue{72: {Number: 72, State: tc.state}}
+				filer.matches = [][]issues.Issue{{{Number: 72, Text: issues.Text{Title: "Consolidate test setup"}}}}
+			}
+			f.reviews.filer = filer
+			f.reviewPass()
+			head := f.measureSpread(4, repeatedTimeout)
+			candidate := head.Candidates[0]
+			f.reviewPass()
+			g := f.grant(roles.ArchitectureRole, generation)
+			answer := spreadCorrection("Share the fixture timeout default across integration tests", candidate)
+			f.endReview(g, rolestest.Architecture(map[string]any{"spread_answers": []roles.SpreadAnswer{answer}}))
+			f.reviewPass()
+			finding := strings.NewReplacer(
+				"Handle empty input", answer.Correction.Title,
+				"Empty input succeeds.", answer.Correction.Acceptance,
+				"The input fails.", answer.Correction.Change,
+				"The changed parser rejects <empty> input.", strings.Join([]string{answer.Obligation, answer.NextEdit, answer.Cost, answer.Reason}, " "),
+			).Replace(foundDefect)
+			_, checker := f.beginRound(generation+1, finding)
+			f.endReview(checker, strings.Replace(confirmedDefect, `"duplicate":null`, fmt.Sprintf(`"duplicate":%q`, tc.citation), 1))
+			f.reviewPass()
+			f.mergeReviewedPR()
+			pr := &f.repo.prs[0]
+			pr.MergeOID = strings.Repeat("e", 40)
+			f.reviewPass()
+			if tc.state == "OPEN" {
+				// The first filing pass has already frozen the open citation.
+				f.repo.blockerIssues[72] = github.Issue{Number: 72, State: "CLOSED"}
+			}
+			f.measureSpread(4, repeatedTimeout)
+			f.reviewPass()
+			f.reviewPass()
+			f.reviewFollowupsRecorded(true)
+
+			var record headArchitecture
+			var row gateCheckRow
+			if err := row.load(t.Context(), f.store, architectureKey(f.key, pr.Number), &record); err != nil {
+				t.Fatal(err)
+			}
+			got := record.Merge.Filed[1][candidate.ID]
+			if tc.wantIssue != 0 {
+				if got.State != filing.SpreadCovered || got.Issue != tc.wantIssue || got.DuplicateKey != tc.wantKey || len(filer.calls) != 0 {
+					t.Fatalf("spread coverage = %+v, wanted issue #%d with key %q; spread filing calls = %d", got, tc.wantIssue, tc.wantKey, len(filer.calls))
+				}
+			} else if got.State != filing.SpreadFiled || len(filer.calls) != 1 {
+				t.Fatalf("uncovered spread correction = %+v, spread filing calls = %d", got, len(filer.calls))
+			}
+		})
 	}
 }
 
@@ -554,13 +642,14 @@ func TestHeadSpreadBindsStandingDuplicate(t *testing.T) {
 				t.Fatal(err)
 			}
 			drafts := []filing.Draft{{}, {Key: "review-20-finding-2", Title: title, Body: body}}
+			duplicates := []spreadDuplicate{{text: reviewDraftText(drafts[1]), draft: 2}}
 			filed := filing.Result{Issues: []int{70, number}}
 			pr := f.repo.prs[0]
 			pr.State, pr.MergeOID = "MERGED", strings.Repeat("e", 40)
 			f.repo.prs[0] = pr
 			pass := func(want bool) {
 				t.Helper()
-				got, _, err := f.reviews.fileHeadArchitecture(t.Context(), f.key, issueNumber, pr, drafts, filed)
+				got, _, err := f.reviews.fileHeadArchitecture(t.Context(), f.key, issueNumber, pr, drafts, filed, duplicates)
 				if err != nil || got != want {
 					t.Fatalf("spread filing completed = %t, want %t (error %v)", got, want, err)
 				}

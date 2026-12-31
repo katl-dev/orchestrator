@@ -64,7 +64,7 @@ doc = "The subset of the finder's elsewhere sites you confirmed, with their orig
 name = "duplicate"
 type = "Line"
 optional = true
-doc = "A lower finding number in this review as a decimal string, or the key of an author follow-up in force."
+doc = "A lower finding number in this review as a decimal string, the key of an author follow-up in force, or # plus the issue number (for example #123) for an open issue listed under this finding."
 
 [[group.check]]
 name = "group"
@@ -97,9 +97,11 @@ For a finding that holds, correct origin, trigger and consequence wherever the
 evidence differs. Confirm only the elsewhere sites the finder listed, using
 the exact path and line. Keep your result to checking the listed findings.
 
-Cite a duplicate only if another finding in this review or an author follow-up
-in force covers the same work. Use the earlier review's numbers only to
-interpret `carries`.
+Cite a duplicate only when it covers the same work. Use a lower finding number
+in this review, the key of an author follow-up in force, or `#` plus the issue
+number, for example `#123`. Cite an issue only if the brief lists it under this
+finding. An all-digit citation is always a finding number. Use the earlier
+review's numbers only to interpret `carries`.
 
 Origin says whether the change introduced the behaviour or main already
 behaves this way. Judge Consequence from the harm independently of any

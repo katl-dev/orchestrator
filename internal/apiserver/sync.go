@@ -314,6 +314,11 @@ func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.Resul
 		for _, site := range sites {
 			finding.Sites = append(finding.Sites, &apiv1.ResultContext_Finding_Site{Path: site.Path(), Line: int64(site.Line())})
 		}
+		if i < len(resultContext.OpenIssues) {
+			for _, number := range resultContext.OpenIssues[i] {
+				finding.OpenIssues = append(finding.OpenIssues, int64(number))
+			}
+		}
 		encoded.Elsewhere[i] = finding
 	}
 	if context := resultContext.Architecture; context != nil {

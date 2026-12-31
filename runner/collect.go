@@ -232,6 +232,7 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 		LaterRound:        message.GetLaterRound(),
 		EarlierFindings:   int(earlier),
 		Elsewhere:         make([][]field.Location, len(message.GetElsewhere())),
+		OpenIssues:        make([][]int, len(message.GetElsewhere())),
 		FollowUpKeys:      message.GetFollowUpKeys(),
 		SpikeDependants:   spikeDependants,
 		SpikeFiledByLoop:  message.GetSpikeFiledByLoop(),
@@ -243,6 +244,12 @@ func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
 	// The checker only compares sites for equality, so it needs no head line counts.
 	anyFile := func(string) (int, bool) { return math.MaxInt, true }
 	for i, finding := range message.GetElsewhere() {
+		for j, number := range finding.GetOpenIssues() {
+			if number <= 0 || number > math.MaxInt {
+				return roles.Context{}, fmt.Errorf("elsewhere[%d].open_issues[%d] is not an issue number", i, j)
+			}
+			resultContext.OpenIssues[i] = append(resultContext.OpenIssues[i], int(number))
+		}
 		for j, site := range finding.GetSites() {
 			line := site.GetLine()
 			if line < math.MinInt || line > math.MaxInt {

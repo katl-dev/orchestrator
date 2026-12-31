@@ -51,6 +51,8 @@ type Grant struct {
 	ReviewedHead string                 `json:"reviewed_head,omitempty"`
 	Rates        map[string]agent.Price `json:"rates"`
 	Inputs       LeaseInputs            `json:"inputs,omitempty"`
+	// OpenIssues are the open issue matches listed for each checker finding.
+	OpenIssues [][]int `json:"open_issues,omitempty"`
 	// SpikeDependants are the spike's open dependants that an Investigator's
 	// brief listed, and SpikeFiledByLoop whether the control loop filed the
 	// spike. They are fixed with the grant, which settlement validates against.

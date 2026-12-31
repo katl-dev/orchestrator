@@ -1404,6 +1404,26 @@ func TestWorkItemFixBriefKeepsPlan(t *testing.T) {
 	}
 }
 
+// A generic acceptance-section instruction gives the implementer no way to
+// produce the marker a target with a custom required section expects.
+func TestWorkItemImplementerBriefGivesAcceptanceMarker(t *testing.T) {
+	f := setup(t)
+	config := strings.Replace(fixtureTarget, `required_section = "Done when"`, `required_section = "Acceptance criteria"`, 1)
+	if err := f.store.RecordTarget([]byte(config), defaultHead); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	planned := f.grant(planner, 1)
+	f.uploadPlan(planned, planText)
+	f.sync(controlplane.AttemptReport{ID: planned.ID, Generation: planned.Generation, Result: harnessResult(t, planResult)})
+	f.pass()
+	f.pass()
+	grant := f.grant(implementer, 2)
+	if !strings.Contains(grant.Brief, "`**Acceptance criteria:**`") {
+		t.Fatalf("implementer brief lacks the exact acceptance marker: %q", grant.Brief)
+	}
+}
+
 // A runner pushes the checkout head as Replaces for its first push. A delivery
 // that starts from the default branch must compare the seeded work branch
 // value instead, then use Replaces as usual for later rounds.

@@ -88,7 +88,9 @@ type ResultContext struct {
 	LaterRound      bool
 	EarlierFindings int
 	// Each finding has an entry, even when it has no sites.
-	Elsewhere    [][]field.Location
+	Elsewhere [][]field.Location
+	// OpenIssues lists the intake matches for those same numbered findings.
+	OpenIssues   [][]int
 	FollowUpKeys []string
 	// SpikeDependants, SpikeFiledByLoop and RequiredSection check an
 	// Investigator result against what its grant showed.
@@ -315,6 +317,11 @@ func (l *Leases) Want(job Job) error {
 		for i, sites := range resultContext.Elsewhere {
 			resultContext.Elsewhere[i] = slices.Clone(sites)
 		}
+		resultContext.OpenIssues = slices.Clone(resultContext.OpenIssues)
+		for i, numbers := range resultContext.OpenIssues {
+			resultContext.OpenIssues[i] = slices.Clone(numbers)
+		}
+		job.OpenIssues = resultContext.OpenIssues
 		resultContext.FollowUpKeys = slices.Clone(resultContext.FollowUpKeys)
 		resultContext.SpikeDependants = slices.Clone(resultContext.SpikeDependants)
 		resultContext.ReleaseCandidates = slices.Clone(resultContext.ReleaseCandidates)

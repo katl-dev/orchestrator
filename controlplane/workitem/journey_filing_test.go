@@ -43,6 +43,10 @@ func (f *journeyBatchRecorder) File(_ context.Context, batch filing.Batch) (fili
 	return result, f.after, nil
 }
 
+func (*journeyBatchRecorder) StrongOpenIssues(context.Context, filing.Batch) ([][]issues.Issue, error) {
+	return nil, nil
+}
+
 func (*journeyBatchRecorder) Workflows(context.Context, int) (filing.IssueWorkflows, error) {
 	return filing.IssueWorkflows{}, nil
 }

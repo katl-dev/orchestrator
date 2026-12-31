@@ -16,9 +16,62 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const recentWindow = 30 * 24 * time.Hour
+
+// StrongOpenIssues previews intake's open matches in batch draft order.
+func (f *Filer) StrongOpenIssues(ctx context.Context, batch Batch) ([][]issues.Issue, error) {
+	p, err := f.loadPass(ctx, batch)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _, ok := f.store.Target()
+	if !ok {
+		return nil, errors.New("filing requires an active target configuration")
+	}
+	corpus, _, err := p.candidates(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	matches := make([][]issues.Issue, len(batch.Drafts))
+	for i, draft := range batch.Drafts {
+		// Only the relations the draft names are known before filing.
+		relations := draftRelations{BlockedBy: draft.BlockedBy, Blocks: draft.Blocks}
+		if draft.Parent != 0 {
+			relations.Parent = p.localRef(draft.Parent)
+		}
+		intake := issues.NewIntake(cfg.Intake, relations.candidates(corpus, draft.Kind == "epic", nil))
+		matches[i] = intake.StrongOpenIssues(draft.intakeDraft(p.spike()))
+	}
+	return matches, nil
+}
+
+func (p *pass) spike() int {
+	if p.batch.Investigation != "" {
+		return p.batch.Source
+	}
+	return 0
+}
+
+// candidates reads the intake corpus and the batch's default parent, which
+// both the decision and the checker's preview use.
+func (p *pass) candidates(ctx context.Context, cfg target.Config) ([]candidate, github.IssueRef, error) {
+	var parent github.IssueRef
+	if p.batch.Home != 0 {
+		var err error
+		parent, err = p.defaultParent(ctx)
+		if err != nil {
+			return nil, parent, err
+		}
+	}
+	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent, p.spike())
+	if err != nil {
+		return nil, parent, err
+	}
+	return corpus, parent, nil
+}
 
 func (p *pass) validate() string {
 	if len(p.batch.Drafts) > p.filer.cfg.MaxBatch {
@@ -83,10 +136,7 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 	// Validate required sections before reading the corpus. Intake owns the
 	// rule, including the target's configured section name.
 	validation := issues.NewIntake(cfg.Intake, nil)
-	var spike int
-	if p.batch.Investigation != "" {
-		spike = p.batch.Source
-	}
+	spike := p.spike()
 	for _, draft := range pending {
 		if draft.Priority != "" && cfg.Priority.Rank(draft.Priority) == 0 {
 			return fmt.Sprintf("Draft %s has unlisted priority %s.", field.CodeSpan(draft.Key), field.CodeSpan(draft.Priority)), nil
@@ -100,14 +150,7 @@ func (p *pass) decide(ctx context.Context) (refusal string, err error) {
 		}
 	}
 
-	var parent github.IssueRef
-	if p.batch.Home != 0 {
-		parent, err = p.defaultParent(ctx)
-		if err != nil {
-			return "", err
-		}
-	}
-	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent, spike)
+	corpus, parent, err := p.candidates(ctx, cfg)
 	if err != nil {
 		return "", err
 	}
