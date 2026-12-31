@@ -80,17 +80,18 @@ type CarriedReview struct {
 
 type Finding struct {
 	ledger.Location
-	Severity      string                   `json:"severity"` // blocking, nit or follow-up
-	Disposition   reviewpolicy.Disposition `json:"disposition,omitempty"`
-	Body          string                   `json:"body"`
-	Ground        string                   `json:"ground,omitempty"`  // why a blocking finding blocks
-	Carries       int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
-	Capped        bool                     `json:"capped,omitempty"`  // the later-round rule capped a block to a follow-up
-	Verified      *VerifiedFinding         `json:"verified,omitempty"`
-	Draft         *Draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
-	DraftEvidence *ReviewDraftEvidence     `json:"draft_evidence,omitempty"`
-	Edits         []TemplateLineEdit       `json:"edit,omitempty"`
-	CoveredBy     string                   `json:"covered_by,omitempty"` // another follow-up represents this finding
+	Severity            string                   `json:"severity"` // blocking, nit or follow-up
+	Disposition         reviewpolicy.Disposition `json:"disposition,omitempty"`
+	Body                string                   `json:"body"`
+	Ground              string                   `json:"ground,omitempty"`  // why a blocking finding blocks
+	Carries             int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
+	Capped              bool                     `json:"capped,omitempty"`  // the later-round rule capped a block to a follow-up
+	CappedOutsideChange bool                     `json:"capped_outside_change,omitempty"`
+	Verified            *VerifiedFinding         `json:"verified,omitempty"`
+	Draft               *Draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
+	DraftEvidence       *ReviewDraftEvidence     `json:"draft_evidence,omitempty"`
+	Edits               []TemplateLineEdit       `json:"edit,omitempty"`
+	CoveredBy           string                   `json:"covered_by,omitempty"` // another follow-up represents this finding
 }
 
 type VerifiedFinding struct {

@@ -14,7 +14,7 @@ import (
 
 // judgeReview decides the verdict and drafts from the checker's verified facts.
 // The caller sets Head and Profile.
-func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Review, added map[string]map[int]bool, fileFollowUps bool, authorDrafts []issue.Draft) issue.Review {
+func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Review, added, own map[string]map[int]bool, fileFollowUps bool, authorDrafts []issue.Draft) issue.Review {
 	review := issue.Review{Summary: result.Summary}
 	var dispositions []reviewpolicy.Disposition
 	type group struct {
@@ -36,10 +36,12 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 		where := reviewpolicy.OnAddedLine
 		if earlier != nil {
 			switch {
-			case added == nil:
+			case added == nil || own == nil:
 				where = reviewpolicy.DiffUnreadable
 			case !added[f.At.Path][f.At.Line]:
 				where = reviewpolicy.OffAddedLines
+			case !own[f.At.Path][f.At.Line]:
+				where = reviewpolicy.OutsideChange
 			}
 		}
 		j := reviewpolicy.Judge(f.Facts, check.Check)
@@ -49,14 +51,15 @@ func judgeReview(result reviewerResult, checks []findingCheck, earlier *issue.Re
 			carriesBlock = prior.Disposition == reviewpolicy.Block ||
 				prior.Disposition == "" && prior.Severity == issue.SeverityBlocking
 		}
-		d := reviewpolicy.LaterRound(j.Decided, carriesBlock, where)
+		d := reviewpolicy.LaterRound(j.Decided, j.Verified.Origin, carriesBlock, where)
 		dispositions = append(dispositions, d.Disposition)
 		finding := issue.Finding{
-			Location:    f.At,
-			Body:        body,
-			Carries:     carries,
-			Capped:      d.Capped,
-			Disposition: d.Disposition,
+			Location:            f.At,
+			Body:                body,
+			Carries:             carries,
+			Capped:              d.Capped,
+			CappedOutsideChange: d.Capped && where == reviewpolicy.OutsideChange,
+			Disposition:         d.Disposition,
 			Verified: &issue.VerifiedFinding{
 				Question:    j.Verified.Question,
 				Origin:      j.Verified.Origin,

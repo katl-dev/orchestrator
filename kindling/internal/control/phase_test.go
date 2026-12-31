@@ -279,6 +279,67 @@ func TestDiagnosedReviewRecoveryOnRebasedHead(t *testing.T) {
 	}
 }
 
+// A block on a line main added, verified with origin main, is capped when the
+// unchanged head is reviewed after a diagnosed deferral, so the approval stands.
+func TestDiagnosedReviewRecoveryCapsMainFinding(t *testing.T) {
+	block := jobstest.BlockingAt("b.txt", 1, issue.GroundDoneWhen, 0)
+	block.Disposition = reviewpolicy.Block
+	raw := jobstest.ReviewResultJSON(ledger.OutcomeChanges, block)
+	checks := jobstest.ReviewChecks(raw)
+	checks[0].Origin = reviewpolicy.Main
+	h := &scriptedReviewer{results: []string{raw, jobstest.CheckResultJSON(checks...)}}
+	f, earlier := reviewFixture(t, h, false, "")
+	r, branch := f.repo, issue.BranchName(7)
+	r.Fetch()
+	r.Commit("main", map[string]string{"b.txt": "new line on main\nb\n"}, "move main")
+	r.Run(r.Origin, "checkout", "-q", branch)
+	r.Run(r.Origin, "rebase", "-q", "main")
+	head := r.Run(r.Origin, "rev-parse", "HEAD")
+	r.Run(r.Origin, "checkout", "-q", "main")
+	f.edit(func(st *githubtest.State) { st.PR.Head.SHA = head })
+
+	approval := issue.Review{Head: earlier, Verdict: ledger.OutcomeApprove, Profile: "two/c/low", Summary: "Approved before main moved."}
+	f.seedReview(approval)
+	f.seedReview(issue.Review{Head: head, Verdict: ledger.OutcomeChanges, Profile: "two/c/low", Summary: "Rejected after main moved.", Findings: []issue.Finding{block}})
+	f.record(
+		decidetest.Impl(ledger.OutcomeDone, earlier, 1),
+		ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRebased, From: earlier, Head: head},
+		ledger.Attempt{Role: config.RoleRechecker, Outcome: ledger.OutcomeStale, Head: head},
+		ledger.Attempt{Role: config.RoleReviewer, Outcome: ledger.OutcomeChanges, Head: head},
+		ledger.Attempt{Role: config.RoleDiagnoser, Outcome: ledger.OutcomeDone, Triage: &ledger.Triage{Action: ledger.TriageExisting, BlockedBy: []int{41}}},
+		ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeDeferred, Blockers: []int{41}},
+	)
+	f.add(github.Issue{Number: 41, State: "closed", StateReason: "completed"})
+	if next := f.next(); next.Kind != decide.ActReview {
+		t.Fatalf("after the blocker closes = %s (%s), want a recovery review", next.Kind, next.Reason)
+	}
+
+	before, history := f.ledger(), f.postedReviews()
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 2 {
+		t.Fatalf("got %d launches, want the reviewer and checker", len(h.specs))
+	}
+	briefHas(t, h.specs[0].Brief, []string{approval.Summary}, []string{"Rejected after main moved."})
+	reviews := f.postedReviews()
+	if len(reviews) != 3 || !reflect.DeepEqual(reviews[:2], history) || reviews[2].Head != head ||
+		reviews[2].Verdict != ledger.OutcomeApprove || len(reviews[2].Findings) != 1 {
+		t.Fatalf("after recovery = %+v, want the history and approval of the unchanged head", reviews)
+	}
+	if fd := reviews[2].Findings[0]; fd.Disposition != reviewpolicy.FollowUp || !fd.Capped || !fd.CappedOutsideChange || fd.Draft == nil {
+		t.Errorf("recovery finding = %+v, want a capped follow-up with a draft", fd)
+	}
+	attempts := f.ledger()
+	if len(attempts) != len(before)+2 || !reflect.DeepEqual(attempts[:len(before)], before) ||
+		attempts[len(before)].Role != config.RoleReviewer || attempts[len(before)+1].Role != config.RoleChecker {
+		t.Errorf("ledger after recovery = %+v, want only the reviewer and checker added", attempts)
+	}
+	if st := f.state(); st.Issue.HasLabel(issue.LabelActionNeeded) || st.PR.HasLabel(issue.LabelActionNeeded) || len(f.statements()) != 0 {
+		t.Error("recovery required a maintainer release")
+	}
+}
+
 // Reject filing through the generic delivery close, losing the author on a
 // rebase, grooming a released report, and closing an inconclusive spike.
 func TestMergedSpikeObservation(t *testing.T) {

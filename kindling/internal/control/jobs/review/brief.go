@@ -16,7 +16,7 @@ const reviewDraftsNote = "These are the author's follow-ups. Kindling files them
 
 // brief briefs a review of the PR head. A later round carries the
 // earlier review. When haveChanges is true, /launch/changes.patch holds the
-// zero-context diff Kindling uses to cap findings on unchanged lines.
+// zero-context diff Kindling compares with the pull request's own added lines.
 func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges bool) (string, map[string]string, error) {
 	text, err := r.text.IssueText(ctx, o)
 	if err != nil {
@@ -33,7 +33,7 @@ func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges boo
 	}
 	b.File("diff.patch", r.diff, "holds the change against the default branch.")
 	if haveChanges {
-		b.File("changes.patch", r.changes, "contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each finding that would block against this diff. After a rebase, the diff also includes what the default branch gained.")
+		b.File("changes.patch", r.changes, "contains the `git diff -U0` from the earlier head to this head. After a rebase, the diff also includes what the default branch gained.")
 	}
 	r.writeRisk(b, o)
 	writePlan(b, o)
@@ -53,7 +53,8 @@ func (r *reviewing) brief(ctx context.Context, o issue.Snapshot, haveChanges boo
 	if o.Review != nil {
 		b.Section("Earlier review")
 		b.Text("The review of %s recorded the findings below. This is a later round.", issue.ShortSHA(o.Review.Head))
-		b.Text("For an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a finding that would block on a line outside the available diff as a follow-up unless it carries an earlier blocking finding. Return each earlier follow-up that still applies as a finding that carries it.")
+		b.Text("For an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Return each earlier follow-up that still applies as a finding that carries it.")
+		b.Text("A finding that would block and carries no earlier block becomes a follow-up if its line is outside the diff since the earlier head, or if its line is in that diff but outside the head's own diff from its merge base with the default branch and the checker verified its origin as `main`. A would-be block with verified origin `change` still blocks on any line in the diff since the earlier head. If either diff cannot be read, nothing is capped.")
 		b.Review(o.Review)
 		rounds := o.Reviews
 		if o.Risk.Risky() {

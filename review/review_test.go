@@ -148,20 +148,26 @@ func TestLaterRound(t *testing.T) {
 	tests := []struct {
 		name         string
 		initial      Decision
+		origin       Origin
 		carriesBlock bool
 		added        Added
 		want         Decision
 	}{
-		{"new block off added lines", block, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
-		{"unreadable diff", block, false, DiffUnreadable, block},
-		{"carries an earlier block", block, true, OffAddedLines, block},
-		{"carries an earlier follow-up", block, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
-		{"on an added line", block, false, OnAddedLine, block},
-		{"already a follow-up", followUp, false, OffAddedLines, followUp},
+		{"new block off added lines", block, Change, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
+		{"unreadable diff", block, Change, false, DiffUnreadable, block},
+		{"carries an earlier block", block, Change, true, OffAddedLines, block},
+		{"carries an earlier follow-up", block, Change, false, OffAddedLines, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
+		{"on an added line", block, Change, false, OnAddedLine, block},
+		{"already a follow-up", followUp, Change, false, OffAddedLines, followUp},
+		{"main outside the change", block, Main, false, OutsideChange, Decision{Disposition: FollowUp, Rule: 7, Capped: true}},
+		{"change outside its own diff", block, Change, false, OutsideChange, block},
+		{"main outside the change carrying a block", block, Main, true, OutsideChange, block},
+		{"main on a line added by the change", block, Main, false, OnAddedLine, block},
+		{"main with an unreadable diff", block, Main, false, DiffUnreadable, block},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := LaterRound(tt.initial, tt.carriesBlock, tt.added); got != tt.want {
+			if got := LaterRound(tt.initial, tt.origin, tt.carriesBlock, tt.added); got != tt.want {
 				t.Errorf("LaterRound() = %+v, want %+v", got, tt.want)
 			}
 		})
