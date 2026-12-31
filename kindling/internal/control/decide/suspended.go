@@ -41,7 +41,7 @@ func Retires(o Facts, act Action) SavedWork {
 		if saved.Kind != "diagnosis" {
 			return RetireSaved
 		}
-	case ActMerge, ActQueue, ActCloseMet, ActCloseParent, ActApplyClosure:
+	case ActMerge, ActQueue, ActCloseMet, ActCloseParent, ActApplyClosure, ActApplyReplacement:
 		return RetireSaved
 	}
 	return KeepSaved

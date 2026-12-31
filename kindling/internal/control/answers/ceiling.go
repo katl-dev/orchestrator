@@ -22,7 +22,7 @@ func ValidateCeilingChoice(o issue.Snapshot, a *ledger.Attempt) string {
 		}
 		return ""
 	case ledger.TriageSplit:
-		if !target.AllowFiling || o.AuthorRole() != config.RoleImplementer {
+		if !target.AllowFiling || target.SplitForbidden || o.AuthorRole() != config.RoleImplementer {
 			return "A ceiling split has no filing allowance."
 		}
 		if target.PR != 0 && t.PRDisposition != ledger.PrClose || target.PR == 0 && t.PRDisposition != "" {

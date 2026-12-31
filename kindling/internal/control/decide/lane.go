@@ -18,7 +18,7 @@ func LaneEntry(o Facts) (lane.Entry, bool) {
 	return lane.Entry{
 		PR:     o.PR.Number,
 		Owned:  owned,
-		InLane: owned && !resolvingScope && !o.Conflict && o.CI != issue.CIFailure && o.Approved(),
+		InLane: owned && !resolvingScope && !o.ReplacementPending && !o.ReplacementDone && !o.Conflict && o.CI != issue.CIFailure && o.Approved(),
 		Behind: o.Behind,
 	}, true
 }

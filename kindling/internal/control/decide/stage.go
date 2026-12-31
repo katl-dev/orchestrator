@@ -49,7 +49,7 @@ func ShownStage(o Facts, act Action) string {
 		return stage.RequirementJudgment
 	case ActDiagnose:
 		return stage.Diagnosis
-	case ActTriage, ActUnblock, ActAssessClosure, ActApplyClosure, ActAssessEpicSplit:
+	case ActTriage, ActUnblock, ActAssessClosure, ActApplyClosure, ActApplyReplacement, ActAssessEpicSplit:
 		return stage.Triage
 	case ActPlan, ActPlanStop:
 		return stage.Planning

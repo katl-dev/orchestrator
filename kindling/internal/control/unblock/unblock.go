@@ -164,7 +164,7 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 		// Released first, since a stale wait on this issue can be what makes a
 		// new blocker close a cycle. What these issues needed has merged, so the
 		// release stands even when a blocker below is refused.
-		if err := u.releaseDependants(ctx, o.Issue, released); err != nil {
+		if err := u.releaseDependants(ctx, o.Issue, released, 0); err != nil {
 			return err
 		}
 		if err := u.Filer.AddLinks(ctx, links, nil); err != nil {
@@ -242,7 +242,7 @@ func (u *Unblocker) Apply(ctx context.Context, o decide.Facts, limits config.Lim
 		}
 		// Filing read back each dependant's link to the part, so none is free to
 		// start between the two writes.
-		if err := u.releaseDependants(ctx, o.Issue, released); err != nil {
+		if err := u.releaseDependants(ctx, o.Issue, released, 0); err != nil {
 			return err
 		}
 	default:
@@ -359,23 +359,16 @@ func (u *Unblocker) releasable(ctx context.Context, source github.Issue, named [
 // kindling blocked also holds source in its ledger, which counts without a link.
 // That record is settled first, so a repeat finds any unfinished dependant by
 // its link.
-func (u *Unblocker) releaseDependants(ctx context.Context, source github.Issue, dependants []github.Issue) error {
+func (u *Unblocker) releaseDependants(ctx context.Context, source github.Issue, dependants []github.Issue, successor int) error {
 	for _, d := range dependants {
-		doc, err := u.Store.Load(d.Number)
-		if err != nil {
-			return err
-		}
-		waits := func(a *ledger.Attempt) bool {
-			return a != nil && slices.Contains(a.RecordedBlockers(), source.Number) && !slices.Contains(a.ReleasedBlockers, source.Number)
-		}
-		if waits(doc.Ledger.LastGrant()) {
-			if err := u.Store.Edit(d.Number, func(doc *issue.Document) {
-				if grant := doc.Ledger.LastGrant(); waits(grant) {
-					grant.ReleasedBlockers = append(grant.ReleasedBlockers, source.Number)
-				}
-			}); err != nil {
-				return err
+		if err := u.Store.Edit(d.Number, func(doc *issue.Document) {
+			if successor == 0 {
+				doc.Ledger.ReleaseRecordedBlocker(source.Number)
+			} else {
+				doc.Ledger.TransferDeliveryWait(source.Number, ledger.DeliveryWait{Blocker: successor, CompletedOnly: true})
 			}
+		}); err != nil {
+			return err
 		}
 		if err := u.Filer.RemoveLink(ctx, filing.Link{Waiting: d, Blocker: source}); err != nil {
 			return err
@@ -463,4 +456,10 @@ func (u *Unblocker) stateBlocked(ctx context.Context, n int, text string) error 
 	return u.Publisher.Record(ctx, n, func(d *issue.Document) {
 		issue.SetDisplay(&d.Blocked, n, marker, text)
 	})
+}
+
+// TransferDependant settles the old wait only after the verified destination
+// has been stored in the same ledger. Replaying either step preserves it.
+func (u *Unblocker) TransferDependant(ctx context.Context, source, dependant, destination github.Issue) error {
+	return u.releaseDependants(ctx, source, []github.Issue{dependant}, destination.Number)
 }

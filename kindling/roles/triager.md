@@ -53,6 +53,14 @@ In final triage, choose an action the brief offers. The brief may offer `existin
   also describe the first part and remainder of a split request. Generate the
   shared field descriptions from one definition if changes to the split fields
   leave the Go comments and role instructions out of sync. -->
+- `replace` is available only when restricted triage explicitly offers it.
+  Read the full reviewed patch, the diagnosis, the checked findings, and the
+  plan or direct assignment. Confirm that the reviewed implementation
+  attempted every outcome, including those that failed review. Check the
+  tracker and default branch for work already covered. Specify two to eight
+  planned tasks that can land in order without another decision. Explain
+  coverage and independence in `reason`. Choose `split` if the first delivery
+  is clear and further decomposition depends on what lands.
 - `close_issue` recommends closing an obsolete issue. Give the reason and cite the evidence in `evidence`. The designer checks the finding and accounts for the remaining work. Choose this only when the brief offers it.
 - `maintainer`: only the maintainer can resolve it, for example by granting
   access, approving spend or changing a stated requirement.
@@ -150,3 +158,34 @@ intended workflow in its issue body before the Done when. Give the starting
 state, exact public commands, visible progress, expected errors and recovery,
 and how to verify the end state. Keep each body's workflow within that
 body's scope.
+
+
+For `replace`, return the following fields when they appear in the schema.
+Use null for all five for other actions.
+
+- `parts` is the ordered array of objects with `key`, `draft`, `outcome` and
+  `design`. Each key is a distinct lower-case slug of at most 64 characters.
+  Each outcome describes what the part delivers and tests. The design is a
+  one-line reference. Each draft has `kind` set to `task`, `title`, a complete
+  `body` with Done when and governing design, `defect` as above,
+  `kindling_change`, and `workflow`. Use null workflow when the task does not
+  change what an operator does or sees. Otherwise give its `start`, exact
+  public `commands` one per line, `progress`, `errors` and `end`.
+- `criteria` lists objects with the numbered acceptance `item`, a verbatim
+  `quote` and its `part_key`. In source order, the quotes for each item joined
+  with one space must reconstruct the full item. Every quote appears in its
+  owner's Done when and no other part's. Each part owns a complete outcome
+  with its qualifications. Share the conditions wherever they apply.
+- `requirements` lists the other source requirements as verbatim `quote` and
+  destination `part_keys`. Keep each quote in every applicable draft and
+  preserve the source's shared constraints.
+- `findings` lists each current checked blocker once, with `finding_id`,
+  `part_key` and a concrete regression `case`. Use an empty list if there
+  are no current checked blockers.
+- `first_only` is null. Kindling derives the placement, order and waits.
+
+Set `pr_disposition` to `close` for `replace`. Set `defect` to `none` and
+`kindling_change` to false at the top level. Leave top-level `title`, `body`,
+`guidance` and `replacement_body` empty. Set `moved_outcome` to null and use
+empty lists for `blocked_by` and `release_dependants`. A replacement can
+neither keep the PR nor introduce a separate prerequisite.

@@ -111,7 +111,7 @@ func (c Cascade) ceilingAction(o Facts, act Action, limits config.Limits) Action
 		return Action{Kind: ActWait, WaitStage: stage.Queued, Reason: fmt.Sprintf("PR #%d is in the merge queue", o.PR.Number)}
 	}
 	switch act.Kind {
-	case ActRelease, ActRecordHold, ActNone, ActAssessEpicSplit, ActApplyRequirement:
+	case ActRelease, ActRecordHold, ActNone, ActAssessEpicSplit, ActApplyReplacement, ActApplyRequirement:
 		// Grouping a full epic finishes a recorded filing without starting a new delivery step.
 		return act
 	case ActOpenPR:
@@ -266,7 +266,17 @@ func (c Cascade) restrictedScope(o Facts, limits config.Limits, d *ledger.Ceilin
 		}
 		reason += "\n\nChecked blockers: " + strings.Join(d.ScopeFindings, ", ") + "."
 	}
-	return c.triageStep(triage.Order{Restricted: true, AllowFiling: Triageable(o.Snapshot, limits), Reason: reason})
+	return c.triageStep(triage.Order{
+		Restricted:     true,
+		AllowFiling:    Triageable(o.Snapshot, limits),
+		Reason:         reason,
+		ScopeDiagnosis: d,
+		Direct:         o.NoPlan,
+		DivisionAllowance: issues.DivisionAllowance{
+			OrdinarySlotsRemaining: limits.Triages - o.Ledger.Triages() + min(o.LandedSplits, maxSplitCredits),
+			FinalLinksUsed:         o.Ledger.FinalLinks(),
+		},
+	})
 }
 
 // A legacy diagnosis is relevant only when its own linked deferral still

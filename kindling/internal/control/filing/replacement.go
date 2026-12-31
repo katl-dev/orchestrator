@@ -23,6 +23,7 @@ var ErrReplacementHeld = errors.New("waiting for release of a replacement filing
 // validates the scope account and owns PR disposition and dependant transfers.
 type Replacement struct {
 	Grant     time.Time
+	Graph     issue.ReplacementGraph
 	Action    issues.FilingAction
 	Allowance issues.DivisionAllowance
 	Source    github.Issue
@@ -81,6 +82,7 @@ func (f *Filer) ReserveReplacement(ctx context.Context, decision Replacement) er
 	source.Parent = f.gh.ParentOf(source)
 	b := &issue.ReplacementBatch{
 		Grant:     decision.Grant,
+		Graph:     decision.Graph,
 		Scope:     issue.ClosureScope(source),
 		Origin:    origin,
 		Milestone: source.MilestoneNumber(),
@@ -413,7 +415,7 @@ func (f *Filer) preflightReplacementChain(ctx context.Context, stood []Standing)
 func (f *Filer) verifyReplacementChain(ctx context.Context, stood []Standing) error {
 	for k := 1; k < len(stood); k++ {
 		waiting, predecessor := stood[k].Issue, stood[k-1].Issue
-		ok, err := f.linked(ctx, Link{waiting, predecessor})
+		ok, err := f.Linked(ctx, Link{waiting, predecessor})
 		if err != nil {
 			return err
 		}

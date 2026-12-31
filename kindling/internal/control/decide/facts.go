@@ -16,8 +16,11 @@ type Facts struct {
 	issue.Snapshot
 
 	EarlyScope *ledger.ScopeEvidence // observations for an eligible early assessment
-	// ReplacementPending records that the stored replacement decision owns filing.
-	ReplacementPending bool
+	// ReplacementPending includes both a chosen answer and its reserved batch.
+	ReplacementPending    bool
+	ReplacementRegistered bool
+	ReplacementDone       bool
+	DeliveryWaitProblem   string
 
 	Investigation *ledger.Attempt // the merged spike report
 

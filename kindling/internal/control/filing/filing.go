@@ -31,6 +31,7 @@ type hub interface {
 	SubIssues(ctx context.Context, number int) ([]github.Issue, error)
 	IssueGraph(ctx context.Context, number int) (github.Issue, []github.Issue, error)
 	BlockedBy(ctx context.Context, number int) ([]github.Issue, error)
+	Blocking(ctx context.Context, number int) ([]github.Issue, error)
 	ParentOf(i github.Issue) int
 	RepositoryOf(i github.Issue) string
 	SingleSelectFieldID(ctx context.Context, name, option string) (int64, error)

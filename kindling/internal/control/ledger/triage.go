@@ -31,6 +31,7 @@ type Triage struct {
 	ReplacementBody   string `json:"replacement_body,omitempty"`
 	PRDisposition     string `json:"pr_disposition,omitempty"`
 	KindlingChange    bool   `json:"kindling_change"`
+	*ReplacementAnswer
 }
 
 const (
@@ -38,6 +39,7 @@ const (
 	TriageChange     = "change"
 	TriageRedo       = "redo"
 	TriageSplit      = "split"
+	TriageReplace    = "replace"
 	PrKeep           = "keep"
 	PrClose          = "close"
 	TriageRetry      = "retry"      // nothing blocks it any more
@@ -58,13 +60,15 @@ func (t Triage) ExistingBlockers() []int {
 // TriageTarget identifies the evidence shown to the triager. The controller
 // supplies it independently of the model's choice of disposition.
 type TriageTarget struct {
-	AllowFiling      bool      `json:"allow_filing,omitempty"`
-	ReplacementScope string    `json:"replacement_scope,omitempty"`
-	SourceScope      string    `json:"source_scope,omitempty"`
-	Stop             string    `json:"stop,omitempty"`
-	PlanStarted      time.Time `json:"plan_started,omitzero"`
-	PR               int       `json:"pr,omitempty"`
-	Head             string    `json:"head,omitempty"`
+	ReviewReplacement *ReplacementOffer `json:"review_replacement,omitempty"`
+	SplitForbidden    bool              `json:"split_forbidden,omitempty"`
+	AllowFiling       bool              `json:"allow_filing,omitempty"`
+	ReplacementScope  string            `json:"replacement_scope,omitempty"`
+	SourceScope       string            `json:"source_scope,omitempty"`
+	Stop              string            `json:"stop,omitempty"`
+	PlanStarted       time.Time         `json:"plan_started,omitzero"`
+	PR                int               `json:"pr,omitempty"`
+	Head              string            `json:"head,omitempty"`
 }
 
 type ReplanCompletion struct {

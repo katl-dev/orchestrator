@@ -411,7 +411,7 @@ func (w *Workspace) Diff(ctx context.Context, dir, base string) (string, error) 
 
 // RevisionDiff returns the read-only patch of a pinned head against its merge base.
 func (w *Workspace) RevisionDiff(ctx context.Context, dir, base, head string) (string, error) {
-	return w.Git(ctx, dir, nil, "diff", "--no-ext-diff", "--no-textconv", base+"..."+head)
+	return w.GitRaw(ctx, dir, nil, "diff", "--no-ext-diff", "--no-textconv", base+"..."+head)
 }
 
 // ChangesSince diffs prev and dir's HEAD with zero context, whatever their

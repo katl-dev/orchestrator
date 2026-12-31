@@ -62,6 +62,11 @@ func (g *Guard) Check(ctx context.Context, n int, observedPR *github.PR, head st
 		(pr.State != "open" && (!closing || pr.State != "closed")) {
 		return nil, refuse
 	}
+	if offer := target.ReviewReplacement; offer != nil {
+		if !pr.HeadIn(offer.Repository) || pr.Head.Ref != issue.BranchName(n) || pr.Base.Ref != offer.Source.Target {
+			return nil, refuse
+		}
+	}
 	if closing {
 		if head != "" && head != target.Head {
 			return nil, filing.Refusal("The branch points to a different head than the one shown to triage.")
@@ -86,6 +91,9 @@ func (g *Guard) Dispose(ctx context.Context, n int, a *ledger.Attempt, explanati
 	if err != nil {
 		return err
 	}
+	if err := checkDisposalSource(v.Issue, pr, target); err != nil {
+		return err
+	}
 	marker, err := issue.EncodeMarker(issue.KindPRClose, a.Started)
 	if err != nil {
 		return err
@@ -100,13 +108,28 @@ func (g *Guard) Dispose(ctx context.Context, n int, a *ledger.Attempt, explanati
 	// A retry reads a closed PR and skips the close, even if the first
 	// response was lost. Confirm closure before touching its branch.
 	if pr.State == "open" {
-		if err := g.GitHub.ClosePR(ctx, target.PR); err != nil {
-			return err
-		}
-		pr, err = g.GitHub.PR(ctx, target.PR)
+		// Publishing the explanation can take several requests. Check the
+		// head and stack again immediately before the close.
+		v, err := g.GitHub.Observe(ctx, n, branch)
 		if err != nil {
 			return err
 		}
+		pr, err := g.Check(ctx, n, v.PR, v.BranchHead, target, true)
+		if err != nil {
+			return err
+		}
+		if err := checkDisposalSource(v.Issue, pr, target); err != nil {
+			return err
+		}
+		if pr.State == "open" {
+			if err := g.GitHub.ClosePR(ctx, target.PR); err != nil {
+				return err
+			}
+		}
+	}
+	pr, err = g.GitHub.PR(ctx, target.PR)
+	if err != nil {
+		return err
 	}
 	if pr.Merged || pr.Head.SHA != target.Head {
 		return filing.Refusal("The pull request merged or changed before its closure could be confirmed.")
@@ -121,6 +144,9 @@ func (g *Guard) Dispose(ctx context.Context, n int, a *ledger.Attempt, explanati
 	}
 	if v.PR != nil && (v.PR.State == "open" || v.PR.Merged) {
 		return filing.Refusal("An open pull request appeared on the branch before deletion.")
+	}
+	if err := checkDisposalSource(v.Issue, pr, target); err != nil {
+		return err
 	}
 	switch v.BranchHead {
 	case "":
@@ -145,6 +171,19 @@ func (g *Guard) Dispose(ctx context.Context, n int, a *ledger.Attempt, explanati
 		err = fmt.Errorf("branch %s is not yet absent", branch)
 	}
 	return err
+}
+
+func checkDisposalSource(source github.Issue, pr *github.PR, target *ledger.TriageTarget) error {
+	if target.ReviewReplacement == nil {
+		return nil
+	}
+	if issue.Held(source, pr) {
+		return filing.ErrReplacementHeld
+	}
+	if source.State != "open" || issue.ClosureScope(source) != target.SourceScope {
+		return filing.Refusal("The source scope or state changed during pull request disposal.")
+	}
+	return nil
 }
 
 func (g *Guard) checkStackBase(ctx context.Context, n, pr int) error {
