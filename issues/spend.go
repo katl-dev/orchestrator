@@ -3,6 +3,7 @@ package issues
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // DollarsByRisk holds a list-price dollar amount for each risk class.
@@ -72,4 +73,61 @@ func AssessSpend(total, ceiling, cap float64) SpendOutcome {
 	default:
 		return BelowLimits
 	}
+}
+
+// AssessSpendAdmission applies the monetary limit to an ordinary due step.
+// Controllers check holds and readiness, supply the ordinary retry limits
+// and persist grants before dispatch. Admission confers no review coverage.
+func AssessSpendAdmission(request SpendRequest, history SpendHistory) SpendAdmission {
+	if request.GrantID != "" {
+		if i := slices.IndexFunc(history.Grants, func(g SpendGrant) bool { return g.ID == request.GrantID }); i >= 0 {
+			g := history.Grants[i]
+			return SpendAdmission{
+				Path:     SpendRecorded,
+				Sequence: g.Step.Sequence,
+				Member:   g.Step.Member,
+				Resume:   g.State == SpendInFlight && g.Step == request.Step,
+				Reason:   "The grant identity is already recorded.",
+			}
+		}
+	}
+	switch {
+	case request.Spend == AtCap:
+		return SpendAdmission{Path: SpendCapPath, Reason: "The issue spend cap is reached."}
+	case request.ResolutionPending:
+		return SpendAdmission{Path: SpendCeilingPath, Reason: "A recorded resolution owns the next step."}
+	case request.RecordedFault:
+		return SpendAdmission{Path: SpendCeilingPath, Reason: "The recorded fault owns recovery."}
+	case request.PositiveScope:
+		return SpendAdmission{Path: SpendCeilingPath, Reason: "Positive scope evidence calls for restricted triage."}
+	case request.WithoutModel && request.ConfirmedBlocker:
+		return SpendAdmission{Path: SpendCeilingPath, Reason: "A confirmed review blocker remains."}
+	}
+	step := request.Step
+	if request.Spend == AtCeiling && !request.WithoutModel &&
+		(step.Sequence.Route == FirstReview || step.Sequence.Route == NarrowedReplan) &&
+		step.Slot <= request.Slots && history.admits(step) {
+		return SpendAdmission{
+			Path:     SpendException,
+			Sequence: step.Sequence,
+			Member:   step.Member,
+			Reason:   "The due step is within its credited sequence.",
+		}
+	}
+	first := history.firstFinishingGrant()
+	approved := spendApproval(history.latestSpendVerdict())
+	if (first >= 0 || history.FinishingStop != "") &&
+		(request.Spend == AtCeiling || history.FinishingStop == "" && approved) {
+		return history.assessFinishing(request, first)
+	}
+	if request.WithoutModel {
+		return SpendAdmission{Path: SpendWithoutModel, Reason: "Ordinary delivery is ready without another model attempt."}
+	}
+	if request.Spend == BelowLimits {
+		return SpendAdmission{Path: SpendOrdinary, Reason: "Spend is below both limits."}
+	}
+	if step.Sequence.Route == ApprovedDelivery || step.Sequence == (SpendSequence{}) && approved {
+		return history.assessFinishing(request, first)
+	}
+	return SpendAdmission{Path: SpendCeilingPath, Reason: "The due step has no remaining ceiling allowance."}
 }

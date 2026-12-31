@@ -1,5 +1,6 @@
 // Package issues decides issue intake, ranks issues by similarity of text,
-// walks what blocks them, and finds cycles and dead ends in dependency graphs.
+// walks what blocks them, finds cycles and dead ends in dependency graphs,
+// and decides whether the issue's spend limits admit its next delivery step.
 // It reads and writes nothing outside memory. The caller supplies the data.
 package issues
 
