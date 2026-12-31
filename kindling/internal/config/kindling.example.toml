@@ -111,7 +111,7 @@ check = ["scripts/check"]           # without network
 refresh = ["go", "mod", "tidy"]
 # Run without network before every check, so formatting never costs a model
 # round.
-fix = [["gofumpt", "-w", "."]]
+fix = [["gofmtlayout", "."]]
 
 # Kindling's own code and the role templates under roles/ that its roles run
 # on. While maintainer_merges is true, kindling merges a pull request that

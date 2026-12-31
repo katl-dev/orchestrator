@@ -3,9 +3,20 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.llm-agents.url = "github:numtide/llm-agents.nix";
+  # The formatter is its own flake and module, so it builds whatever state the
+  # rest of the repository is in.
+  inputs.gofmtlayout = {
+    url = "path:./tools/gofmtlayout";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   outputs =
-    { nixpkgs, llm-agents, ... }:
+    {
+      nixpkgs,
+      llm-agents,
+      gofmtlayout,
+      ...
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -105,7 +116,10 @@
             SETER_SANDBOX_TEST_CLOSURE = "${pkgs.closureInfo { rootPaths = sandboxTestTools; }}/store-paths";
             packages =
               imageTools pkgs
-              ++ [ go ]
+              ++ [
+                go
+                gofmtlayout.packages.${pkgs.stdenv.hostPlatform.system}.default
+              ]
               ++ (with pkgs; [
                 bubblewrap
                 git

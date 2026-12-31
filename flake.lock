@@ -50,6 +50,22 @@
         "type": "github"
       }
     },
+    "gofmtlayout": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "path": "./tools/gofmtlayout",
+        "type": "path"
+      },
+      "original": {
+        "path": "./tools/gofmtlayout",
+        "type": "path"
+      },
+      "parent": []
+    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
@@ -105,6 +121,7 @@
     },
     "root": {
       "inputs": {
+        "gofmtlayout": "gofmtlayout",
         "llm-agents": "llm-agents",
         "nixpkgs": "nixpkgs_2"
       }

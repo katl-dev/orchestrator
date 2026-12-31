@@ -89,7 +89,7 @@ func TestExampleLoads(t *testing.T) {
 			t.Errorf("%s price = %+v, found = %t, want %+v", id, got, ok, want)
 		}
 	}
-	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
+	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 2 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
 	}
 }
