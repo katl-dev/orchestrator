@@ -132,8 +132,7 @@ func TestDesignerIsTheAuthor(t *testing.T) {
 	}
 }
 
-// Giving the shared drafting schema met would let the designer and fixer
-// return a result that the controller only handles for the implementer.
+// The designer and mechanical writers cannot claim the issue is already met.
 func TestMetResultSchemas(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -143,7 +142,9 @@ func TestMetResultSchemas(t *testing.T) {
 	}{
 		{name: "planner", schema: plan.Schema, refs: "refs", want: true},
 		{name: "implementer", schema: authortest.Template().Schema(), refs: "references", want: true},
-		{name: "designer and fixer", schema: author.DraftingSchema},
+		{name: "designer", schema: author.DraftingSchema},
+		{name: "fixer", schema: author.FixerSchema},
+		{name: "resolver", schema: author.ResolverSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var schema struct {

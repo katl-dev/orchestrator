@@ -43,6 +43,7 @@ func (l Ledger) Author(head, role string) *Attempt {
 // Authorship walks the recorded rewrite chain backwards in ledger order.
 // A checked unchanged plan application can serve review, but filing needs
 // the attempt that supplied the change and the rewrites that connect it.
+// The recorded rewrites can still provide evidence when no author is known.
 func (l Ledger) Authorship(head, role string, requireWriter bool) (*Attempt, []Attempt) {
 	var rewrites []Attempt
 	for i := len(l.Attempts) - 1; i >= 0 && head != ""; i-- {
@@ -59,7 +60,8 @@ func (l Ledger) Authorship(head, role string, requireWriter bool) (*Attempt, []A
 			head = a.From
 		}
 	}
-	return nil, nil
+	slices.Reverse(rewrites)
+	return nil, rewrites
 }
 
 // AuthorDecisions returns the latest successful implementer's entire account

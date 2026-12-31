@@ -127,6 +127,7 @@ type Attempt struct {
 	Decisions       []roles.DecisionGroup   `json:"decisions,omitzero"`
 	DecisionAccount *spread.DecisionAccount `json:"decision_account,omitempty"`
 	Consolidated    []string                `json:"consolidated,omitempty"`
+	Ownership       *OwnershipAccount       `json:"ownership,omitempty"`
 
 	SpreadDiscarded  []roles.DecisionSite `json:"spread_discarded,omitempty"`
 	SpreadCandidates []spread.Candidate   `json:"spread_candidates,omitempty"`

@@ -55,7 +55,7 @@ var declarations = []Declaration{
 	{Name: RoleChecker, Instructions: "checker", Template: "checker", Judges: true},
 	{Name: RolePlanner, Instructions: "planner", ReadsReferences: true, Schema: "planner"},
 	{Name: RoleResolver, Instructions: "resolver", Writes: true, Mechanical: true, Schema: "resolver"},
-	{Name: RoleFixer, Instructions: "fixer", Writes: true, Mechanical: true, Schema: "drafting"},
+	{Name: RoleFixer, Instructions: "fixer", Writes: true, Mechanical: true, Schema: "fixer"},
 	{Name: RoleRechecker, Instructions: "rechecker", Judges: true, Schema: "rechecker"},
 	{Name: RoleDesigner, Instructions: "designer", Writes: true, ReadsReferences: true, Schema: "drafting"},
 	{Name: RoleRequirementJudge, Instructions: "requirement-judge", Template: "requirement-judge", Judges: true, FailuresExempt: true},

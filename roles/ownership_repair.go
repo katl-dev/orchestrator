@@ -61,6 +61,11 @@ func (r OwnershipRepair) Disposition(classify func(string) pathclass.Class) stri
 	return deferRepair
 }
 
+// Local reports whether the repair fits in the author's change.
+func (r OwnershipRepair) Local(classify func(string) pathclass.Class) bool {
+	return r.Disposition(classify) == consolidateRepair
+}
+
 // Task renders the complete repair draft. The acceptance heading is the target's
 // configured section name. The filing caller may attach a separate workflow.
 func (r OwnershipRepair) Task(acceptanceHeading string) (title, body string, err error) {

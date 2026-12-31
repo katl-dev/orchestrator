@@ -17,6 +17,7 @@ type MetClaim struct {
 }
 
 type ImplementerResult struct {
+	roles.AuthorOwnership
 	Status        string      `json:"status"`
 	Summary       string      `json:"summary"`
 	CommitSubject string      `json:"commit_subject"`
@@ -65,8 +66,13 @@ type templateMet struct {
 
 const consolidatedField = "consolidated"
 
-func WithConsolidated(schema json.RawMessage) (json.RawMessage, error) {
-	return answers.AddRequiredProperty(schema, consolidatedField, json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Identifiers from the brief of optional consolidations made in the change. An empty array when none."}`))
+// ImplementerSchema extends the shared template with Kindling's fields.
+func ImplementerSchema(schema json.RawMessage) (json.RawMessage, error) {
+	extended, err := answers.AddRequiredProperty(schema, consolidatedField, json.RawMessage(`{"type":"array","items":{"type":"string"},"description":"Identifiers from the brief of optional consolidations made in the change. An empty array when none."}`))
+	if err != nil {
+		return nil, err
+	}
+	return answers.WithOwnership(extended, true)
 }
 
 // DecodeImplementer validates an implementer result against its template and
@@ -85,8 +91,22 @@ func DecodeImplementer(t *roles.Template, raw json.RawMessage, inForce []issue.D
 		}
 		consolidated = append(consolidated, *id)
 	}
+	account, raw, problems := answers.SplitOwnership(raw)
+	if len(problems) > 0 {
+		return ImplementerResult{}, problems
+	}
+	var header struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return ImplementerResult{}, []string{"$: " + err.Error()}
+	}
+	problems = accountProblems(account, header.Status)
 	if err := t.Validate(raw, roles.Context{}); err != nil {
-		return ImplementerResult{}, answers.Problems(err)
+		problems = append(answers.Problems(err), problems...)
+	}
+	if len(problems) > 0 {
+		return ImplementerResult{}, problems
 	}
 	var in templateResult
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -99,7 +119,7 @@ func DecodeImplementer(t *roles.Template, raw json.RawMessage, inForce []issue.D
 			"Continue the work using this route, explain it in the delivery summary and return null for the top-level workflow. " +
 			"If blocked, stop with a typed need.\n\n" + in.Workflow.Markdown()}
 	}
-	out := ImplementerResult{Status: in.Status, Summary: answers.Deref(in.Summary), Decisions: in.Decisions, Consolidated: consolidated}
+	out := ImplementerResult{AuthorOwnership: account, Status: in.Status, Summary: answers.Deref(in.Summary), Decisions: in.Decisions, Consolidated: consolidated}
 	if in.Commit != nil {
 		out.CommitSubject, out.CommitBody = in.Commit.Subject, in.Commit.Body
 	}

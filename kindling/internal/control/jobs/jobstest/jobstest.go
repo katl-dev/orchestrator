@@ -4,6 +4,7 @@ package jobstest
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/control/gitws"
@@ -101,4 +102,25 @@ func (Head) LineChanges(context.Context, string, string, []string) (gitws.LineCh
 
 func (Head) BlobLines(context.Context, string, string) ([]string, bool, error) {
 	return strings.SplitAfter(strings.Repeat("line\n", 100), "\n")[:100], true, nil
+}
+
+// UnchangedTree supplies a head identical to the worktree snapshot, with no
+// changes against the base. Tests with edits use a temporary Git workspace.
+type UnchangedTree struct{}
+
+func (UnchangedTree) Head(context.Context, string) (string, error) { return "head", nil }
+
+func (UnchangedTree) WorktreeTree(context.Context, string) (string, error) { return "tree", nil }
+
+func (UnchangedTree) GitOutput(_ context.Context, _, _ string, _ []byte, args ...string) ([]byte, error) {
+	switch args[0] {
+	case "rev-parse":
+		return []byte("tree"), nil
+	case "merge-base":
+		return []byte("base"), nil
+	case "diff":
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("unexpected Git command: %s", args[0])
+	}
 }

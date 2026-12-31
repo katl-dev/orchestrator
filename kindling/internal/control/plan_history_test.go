@@ -26,7 +26,7 @@ const planHistoryHeading = "## Merges since the plan"
 func TestPlanHistoryAcrossDeliveryAndReview(t *testing.T) {
 	found := jobstest.ReviewResultJSON(ledger.OutcomeChanges, jobstest.BlockingAt("delivery.txt", 1, issue.GroundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
-		marshal(t, plannerResult{Status: "plan", Plan: "Update `a.txt`."}),
+		marshal(t, plannerResult{DecisionOwners: mechanicalOwners, Status: "plan", Plan: "Update `a.txt`."}),
 		replanDelivery,
 		replanDelivery,
 		replanDelivery,
@@ -165,7 +165,7 @@ func TestPlanHistoryReplacementRecordsItsOwnBase(t *testing.T) {
 	f, h := replanFixture(t, []string{
 		planResult(t),
 		triageResult(t, ledger.TriageRedo, ""),
-		marshal(t, plannerResult{Status: "plan", Plan: "Edit a.txt."}),
+		marshal(t, plannerResult{DecisionOwners: mechanicalOwners, Status: "plan", Plan: "Edit a.txt."}),
 		replanDelivery,
 	}, "", "", "", "printf 'delivered\n' > delivery.txt")
 	r := f.repo

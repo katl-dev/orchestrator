@@ -55,6 +55,8 @@ func rebaseHead(t *testing.T, git *cleanGit, work jobs.Work) issue.Delivery {
 	get := func() *config.Config { return cfg }
 	mechanic := &author.Mechanic{
 		Config:    get,
+		Base:      func() string { return "origin/main" },
+		Git:       jobstest.UnchangedTree{},
 		CanResume: func(string) bool { return true },
 		Halt:      func() error { return nil },
 		Drafts:    noDrafts{},

@@ -19,7 +19,7 @@ func planBrief(t *testing.T, o issue.Snapshot, doc issue.Document) string {
 	t.Helper()
 	cfg := &config.Config{Roles: map[string]config.RoleSpec{config.RolePlanner: {Profiles: []string{"two/c/low"}}}}
 	j := New(func() *config.Config { return cfg }, func() string { return "main" }, nil, fakeHead{}, fakeText{}, planDocs{doc})
-	c := &jobstest.Context{Answer: jobstest.Replies(`{"status":"plan","plan":"p"}`)}
+	c := &jobstest.Context{Answer: jobstest.Replies(`{"status":"plan","change":"mechanical","owners":[],"plan":"p"}`)}
 	if _, err := j.Run(t.Context(), c, o); err != nil {
 		t.Fatal(err)
 	}

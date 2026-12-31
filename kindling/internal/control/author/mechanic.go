@@ -16,6 +16,8 @@ import (
 // drops a nit edit.
 type Mechanic struct {
 	Config    func() *config.Config
+	Base      func() string
+	Git       ownershipTree
 	CanResume func(profile string) bool
 	Halt      func() error
 	Drafts    interface {
@@ -33,6 +35,9 @@ type Task struct {
 	Check func() (bool, string, error)
 	// Purpose overrides the grant Purpose the loop would give the attempt.
 	Purpose string
+	// Ownership is the resolver's checked account when this fix follows it
+	// before the rebase has been recorded.
+	Ownership *ledger.OwnershipAccount
 }
 
 // Attempt returns the Attempt's ledger entry, with outcome done only when the
@@ -92,6 +97,25 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 			return m.Drafts.CheckResultDrafts(ctx, n, role, res.Drafts, cfg.Limits.AuthorFollowUps, o.FollowUps)
 		}
 	}
+	carried := t.Ownership
+	if carried == nil && o.PR != nil {
+		carried = o.Ledger.Ownership(o.PR.Head.SHA)
+	}
+	check := ownershipCheck{
+		git:     m.Git,
+		cfg:     cfg.Architecture,
+		work:    w.Dir(),
+		role:    role,
+		active:  !nit && !o.Design() && !o.Spike(),
+		carried: carried,
+		from:    t.From,
+	}
+	if check.active {
+		check.baseRef = m.Base()
+	}
+	if err := check.attach(ctx, &r); err != nil {
+		return rec, nil, err
+	}
 	res, err := r.Run(rec, t.Brief, "")
 	rec = res.Record
 	if (rec.Outcome == ledger.OutcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != ledger.NeedMaintainer)) ||
@@ -109,4 +133,29 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 		drafts = res.Result.Drafts
 	}
 	return rec, drafts, err
+}
+
+// RecheckOwnership verifies an already committed resolution against the
+// current worktree after the rebase's check commands have run.
+func (m *Mechanic) RecheckOwnership(ctx context.Context, work string, account *ledger.OwnershipAccount) (*ledger.OwnershipAccount, string, error) {
+	check := ownershipCheck{
+		git:     m.Git,
+		baseRef: m.Base(),
+		cfg:     m.Config().Architecture,
+		work:    work,
+		role:    config.RoleResolver,
+		active:  true,
+		carried: account,
+	}
+	if account != nil {
+		check.reported = account.Reported()
+	}
+	problems, err := check.settle(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(problems) > 0 {
+		return nil, ownershipReport(problems), nil
+	}
+	return check.account, "", nil
 }

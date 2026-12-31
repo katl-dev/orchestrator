@@ -17,7 +17,7 @@ import (
 // what the strictest structured-output mode among the harnesses demands.
 var (
 	// ResolverSchema is the result of a role that only resolves markers.
-	ResolverSchema = json.RawMessage(`{
+	ResolverSchema = answers.MustOwnershipSchema(json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_subject", "commit_body", "need"],
@@ -26,12 +26,13 @@ var (
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
-    "need": ` + answers.NeedSchema + `
+    "need": `+answers.NeedSchema+`
   }
-}`)
-	// DraftingSchema is the result of the designer and the fixer, and of the
-	// implementer's handover turn. The implementer's own result derives from its
-	// role template.
+}`), true)
+	// FixerSchema adds the author's account to the draft-capable result.
+	FixerSchema = answers.MustOwnershipSchema(DraftingSchema, true)
+	// DraftingSchema is the designer's result. The implementer derives its
+	// result from its role template.
 	DraftingSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,

@@ -26,6 +26,7 @@ var resultSchemas = map[string]json.RawMessage{
 	"planner":      plan.Schema,
 	"resolver":     author.ResolverSchema,
 	"drafting":     author.DraftingSchema,
+	"fixer":        author.FixerSchema,
 	"rechecker":    recheck.Schema,
 	"risk-judge":   risk.Schema,
 	"investigator": author.InvestigatorSchema,
@@ -35,7 +36,7 @@ var resultSchemas = map[string]json.RawMessage{
 
 // ResultSchema is the schema of a turn of role: the turn's own, else that of
 // the role's template or the built-in one. An implementer's carries the
-// consolidated findings.
+// consolidated findings and ownership account.
 func ResultSchema(cfg *config.Config, role string, turn json.RawMessage) (json.RawMessage, error) {
 	schema := turn
 	if schema == nil {
@@ -47,7 +48,7 @@ func ResultSchema(cfg *config.Config, role string, turn json.RawMessage) (json.R
 	if role != config.RoleImplementer {
 		return schema, nil
 	}
-	extended, err := author.WithConsolidated(schema)
+	extended, err := author.ImplementerSchema(schema)
 	if err != nil {
 		return nil, fmt.Errorf("implementer schema: %w", err)
 	}

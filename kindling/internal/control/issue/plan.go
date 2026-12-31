@@ -2,6 +2,8 @@ package issue
 
 import (
 	"time"
+
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Plan is a plan for an issue. Started identifies the planner attempt that
@@ -13,4 +15,6 @@ type Plan struct {
 	Text            string    `json:"text"`
 	// Base is the default-branch commit the planner's checkout held. Older plans leave it empty.
 	Base string `json:"base,omitempty"`
+	// Owners keeps the planner's version beside the author's for comparison.
+	Owners *roles.DecisionOwners `json:"decision_owners,omitempty"`
 }

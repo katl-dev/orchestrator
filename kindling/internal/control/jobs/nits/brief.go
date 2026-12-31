@@ -20,7 +20,7 @@ func nitFileBound(patterns []string) string {
 // files.
 func nitBrief(head string, allowed []string, findings []issue.Finding) string {
 	b := brief.New("# Nit job")
-	b.Task("/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.", head)
+	b.Task("/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list and null for `change`, `owners` and `repairs`. Kindling carries the existing account.", head)
 	files := make([]string, len(allowed))
 	for i, path := range allowed {
 		files[i] = fmt.Sprintf("- %q", path)

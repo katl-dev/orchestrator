@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // Rejects a remainder plan that does not exclude the moved outcome, a
@@ -27,7 +28,7 @@ func TestCeilingRemainderPlan(t *testing.T) {
 		{name: "stale plan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(result{Status: "plan", Plan: "Extend the queue.", ExcludedOutcome: tc.echo})
+			raw, err := json.Marshal(Result{DecisionOwners: roles.DecisionOwners{Change: new(roles.MechanicalChange), Owners: []roles.OwnerRow{}}, Status: "plan", Plan: "Extend the queue.", ExcludedOutcome: tc.echo})
 			if err != nil {
 				t.Fatal(err)
 			}

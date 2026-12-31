@@ -307,6 +307,18 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 		if passed, report, err = work.Check(ctx, nil, false); err != nil {
 			return r.spent(ctx, err)
 		}
+		if passed && st.Resolved != nil && !o.Design() && !o.Spike() {
+			// The committed resolution is the fallback if the fixer fails.
+			account, refused, err := r.mechanic.RecheckOwnership(ctx, work.Dir(), st.Resolved.Ownership)
+			if err != nil {
+				return r.spent(ctx, err)
+			}
+			if refused != "" {
+				passed, report = false, refused
+			} else {
+				r.recs[0].Ownership = account
+			}
+		}
 	}
 	fixerWrote := false
 	var followUps []issue.Draft
@@ -324,10 +336,11 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 		var fixerChanged bool
 		err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 			rec, followUps, err = r.mechanic.Attempt(ctx, slot, o, work, author.Task{
-				Role:    config.RoleFixer,
-				From:    r.rebased,
-				Brief:   st.FixerBrief,
-				Purpose: st.purpose(o),
+				Role:      config.RoleFixer,
+				From:      r.rebased,
+				Brief:     st.FixerBrief,
+				Purpose:   st.purpose(o),
+				Ownership: r.currentOwnership(),
 				Check: func() (bool, string, error) {
 					// Only changes between the model's start and end count as
 					// its work. Either check can also change the worktree.
@@ -378,6 +391,10 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	if fixerWrote && head != r.rebased {
 		final = len(recs) - 1
 	} else {
+		// A successful fixer can correct the account without editing the tree.
+		if len(recs) > 1 && recs[1].Outcome == ledger.OutcomeDone && recs[1].Ownership != nil {
+			recs[0].Ownership = recs[1].Ownership
+		}
 		// Follow-ups belong to the fixer's change when it supplies the head.
 		followUps = nil
 	}

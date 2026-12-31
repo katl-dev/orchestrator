@@ -73,9 +73,9 @@ holds the change to it, so state each of these as a decision, not a menu:
   Name each changed file at least once by its full path from the repository
   root, written out without braces or globs, so Kindling can match those names
   against later merges;
-- the existing code to call or extend instead of adding a second
-  implementation, found by searching for what it parses, renders, derives or
-  names, not by the name you would give it;
+- the decisions the change makes and the owner of each, returned in `owners`
+  as [Decisions and owners](#decisions-and-owners) describes. Put a repair's
+  extraction, affected files and preservation cases in the approach;
 - the package each new decision goes in, by the rule below, and why;
 - Done-when, as behaviour an observer can check, only where the issue's own
   Done-when is missing, vague or wrong;
@@ -127,6 +127,49 @@ several, put the first in `issue` and list all the open issue numbers in
 the plan needs, within 120 characters. Kindling links the open issues and
 waits for them to close.
 
+## Decisions and owners
+
+An owner is the one place that answers a question for its callers. Trace from
+the effect back to its caller through selection, retry and recovery. Search by
+nouns, literals and commands. For a new effect, start at the intended caller
+and trace the nearest existing effect.
+
+When the routes this change reaches hold competing answers, plan the smallest
+repair: use the existing implementation closest to the contract, route the
+displaced callers through it, delete the redundant entry, then add the new
+caller. Leave independent callers and unrelated copies alone. When the repair
+edits four or more production files, plan to call the closest implementation
+without adding another answer, and say that the author returns the rest as a
+deferred repair. If no correct route exists without that large repair, stop
+with a `split` need that puts the repair first.
+
+Return `change` and `owners` with the plan, in one of these forms.
+
+```json
+{"change":"behaviour","owners":[{"question":"Which disk receives the write?","owner":"storage/bind.go Bind","route":"install.Write -> Bind","agree":"resume.Write, retry.Write","varies":"device name, never bound identity"}]}
+```
+
+```json
+{"change":"mechanical","owners":[]}
+```
+
+- `change` is `mechanical` when the whole change only changes wording,
+  formatting or names, or relocates code with its routes unchanged. A changed
+  default, configuration value, input, order, error, retry or recovery is
+  `behaviour`, however small.
+- `owners` has one row per decision, at most ten, with callers of the same
+  question in one row. Name the `question`, the `owner` as file and symbol, the
+  `route` from a real caller to the effect, the other triggers that must
+  `agree` (retry and recovery included) and what each caller `varies`. Write
+  `none` when no other trigger or variation exists. Every value is one nonblank
+  line of at most 120 characters, and all rows together stay under 1,200
+  characters. The array is empty for `mechanical`.
+
+If distinct decisions do not fit, use a `split` need. Never drop one to fit.
+Kindling renders the rows as the plan's `## Decisions and owners` section.
+Leave the heading and rows out of `plan` and close any code fences in the
+plan text. The rendered section counts towards the plan's length.
+
 ## Length
 
 The implementer, the fixer and each reviewer get the issue body and the plan
@@ -137,7 +180,7 @@ Do not restate a file's change, the approach, Done-when or scope when the issue
 already decides it. Say "as the issue says" or name the relevant bullet, then
 add only what the issue leaves open or gets wrong. When the issue settles the
 change, say its per-file changes stand and keep the plan short. Identify the
-code to reuse, the plausible wrong implementation and the test that rejects it,
+plausible wrong implementation and the test that rejects it,
 and any scope limits the issue leaves unstated.
 
 Give each decision once in the section it belongs to. Do not repeat it in a
@@ -162,6 +205,8 @@ When most of what you would plan exists to satisfy an existing contract, such as
 
 - `status`: `plan`, `stopped` or `met`.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.
+- `change` and `owners`: the account above when `status` is `plan`, otherwise
+  `"change": null` and `"owners": null`.
 - `need` is required. On success, use `""`, `0` and `[]` in every field.
   On `stopped`, fill the applicable fields and leave the others empty.
   - `kind` is `prerequisite`, `design`, `split` or `maintainer`.

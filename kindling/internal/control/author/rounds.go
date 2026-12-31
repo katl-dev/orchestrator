@@ -26,6 +26,8 @@ type Rounds struct {
 	// Validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
 	Validate     func(ImplementerResult, json.RawMessage) (string, error)
+	ownership    *ownershipCheck
+	recheck      func() (string, error)
 	Check        func() (bool, string, error)
 	DecisionWork string // worktree to capture author locations before checks
 	Halt         func() error
@@ -88,6 +90,9 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 	}()
 
 	progress := issue.RoundProgress{Max: r.Max, RefusalRound: r.RefusalRound, ReloadLimit: r.Reloads}
+	if r.ownership != nil {
+		progress.OwnershipSource = r.ownership.source
+	}
 	turn := jobs.Turn{Text: brief, Session: resume}
 	if res.Record.Rounds == 0 {
 		res.Record.Rounds = 1
@@ -105,6 +110,14 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 			progress = *checkpoint
 			progress.ReloadedResult = nil
 			progress.DecisionAccount = nil
+		}
+		if r.ownership != nil {
+			if progress.OwnershipSource != "" {
+				r.ownership.source = progress.OwnershipSource
+			} else {
+				progress.OwnershipSource = r.ownership.source
+			}
+			r.ownership.reportedRepairs = progress.OwnershipRepairs
 		}
 		if run.Outcome != "" {
 			res.Record.Outcome, res.Record.Detail = run.Outcome, run.Detail
@@ -145,6 +158,9 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 				turn = nextTurn(jobs.RepairBrief(refusal, "result"), "Result to repair")
 				continue
 			}
+		}
+		if r.Decode == nil {
+			refusal = append(refusal, accountProblems(res.Result.AuthorOwnership, res.Result.Status)...)
 		}
 		if len(refusal) == 0 && res.Result.Status == ledger.OutcomeStopped {
 			need := res.Result.Need
@@ -207,11 +223,6 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 			}
 			refused = report != ""
 		}
-		progress.PreviousRefused = refused
-		if refused && progress.RefusalRound {
-			progress.RefusalRound = false
-			progress.Max++
-		}
 		if report == "" {
 			if r.Halt != nil {
 				if err := r.Halt(); err != nil {
@@ -224,14 +235,33 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 				}
 				return res, err
 			}
+			if passed && r.recheck != nil {
+				report, err = r.recheck()
+				if err != nil {
+					return res, err
+				}
+				refused = report != ""
+				passed = !refused
+			}
+		}
+		if r.ownership != nil {
+			progress.OwnershipRepairs = r.ownership.reportedRepairs
+		}
+		progress.PreviousRefused = refused
+		if refused && progress.RefusalRound {
+			progress.RefusalRound = false
+			progress.Max++
 		}
 		res.Report = report
 		switch {
 		case passed:
 			res.Record.DecisionAccount = checkpoint.DecisionAccount
+			if r.ownership != nil {
+				res.Record.Ownership = r.ownership.account
+			}
 			res.Record.Outcome = ledger.OutcomeDone
 			return res, nil
-		case r.GiveUp != nil && r.GiveUp() != "":
+		case !refused && r.GiveUp != nil && r.GiveUp() != "":
 			res.Record.Outcome, res.Record.Detail = ledger.OutcomeChecksFailed, r.GiveUp()
 			return res, nil
 		case report == progress.PreviousReport:
@@ -241,7 +271,7 @@ func (r Rounds) Run(rec ledger.Attempt, brief, resume string) (res RoundsResult,
 			}
 			res.Record.Outcome, res.Record.Detail = ledger.OutcomeNoProgress, "the same "+what+" failure twice in a row"
 			return res, nil
-		case res.Record.Rounds >= progress.Max || (r.Decode != nil && refused && repairing):
+		case res.Record.Rounds >= progress.Max || (refused && repairing && (r.Decode != nil || r.ownership != nil)):
 			res.Record.Outcome, res.Record.Detail = ledger.OutcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.Record.Rounds)
 			if refused {
 				res.Record.Refused = true

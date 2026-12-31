@@ -40,9 +40,8 @@ type Author struct {
 	Mechanic  *Mechanic // the fixer of a design that fails its checks
 	Met       *MetChecker
 	Git       interface {
+		ownershipTree
 		Restore(ctx context.Context, dir string, n int) (applied bool, patch string, err error)
-		WorktreeTree(ctx context.Context, work string) (string, error)
-		Head(ctx context.Context, work string) (string, error)
 		Keep(ctx context.Context, dir string, n int, parent string) error
 		KeepTree(ctx context.Context, dir string, n int, tree, parent string) error
 		SetKept(ctx context.Context, n int, commit string) error
@@ -81,13 +80,14 @@ const deliveryKey = "delivery"
 // deliveryState is what a suspended delivery leaves its successor. brief is the
 // first turn's whole text, which the delivery's own brief is only part of.
 type deliveryState struct {
-	Expected     string              `json:"expected,omitempty"`
-	Brief        string              `json:"brief,omitempty"`
-	Conflicted   []string            `json:"conflicted,omitempty"`
-	Files        map[string]string   `json:"files,omitempty"`
-	Dependants   []int               `json:"dependants,omitempty"`
-	StartingTree string              `json:"starting_tree,omitempty"`
-	DesignFix    *suspendedDesignFix `json:"design_fix,omitempty"`
+	Expected        string              `json:"expected,omitempty"`
+	Brief           string              `json:"brief,omitempty"`
+	Conflicted      []string            `json:"conflicted,omitempty"`
+	Files           map[string]string   `json:"files,omitempty"`
+	Dependants      []int               `json:"dependants,omitempty"`
+	OwnershipSource string              `json:"ownership_source,omitempty"`
+	StartingTree    string              `json:"starting_tree,omitempty"`
+	DesignFix       *suspendedDesignFix `json:"design_fix,omitempty"`
 }
 
 // Resuming reports whether the run continues a suspended delivery.
@@ -164,6 +164,11 @@ func (a *Author) Deliver(ctx context.Context, c jobs.Context, slot jobs.Slot, o 
 
 	if update, err := r.prepare(ctx, started, applied); update != nil || err != nil {
 		return update, err
+	}
+	if applied {
+		// A kept patch can already contain the completed repair. Its source
+		// is the commit before the patch was applied.
+		r.state.OwnershipSource = startingCommit
 	}
 	c.Save(deliveryKey, r.state)
 	if err := r.runRounds(ctx, slot, started); err != nil {
@@ -352,6 +357,25 @@ func (r *authorship) runRounds(ctx context.Context, slot jobs.Slot, started time
 		}
 	}
 	if o.AuthorRole() == config.RoleImplementer {
+		from := st.Expected
+		var carried *ledger.OwnershipAccount
+		if o.PR != nil && from == o.PR.Head.SHA {
+			carried = o.Ledger.Ownership(from)
+		}
+		check := ownershipCheck{
+			git:     r.Git,
+			baseRef: r.Base(),
+			cfg:     cfg.Architecture,
+			work:    work.Dir(),
+			role:    rs.Role,
+			active:  true,
+			from:    from,
+			carried: carried,
+			source:  st.OwnershipSource,
+		}
+		if err := check.attach(ctx, &rs); err != nil {
+			return err
+		}
 		rs.DecisionWork = work.Dir()
 		template := cfg.Templates[config.RoleImplementer]
 		// A result that breaks the template goes back for one repair, as one

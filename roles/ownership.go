@@ -15,6 +15,9 @@ const (
 	maxOwnershipRepairs = 10
 )
 
+// OwnersHeading opens the section PlanSection renders.
+const OwnersHeading = "## Decisions and owners"
+
 // ChangeKind distinguishes a wholly mechanical change from one with decisions.
 type ChangeKind string
 
@@ -42,6 +45,12 @@ type AuthorOwnership struct {
 	DecisionOwners
 	Repairs []OwnershipRepair `json:"repairs"`
 }
+
+// MaxOwnershipRetirements is the retirement limit per repair.
+const MaxOwnershipRetirements = maxRetirements
+
+// MaxOwnershipRepairCallers is the caller limit per repair.
+const MaxOwnershipRepairCallers = maxRepairCallers
 
 // Validate checks the ownership fields for an outcome. Active means a plan or
 // a successful code change for which a new account was requested.
@@ -92,7 +101,7 @@ func (a DecisionOwners) section(active bool) (string, []Problem) {
 	}
 
 	var section strings.Builder
-	section.WriteString("## Decisions and owners")
+	section.WriteString(OwnersHeading)
 	questions := make(map[string]bool, len(a.Owners))
 	for i, row := range a.Owners {
 		path := fmt.Sprintf("owners[%d]", i)

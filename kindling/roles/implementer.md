@@ -20,6 +20,83 @@ repeated at three to ten distinct added-line locations, including replacements.
 Return up to three groups, or an empty list when none apply. On other outcomes
 return null. Keep these groups separate from the summary and commit message.
 
+## Decisions and owners
+
+An owner is the one place that answers a question for its callers. The plan
+names the owners of the decisions it makes. Without a plan, or when the work
+takes another route, trace them yourself before you edit. Start at the effect
+and follow it back to its caller through selection, retry and recovery. Search
+by nouns, literals and commands. For a new effect, start at the intended caller
+and trace the nearest existing effect. Correct a planned owner that the code
+disproves, and say so in the summary.
+
+When the routes you reach hold competing answers, make the smallest repair:
+
+1. Use the existing implementation closest to the contract and extract only the
+   shared decision or sequence.
+2. Preserve the existing outcomes in focused tests before you change behaviour.
+3. Route the displaced callers through the owner and delete the redundant entry.
+   Keep an adapter only for a named compatibility commitment.
+4. Add the new caller.
+
+Leave independent callers and unrelated copies alone. Count the production files
+the repair needs, the owner, the old implementations and the callers included.
+Finish a repair of up to three files in this change. For four or more, call the
+closest implementation without adding another answer and return the whole repair
+in `repairs`: Kindling files what remains at merge, so do not add a follow-up for
+it. If no correct route exists without a large repair, stop with a `handover`
+need that suggests `split` and puts the repair first. A task whose purpose is
+the repair cannot defer it.
+
+If the pull request's distinct decisions do not fit the bounds below, stop with a
+`handover` need that suggests `split`. Never drop one to fit.
+
+On `done`, return the account of the whole pull request in one of these forms.
+Add the fields to the rest of the result.
+
+```json
+{"change":"behaviour","owners":[{"question":"Which disk receives the write?","owner":"storage/bind.go Bind","route":"install.Write -> Bind","agree":"resume.Write, retry.Write","varies":"device name, never bound identity"}],"repairs":[{"question":"Which disk receives the write?","owner_path":"storage/bind.go","definition":"func Bind(","retire":[{"path":"install/write.go","literal":"func resolveAgain("}],"callers":[{"path":"install/write.go","name":"Write"}],"preserve":"A retry after renaming writes to the original disk.","compatibility":"none"}]}
+```
+
+```json
+{"change":"mechanical","owners":[],"repairs":[]}
+```
+
+- `change` is `mechanical` when the whole pull request only changes wording,
+  formatting or names, or relocates code with its routes unchanged. A changed
+  default, configuration value, input, order, error, retry or recovery is
+  `behaviour`, however small.
+- `owners` has one row per decision, at most ten, with callers of the same
+  question in one row. Name the `question`, the `owner` as file and symbol, the
+  `route` from a real caller to the effect, the other triggers that must
+  `agree` (retry and recovery included) and what each caller `varies`. Write
+  `none` when no other trigger or variation exists. Every value is one nonblank
+  line of at most 120 characters, and all rows together stay under 1,200
+  characters. The array is empty for `mechanical`.
+- `repairs` lists every repair in the pull request, completed or deferred, at
+  most ten, and is empty when there is none. `owner_path` and `definition` are
+  the file and a source fragment found exactly once in production code, in that
+  file. Give 1–10 distinct `retire` entries. Each quotes a distinctive fragment
+  of an old definition or inline decision and the file that held it before the
+  change. Give 1–50 distinct `callers` path and name pairs for existing callers
+  that need rewiring. `preserve` states
+  the outcome kept, and `compatibility` names a commitment or is `none`. Paths
+  are literal repository-relative files, and only `owner_path` may be new.
+
+Kindling checks the quoted fragments. The old ones must exist in the cited files
+before the change. After a repair of up to three production files, they must be
+gone from all production code and the owner must be there once.
+
+In a fix or conflict round, the brief shows the account in force. Return the
+whole account as it stands after your work, earlier repairs included, not only
+what this round changed. Give a corrected repair the same `question`. Return
+null for `change`, `owners` and `repairs` on `stopped` and `met`, in a nit job,
+and when the whole pull request changes only documentation or tests.
+
+```json
+{"change":null,"owners":null,"repairs":null}
+```
+
 ## Optional consolidations
 
 Return `consolidated` as an array of identifier strings, for example
@@ -32,8 +109,9 @@ one out has no penalty. Kindling files it at merge if it still applies.
 ## Nits
 
 In a nit job, make only the listed nits and stay within the files named in the
-brief. On done, return empty `follow_ups` and `decisions` lists. Kindling keeps
-the existing commit message and the author's decision account. In a fix round,
+brief. On done, return empty `follow_ups` and `decisions` lists, and null for
+`change`, `owners` and `repairs`. Kindling keeps the existing commit message and
+the author's accounts. In a fix round,
 make the review's nits along with the blocking findings.
 
 For a `prerequisite` need, put the open issue number in `need.issue`. For several,
@@ -72,11 +150,12 @@ beginning exactly `Blocked by #N, #M:`.
 - When your brief shows follow-ups in force, your result replaces them whole:
   return each one that still applies, with its key unchanged.
 
-When you knowingly keep two implementations of the same contract apart, write
-a comment beginning with the configured duplication marker at each site. Name
-the other sites and say what would make joining them worth it. Similar code
-with a different contract needs no record. Add the same record when an
-architectural finding asks for it.
+Two implementations of one contract may stay apart only across a real boundary
+where joining them costs more than it saves, such as two runtimes that cannot
+share code. Then one shared table of cases runs against each implementation in
+the normal checks. Similar code whose contract differs needs nothing. Write no
+comment that records a duplicate. Existing ones are search leads: replace one on
+a path you repair with the owner or the shared test, and leave the others alone.
 
 ## When the Done-when is met
 

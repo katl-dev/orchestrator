@@ -76,7 +76,7 @@ func replanDecision(action, disposition string) ledger.Triage {
 
 func planResult(t *testing.T) string {
 	t.Helper()
-	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText})
+	return marshal(t, plannerResult{DecisionOwners: mechanicalOwners, Status: "plan", Plan: newPlanText})
 }
 
 var replanDelivery = mustTemplated(author.ImplementerResult{Status: ledger.OutcomeDone, Summary: "The replacement scope is delivered.", CommitSubject: "Extend the queue"})
