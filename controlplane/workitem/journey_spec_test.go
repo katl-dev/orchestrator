@@ -649,6 +649,30 @@ func TestJourneySpecRequestMaintainerStop(t *testing.T) {
 	}
 }
 
+// Reject waiting on ordinary application when a journey triager picked an
+// action its grant omitted. Journey routing must send the original stop to a hold.
+func TestJourneySpecTriageRefusesUnofferedSplit(t *testing.T) {
+	stop := workStop{attempt: controlplane.AttemptRecord{ID: "planner", Generation: 1}, phase: ToTriage}
+	input := &controlplane.TriageInput{Stop: "planner", ScopeChoices: []string{}}
+	f := Facts{
+		journeyRequestGeneration: 1,
+		Attempts: []controlplane.AttemptRecord{{
+			Grant:      controlplane.Grant{Role: triager, JourneyRequestGeneration: 1, Triage: input},
+			Generation: 2,
+		}},
+		triageDecisions: []triageDecision{{
+			Generation:               2,
+			JourneyRequestGeneration: 1,
+			Input:                    input,
+			Result:                   json.RawMessage(`{"action":"split"}`),
+		}},
+	}
+	got := f.resolveStop(stop, 1)
+	if got.phase != WaitMaintainer || got.cause() != "planner" || got.holdReason != "Triage choice `split` was not offered in the grant." {
+		t.Fatalf("journey stop = %+v, want a hold on the planner stop for the unoffered split", got)
+	}
+}
+
 func TestJourneySpecRequestMaintainerStopRelease(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

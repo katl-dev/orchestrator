@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles/rolestest"
@@ -143,13 +144,16 @@ func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 				a.Triage.Stop != author.ID || a.Triage.SourceRevision == "" {
 				t.Fatalf("triage grant = %+v, attempt = %+v, error = %v", g, a, err)
 			}
+			if want := []string{"redo", "split", "change"}; !slices.Equal(a.Triage.ScopeChoices, want) {
+				t.Fatalf("saved scope choices = %v, want %v", a.Triage.ScopeChoices, want)
+			}
 			wants := []string{
 				"### Kind\n\n" + tc.kind,
 				"### Missing\n\n" + stopMissing,
 				planText,
 				"The work branch has no open pull request.",
 				"Required section: Done when",
-				"`redo`, `split`, `change`",
+				"Scope decisions on offer: `redo`, `split`, `change`\n",
 				"Generation 2, role implementer, state settled, outcome stopped, need " + tc.kind,
 			}
 			if tc.kind == "handover" {
@@ -169,6 +173,40 @@ func TestWorkItemRoutesStopsToTriage(t *testing.T) {
 			}
 			f.pass()
 			f.noGrant()
+		})
+	}
+}
+
+// Reject ignoring an empty offer, treating a legacy grant as empty, or
+// accepting a recorded offer that exceeds its grant's bounds.
+func TestTriageChoiceUsesRecordedOffers(t *testing.T) {
+	limits := controlplane.TriageLimits{Origin: issues.FilingOrigin{SplitDepth: 2}, OrdinaryLimit: 2}
+	for _, tc := range []struct {
+		name, action string
+		offers       []string
+		limits       *controlplane.TriageLimits
+		refusal      string
+	}{
+		{name: "legacy", action: "split"},
+		{name: "offered", action: "split", offers: []string{"split"}},
+		{name: "empty", action: "split", offers: []string{}, refusal: "Triage choice `split` was not offered in the grant."},
+		{name: "omitted redo", action: "redo", offers: []string{"change"}, refusal: "Triage choice `redo` was not offered in the grant."},
+		{name: "omitted change", action: "change", offers: []string{"redo"}, refusal: "Triage choice `change` was not offered in the grant."},
+		{name: "outside scope policy", action: "replace", offers: []string{}},
+		{name: "outside scope policy with bounds", action: "replace", offers: []string{}, limits: &limits, refusal: "split depth 2 does not permit division"},
+		{name: "bound before membership", action: "split", offers: []string{}, limits: &limits, refusal: "split depth 2 does not permit division"},
+		{name: "bound despite offer", action: "split", offers: []string{"split"}, limits: &limits, refusal: "split depth 2 does not permit division"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := triageDecision{Input: &controlplane.TriageInput{ScopeChoices: tc.offers, Limits: tc.limits}}
+			err := d.checkTriageChoice(tc.action)
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatalf("choice %q refused: %v", tc.action, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("choice %q returned %v, want refusal containing %q", tc.action, err, tc.refusal)
+			}
 		})
 	}
 }

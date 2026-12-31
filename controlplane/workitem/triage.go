@@ -281,16 +281,27 @@ func describeTriageLimits(limits controlplane.TriageLimits) string {
 		limits.OrdinaryUsed, limits.OrdinaryLimit, limits.FinalLinksUsed, issues.MaxFinalLinks)
 }
 
+// triageScopePolicy lists the actions governed by ScopeChoices in brief order.
+// The optional eligibility check uses grant-time facts in addition to the bounds.
+var triageScopePolicy = [...]struct {
+	action   string
+	eligible func(Facts) bool
+}{
+	{action: "redo"},
+	{action: "split"},
+	{action: "change", eligible: func(f Facts) bool { return canChangePlan(latestPlan(f.Plans)) }},
+}
+
 func (f Facts) triageScopeChoices(input *controlplane.TriageInput) []string {
+	choices := []string{}
 	if f.Spike {
-		return []string{}
+		return choices
 	}
-	choices := []string{"redo"}
-	if err := (triageDecision{Input: input}).checkTriageBounds("split"); err == nil {
-		choices = append(choices, "split")
-	}
-	if canChangePlan(latestPlan(f.Plans)) {
-		choices = append(choices, "change")
+	d := triageDecision{Input: input}
+	for _, policy := range triageScopePolicy {
+		if d.checkTriageBounds(policy.action) == nil && (policy.eligible == nil || policy.eligible(f)) {
+			choices = append(choices, policy.action)
+		}
 	}
 	return choices
 }
@@ -299,9 +310,11 @@ func (d triageDecision) checkTriageChoice(action string) error {
 	if err := d.checkTriageBounds(action); err != nil {
 		return err
 	}
-	switch action {
-	case "change", "redo", "split":
-		if d.Input != nil && d.Input.ScopeChoices != nil && !slices.Contains(d.Input.ScopeChoices, action) {
+	if d.Input == nil || d.Input.ScopeChoices == nil {
+		return nil
+	}
+	for _, policy := range triageScopePolicy {
+		if policy.action == action && !slices.Contains(d.Input.ScopeChoices, action) {
 			return triageRefusal(fmt.Sprintf("Triage choice %s was not offered in the grant.", field.CodeSpan(action)))
 		}
 	}
