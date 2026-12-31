@@ -90,6 +90,16 @@ func (j ordered) brief(ctx context.Context, o issue.Snapshot) (string, error) {
 			b.Text("%sThe final links since the last release are spent. Only `maintainer` may be returned; write summary, why, do and category for the maintainer.", spent)
 		}
 	} else {
+		b.Text("Recorded spend $%.2f, ceiling $%.2f, cap $%.2f. Remaining to ceiling $%.2f and to cap $%.2f.",
+			o.Spend.Total, o.Spend.Ceiling, o.Spend.Cap, max(0, o.Spend.Ceiling-o.Spend.Total), max(0, o.Spend.Cap-o.Spend.Total))
+		if target := o.NarrowingTarget(); target != nil {
+			b.Text("One narrowed replan is available for change with keep. Quote the old plan obligation and its checked blocker, and make the exclusion explicit in the replacement body.")
+			if !target.Requirement.IsZero() {
+				b.Text("Current recorded requirement decision: %s.", target.Requirement.Format(time.RFC3339Nano))
+			}
+		} else {
+			b.Text("A narrowed replan allowance is unavailable.")
+		}
 		b.Text("Choose from retry, existing, task, design and maintainer.")
 		if o.AuthorRole() == config.RoleImplementer {
 			choices := "You may choose redo or split."

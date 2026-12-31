@@ -21,6 +21,8 @@ func Disposition(ctx context.Context, err error) (outcome, detail string) {
 		outcome, detail = ledger.OutcomeFailed, err.Error()
 	case errors.Is(err, ErrSpendCap):
 		detail = ErrSpendCap.Error()
+	case errors.Is(err, ErrGrantObservation):
+		detail = err.Error()
 	}
 	if err == nil && ctx.Err() == nil {
 		detail = issue.DrainStopDetail

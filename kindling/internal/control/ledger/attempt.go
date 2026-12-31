@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/review/spread"
@@ -56,9 +57,16 @@ const (
 
 // Attempt is one ledger line.
 type Attempt struct {
-	CeilingDiagnosis  *CeilingDiagnosis `json:"ceiling_diagnosis,omitempty"`
-	Purpose           string            `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
-	SwitchInterrupted bool              `json:"switch_interrupted,omitempty"` // legacy switch interruption, retained when reading old rows
+	CeilingDiagnosis  *CeilingDiagnosis              `json:"ceiling_diagnosis,omitempty"`
+	DeliveryGrant     *issues.SpendStep              `json:"delivery_grant,omitempty"`
+	DeliveryScope     string                         `json:"delivery_scope,omitempty"`
+	SpendAtGrant      *issues.SpendOutcome           `json:"spend_at_grant,omitempty"`
+	NarrowingEvidence *issues.SpendNarrowingEvidence `json:"narrowing_evidence,omitempty"`
+	NarrowingVerdict  *issues.SpendVerdict           `json:"narrowing_verdict,omitempty"`
+	RebaseJob         *RebaseJob                     `json:"rebase_job,omitempty"`
+	ChecksReview      time.Time                      `json:"checks_review,omitzero"`
+	Purpose           string                         `json:"purpose,omitempty"`            // purpose of the grant, retained across suspension
+	SwitchInterrupted bool                           `json:"switch_interrupted,omitempty"` // legacy switch interruption, retained when reading old rows
 
 	Answer         string               `json:"answer,omitempty"`
 	Followups      []Followup           `json:"followups,omitempty"`

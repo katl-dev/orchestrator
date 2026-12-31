@@ -2,6 +2,7 @@ package triage
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,7 @@ func TestCeilingRestrictedBrief(t *testing.T) {
 	if len(c.Turns) == 0 {
 		t.Fatal("the triager was not asked")
 	}
+	checkStrictNarrowing(t, c.Turns[0].Schema)
 	text := c.Turns[0].Text
 	for _, want := range []string{"One ceiling decision", "close_issue or maintainer", "moved_outcome"} {
 		if !strings.Contains(text, want) {
@@ -41,6 +43,42 @@ func TestCeilingRestrictedBrief(t *testing.T) {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("brief offers %q:\n%s", unwanted, text)
 		}
+	}
+}
+
+// Reject a nullable narrowing field that a strict result schema cannot omit.
+func TestTriageStrictNarrowing(t *testing.T) {
+	checkStrictNarrowing(t, Schema)
+}
+
+func checkStrictNarrowing(t *testing.T, schema json.RawMessage) {
+	t.Helper()
+	type object struct {
+		Type                 json.RawMessage
+		AdditionalProperties *bool
+		Required             []string
+		Properties           map[string]json.RawMessage
+	}
+	readObject := func(raw json.RawMessage) object {
+		t.Helper()
+		var o object
+		if err := json.Unmarshal(raw, &o); err != nil {
+			t.Fatal(err)
+		}
+		if o.AdditionalProperties == nil || *o.AdditionalProperties || len(o.Properties) != len(o.Required) {
+			t.Fatalf("object does not require exactly its declared properties: %s", raw)
+		}
+		for name := range o.Properties {
+			if !slices.Contains(o.Required, name) {
+				t.Errorf("property %q must be required", name)
+			}
+		}
+		return o
+	}
+	narrowing := readObject(readObject(schema).Properties["narrowing"])
+	var types []string
+	if err := json.Unmarshal(narrowing.Type, &types); err != nil || !slices.Equal(types, []string{"object", "null"}) {
+		t.Errorf("narrowing type = %s, want a nullable object", narrowing.Type)
 	}
 }
 

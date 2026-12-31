@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/decide/decidetest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/jobstest"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
@@ -77,7 +78,7 @@ func TestIssueSpendPersistsFirstRiskRaise(t *testing.T) {
 	cfg.Models["two/c"] = config.Model{ID: "c", Price: agent.Price{Input: 1e6}}
 
 	a := ledger.Attempt{Started: time.Now(), Role: config.RolePlanner, Purpose: "ordinary", Cost: 7}
-	if err := spend.For(f.s.store, 7).Grant(a, cfg.Limits, false); err != nil {
+	if err := spend.For(f.s.store, 7).Grant(a, cfg.Limits, jobs.GrantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	a.Outcome = ledger.OutcomeAbandoned
@@ -413,7 +414,7 @@ func TestIssueSpendSettlesSuspendedBeforeHold(t *testing.T) {
 	f.s.config().Limits = decidetest.SpendLimits()
 	started := time.Now()
 	a := ledger.Attempt{Started: started, Role: config.RolePlanner, Purpose: "ordinary", Cost: 21}
-	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, false); err != nil {
+	if err := spend.For(f.s.store, 7).Grant(a, f.s.config().Limits, jobs.GrantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.store.Update(7, func(d *issue.Document) bool {

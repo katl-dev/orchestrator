@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/observe"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/sched"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -90,7 +91,32 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		// lease on Expected prevents a repeat from overwriting another head.
 		// A saved error means GitHub or Git answered, so observe and settle.
 		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
-		if !landed && doc.Push.Error == "" && v.Issue.State == "open" && !issue.Held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected {
+		repeat := !landed && doc.Push.Error == "" && v.Issue.State == "open" && !issue.Held(v.Issue, v.PR) && v.BranchHead == doc.Push.Expected
+		if repeat {
+			a := doc.Ledger.Attempts[doc.Push.Attempt]
+			boundRebase := a.RebaseJob != nil && a.DeliveryGrant != nil
+			if boundRebase {
+				binding := a.DeliveryGrant.Binding
+				repeat = v.PR != nil && v.PR.State == "open" && !v.PR.Merged && v.PR.Number == binding.PR &&
+					v.PR.Head.SHA == binding.Head && issue.ClosureScope(v.Issue) == binding.Scope
+			}
+			if repeat && boundRebase {
+				blockers, err := s.reader.DeliveryBlockers(ctx, v, doc.Ledger)
+				if err != nil {
+					return err
+				}
+				if len(blockers) > 0 {
+					current, err := spend.Observe(s.store, n, doc, s.config().Limits, s.reader.RiskLabelled(v.Issue, v.PR))
+					if err != nil {
+						return err
+					}
+					if current.Outcome != issues.BelowLimits {
+						return nil // The recorded push can resume when the blocker closes.
+					}
+				}
+			}
+		}
+		if repeat {
 			pushCtx, cancel := context.WithTimeout(ctx, repeatPushTimeout)
 			err := s.delivery.Push(pushCtx, n, nil)
 			cancel()
@@ -395,6 +421,11 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 	}
 	remainder := o.Ledger.CeilingRemainder() != nil
 	j := &attempt.Job{Issue: n, Slotted: slot, Recovery: act.Recovery, Remainder: remainder, AtCeiling: o.Spend.Outcome == issues.AtCeiling || act.AtCeiling || act.Recovery || act.Restricted || remainder, Stage: decide.ShownStage(o.Facts, act), Kind: kind, Started: time.Now(), Risky: o.SpendRisky, Suspension: issue.SuspendedJob{Kind: kind, Expected: head}}
+	j.Delivery = act.Delivery
+	j.Record = spend.For(s.store, n).WithDelivery(o.Snapshot)
+	j.VerifyGrant = func(ctx context.Context, a *ledger.Attempt) (jobs.GrantFacts, error) {
+		return s.verifyDeliveryGrant(ctx, o, a)
+	}
 	s.running[n] = j
 	s.inflight.Add(1)
 	// A job changes what the issue's next step depends on. It requeues the
@@ -437,13 +468,14 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 				}
 			}
 		}
-		if err != nil && !jobs.Stopping(ctx, err) {
+		if err != nil && (!jobs.Stopping(ctx, err) || errors.Is(err, jobs.ErrGrantObservation)) {
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.running, n)
-		requeue := err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve) || errors.Is(err, errCeilingReobserve)
+		requeue := err == nil || errors.Is(err, jobs.ErrSpendCap) || errors.Is(err, issue.ErrDiagnosisReobserve) ||
+			errors.Is(err, issue.ErrDeliveryReobserve) || errors.Is(err, errCeilingReobserve)
 		if requeue && o.PR == nil {
 			// Offer the freed slot using the plan in force after the job
 			// and the place it still holds while delivery is pending.
@@ -459,6 +491,33 @@ func (s *Kindling) launch(ctx context.Context, o observe.Observation, act decide
 		s.sched.End(n, requeue)
 	}()
 	return nil
+}
+
+func (s *Kindling) verifyDeliveryGrant(ctx context.Context, o observe.Observation, a *ledger.Attempt) (jobs.GrantFacts, error) {
+	if o.PR == nil {
+		return jobs.GrantFacts{}, issue.ErrDeliveryReobserve
+	}
+	source := ledger.ScopeSource{Target: o.PR.Base.Ref}
+	if step := a.DeliveryGrant; step != nil {
+		source.Issue, source.PR, source.Head = step.Binding.Scope, step.Binding.PR, step.Binding.Head
+	} else if target := a.TriageTarget; target != nil {
+		source.Issue, source.PR, source.Head = target.SourceScope, target.PR, target.Head
+	}
+	live, err := s.gh.Observe(ctx, o.Issue.Number, issue.BranchName(o.Issue.Number))
+	if err != nil {
+		return jobs.GrantFacts{}, fmt.Errorf("%w: %w", jobs.ErrGrantObservation, err)
+	}
+	if !issue.MatchesLiveDiagnosisSource(live, source) || live.BranchHead != source.Head {
+		return jobs.GrantFacts{}, issue.ErrDeliveryReobserve
+	}
+	if o.BlockedBy, err = s.reader.DeliveryBlockers(ctx, live, o.Ledger); err != nil {
+		return jobs.GrantFacts{}, fmt.Errorf("%w: %w", jobs.ErrGrantObservation, err)
+	}
+	blocked := len(o.BlockedBy) > 0
+	if blocked && (o.WaitsOnBlockers() || o.Design() || o.Spike()) {
+		return jobs.GrantFacts{}, issue.ErrDeliveryReobserve
+	}
+	return jobs.GrantFacts{Risky: s.reader.RiskLabelled(live.Issue, live.PR), Blocked: blocked}, nil
 }
 
 // An admitted issue can outlive selection. Maintain an existing hold and the

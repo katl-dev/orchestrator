@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/issue"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
 	"github.com/katl-dev/orchestrator/review/spread"
 	"github.com/katl-dev/orchestrator/roles"
@@ -187,7 +188,7 @@ type Launches struct{ Store Store }
 func (Launches) Admit(time.Time, config.Limits, bool) error { return nil }
 
 // Grant records the launch of a.
-func (w Launches) Grant(a ledger.Attempt, _ config.Limits, _ bool) error {
+func (w Launches) Grant(a ledger.Attempt, _ config.Limits, _ jobs.GrantFacts) error {
 	a.Outcome, a.Detail = "", ""
 	return w.Store.Edit(func(d *Document) {
 		d.Pending.Attempt, d.Pending.Raw, d.Pending.RepairSession = &a, nil, ""

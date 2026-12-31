@@ -25,12 +25,23 @@ type Triage struct {
 	BlockedBy []int  `json:"blocked_by,omitempty"` // open prerequisites of the source or the filed issue
 	// ReleaseDependants names open issues that wait on the source and need
 	// nothing that stays on it. It applies to TriageSplit and TriageExisting.
-	ReleaseDependants []int  `json:"release_dependants,omitempty"`
-	Guidance          string `json:"guidance,omitempty"`
-	MovedOutcome      string `json:"moved_outcome,omitempty"`
-	ReplacementBody   string `json:"replacement_body,omitempty"`
-	PRDisposition     string `json:"pr_disposition,omitempty"`
-	KindlingChange    bool   `json:"kindling_change"`
+	ReleaseDependants []int      `json:"release_dependants,omitempty"`
+	Guidance          string     `json:"guidance,omitempty"`
+	MovedOutcome      string     `json:"moved_outcome,omitempty"`
+	ReplacementBody   string     `json:"replacement_body,omitempty"`
+	PRDisposition     string     `json:"pr_disposition,omitempty"`
+	KindlingChange    bool       `json:"kindling_change"`
+	Narrowing         *Narrowing `json:"narrowing,omitempty"`
+}
+
+// Narrowing is the triager's account of a checked reduction in scope.
+type Narrowing struct {
+	Obligation  string `json:"obligation"`
+	Finding     string `json:"finding"`
+	Exclusion   string `json:"exclusion"`
+	Reason      string `json:"reason"`
+	Remaining   string `json:"remaining"`
+	Requirement string `json:"requirement"`
 }
 
 const (
@@ -58,6 +69,9 @@ func (t Triage) ExistingBlockers() []int {
 // TriageTarget identifies the evidence shown to the triager. The controller
 // supplies it independently of the model's choice of disposition.
 type TriageTarget struct {
+	NarrowingOffered bool      `json:"narrowing_offered,omitempty"`
+	ReviewStarted    time.Time `json:"review_started,omitzero"`
+	Requirement      time.Time `json:"requirement,omitzero"`
 	AllowFiling      bool      `json:"allow_filing,omitempty"`
 	ReplacementScope string    `json:"replacement_scope,omitempty"`
 	SourceScope      string    `json:"source_scope,omitempty"`
@@ -68,6 +82,7 @@ type TriageTarget struct {
 }
 
 type ReplanCompletion struct {
+	Narrowed      bool      `json:"narrowed,omitempty"`
 	TriageStarted time.Time `json:"triage_started"`
 	Blocker       int       `json:"blocker,omitempty"`
 	Blockers      []int     `json:"blockers,omitempty"`

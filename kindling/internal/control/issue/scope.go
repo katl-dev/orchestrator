@@ -92,6 +92,9 @@ func (r Review) ScopeFindingID(f Finding) string {
 // ErrDiagnosisReobserve requests fresh facts before granting or applying a diagnosis.
 var ErrDiagnosisReobserve = errors.New("observe fresh diagnosis inputs")
 
+// ErrDeliveryReobserve requests fresh inputs when a delivery grant cannot proceed.
+var ErrDeliveryReobserve = errors.New("observe fresh delivery admission inputs")
+
 // MatchesLiveDiagnosisSource checks the GitHub parts of a diagnosis grant.
 func MatchesLiveDiagnosisSource(live github.Observation, source ledger.ScopeSource) bool {
 	return live.Issue.State == "open" && !Held(live.Issue, live.PR) && ClosureScope(live.Issue) == source.Issue &&

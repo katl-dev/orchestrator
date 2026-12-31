@@ -345,7 +345,7 @@ func TestWindowInterruptionLimitReleasesKeys(t *testing.T) {
 	launches := Launches{Store: f.store}
 	h.Answer = func(rec *ledger.Attempt, _ jobs.Turn) (jobs.Reply, error) {
 		rec.Cost += 2
-		if err := launches.Grant(*rec, f.cfg.Limits, false); err != nil {
+		if err := launches.Grant(*rec, f.cfg.Limits, jobs.GrantFacts{}); err != nil {
 			t.Fatal(err)
 		}
 		return jobs.Reply{}, sched.ErrSlotInterrupted
@@ -417,7 +417,7 @@ func TestWindowDrainBeforeRepair(t *testing.T) {
 				t.Fatalf("expected a repair of the first answer, got %+v", turn)
 			}
 			if len(h.Turns) == 3 {
-				if err := launches.Grant(*rec, f.cfg.Limits, false); err != nil {
+				if err := launches.Grant(*rec, f.cfg.Limits, jobs.GrantFacts{}); err != nil {
 					t.Fatal(err)
 				}
 				if err := launches.Save(*rec, nil); err != nil {
@@ -487,7 +487,7 @@ func TestWindowUnknownLaunchRecovery(t *testing.T) {
 			wantTurns := 0
 			if tc.interrupt {
 				h.Answer = func(rec *ledger.Attempt, _ jobs.Turn) (jobs.Reply, error) {
-					if err := launches.Grant(*rec, f.cfg.Limits, false); err != nil {
+					if err := launches.Grant(*rec, f.cfg.Limits, jobs.GrantFacts{}); err != nil {
 						t.Fatal(err)
 					}
 					return jobs.Reply{}, sched.ErrSlotInterrupted
@@ -499,7 +499,7 @@ func TestWindowUnknownLaunchRecovery(t *testing.T) {
 			}
 			end := f.doc().Cursor
 			started := ledger.Attempt{Head: end, Started: time.Now()}
-			record := func() error { return launches.Grant(started, f.cfg.Limits, false) }
+			record := func() error { return launches.Grant(started, f.cfg.Limits, jobs.GrantFacts{}) }
 			if tc.raw != nil {
 				record = func() error { return launches.Save(started, tc.raw) }
 			}
@@ -546,7 +546,7 @@ func TestWindowInterruptedStatus(t *testing.T) {
 		status.Reviews != 1 || status.ReviewSpend != 2 || status.InexactReviews != 1 {
 		t.Fatalf("interrupted review status = %+v", status)
 	}
-	if err := (Launches{Store: row}).Grant(ledger.Attempt{Started: time.Now(), Cost: 3}, config.Limits{}, false); err != nil {
+	if err := (Launches{Store: row}).Grant(ledger.Attempt{Started: time.Now(), Cost: 3}, config.Limits{}, jobs.GrantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	status = ReadStatus(row)

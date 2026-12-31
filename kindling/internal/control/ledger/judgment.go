@@ -3,6 +3,7 @@ package ledger
 import (
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/roles"
 )
@@ -77,10 +78,50 @@ func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt)
 }
 
 func (l Ledger) IncompleteArchitecture(head string, scope time.Time) *Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := &l.Attempts[i]
+		if a.ExhaustedAdvisoryDelivery() &&
+			a.PlanStarted.Equal(scope) && l.KeptChange(head, a.Head) {
+			return a
+		}
+	}
 	if n, last := archRefusals(l, head, scope); n >= MaxHarnessFailures {
 		return last
 	}
 	return nil
+}
+
+// AdvisorySlots applies the ordinary retry allowance to each distinct stage.
+func AdvisorySlots(member issues.SpendMember) int {
+	switch member.Stage {
+	case issues.SpendScout, issues.SpendWiderSearch, issues.SpendStructural, issues.SpendArchitecture:
+		return MaxHarnessFailures
+	}
+	return 0
+}
+
+// AdvisoryDeliveryFailure is a spent advisory slot of a bound delivery.
+func (a Attempt) AdvisoryDeliveryFailure() bool {
+	return a.DeliveryGrant != nil && AdvisorySlots(a.DeliveryGrant.Member) != 0 &&
+		(a.Refused || HarnessFailure(a.Outcome) || a.Outcome == OutcomeRefused ||
+			a.Outcome == OutcomeStopped)
+}
+
+func (a Attempt) ExhaustedAdvisoryDelivery() bool {
+	return a.AdvisoryDeliveryFailure() && a.DeliveryGrant.Slot >= AdvisorySlots(a.DeliveryGrant.Member)
+}
+
+func (l Ledger) AdvisoryDeliveryExhausted(step issues.SpendStep) bool {
+	for _, a := range l.SinceRelease() {
+		if a.ExhaustedAdvisoryDelivery() && a.DeliveryGrant.Sequence == step.Sequence &&
+			a.DeliveryGrant.Member == step.Member &&
+			a.DeliveryGrant.Binding.Scope == step.Binding.Scope && a.DeliveryGrant.Binding.Plan == step.Binding.Plan &&
+			a.DeliveryGrant.Binding.PR == step.Binding.PR &&
+			l.KeptChange(step.Binding.Head, a.Head) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a Attempt) ArchJudgment() bool {

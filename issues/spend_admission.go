@@ -8,7 +8,8 @@ import (
 )
 
 // SpendRoute identifies the controller's ordinary route into a requested step.
-// Only FirstReview and NarrowedReplan can receive an exception here.
+// Only FirstReview and NarrowedReplan can receive an exception here. Ledgers
+// store the value, so append new routes.
 type SpendRoute uint8
 
 const (
@@ -25,6 +26,8 @@ type SpendSequence struct {
 	Anchor string
 }
 
+// SpendStage names the work a step does. Ledgers store the value, so append
+// new stages.
 type SpendStage uint8
 
 const (
@@ -218,29 +221,8 @@ type spendSequenceState struct {
 }
 
 func (h SpendHistory) admits(step SpendStep) bool {
-	sequence := step.Sequence
-	if sequence.Anchor == "" || h.ResetAt < 0 || h.ResetAt > len(h.Grants) {
-		return false
-	}
-	state, start := h.openSpendSequence(sequence)
-	if state == nil {
-		return false
-	}
-	for i, g := range h.Grants {
-		if g.Step.Sequence.Route != sequence.Route {
-			continue
-		}
-		if g.Step.Sequence != sequence {
-			if i >= h.ResetAt {
-				return false // A different sequence has already used this allowance.
-			}
-			continue
-		}
-		if i < h.ResetAt || i <= start || !state.accepts(g.Step) || !state.record(g) {
-			return false
-		}
-	}
-	if rebaseTurn(step.Member.Stage) && (state.rebase == nil || state.rebase.State != SpendInFlight) {
+	state := h.replay(step.Sequence)
+	if state == nil || rebaseTurn(step.Member.Stage) && (state.rebase == nil || state.rebase.State != SpendInFlight) {
 		return false
 	}
 	if !state.accepts(step) {
@@ -250,6 +232,40 @@ func (h SpendHistory) admits(step SpendStep) bool {
 		return v.Verdict != "" && state.delivery != "" &&
 			(v.Delivery == state.delivery || v.Binding == state.binding)
 	})
+}
+
+// NextSlot numbers a member's next grant using the same replay as admission,
+// retaining slots across a verified rebase when their evidence still applies.
+func (h SpendHistory) NextSlot(step SpendStep) int {
+	if state := h.replay(step.Sequence); state != nil && state.finishRebase() {
+		return state.nextSlot(step.Member)
+	}
+	return 1
+}
+
+func (h SpendHistory) replay(sequence SpendSequence) *spendSequenceState {
+	if sequence.Anchor == "" || h.ResetAt < 0 || h.ResetAt > len(h.Grants) {
+		return nil
+	}
+	state, start := h.openSpendSequence(sequence)
+	if state == nil {
+		return nil
+	}
+	for i, g := range h.Grants {
+		if g.Step.Sequence.Route != sequence.Route {
+			continue
+		}
+		if g.Step.Sequence != sequence {
+			if i >= h.ResetAt {
+				return nil // A different sequence has already used this allowance.
+			}
+			continue
+		}
+		if i < h.ResetAt || i <= start || !state.accepts(g.Step) || !state.record(g) {
+			return nil
+		}
+	}
+	return state
 }
 
 func (h SpendHistory) openSpendSequence(sequence SpendSequence) (*spendSequenceState, int) {
@@ -291,19 +307,25 @@ func (h SpendHistory) verifiedNarrowing(g SpendGrant) bool {
 	b := g.Step.Binding
 	if n == nil || g.Step.Member.Stage != SpendTriage || g.Step.Sequence.Route != OrdinarySpendRoute ||
 		g.AtGrant == nil || *g.AtGrant != BelowLimits || n.Action != "change" || n.PRDisposition != "keep" ||
-		!n.VerifiedRewrite || !b.openPR() || b.Plan == "" || n.AppliedScope == "" || n.AppliedScope == b.Scope ||
-		strings.TrimSpace(n.Explanation) == "" || strings.TrimSpace(n.RemainingWork) == "" ||
-		n.RequirementChanged && strings.TrimSpace(n.RequirementDecision) == "" ||
-		!includesSpendQuote(n.OldPlanText, n.ObligationQuote) || !includesSpendQuote(n.AppliedBody, n.ExclusionQuote) {
+		!n.VerifiedRewrite || !b.openPR() || b.Plan == "" {
 		return false
 	}
 	return slices.ContainsFunc(h.Verdicts, func(v SpendVerdict) bool {
-		return v.ID != "" && v.ID == g.Step.Predecessor && v.Binding == b && v.Verdict == review.Changes &&
-			slices.ContainsFunc(v.Findings, func(f SpendCheckedFinding) bool {
-				return f.ID != "" && f.ID == n.FindingID && f.Disposition == review.Block &&
-					includesSpendQuote(f.Text, n.FindingQuote)
-			})
+		return v.ID != "" && v.ID == g.Step.Predecessor && v.Binding == b && n.Matches(v)
 	})
+}
+
+// Matches checks the narrowing account against its plan, replacement and
+// checked verdict. The controller verifies the rewrite separately.
+func (n SpendNarrowingEvidence) Matches(v SpendVerdict) bool {
+	return v.Verdict == review.Changes && n.AppliedScope != "" && n.AppliedScope != v.Binding.Scope &&
+		strings.TrimSpace(n.Explanation) != "" && strings.TrimSpace(n.RemainingWork) != "" &&
+		(!n.RequirementChanged || strings.TrimSpace(n.RequirementDecision) != "") &&
+		includesSpendQuote(n.OldPlanText, n.ObligationQuote) && includesSpendQuote(n.AppliedBody, n.ExclusionQuote) &&
+		slices.ContainsFunc(v.Findings, func(f SpendCheckedFinding) bool {
+			return f.ID != "" && f.ID == n.FindingID && f.Disposition == review.Block &&
+				includesSpendQuote(f.Text, n.FindingQuote)
+		})
 }
 
 func includesSpendQuote(source, quote string) bool {
@@ -328,13 +350,17 @@ func (s *spendSequenceState) accepts(step SpendStep) bool {
 		return false
 	}
 	attempts := s.reviews[step.Member]
-	if step.Slot != len(attempts)+1 || len(attempts) > 0 && attempts[len(attempts)-1].State != SpendFailed {
+	if step.Slot != s.nextSlot(step.Member) || len(attempts) > 0 && attempts[len(attempts)-1].State != SpendFailed {
 		return false
 	}
 	if stage == SpendChecker {
 		return s.hasReviewer(step.Predecessor)
 	}
 	return step.Predecessor == s.delivery
+}
+
+func (s *spendSequenceState) nextSlot(member SpendMember) int {
+	return len(s.reviews[member]) + 1
 }
 
 func rebaseTurn(stage SpendStage) bool {
@@ -363,7 +389,8 @@ func (s *spendSequenceState) hasReviewer(id string) bool {
 
 func (s *spendSequenceState) record(g SpendGrant) bool {
 	stage := g.Step.Member.Stage
-	if g.ID == "" || g.State == SpendFailed && stage != SpendScout && stage != SpendArchitecture {
+	if g.ID == "" || g.State == SpendFailed && stage != SpendScout && stage != SpendArchitecture &&
+		stage != SpendWiderSearch && stage != SpendStructural {
 		return false
 	}
 	switch stage {

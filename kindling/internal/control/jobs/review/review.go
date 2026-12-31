@@ -252,13 +252,14 @@ func (r *reviewing) check(ctx context.Context, result reviewerResult) (issue.Upd
 	o := r.o
 	// The finder's checkpoint keeps its spend while the checker runs.
 	r.checker = ledger.Attempt{
-		Role:        config.RoleChecker,
-		Profile:     r.checkerProfile,
-		Head:        o.PR.Head.SHA,
-		EnvID:       r.work.EnvID(),
-		Started:     time.Now(),
-		PlanStarted: o.PlanScope(),
-		PR:          o.PR.Number,
+		ChecksReview: r.rec.Started,
+		Role:         config.RoleChecker,
+		Profile:      r.checkerProfile,
+		Head:         o.PR.Head.SHA,
+		EnvID:        r.work.EnvID(),
+		Started:      time.Now(),
+		PlanStarted:  o.PlanScope(),
+		PR:           o.PR.Number,
 	}
 	moves, err := r.moveCandidates(ctx, result.Findings)
 	if err != nil {

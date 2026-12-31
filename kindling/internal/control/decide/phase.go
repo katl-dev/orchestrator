@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/scout"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/jobs/triage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/ledger"
+	"github.com/katl-dev/orchestrator/kindling/internal/control/spend"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/stage"
 	"github.com/katl-dev/orchestrator/kindling/internal/control/status"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -125,11 +126,13 @@ type Action struct {
 	// head's conflict, so the implementer does, as one of its attempts.
 	Escalated bool
 	// The grant the step runs under, where the spend ceiling made it.
-	Restricted bool
-	Recovery   bool
-	AtCeiling  bool
-	ReviewStop bool              // the step answers a checked rejection
-	Statement  *ledger.Statement // actEscalate: what to tell the maintainer
+	Restricted   bool
+	Recovery     bool
+	AtCeiling    bool
+	Delivery     *issues.SpendStep
+	ScoutTrigger string
+	ReviewStop   bool              // the step answers a checked rejection
+	Statement    *ledger.Statement // actEscalate: what to tell the maintainer
 }
 
 func (o Facts) UnfinishedFiling() bool {
@@ -251,6 +254,12 @@ func (c Cascade) spendGated(o Facts, limits config.Limits) Action {
 			Reason:    "assess the reviewed delivery before " + act.Reason,
 			Statement: &st,
 			Job:       c.Jobs.Diagnose.With(diagnose.Order{Stop: st, Diagnosis: d}),
+		}
+	}
+	if o.Spend.Outcome == issues.BelowLimits && act.Delivery == nil && !act.Recovery &&
+		!act.Restricted && o.Ledger.CeilingRemainder() == nil {
+		if step := deliveryStep(o, act); step != nil && spend.DeliveryException(o.Snapshot, *step) {
+			act.Delivery = step
 		}
 	}
 	return act
@@ -631,10 +640,10 @@ func (c Cascade) step(o Facts, limits config.Limits) Action {
 			return escalation(ledger.CauseStopped, reason, reason)
 		}
 	}
-	n, onlyArchRefusals := o.Ledger.TrailingHarnessFailures()
+	n, onlyAdvisory := o.Ledger.TrailingHarnessFailures()
 	// Incomplete architecture can fall through to correctness review only
 	// when there is a pull request eligible for that review.
-	skipRefusals := onlyArchRefusals && o.PR != nil && !o.DesignReview()
+	skipRefusals := onlyAdvisory && o.PR != nil && !o.DesignReview()
 	if n >= ledger.MaxHarnessFailures && !skipRefusals {
 		return repeatedFailure(n, o.Ledger.Last())
 	}
@@ -1019,35 +1028,55 @@ func (c Cascade) architectureStep(o Facts, head string) Action {
 	if o.SizeGated(c.Rules.RerunLines, head) && o.PRLines < c.Rules.RerunLines && !o.structureFinding() {
 		return Action{}
 	}
-	if o.Ledger.IncompleteArchitecture(head, o.PlanScope()) != nil {
+	arch := func(reason string) Action {
+		return Action{Kind: ActArchReview, Reason: reason + issue.ShortSHA(head), Job: c.Jobs.ArchReview}
+	}
+	due := func(act Action) bool {
+		step := deliveryStep(o, act)
+		return step == nil || !o.Ledger.AdvisoryDeliveryExhausted(*step)
+	}
+	if last := o.Ledger.IncompleteArchitecture(head, o.PlanScope()); last != nil &&
+		(!last.ExhaustedAdvisoryDelivery() || spend.Delivery(o.Snapshot, issues.SpendMember{Stage: issues.SpendReviewer}) == nil) {
 		// Finish any independently due spread judgment before correctness.
+		// Exhausting the scout's repair budget does not settle independent
+		// repeated-edit evidence.
 		if len(o.SpreadHead.Candidates) > 0 {
-			return Action{Kind: ActArchReview, Reason: "judge repeated edits on " + issue.ShortSHA(head), Job: c.Jobs.ArchReview}
+			return arch("judge repeated edits on ")
 		}
 		return Action{}
 	}
 	scout := func(trigger, line string) Action {
-		return Action{Kind: ActScout, Reason: "scout " + issue.ShortSHA(head) + " for competing routes", Job: c.Jobs.Scout.With(scout.Order{Trigger: trigger, Line: line})}
+		return Action{Kind: ActScout, Reason: "scout " + issue.ShortSHA(head) + " for competing routes", ScoutTrigger: trigger, Job: c.Jobs.Scout.With(scout.Order{Trigger: trigger, Line: line})}
 	}
 	archOnHead := o.Arch != nil && o.Ledger.KeptChange(head, o.Arch.Head)
 	spreadSettledOnHead := archOnHead && len(o.Arch.SpreadCandidates) > 0 && o.Arch.Outcome != ledger.OutcomeMore
 	if o.AddedSince >= max(c.Rules.MinAdded, 1) && !spreadSettledOnHead {
-		return scout(issue.ScoutAdded, "")
+		if act := scout(issue.ScoutAdded, ""); due(act) {
+			return act
+		}
 	}
 	archFollowsScout := o.Arch != nil && (o.Scout == nil || o.archFollowsScout())
 	if archFollowsScout && o.Arch.Outcome == ledger.OutcomeMore && (archOnHead || o.ScoutNeedsReplacement || o.ScoutReport != nil) && !o.ScoutRan(head, issue.ScoutMore) {
-		return scout(issue.ScoutMore, o.Arch.Detail)
+		if act := scout(issue.ScoutMore, o.Arch.Detail); due(act) {
+			return act
+		}
 	}
 	if o.Scout != nil && !archFollowsScout {
 		if o.ScoutReport == nil && o.ScoutNeedsReplacement {
-			return scout(issue.ScoutUnrecorded, "")
+			if act := scout(issue.ScoutUnrecorded, ""); due(act) {
+				return act
+			}
 		}
 		if o.ScoutReport != nil && len(o.ScoutReport.Candidates) > 0 {
-			return Action{Kind: ActArchReview, Reason: "judge the scout's candidates on " + issue.ShortSHA(head), Job: c.Jobs.ArchReview}
+			if act := arch("judge the scout's candidates on "); due(act) {
+				return act
+			}
 		}
 	}
 	if len(o.SpreadHead.Candidates) > 0 {
-		return Action{Kind: ActArchReview, Reason: "judge repeated edits on " + issue.ShortSHA(head), Job: c.Jobs.ArchReview}
+		if act := arch("judge repeated edits on "); due(act) {
+			return act
+		}
 	}
 	return Action{}
 }

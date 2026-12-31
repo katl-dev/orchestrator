@@ -65,6 +65,17 @@ shows an open pull request, choose `keep` when its change can be adapted to the
 next plan and `close` when the next author needs to start from the default
 branch.
 
+When the brief offers a narrowed replan and you choose `change` with `keep`,
+you may provide a `narrowing` object. Quote a concrete obligation verbatim
+from the old plan in `obligation`, the checked blocker it drives in `finding`,
+and the explicit exclusion verbatim from the replacement issue body in
+`exclusion`. In `reason` explain how the issue and governing decisions still
+hold, and in `remaining` name the work the kept change still owes. A different
+implementation of the same obligation does not qualify. If a stated
+requirement changes, put the exact recorded requirement decision timestamp
+shown in the brief in `requirement`. It must cover that change. Otherwise use
+an empty string. Set `narrowing` to null when the account is unavailable.
+
 A new issue is the whole brief of whoever works on it: state the problem, what
 to change and a Done when that can be checked. It must be smaller than, and
 different from, the blocked issue. Leave out the history of attempts.

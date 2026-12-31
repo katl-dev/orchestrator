@@ -15,9 +15,10 @@ import (
 
 // RenderArchitecture is the comment that shows a judgment on a pull request.
 func RenderArchitecture(a ledger.Attempt) string {
-	if a.ArchRefused() || len(a.SpreadCandidates) > 0 && !a.ArchJudgment() && a.Outcome != ledger.OutcomeMore {
+	if a.ArchRefused() || a.ExhaustedAdvisoryDelivery() ||
+		len(a.SpreadCandidates) > 0 && !a.ArchJudgment() && a.Outcome != ledger.OutcomeMore {
 		next := "The head goes to the correctness review without it."
-		if a.MixedArchReview() {
+		if a.MixedArchReview() && !a.ExhaustedAdvisoryDelivery() {
 			next = "The spread candidates remain unjudged. The scout's duplicate candidates retain their normal review policy."
 		}
 		return Neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. %s\n", ShortSHA(a.Head), a.Role, a.Detail, next))

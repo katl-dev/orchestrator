@@ -51,6 +51,7 @@ type Job struct {
 
 // tree is the Git that the rebase reads and writes.
 type tree interface {
+	Git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error)
 	Rebase(ctx context.Context, dir, onto string) (bool, error)
 	Diff(ctx context.Context, dir, base string) (string, error)
 	Checkout(ctx context.Context, n int, rev string) (string, error)
@@ -86,6 +87,7 @@ const stateKey = "rebase"
 // Once the resolver has committed, the fixer must continue from that commit
 // without replaying the resolution. Its original tree detects fixer edits.
 type state struct {
+	Job         ledger.RebaseJob  `json:"job"`
 	Clean       bool              `json:"clean"`
 	Escalated   bool              `json:"escalated"`
 	GroupFailed []github.Job      `json:"group_failed,omitempty"`
@@ -172,7 +174,12 @@ func (j *Job) Run(ctx context.Context, c jobs.Context, o issue.Snapshot) (issue.
 // replay rebases the head onto the base, or leaves its whole change on the base
 // with conflict markers for a model to resolve.
 func (r *rebasing) replay(ctx context.Context) (err error) {
-	n, from, base, work := r.o.Issue.Number, r.o.PR.Head.SHA, r.base(), r.work.Dir()
+	n, from, work := r.o.Issue.Number, r.o.PR.Head.SHA, r.work.Dir()
+	base, err := r.git.Git(ctx, work, nil, "rev-parse", r.base()+"^{commit}")
+	if err != nil {
+		return err
+	}
+	r.st.Job = ledger.RebaseJob{Started: time.Now(), PR: r.o.PR.Number, From: from, Base: base}
 	if r.st.Clean, err = r.git.Rebase(ctx, work, base); err != nil || r.st.Clean {
 		return err
 	}
@@ -237,10 +244,11 @@ func (r *rebasing) resolve(ctx context.Context) (bool, error) {
 	var rec ledger.Attempt
 	err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 		rec, _, err = r.mechanic.Attempt(ctx, slot, r.o, work, author.Task{
-			Role:  config.RoleResolver,
-			From:  from,
-			Brief: r.st.Brief,
-			Files: r.st.Files,
+			Role:      config.RoleResolver,
+			RebaseJob: &r.st.Job,
+			From:      from,
+			Brief:     r.st.Brief,
+			Files:     r.st.Files,
 			Check: func() (bool, string, error) {
 				markers, err := gitws.ConflictMarkers(work.Dir(), conflicted)
 				if err != nil || len(markers) == 0 {
@@ -342,6 +350,7 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 		err = r.c.WithSlot(ctx, func(slot jobs.Slot) (err error) {
 			rec, followUps, err = r.mechanic.Attempt(ctx, slot, o, work, author.Task{
 				Role:      config.RoleFixer,
+				RebaseJob: &st.Job,
 				From:      r.rebased,
 				Brief:     st.FixerBrief,
 				Purpose:   st.purpose(o),
@@ -380,6 +389,12 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 	recs := r.recs
 	if st.Clean {
 		row := ledger.Attempt{Role: ledger.RoleKindling, Outcome: ledger.OutcomeRebased, Head: r.rebased, From: from, Started: time.Now(), GroupFailed: st.GroupFailed}
+		if !st.Job.Started.IsZero() {
+			job := st.Job
+			row.RebaseJob = &job
+			row.Purpose = ledger.GrantPurpose(row)
+			r.c.Stamp(&row)
+		}
 		if writer := o.Ledger.Writer(from); writer != nil {
 			row.Profile = *writer
 		}
@@ -404,6 +419,9 @@ func (r *rebasing) deliver(ctx context.Context, unloadable string) (issue.Update
 		followUps = nil
 	}
 	recs[final].Head = head
+	if recs[final].RebaseJob != nil {
+		recs[final].RebaseJob.Final = true
+	}
 	var carry *issue.PushReview
 	if !o.Rereview && st.Clean && head == r.rebased && o.Review != nil && o.Review.Head == from {
 		carry = &issue.PushReview{PR: o.PR.Number, Source: *o.Review, Note: "kindling rebased it onto the base without conflicts."}

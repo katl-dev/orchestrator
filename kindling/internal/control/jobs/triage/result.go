@@ -14,7 +14,7 @@ import (
 var Schema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "release_dependants", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change", "summary", "why", "do", "category", "moved_outcome"],
+  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "release_dependants", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change", "summary", "why", "do", "category", "moved_outcome", "narrowing"],
   "properties": {
     "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"]},
     "reason": {"type": "string"},
@@ -32,6 +32,19 @@ var Schema = json.RawMessage(strings.ReplaceAll(`{
     "guidance": {"type": "string"},
     "replacement_body": {"type": "string"},
     "moved_outcome": {"type": ["string", "null"]},
+    "narrowing": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["obligation", "finding", "exclusion", "reason", "remaining", "requirement"],
+      "properties": {
+        "obligation": {"type": "string"},
+        "finding": {"type": "string"},
+        "exclusion": {"type": "string"},
+        "reason": {"type": "string"},
+        "remaining": {"type": "string"},
+        "requirement": {"type": "string"}
+      }
+    },
     "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]},
     "kindling_change": {"type": "boolean"}
   }

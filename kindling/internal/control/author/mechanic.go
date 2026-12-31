@@ -33,7 +33,8 @@ type Task struct {
 	Files map[string]string
 	Check func() (bool, string, error)
 	// Purpose overrides the grant Purpose the loop would give the attempt.
-	Purpose string
+	Purpose   string
+	RebaseJob *ledger.RebaseJob
 	// Ownership is the resolver's checked account when this fix follows it
 	// before the rebase has been recorded.
 	Ownership *ledger.OwnershipAccount
@@ -50,6 +51,10 @@ func (m *Mechanic) Attempt(ctx context.Context, slot jobs.Slot, o issue.Snapshot
 		profile = jobs.Escalate(o.Ledger, role, profiles, 0)
 	}
 	rec := ledger.Attempt{Role: role, Profile: profile, From: t.From, EnvID: w.EnvID(), Started: time.Now(), Nit: nit, Purpose: t.Purpose}
+	if t.RebaseJob != nil && !t.RebaseJob.Started.IsZero() {
+		job := *t.RebaseJob
+		rec.RebaseJob = &job
+	}
 	if nit {
 		rec.PlanStarted = o.PlanScope()
 		rec.PR = o.PR.Number

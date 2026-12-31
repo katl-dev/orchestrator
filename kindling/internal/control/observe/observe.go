@@ -41,8 +41,7 @@ func (rd *Reader) ReadIssue(ctx context.Context, v github.Observation, doc issue
 		return o, err
 	}
 	// The spend class includes label marks even for designs and before a head exists.
-	risk := rd.Config().Risk.Label
-	risky := o.Risk.Risky() || risk != "" && (o.Issue.HasLabel(risk) || o.PR != nil && o.PR.HasLabel(risk))
+	risky := o.Risk.Risky() || rd.RiskLabelled(o.Issue, o.PR)
 	if !risky && o.PR != nil && o.PR.Merged && !o.Design() {
 		risky, err = rd.mergedSpendRisk(ctx, o)
 		if err != nil {
@@ -148,23 +147,66 @@ func (rd *Reader) AuthorRole(i github.Issue) string {
 	return config.RoleImplementer
 }
 
+// RiskLabelled reports whether the issue or pull request carries the configured mark.
+func (rd *Reader) RiskLabelled(i github.Issue, pr *github.PR) bool {
+	risk := rd.Config().Risk.Label
+	return risk != "" && (i.HasLabel(risk) || pr != nil && pr.HasLabel(risk))
+}
+
+// DeliveryBlockers reads the open prerequisites of an unmerged delivery.
+func (rd *Reader) DeliveryBlockers(ctx context.Context, v github.Observation, l ledger.Ledger) ([]int, error) {
+	return rd.blockers(ctx, v, l, false, func(n int) (github.Issue, error) {
+		return rd.Recorded(ctx, n)
+	})
+}
+
+func (rd *Reader) blockers(ctx context.Context, v github.Observation, l ledger.Ledger, merged bool,
+	readRecordedIssue func(int) (github.Issue, error),
+) ([]int, error) {
+	var blockedBy []int
+	if !merged {
+		for _, b := range v.Blockers {
+			blockedBy = append(blockedBy, b.Number)
+		}
+		// An open ancestor's blockers hold the issue as its own do.
+		ancestors, err := rd.Filer.Lineage(ctx, v.Issue.Parent, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range ancestors {
+			for _, b := range a.Blockers {
+				if !slices.Contains(blockedBy, b.Number) {
+					blockedBy = append(blockedBy, b.Number)
+				}
+			}
+		}
+	}
+	if !merged || l.AwaitsDiagnosedFix() {
+		// The dependency read can lag kindling's links. Check the state of
+		// each recorded prerequisite that GitHub did not list as open.
+		for _, n := range l.HeldBlockers() {
+			if slices.Contains(blockedBy, n) {
+				continue
+			}
+			b, err := readRecordedIssue(n)
+			if err != nil {
+				return nil, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
+			}
+			if b.State == "open" {
+				blockedBy = append(blockedBy, n)
+			}
+		}
+	}
+	return blockedBy, nil
+}
+
 // Planning reads just the facts needed to choose between a planner and an
 // author. It uses the local issue document and the caller's listing.
 func (rd *Reader) Planning(i github.Issue, doc issue.Document) decide.Facts {
 	o := decide.Facts{
 		Snapshot: issue.Snapshot{Issue: i, Author: rd.AuthorRole(i), Ledger: doc.Ledger, Suspended: doc.Suspended},
 	}
-	var planned *ledger.Attempt
-	o.Replan, planned = o.Ledger.Replan()
-	switch {
-	case o.Replan == nil:
-		o.Plan = doc.LatestPlan()
-	case planned != nil:
-		o.Plan = doc.LatestPlan(planned.Started)
-	}
-	if o.Plan != nil && o.Ledger.SupersededPlan(o.Plan.Started) {
-		o.Plan = nil
-	}
+	o.Plan, o.Replan = doc.DeliveryPlan()
 	risk := rd.Config().Risk.Label
 	o.NoPlan = o.Issue.HasLabel(issue.LabelNoPlan) && (risk == "" || !o.Issue.HasLabel(risk))
 	return o
@@ -248,38 +290,10 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 		}
 	}
 	merged := pr != nil && pr.Merged
-	if !merged {
-		for _, b := range v.Blockers {
-			o.BlockedBy = append(o.BlockedBy, b.Number)
-		}
-		// An open ancestor's blockers hold the issue as its own do.
-		ancestors, err := rd.Filer.Lineage(ctx, o.Issue.Parent, nil)
-		if err != nil {
-			return o, err
-		}
-		for _, a := range ancestors {
-			for _, b := range a.Blockers {
-				if !slices.Contains(o.BlockedBy, b.Number) {
-					o.BlockedBy = append(o.BlockedBy, b.Number)
-				}
-			}
-		}
+	if o.BlockedBy, err = rd.blockers(ctx, v, o.Ledger, merged, readRecordedIssue); err != nil {
+		return o, err
 	}
 	if !merged || o.Ledger.AwaitsDiagnosedFix() {
-		// The dependency read can lag kindling's links. Check the state of
-		// each recorded prerequisite that GitHub did not list as open.
-		for _, n := range o.Ledger.HeldBlockers() {
-			if slices.Contains(o.BlockedBy, n) {
-				continue
-			}
-			b, err := readRecordedIssue(n)
-			if err != nil {
-				return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
-			}
-			if b.State == "open" {
-				o.BlockedBy = append(o.BlockedBy, n)
-			}
-		}
 		if fault, _ := o.Ledger.CeilingFault(); fault == nil && o.Issue.State == "open" && !o.Held() {
 			if o.NeedsBuild, err = rd.observeRebuild(ctx, o); err != nil {
 				rd.Log.Warn("check whether the blocker needs a rebuild", "issue", o.Issue.Number, "err", err)
@@ -379,8 +393,7 @@ func (rd *Reader) observeIssueState(ctx context.Context, v github.Observation, d
 			}
 		}
 		if !o.DesignReview() {
-			risk := rd.Config().Risk.Label
-			o.Risk.Label = risk != "" && (o.Issue.HasLabel(risk) || pr.HasLabel(risk))
+			o.Risk.Label = rd.RiskLabelled(o.Issue, pr)
 			if len(rd.Config().Risk.Paths) > 0 {
 				if o.Risk.Paths, err = rd.Git.BranchChanges(ctx, base, pr.Head.SHA, rd.Config().Risk.Paths); err != nil {
 					return o, err

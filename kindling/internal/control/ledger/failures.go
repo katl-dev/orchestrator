@@ -11,11 +11,11 @@ func HarnessFailure(outcome string) bool {
 }
 
 // TrailingHarnessFailures counts consecutive harness failures since the last
-// reset and reports whether all were architectural refusals or spread-only
-// failures. An operator stop leaves the streak in force.
-func (l Ledger) TrailingHarnessFailures() (n int, onlyArchRefusals bool) {
+// reset and reports whether all were advisory failures. An operator stop
+// leaves the streak in force.
+func (l Ledger) TrailingHarnessFailures() (n int, onlyAdvisory bool) {
 	cur := l.Current()
-	onlyArchRefusals = true
+	onlyAdvisory = true
 	for i := len(cur) - 1; i >= 0; i-- {
 		if !cur[i].Class().Active(KindAuthor, KindReviewAttempt, KindJudge, KindMechanical, KindClosureAttempt, KindKindling) ||
 			config.Declared(cur[i].Role).FailuresExempt {
@@ -37,9 +37,10 @@ func (l Ledger) TrailingHarnessFailures() (n int, onlyArchRefusals bool) {
 		}
 		n++
 		// A mixed review still uses the duplicate review's harness-failure policy.
-		onlyArchRefusals = onlyArchRefusals && (cur[i].ArchRefused() || len(cur[i].SpreadCandidates) > 0 && !cur[i].MixedArchReview())
+		onlyAdvisory = onlyAdvisory && (cur[i].ArchRefused() || cur[i].AdvisoryDeliveryFailure() ||
+			len(cur[i].SpreadCandidates) > 0 && !cur[i].MixedArchReview())
 	}
-	return n, n > 0 && onlyArchRefusals
+	return n, n > 0 && onlyAdvisory
 }
 
 // TrailingPushFailures counts missed pushes in the current ledger since the

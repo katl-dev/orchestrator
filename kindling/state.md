@@ -43,6 +43,12 @@ risk mark on an ordinary allowance records the risky class and raises the
 ceiling if the configured risky value is higher. Release clears that binding.
 The outer cap is selected from the current risk class.
 
+First-review and narrowed-replan grants record the sequence, head and stage
+with the running attempt. A rebase's resolver and fixer share its source head
+and base commit, and the settled push records the successor. After a restart
+Kindling uses these records to find the stages still due. Resuming an
+interrupted attempt keeps its identity and charge history.
+
 The store belongs to one repository. A second machine with its own store would work the same issues with fresh allowances, so moving Kindling to another machine means moving the store. `run` refuses a repository or format mismatch. After a repository rename, stop Kindling and use `sqlite3` on `kindling.db` to update `store.repository` to the new owner and repository name. Update the repository configuration to match before restarting.
 
 ## Where each piece lives
