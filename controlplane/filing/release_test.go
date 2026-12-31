@@ -4,10 +4,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/release"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 )
+
+// Reject accepting a forged origin or inventing a source for an App issue.
+func TestReleasePlannerOriginSource(t *testing.T) {
+	const app = 42
+	marker := issues.Marker(issues.ToolPrefix, OriginKind, "90-investigation-id/gateway")
+	filer := &Filer{}
+	for _, tc := range []struct {
+		name   string
+		author int64
+		body   string
+		want   int
+	}{
+		{"App draft", app, "Issue body.\n\n" + marker, 90},
+		{"forged marker", 7, "Issue body.\n\n" + marker, 0},
+		{"no marker", app, "Issue body.", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := github.Issue{Author: github.Actor{ID: tc.author}, Body: tc.body}
+			if got := filer.OriginSource(issue, app); got != tc.want {
+				t.Errorf("origin source = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
 
 // A refused blocker must hold its release issue until the hold is released.
 // The refusal must not poison another blocker from the same release, whose

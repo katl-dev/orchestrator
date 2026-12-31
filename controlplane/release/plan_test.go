@@ -18,12 +18,46 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/selection"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 func planningFixture(t *testing.T, size int) (*fixture, *Record) {
 	t.Helper()
+	f, rec := plannerFixture(t, size)
+	key := controlplane.Key{Kind: controlplane.Release, ID: rec.Key}
+	row, err := read(t.Context(), f.store, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Round = 1
+	if err := row.save(t.Context(), f.store, Planning, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The rank-order cases start after the planner stopped.
+	err = f.leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{
+			WorkItem:  row.plannerItem(),
+			Role:      roles.ReleasePlannerRole,
+			Profile:   "fake/model/default",
+			Charged:   []int{int(rec.Issue.ObjectID)},
+			StartHead: "planning-config",
+		},
+		Owner:      controlplane.Release,
+		Generation: 1,
+		Slots:      map[string]int{"agent": 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reportPlanner(f.plannerGrant(1), measures.OutcomeStopped, "", "")
+	return f, &row.Record
+}
+
+func plannerFixture(t *testing.T, size int) (*fixture, *Record) {
+	t.Helper()
 	f := setup(t)
 	cfg := strings.Replace(baseConfig, `options = ["p0"]`, `options = ["p0", "p1"]`, 1) +
+		"\n[intake]\nrequired_section = \"Acceptance criteria\"\n" +
 		strings.Replace(releaseConfig, "[release]\n", fmt.Sprintf("[release]\nsize = %d\n", size), 1)
 	if err := f.store.RecordTarget([]byte(cfg), "planning-config"); err != nil {
 		t.Fatal(err)
@@ -31,6 +65,7 @@ func planningFixture(t *testing.T, size int) (*fixture, *Record) {
 	f.checkpointControl()
 	f.pass(controlplane.ReleaseKey)
 	f.rowPass()
+	f.enableRoleLeases(roles.ReleasePlannerRole)
 	return f, f.release(Planning)
 }
 
@@ -98,6 +133,11 @@ func (f *fixture) issue(n int) *githubtest.TestIssue {
 
 func (f *fixture) assertPlan(rec *Record, want ...int) {
 	f.t.Helper()
+	f.assertPlanWithSummary(rec, "", want...)
+}
+
+func (f *fixture) assertPlanWithSummary(rec *Record, summary string, want ...int) {
+	f.t.Helper()
 	if rec.Plan == nil || !slices.Equal(rec.Plan, want) {
 		f.t.Fatalf("recorded plan = %#v, want %v", rec.Plan, want)
 	}
@@ -110,6 +150,9 @@ func (f *fixture) assertPlan(rec *Record, want ...int) {
 	}
 	if len(lines) > 0 {
 		lines = append(lines, "")
+	}
+	if summary != "" {
+		lines = append(lines, "## Summary", "", summary, "")
 	}
 	lines = append(lines, issues.Marker(issues.ToolPrefix, issueKind, rec.Key))
 	issue := f.issue(int(rec.Issue.ObjectID))

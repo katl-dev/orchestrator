@@ -27,12 +27,13 @@ func notReady(i *OrderIssue) { i.Ready = false }
 
 func TestWorkOrder(t *testing.T) {
 	tests := []struct {
-		name    string
-		rejects string
-		in      OrderInput
-		want    []int
-		keys    []DecidingKey
-		topSet  []int
+		name     string
+		rejects  string
+		in       OrderInput
+		want     []int
+		keys     []DecidingKey
+		topSet   []int
+		unblocks map[int]int
 	}{
 		{
 			name:    "a ready finding before a top-priority issue",
@@ -137,8 +138,9 @@ func TestWorkOrder(t *testing.T) {
 				},
 				BlockedBy: map[int][]int{51: {50}, 52: {50}, 53: {51, 52}, 60: {40}, 61: {40}, 62: {40}},
 			},
-			want: []int{40, 50, 51, 52, 53, 60, 61, 62},
-			keys: []DecidingKey{"number", "waiting work", "number", "waiting work", "number", "number", "number", ""},
+			want:     []int{40, 50, 51, 52, 53, 60, 61, 62},
+			keys:     []DecidingKey{"number", "waiting work", "number", "waiting work", "number", "number", "number", ""},
+			unblocks: map[int]int{40: 3, 50: 3, 51: 1, 52: 1},
 		},
 		{
 			name:    "an issue with no priority after any with one",
@@ -195,6 +197,9 @@ func TestWorkOrder(t *testing.T) {
 				numbers = append(numbers, r.Number)
 				if r.Place != int64(i+1) {
 					t.Errorf("issue %d has place %d, want %d", r.Number, r.Place, i+1)
+				}
+				if tt.unblocks != nil && r.Unblocks != tt.unblocks[r.Number] {
+					t.Errorf("issue %d unblocks %d, want %d", r.Number, r.Unblocks, tt.unblocks[r.Number])
 				}
 				if r.Top {
 					gotTop = append(gotTop, r.Number)

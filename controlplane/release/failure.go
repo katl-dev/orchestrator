@@ -21,8 +21,9 @@ import (
 
 const abandonmentComment = "release-abandonment"
 
-type blockerFiler interface {
+type issueFiler interface {
 	FileReleaseBlocker(context.Context, Blocker) (BlockerResult, time.Duration, error)
+	OriginSource(github.Issue, int64) int
 }
 
 type Blocker struct {

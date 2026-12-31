@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/selection"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -21,6 +22,8 @@ import (
 type planCandidates struct {
 	view     selection.View
 	rank     []int
+	unblocks map[int]int
+	app      int64
 	mustKeep map[int]bool
 	placed   map[int]placement
 	started  map[int]bool
@@ -108,12 +111,16 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 	// does not reorder the remaining work on the next pass.
 	ranked := controlplane.WorkOrder(view.Order)
 	rank := make([]int, len(ranked))
+	unblocks := make(map[int]int, len(ranked))
 	for i, issue := range ranked {
 		rank[i] = issue.Number
+		unblocks[issue.Number] = issue.Unblocks
 	}
 	return planCandidates{
 		view:     view,
 		rank:     rank,
+		unblocks: unblocks,
+		app:      app,
 		mustKeep: mustKeep,
 		placed:   placed,
 		started:  started,
@@ -123,12 +130,27 @@ func (r reconciler) candidates(ctx context.Context, cfg target.Config, rec *stor
 	}, nil
 }
 
-func (r reconciler) plan(ctx context.Context, cfg target.Config, rec *storedRelease, opened time.Time) error {
+func (r reconciler) plan(ctx context.Context, cfg target.Config, rec *storedRelease, opened time.Time, proposal *planProposal) error {
 	candidates, err := r.candidates(ctx, cfg, rec, opened)
 	if err != nil {
 		return err
 	}
-	plan := completePlan(candidates.rank, candidates.rank, candidates.mustKeep, candidates.view.Order.BlockedBy, cfg.Release.Size)
+	order := candidates.rank
+	var summary *field.Prose
+	if proposal != nil {
+		order = slices.DeleteFunc(slices.Clone(proposal.order), func(n int) bool {
+			return !slices.Contains(candidates.rank, n)
+		})
+		summary = &proposal.summary
+		for _, draft := range proposal.drafts {
+			// The attempt and draft key detect a repeat after a partial apply.
+			step := fmt.Sprintf("planner-draft:%s:%s", proposal.attemptID, draft.Key)
+			if _, err := r.store.RecordEventOnce(ctx, rec.key(), step, "Release planner drafted "+draft.Title); err != nil {
+				return err
+			}
+		}
+	}
+	plan := completePlan(order, candidates.rank, candidates.mustKeep, candidates.view.Order.BlockedBy, cfg.Release.Size)
 	milestones := make(map[int]int, len(candidates.view.Issues))
 	for _, issue := range candidates.view.Issues {
 		milestones[issue.Number] = issue.Milestone
@@ -141,10 +163,6 @@ func (r reconciler) plan(ctx context.Context, cfg target.Config, rec *storedRele
 		if err != nil || !ok {
 			return err
 		}
-	}
-	app, err := r.client.AppAccountID(ctx)
-	if err != nil {
-		return err
 	}
 	for _, issue := range candidates.view.Issues {
 		n := issue.Number
@@ -165,7 +183,7 @@ func (r reconciler) plan(ctx context.Context, cfg target.Config, rec *storedRele
 			r.cache.InvalidateIssue(n)
 			return err
 		}
-		placed, err := r.milestonePlacement(ctx, events, app, cfg.Scope.Milestone)
+		placed, err := r.milestonePlacement(ctx, events, candidates.app, cfg.Scope.Milestone)
 		if err != nil || placed != byApp {
 			r.cache.InvalidateIssue(n)
 			return err
@@ -175,7 +193,7 @@ func (r reconciler) plan(ctx context.Context, cfg target.Config, rec *storedRele
 			return err
 		}
 	}
-	return r.recordPlan(ctx, rec, plan)
+	return r.recordPlan(ctx, rec, plan, summary)
 }
 
 // completePlan adds required candidates, walks eligible blockers in rank
@@ -332,7 +350,7 @@ func (r reconciler) updateMilestone(ctx context.Context, n, previous, desired in
 	return true, nil
 }
 
-func (r reconciler) recordPlan(ctx context.Context, rec *storedRelease, plan []int) error {
+func (r reconciler) recordPlan(ctx context.Context, rec *storedRelease, plan []int, summary *field.Prose) error {
 	n := int(rec.Issue.ObjectID)
 	fresh, err := r.cache.RefreshIssue(ctx, n)
 	if err != nil {
@@ -348,6 +366,9 @@ func (r reconciler) recordPlan(ctx context.Context, rec *storedRelease, plan []i
 	}
 	if len(plan) > 0 {
 		body.WriteByte('\n')
+	}
+	if summary != nil {
+		fmt.Fprintf(&body, "## Summary\n\n%s\n\n", summary.Markdown())
 	}
 	body.WriteString(issues.Marker(issues.ToolPrefix, issueKind, rec.Key))
 	// A fresh read of the body detects a completed write even when its
