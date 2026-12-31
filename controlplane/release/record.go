@@ -35,6 +35,7 @@ type Record struct {
 	CutVerified  bool               `json:"cut_verified,omitempty"`
 	CutBranch    string             `json:"cut_branch,omitempty"`
 	DueDeferral  *dueDeferral       `json:"due_deferral,omitempty"`
+	CutWait      *cutWait           `json:"cut_wait,omitempty"`
 	Issue        github.KeyedCreate `json:"issue"`
 	Plan         []int              `json:"plan"` // An empty plan still records a decision.
 	HoldSequence int                `json:"hold_sequence,omitempty"`

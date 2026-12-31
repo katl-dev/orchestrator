@@ -96,7 +96,7 @@ func (r reconciler) evaluateCut(ctx context.Context, cfg target.Config, rec *sto
 	if topPriority {
 		return "", nil
 	}
-	return r.greenCut(ctx, cfg, branch, head, base)
+	return r.greenCut(ctx, cfg, rec, branch, head, base)
 }
 
 type dueDeferral struct {
@@ -156,11 +156,24 @@ func (r reconciler) cutHistory(ctx context.Context) (branch, head, base string, 
 	return branch, head, base, nil
 }
 
-func (r reconciler) greenCut(ctx context.Context, cfg target.Config, branch, head, base string) (string, error) {
+type cutWait struct {
+	Head      string
+	RevisitAt time.Time
+}
+
+// cutRecheck picks up checks on older commits that finish or rerun without a head change.
+const cutRecheck = 15 * time.Minute
+
+func (r reconciler) greenCut(ctx context.Context, cfg target.Config, rec *storedRelease, branch, head, base string) (string, error) {
 	if head == base {
 		return "", nil
 	}
 	const maxCutCommits = 30
+	limit := maxCutCommits
+	now := r.now()
+	if wait := rec.CutWait; wait != nil && wait.Head == head && now.Before(wait.RevisitAt) {
+		limit = 1
+	}
 	var revision string
 	var count int
 	err := r.client.WalkFirstParents(ctx, head, func(commit, parent string) (bool, error) {
@@ -173,12 +186,26 @@ func (r reconciler) greenCut(ctx context.Context, cfg target.Config, branch, hea
 			return false, nil
 		}
 		count++
-		return count < maxCutCommits && parent != base, nil
+		return count < limit && parent != base, nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("choose cut revision from %s: %w", head, err)
 	}
-	return revision, nil
+	if revision != "" {
+		rec.CutWait = nil
+		return revision, nil
+	}
+	if limit == maxCutCommits {
+		// The wait and its event commit together. A later full walk finds
+		// the checkpoint and refreshes it without another event.
+		cause := ""
+		if rec.CutWait == nil {
+			cause = fmt.Sprintf("release cut waiting for a green head on branch %q at %s. No first-parent commit passed its CI gates (%d checked)", branch, head, count)
+		}
+		rec.CutWait = &cutWait{Head: head, RevisitAt: now.Add(cutRecheck)}
+		return "", rec.save(ctx, r.store, Phase(rec.row.Phase), cause)
+	}
+	return "", nil
 }
 
 func (r reconciler) cutChecksPassed(ctx context.Context, cfg target.Config, branch, commit, parent string) (bool, error) {
@@ -246,7 +273,7 @@ func (r reconciler) checkpointCut(ctx context.Context, cfg target.Config, rec *s
 		if err != nil {
 			return err
 		}
-		revision, err = r.greenCut(ctx, cfg, branch, head, base)
+		revision, err = r.greenCut(ctx, cfg, rec, branch, head, base)
 		if err != nil || revision == "" {
 			return err
 		}
